@@ -7,7 +7,7 @@ public class DesignIntentTypesTests
     [Test]
     public async Task OntologyNodeRef_Construction_PreservesFields()
     {
-        var nodeRef = new OntologyNodeRef(Domain: "trading", ObjectTypeName: "Order", Key: "ord-123");
+        var nodeRef = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Order", Key = "ord-123" };
 
         await Assert.That(nodeRef.Domain).IsEqualTo("trading");
         await Assert.That(nodeRef.ObjectTypeName).IsEqualTo("Order");
@@ -17,7 +17,7 @@ public class DesignIntentTypesTests
     [Test]
     public async Task ProposedAction_Construction_PreservesFields()
     {
-        var subject = new OntologyNodeRef(Domain: "trading", ObjectTypeName: "Order", Key: "ord-456");
+        var subject = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Order", Key = "ord-456" };
         var args = new Dictionary<string, object?> { ["quantity"] = 10 };
         var action = new ProposedAction("Ship", subject, args);
 
@@ -30,7 +30,7 @@ public class DesignIntentTypesTests
     [Test]
     public async Task ProposedAction_NullArguments_IsPermitted()
     {
-        var subject = new OntologyNodeRef(Domain: "trading", ObjectTypeName: "Order", Key: "ord-789");
+        var subject = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Order", Key = "ord-789" };
         var action = new ProposedAction("Cancel", subject, null);
 
         await Assert.That(action.Arguments).IsNull();
@@ -41,7 +41,7 @@ public class DesignIntentTypesTests
     {
         var uncovered = new List<OntologyNodeRef>
         {
-            new OntologyNodeRef(Domain: "billing", ObjectTypeName: "Invoice", Key: "inv-001"),
+            new OntologyNodeRef { Domain = "billing", ObjectTypeName = "Invoice", Key = "inv-001" },
         };
         var report = new CoverageReport(8, 10, uncovered);
 
@@ -54,7 +54,7 @@ public class DesignIntentTypesTests
     [Test]
     public async Task DesignIntent_Construction_PreservesAllFields()
     {
-        var nodeRef = new OntologyNodeRef(Domain: "catalog", ObjectTypeName: "Product", Key: "prod-001");
+        var nodeRef = new OntologyNodeRef { Domain = "catalog", ObjectTypeName = "Product", Key = "prod-001" };
         var action = new ProposedAction("Activate", nodeRef, null);
         var knownProps = new Dictionary<string, object?> { ["status"] = "draft" };
 
@@ -74,7 +74,7 @@ public class DesignIntentTypesTests
     [Test]
     public async Task DesignIntent_NullKnownProperties_IsPermitted()
     {
-        var nodeRef = new OntologyNodeRef(Domain: "trading", ObjectTypeName: "Order", Key: "ord-001");
+        var nodeRef = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Order", Key = "ord-001" };
         var intent = new DesignIntent(
             new List<OntologyNodeRef> { nodeRef },
             new List<ProposedAction>(),
@@ -89,7 +89,7 @@ public class DesignIntentTypesTests
     public async Task IOntologyCoverageProvider_GetCoverage_ReturnsNullable()
     {
         var provider = Substitute.For<IOntologyCoverageProvider>();
-        var nodeRef = new OntologyNodeRef(Domain: "trading", ObjectTypeName: "Order", Key: "ord-001");
+        var nodeRef = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Order", Key = "ord-001" };
         var intent = new DesignIntent(
             new List<OntologyNodeRef> { nodeRef },
             new List<ProposedAction>(),

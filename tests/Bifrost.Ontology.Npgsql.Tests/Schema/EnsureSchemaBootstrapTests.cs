@@ -170,8 +170,10 @@ public class EnsureSchemaBootstrapTests
 
         await provider.StoreAsync("Doc", new Doc { Id = "source" });
         await provider.StoreAsync("Note", new Note { Id = "target" });
-        await provider.RelateAsync("Doc", "source", "Notes", "Note", "target");
-        await provider.RelateAsync("Doc", "source", "Notes", "Note", "target", "DocNote",
+        await provider.RelateAsync(new RelateRequest { SourceDescriptor = "Doc", SourceId = "source", LinkName = "Notes", TargetDescriptor = "Note", TargetId = "target" });
+        await provider.RelateAsync(
+            new RelateRequest { SourceDescriptor = "Doc", SourceId = "source", LinkName = "Notes", TargetDescriptor = "Note", TargetId = "target" },
+            "DocNote",
             new BootstrapAssociation("association"));
 
         await provider.EnsureAllSchemasAsync();

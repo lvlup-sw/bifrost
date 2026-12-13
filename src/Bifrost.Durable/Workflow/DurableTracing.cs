@@ -62,6 +62,7 @@ internal static class DurableTracing
     internal const string WorkerStateTag = "bifrost.worker.state";
     internal const string DispositionTag = "bifrost.supervisor.disposition";
     internal const string RetiredTag = "bifrost.launch.retired";
+    internal const string FinalFailureTag = "bifrost.failure.final";
     internal const string ExternalReferenceRejected = "bifrost.launch.external_reference_rejected";
 
     internal static readonly ActivitySource Source = new(BifrostDurableTelemetry.ActivitySourceName, "1.0.0");
@@ -351,6 +352,11 @@ internal static class DurableTracing
         }
         catch (Exception error)
         {
+            if (error is Bifrost.Execution.NonRetryableJobException)
+            {
+                SafeTag(activity, FinalFailureTag, true);
+            }
+
             Fail(activity, error);
             throw;
         }

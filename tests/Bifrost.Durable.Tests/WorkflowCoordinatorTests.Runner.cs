@@ -28,6 +28,91 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
+    [NotInParallel]
+    [ManagedRecoveryFixture.TwoClustersRequired]
+    public async Task AcceptedStartDeferralWithoutAProviderIdentityRecordsAKnownRefusal()
+    {
+        var primary = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        await using var workload = NpgsqlDataSource.Create(primary);
+        var installation = $"deferred-runner-{Guid.NewGuid():N}";
+        var gate = ManagedRecoveryFixture.Gate(workload, installation, ManagedRecoveryFixture.HighWaterDirectory());
+        var recovery = new RecoveryRuntimeSession(gate, new RecoveryEpoch(installation, 1));
+        var ledgerConnection = await ManagedRecoveryFixture.CreateDatabaseAsync(ManagedRecoveryFixture.Standby);
+        try
+        {
+            var capture = new SupervisorRunner { CaptureOnly = true, ExpectedRecoveryEpoch = new RecoveryEpoch(installation, 1) };
+            await using var fixture = await Fixture.StartAsync(supervisedRunner: capture, supervisedLimits: NewSupervisorLimits(),
+                recovery: recovery);
+            var epoch = await gate.StartAsync();
+            capture.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
+            var claim = await StartSupervisedAsync(fixture);
+            await fixture.Supervisor.AdvanceAsync(claim);
+            var request = capture.CapturedRequest!;
+
+            await using var ledger = NpgsqlDataSource.Create(ledgerConnection);
+            await TrustedWorkerRunner.MigrateAsync(ledger);
+            var permits = new RecordingRecoveryGate(gate);
+            var backend = new RunnerIsolationBackend(ledger, epoch, loseResponses: false)
+            {
+                AcceptedAnswer = _ => IsolatedWorkerObservation.Deferred(DateTimeOffset.UtcNow.AddMinutes(2), "container quota") with
+                {
+                    RecoveryEpoch = epoch,
+                },
+            };
+            var runner = fixture.NewTrustedRunner(ledger, new RunnerDeployments(), backend, new RecoveryRuntimeSession(permits, epoch));
+
+            var deferred = await runner.StartAsync(request, claim, CancellationToken.None);
+
+            await Assert.That(deferred.State).IsEqualTo(IsolatedWorkerState.Deferred);
+            await Assert.That(permits.Entered).IsEqualTo(1);
+            await Assert.That(permits.NoMutation).IsEqualTo(1);
+            await Assert.That(permits.Committed).IsEqualTo(0);
+        }
+        finally
+        {
+            await ManagedRecoveryFixture.DropDatabaseAsync(ledgerConnection);
+        }
+    }
+
+    // Counts how the runner settles each recovery permit it takes, and passes every call to the real gate.
+    private sealed class RecordingRecoveryGate(IRecoveryRuntimeGate inner) : IRecoveryRuntimeGate
+    {
+        private int entered;
+        private int noMutation;
+        private int committed;
+
+        public int Entered => Volatile.Read(ref this.entered);
+
+        public int NoMutation => Volatile.Read(ref this.noMutation);
+
+        public int Committed => Volatile.Read(ref this.committed);
+
+        public async ValueTask<IRecoveryMutationPermit> EnterAsync(RecoveryEpoch epoch, RecoveryScope? scope, RecoveryMutation mutation,
+            Guid operationId, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref this.entered);
+            return new Permit(this, await inner.EnterAsync(epoch, scope, mutation, operationId, cancellationToken));
+        }
+
+        private sealed class Permit(RecordingRecoveryGate owner, IRecoveryMutationPermit inner) : IRecoveryMutationPermit
+        {
+            public ValueTask RecordCommittedAsync(CancellationToken cancellationToken = default)
+            {
+                Interlocked.Increment(ref owner.committed);
+                return inner.RecordCommittedAsync(cancellationToken);
+            }
+
+            public ValueTask RecordNoMutationAsync(CancellationToken cancellationToken = default)
+            {
+                Interlocked.Increment(ref owner.noMutation);
+                return inner.RecordNoMutationAsync(cancellationToken);
+            }
+
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
+    }
+
+    [Test]
     public async Task TrustedRunnerHttpPersistsTheLaunchAndTombstonesAcrossLostResponses()
     {
         const string controlPolicy = "runner-control";
@@ -35,7 +120,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(supervisedRunner: capture, supervisedLimits: NewSupervisorLimits());
         capture.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var run = fixture.NewRun();
-        var principal = new RemoteJobPrincipal(run.Tenant, "authorized-worker-actor");
+        var principal = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "authorized-worker-actor" };
         var intent = (await fixture.Coordinator.StartAuthenticatedAsync(principal, run, Json(2),
             Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var work = await fixture.WaitForAsync("runner authenticated admission",
@@ -191,6 +276,74 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(omitted.Reasons).Contains("An independently recorded worker launch permit has no exact provider proof.");
     }
 
+    // A worker whose handler defers reports it through its backend; the runner and its HTTP contract carry the time and reason
+    // to the dispatcher unchanged, for a refused start without acceptance and for a lookup after the container ran.
+    [Test]
+    public async Task TrustedRunnerHttpCarriesAWorkerDeferralToTheDispatcher()
+    {
+        const string controlPolicy = "runner-control";
+        var capture = new SupervisorRunner { CaptureOnly = true };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: capture, supervisedLimits: NewSupervisorLimits());
+        capture.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        await fixture.Supervisor.AdvanceAsync(claim);
+        var request = capture.CapturedRequest!;
+        await using var runnerStore = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await TrustedWorkerRunner.MigrateAsync(runnerStore);
+        var backend = new RunnerIsolationBackend(runnerStore, loseResponses: false);
+        var runner = fixture.NewTrustedRunner(runnerStore, new RunnerDeployments(), backend);
+
+        using var key = RSA.Create(2048);
+        var certificateRequest = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var names = new SubjectAlternativeNameBuilder();
+        names.AddIpAddress(IPAddress.Loopback);
+        certificateRequest.CertificateExtensions.Add(names.Build());
+        using var certificate = certificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(10));
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, listener => listener.UseHttps(certificate)));
+        builder.Services.AddAuthentication(controlPolicy)
+            .AddScheme<AuthenticationSchemeOptions, RunnerAuthentication>(controlPolicy, _ => { });
+        builder.Services.AddAuthorization(options => options.AddPolicy(controlPolicy, policy => policy.RequireClaim("role", controlPolicy)));
+        builder.Services.AddSingleton(runner);
+        await using var host = builder.Build();
+        host.UseAuthentication();
+        host.UseAuthorization();
+        host.MapBifrostTrustedWorkerRunner(controlPolicy);
+        await host.StartAsync();
+        var certificateDigest = certificate.GetCertHashString(HashAlgorithmName.SHA256);
+        using var transport = new HttpClientHandler
+        {
+            ServerCertificateCustomValidationCallback = (_, presented, _, _) =>
+                presented?.GetCertHashString(HashAlgorithmName.SHA256) == certificateDigest,
+        };
+        using var http = new HttpClient(transport) { BaseAddress = new Uri(host.Urls.Single().TrimEnd('/') + "/") };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", controlPolicy);
+        var client = new HttpIsolatedWorkerLauncher(http, enforcesLaunchAuthority: true);
+        var launch = new IsolatedWorkerLaunch(request);
+
+        var refusedUntil = DateTimeOffset.UtcNow.AddMinutes(2);
+        backend.StartAnswer = _ => IsolatedWorkerObservation.Deferred(refusedUntil, "container quota");
+        var refused = await client.StartAsync(launch, claim, CancellationToken.None);
+        await Assert.That(refused.State).IsEqualTo(IsolatedWorkerState.Deferred);
+        await Assert.That(refused.RecheckAt).IsEqualTo(refusedUntil);
+        await Assert.That(refused.WaitReason).IsEqualTo("container quota");
+        await Assert.That(backend.Creates).IsEqualTo(0);
+
+        backend.StartAnswer = _ => new IsolatedWorkerObservation(IsolatedWorkerState.Deferred);
+        await Assert.That((await client.StartAsync(launch, claim, CancellationToken.None)).State).IsEqualTo(IsolatedWorkerState.Unknown);
+
+        backend.StartAnswer = null;
+        await Assert.That((await client.StartAsync(launch, claim, CancellationToken.None)).State).IsEqualTo(IsolatedWorkerState.Running);
+        var handlerUntil = DateTimeOffset.UtcNow.AddMinutes(3);
+        backend.Report(request.LaunchId, IsolatedWorkerObservation.Deferred(handlerUntil, "classifier throttled"));
+        var deferred = await client.LookupAsync(launch, CancellationToken.None);
+        await Assert.That(deferred.State).IsEqualTo(IsolatedWorkerState.Deferred);
+        await Assert.That(deferred.RecheckAt).IsEqualTo(handlerUntil);
+        await Assert.That(deferred.WaitReason).IsEqualTo("classifier throttled");
+        await Assert.That(deferred.ExternalReference).IsNull();
+    }
+
     [Test]
     public async Task RunnerUsesTheApprovedManifestAndDoesNotRedirectAnExistingReservation()
     {
@@ -317,6 +470,15 @@ public sealed partial class WorkflowCoordinatorTests
 
         public DateTimeOffset? DeferUntil { get; set; }
 
+        // Answers a start before the backend asks for acceptance, as a provider that refuses to create the container does.
+        public Func<Guid, IsolatedWorkerObservation?>? StartAnswer { get; set; }
+
+        // Answers a start after the backend accepted it, as a provider that accepts and then defers does.
+        public Func<Guid, IsolatedWorkerObservation?>? AcceptedAnswer { get; set; }
+
+        // Replaces what the backend reports for a launch, as the worker's handler outcome would.
+        public void Report(Guid launchId, IsolatedWorkerObservation observation) => this.observations[launchId] = observation;
+
         public ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken) =>
             ValueTask.FromResult(this.observations.GetValueOrDefault(launchId, new(IsolatedWorkerState.Missing)));
 
@@ -331,9 +493,19 @@ public sealed partial class WorkflowCoordinatorTests
                 return IsolatedWorkerObservation.Deferred(retryAt, "The image is not available.");
             }
 
+            if (this.StartAnswer?.Invoke(launch.Request.LaunchId) is { } answer)
+            {
+                return answer;
+            }
+
             if (this.RefuseStart || launch.Request.RecoveryEpoch != expectedEpoch || !await authorizeAcceptance(cancellationToken))
             {
                 return new(IsolatedWorkerState.Unknown);
+            }
+
+            if (this.AcceptedAnswer?.Invoke(launch.Request.LaunchId) is { } accepted)
+            {
+                return accepted;
             }
 
             this.WorkerIdentity = launch.Deployment.WorkerIdentity;

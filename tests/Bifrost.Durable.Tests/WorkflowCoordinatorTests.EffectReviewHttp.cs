@@ -28,7 +28,7 @@ public sealed partial class WorkflowCoordinatorTests
                 tenant text, actor text, work_id uuid, case_id uuid, decide boolean, audit boolean,
                 PRIMARY KEY(tenant, actor, work_id, case_id))
             """);
-        var target = new EffectReviewTarget(ToWire(intent).Job, claim.WorkId, effect.Id, Guid.NewGuid());
+        var target = new EffectReviewTarget { Job = ToWire(intent).Job, WorkId = claim.WorkId, CaseId = effect.Id, DecisionId = Guid.NewGuid() };
         var command = new EffectReviewCommandV1(1, effect.Revision, "checked original receipt",
             new(EffectObservationKindV1.Applied, Applied(effect).Receipt),
             new(EffectReviewResolutionV1.ConfirmResult, review.Receipt.Revision, Schema, Json(33)));
@@ -64,7 +64,7 @@ public sealed partial class WorkflowCoordinatorTests
         var committing = client.DecideEffectAsync(tenant, target, command);
         try
         {
-            await gate.GrantRead.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await gate.GrantRead.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
             var locked = await Assert.ThrowsAsync<PostgresException>(() => fixture.ExecuteEffectFixtureSqlAsync(
                 "SELECT decide FROM public.bifrost_fixture_review_grant WHERE work_id=$1 AND case_id=$2 FOR UPDATE NOWAIT",
                 claim.WorkId, effect.Id));

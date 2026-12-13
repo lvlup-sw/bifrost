@@ -44,7 +44,7 @@ public class StubObjectSetWriter : IObjectSetWriter
 
     // Relate-store methods added for DR-2 (Ontology Edge Foundation). Real behavior
     // is exercised by InMemoryObjectSetProvider; this stub only satisfies the interface.
-    public Task RelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken ct = default)
+    public Task RelateAsync(RelateRequest relation, CancellationToken ct = default)
         => Task.CompletedTask;
 
     // Batch relate added for DR-13/R6; this stub only satisfies the interface.
@@ -53,15 +53,15 @@ public class StubObjectSetWriter : IObjectSetWriter
 
     // Attributed relate added for DR-4 (Ontology Edge Foundation). Real behavior
     // is exercised by InMemoryObjectSetProvider; this stub only satisfies the interface.
-    public Task RelateAsync<TRel>(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, TRel association, CancellationToken ct = default)
+    public Task RelateAsync<TRel>(RelateRequest relation, string associationDescriptor, TRel association, CancellationToken ct = default)
         where TRel : class
         => Task.CompletedTask;
 
-    public Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken ct = default)
+    public Task UnrelateAsync(RelateRequest relation, CancellationToken ct = default)
         => Task.CompletedTask;
 
     // Attributed unrelate added for DR-4; this stub only satisfies the interface.
-    public Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, string associationId, CancellationToken ct = default)
+    public Task UnrelateAsync(RelateRequest relation, RelationAssociation association, CancellationToken ct = default)
         => Task.CompletedTask;
 }
 

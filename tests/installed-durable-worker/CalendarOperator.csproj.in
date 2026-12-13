@@ -11,5 +11,6 @@
     <PackageReference Include="LevelUp.Bifrost.Client" Version="[$(CandidateVersion)]" />
     <PackageReference Include="LevelUp.Bifrost.Durable" Version="[$(CandidateVersion)]" />
     <PackageReference Include="TUnit" Version="1.2.11" />
+    <Using Include="Bifrost.Tests.Shared" />
   </ItemGroup>
 </Project>

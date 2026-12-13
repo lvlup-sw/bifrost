@@ -159,7 +159,7 @@ internal static class NamedDependencies
         var partition = "q" + Guid.NewGuid().ToString("N");
         var routes = compiled.Dispatcher.Jobs.Select(job => new DurableJobRoute(compiled.Digest, job.Key, partition, new() { Pool = 16, PerTenant = 16 })
         {
-            DependencyQuota = job.Dependency is null ? null : job.Dependency == "meter" ? new(4, 2, 0.25m) : new(1, 32, 32),
+            DependencyQuota = job.Dependency is null ? null : job.Dependency == "meter" ? new() { MaximumConcurrent = 4, Burst = 2, StartsPerSecond = 0.25m } : new() { MaximumConcurrent = 1, Burst = 32, StartsPerSecond = 32 },
             ReleaseDependencyWhileParked = job.Dependency == "lookup",
         }).ToArray();
         var restricted = Environment.GetEnvironmentVariable("BIFROST_DEPENDENCY_TEST_DML_CONN");
@@ -169,7 +169,7 @@ internal static class NamedDependencies
             var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
             {
                 options.UseBifrostDurableWorkflow(connection ?? restricted ?? database, new DurableWorkflowSchemas { Documents = partition + "doc", Messages = partition + "msg", Queues = partition + "queue" }, role);
-                options.Services.AddScoped(_ => new RemoteJobPrincipal(tenant.Value ?? "tenant", "producer"));
+                options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant.Value ?? "tenant", ActorId = "producer" });
                 options.Services.AddSingleton<IJobStartPolicy, Grant>();
                 options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
                     .UseDurableExecution(new(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
@@ -219,7 +219,7 @@ internal static class NamedDependencies
         var submitted = new List<(JobHandle<int, int> Job, Guid Work, int Input)>();
         async Task SubmitAsync(IJobClient client, JobHandle<int, int> job, int value)
         {
-            var result = (JobStartResult.Accepted)await client.StartJobAsync(job, value, "input-" + value, ct);
+            var result = (JobStartResult<int>.Accepted)await client.StartJobAsync(job, value, "input-" + value, ct);
             submitted.Add((job, Guid.Parse(result.Receipt.WorkId), value));
         }
 
@@ -286,7 +286,7 @@ internal static class NamedDependencies
             previousLease = reader.GetString(0);
         }
         var conflicting = routes.Select(route => route.Job.Name == "burst"
-            ? route with { DependencyQuota = new(4, 3, 0.25m) } : route).ToArray();
+            ? route with { DependencyQuota = new() { MaximumConcurrent = 4, Burst = 3, StartsPerSecond = 0.25m } } : route).ToArray();
         using (var mismatched = Dispatcher(conflicting))
         {
             try
@@ -301,8 +301,8 @@ internal static class NamedDependencies
 
         using (var administrator = Dispatcher(conflicting, database))
         {
-            await administrator.Services.ChangeBifrostDependencyQuotaAsync("meter", new(4, 2, 0.25m), new(4, 3, 0.25m), ct);
-            await administrator.Services.ChangeBifrostDependencyQuotaAsync("meter", new(4, 2, 0.25m), new(4, 3, 0.25m), ct);
+            await administrator.Services.ChangeBifrostDependencyQuotaAsync("meter", new() { MaximumConcurrent = 4, Burst = 2, StartsPerSecond = 0.25m }, new() { MaximumConcurrent = 4, Burst = 3, StartsPerSecond = 0.25m }, ct);
+            await administrator.Services.ChangeBifrostDependencyQuotaAsync("meter", new() { MaximumConcurrent = 4, Burst = 2, StartsPerSecond = 0.25m }, new() { MaximumConcurrent = 4, Burst = 3, StartsPerSecond = 0.25m }, ct);
         }
 
         using var replacement = Dispatcher(conflicting);
@@ -364,7 +364,7 @@ internal static class NamedDependencies
         Console.WriteLine("PASS named dependency independence under lock contention, claim-only parking and abandoned wake takeover, retained permit, burst and database-time refill across quota change and host restart.");
 
         partition = "s" + Guid.NewGuid().ToString("N");
-        var scalingRoutes = routes.Select(route => route with { Pool = partition, DependencyQuota = route.DependencyQuota is null ? null : new(2, 2, 16) }).ToArray();
+        var scalingRoutes = routes.Select(route => route with { Pool = partition, DependencyQuota = route.DependencyQuota is null ? null : new() { MaximumConcurrent = 2, Burst = 2, StartsPerSecond = 16 } }).ToArray();
         using (var seed = Dispatcher(scalingRoutes, database, scalingPoller: false))
         {
             await seed.Services.MigrateBifrostWorkflowStorageAsync(ct);
@@ -407,7 +407,7 @@ internal static class NamedDependencies
         partition = "t" + Guid.NewGuid().ToString("N");
         var crossPoolRoutes = routes.Select(route => route with {
             Pool = route.Job.Name == "shared" ? partition + "x" : partition, Limits = new() { Pool = 256, PerTenant = 128 },
-            DependencyQuota = route.DependencyQuota is null ? null : route.Job.Name == "claim" ? new(10, 1, 0.001m) : new(2, 10, 0.001m),
+            DependencyQuota = route.DependencyQuota is null ? null : route.Job.Name == "claim" ? new() { MaximumConcurrent = 10, Burst = 1, StartsPerSecond = 0.001m } : new() { MaximumConcurrent = 2, Burst = 10, StartsPerSecond = 0.001m },
         }).ToArray();
         using (var holder = Dispatcher(crossPoolRoutes, database))
         {
@@ -477,7 +477,7 @@ internal static class NamedDependencies
             StartedAsync, input => heldByInput[input].TrySetResult(), ct);
         partition = "y" + Guid.NewGuid().ToString("N");
         var reentries = routes.Select(route => route with { Pool = partition,
-            DependencyQuota = route.Job.Name is "retained" or "shared" ? new(3, 32, 32) : route.DependencyQuota,
+            DependencyQuota = route.Job.Name is "retained" or "shared" ? new() { MaximumConcurrent = 3, Burst = 32, StartsPerSecond = 32 } : route.DependencyQuota,
             HandlerReentryPolicy = route.Job.Name == "retained" ? HandlerReentry.Policy : null }).ToArray();
         var horizon = DurableExternalWorkBinding.Create(compiled.Digest, retained, WorkerJson.Default.Int32,
             _ => new Bifrost.Core.DispatchExternalWorkOptions(TimeSpan.FromMinutes(2), true));

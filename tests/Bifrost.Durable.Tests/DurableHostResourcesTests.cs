@@ -33,7 +33,7 @@ public sealed class DurableHostResourcesTests
     {
         var service = Compile();
         var report = await CheckAsync(service,
-            [Route(service, "report"), Route(service, "export") with { DependencyQuota = new(2, 2, 1m) }], schedules: false);
+            [Route(service, "report"), Route(service, "export") with { DependencyQuota = new() { MaximumConcurrent = 2, Burst = 2, StartsPerSecond = 1m } }], schedules: false);
 
         await Assert.That(report.ConfigurationErrors.Where(error => error.Code == "BF205")).IsEmpty();
     }
@@ -43,7 +43,7 @@ public sealed class DurableHostResourcesTests
     {
         var service = Compile();
         var report = await CheckAsync(service,
-            [Route(service, "report"), Route(service, "export") with { DependencyQuota = new(2, 2, 1m) }], schedules: true);
+            [Route(service, "report"), Route(service, "export") with { DependencyQuota = new() { MaximumConcurrent = 2, Burst = 2, StartsPerSecond = 1m } }], schedules: true);
 
         await Assert.That(report.ConfigurationErrors.Where(error => error.Code == "BF205")).IsEmpty();
     }
@@ -53,7 +53,7 @@ public sealed class DurableHostResourcesTests
     {
         var service = Compile();
         var report = await CheckAsync(service,
-            [Route(service, "report"), Route(service, "export") with { DependencyQuota = new(2, 2, 1m) }], schedules: true,
+            [Route(service, "report"), Route(service, "export") with { DependencyQuota = new() { MaximumConcurrent = 2, Burst = 2, StartsPerSecond = 1m } }], schedules: true,
             globalRoutes: false);
 
         await Assert.That(report.ConfigurationErrors.Where(error => error.Code == "BF205")).IsEmpty();

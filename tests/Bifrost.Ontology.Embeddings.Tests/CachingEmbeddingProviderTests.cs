@@ -247,7 +247,7 @@ public class CachingEmbeddingProviderTests
         }
 
         await Assert.That(cancelled).IsNotNull();
-        await Assert.That(await firstCancelled.WaitAsync(TimeSpan.FromSeconds(2))).IsTrue();
+        await Assert.That(await firstCancelled.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(2)))).IsTrue();
 
         var retryResult = await sut.EmbedAsync("cancel-solo");
         await Assert.That(upstreamCalls).IsEqualTo(2);
@@ -471,10 +471,10 @@ public class CachingEmbeddingProviderTests
         var sut = new CachingEmbeddingProvider(inner, new CachingEmbeddingOptions { Capacity = 16, Model = "m" });
 
         var singleATask = sut.EmbedAsync("A");
-        await Assert.That(await aStarted.WaitAsync(TimeSpan.FromSeconds(2))).IsTrue();
+        await Assert.That(await aStarted.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(2)))).IsTrue();
 
         var batchTask = sut.EmbedBatchAsync(["A", "B"]);
-        await Assert.That(await bStarted.WaitAsync(TimeSpan.FromSeconds(2))).IsTrue();
+        await Assert.That(await bStarted.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(2)))).IsTrue();
 
         aGate.Release();
 
@@ -501,7 +501,7 @@ public class CachingEmbeddingProviderTests
         await Assert.That(singleEx).IsNotNull();
         await Assert.That(batchEx).IsNotNull();
 
-        await Assert.That(await bCancelled.WaitAsync(TimeSpan.FromSeconds(2))).IsTrue();
+        await Assert.That(await bCancelled.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(2)))).IsTrue();
 
         var retryB = await sut.EmbedAsync("B");
         await Assert.That(retryB).IsEquivalentTo(new[] { 0.25f, 0.75f });
@@ -544,10 +544,10 @@ public class CachingEmbeddingProviderTests
         var sut = new CachingEmbeddingProvider(inner, new CachingEmbeddingOptions { Capacity = 16, Model = "m" });
 
         var singleATask = sut.EmbedAsync("A");
-        await Assert.That(await aStarted.WaitAsync(TimeSpan.FromSeconds(2))).IsTrue();
+        await Assert.That(await aStarted.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(2)))).IsTrue();
 
         var batchTask = sut.EmbedBatchAsync(["A", "B"]);
-        await Assert.That(await bStarted.WaitAsync(TimeSpan.FromSeconds(2))).IsTrue();
+        await Assert.That(await bStarted.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(2)))).IsTrue();
 
         using var ctsB = new CancellationTokenSource();
         var coalescedBTask = sut.EmbedAsync("B", ctsB.Token);
@@ -591,7 +591,7 @@ public class CachingEmbeddingProviderTests
         }
 
         await Assert.That(cancelledB).IsNotNull();
-        await Assert.That(await bCancelled.WaitAsync(TimeSpan.FromSeconds(2))).IsTrue();
+        await Assert.That(await bCancelled.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(2)))).IsTrue();
     }
 
     private sealed class DelegateEmbeddingProvider(

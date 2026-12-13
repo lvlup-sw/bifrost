@@ -3,6 +3,7 @@ using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
 
 internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? recheck = null) : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler
 {
@@ -68,6 +69,7 @@ internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? rec
     private IsolatedWorkerObservation Observe(Launch launch)
     {
         if (!launch.Output.IsCompleted) return new(IsolatedWorkerState.ExternalWait) { WaitReason = "test provider is parked", RecheckAt = recheck is { } delay ? DateTimeOffset.UtcNow + delay : null };
+        if (launch.Output.Exception?.InnerException is JobDeferredException deferred) return IsolatedWorkerObservation.Deferred(deferred.RetryAt, deferred.Reason);
         if (!launch.Output.IsCompletedSuccessfully) return new(IsolatedWorkerState.Failed);
         var output = launch.Output.Result;
         return new(IsolatedWorkerState.Succeeded, 1, CreateArtifact(launch.Request, output), output, launch.Request.ActivationId,

@@ -34,6 +34,10 @@ public sealed partial class LocalExecutionTests
         await Assert.That(job.Result.Id).IsEqualTo("text.v1");
     }
 
+    /// <summary>
+    /// Verifies that each binding applies its work class before admission and ranking.
+    /// The normal job names no class, so it runs in the Default class and is not held by the batch limit.
+    /// </summary>
     [Test]
     public async Task StandaloneAndCalendarBindingsApplyTheTrustedClassBeforeAdmissionAndRanking()
     {
@@ -56,7 +60,7 @@ public sealed partial class LocalExecutionTests
         var app = Host.CreateApplicationBuilder();
         app.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(Start));
         app.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
-        app.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "app"));
+        app.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "tenant", ActorId = "app" });
         var order = new ConcurrentQueue<string>();
         var bindings = app.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution(options =>
         {
@@ -64,7 +68,7 @@ public sealed partial class LocalExecutionTests
             options.ConfigurePool("shared", _ => limits["shared"]);
         });
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Task.FromResult(bindings.Bind(highId, (PoolWorkClass)99, Run)));
-        bindings.Bind(batchId, PoolWorkClass.Batch, Run).Bind(normalId, PoolWorkClass.Default, Run)
+        bindings.Bind(batchId, PoolWorkClass.Batch, Run).Bind(normalId, Run)
             .BindPipeline(highId, PoolWorkClass.Interactive, Run, []);
         using var host = app.Build();
         await host.StartAsync();
@@ -72,10 +76,10 @@ public sealed partial class LocalExecutionTests
         dispatcher.SetPoolConcurrencyTarget("shared", 0);
         await using var scope = host.Services.CreateAsyncScope();
         var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
-        await Assert.That(await client.StartJobAsync(batchId, "batch", "b")).IsTypeOf<JobStartResult.Accepted>();
-        await Assert.That(await client.StartJobAsync(batchId, "blocked", "b2")).IsEqualTo(new JobStartResult.Rejected(JobStartFailure.Full));
-        await Assert.That(await client.StartJobAsync(normalId, "normal", "n")).IsTypeOf<JobStartResult.Accepted>();
-        await Assert.That(await client.StartJobAsync(highId, "interactive", "h")).IsTypeOf<JobStartResult.Accepted>();
+        await Assert.That(await client.StartJobAsync(batchId, "batch", "b")).IsTypeOf<JobStartResult<string>.Accepted>();
+        await Assert.That(await client.StartJobAsync(batchId, "blocked", "b2")).IsEqualTo(new JobStartResult<string>.Rejected(JobStartFailure.Full));
+        await Assert.That(await client.StartJobAsync(normalId, "normal", "n")).IsTypeOf<JobStartResult<string>.Accepted>();
+        await Assert.That(await client.StartJobAsync(highId, "interactive", "h")).IsTypeOf<JobStartResult<string>.Accepted>();
         var ops = host.Services.GetRequiredService<IWorkflowScheduleOperations>();
         var journal = host.Services.GetRequiredService<IWorkflowScheduleJournal>();
         var owner = new ScheduleScope("source-classes", "tenant", "calendar");
@@ -108,7 +112,7 @@ public sealed partial class LocalExecutionTests
         var handle = graph.JobsFor(ServiceRole.Worker).ResolveJob(new("copy", 1), new Schema<int>("int"), new Schema<JsonElement>("json"));
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
-        builder.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "app"));
+        builder.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "tenant", ActorId = "app" });
         builder.Services.AddScoped(_ => JsonDocument.Parse("42"));
         builder.Services.AddScoped<SnapshotWorker>();
         var jobs = builder.Services.AddBifrost(graph, new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() })
@@ -126,10 +130,10 @@ public sealed partial class LocalExecutionTests
         await host.StartAsync();
         await using var scope = host.Services.CreateAsyncScope();
         var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
-        var accepted = (JobStartResult.Accepted)await client.StartJobAsync(handle, 1, "scope");
+        var accepted = (JobStartResult<JsonElement>.Accepted)await client.StartJobAsync(handle, 1, "scope");
         await host.StopAsync();
-        var first = await client.GetResultAsync(handle.Ticket(accepted.Receipt));
-        var replay = await client.GetResultAsync(handle.Ticket(accepted.Receipt));
+        var first = await client.GetResultAsync(accepted.Ticket);
+        var replay = await client.GetResultAsync(accepted.Ticket);
         await Assert.That(first!.Value.GetInt32()).IsEqualTo(42);
         await Assert.That(replay!.Value.GetInt32()).IsEqualTo(42);
     }
@@ -181,11 +185,11 @@ public sealed partial class LocalExecutionTests
         var (graph, handle, _) = PipelineGraph();
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
-        builder.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "app"));
+        builder.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "tenant", ActorId = "app" });
         builder.Services.AddScoped(_ => new PipelineScope(order));
         var limits = Limits(4, 4, 1);
         limits["shared"] = limits["shared"] with { TerminalHistoryCapacity = 16, Observation = new() { SubscriberLimit = 4, BufferPerSubscriber = 32, DeadLetterCapacity = 4, IncludePayload = true } };
-        var retry = new LocalHandlerRetry(2, TimeSpan.FromSeconds(5), TimeSpan.Zero, e => e is IOException);
+        var retry = new LocalHandlerRetry { MaximumAttempts = 2, Budget = TimeSpan.FromSeconds(5), Delay = TimeSpan.Zero, ShouldRetry = e => e is IOException };
         builder.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution(options => options.ConfigurePool("shared", _ => limits["shared"]))
             .BindPipeline(handle, (services, input, context, _) =>
             {
@@ -200,8 +204,8 @@ public sealed partial class LocalExecutionTests
         var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
         var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
         using var stream = dispatcher.GetPoolObserver("shared")!.SubscribeWork("tenant");
-        var accepted = (JobStartResult.Accepted)await client.StartJobAsync(handle, "value", "stable-delivery");
-        await Assert.That(await client.StartJobAsync(handle, "value", "stable-delivery")).IsEqualTo(new JobStartResult.Accepted(accepted.Receipt, true));
+        var accepted = (JobStartResult<string>.Accepted)await client.StartJobAsync(handle, "value", "stable-delivery");
+        await Assert.That(await client.StartJobAsync(handle, "value", "stable-delivery")).IsEqualTo(accepted with { Replayed = true });
         await host.StopAsync();
         var terminal = (await stream.ReadAllAsync().OfType<LocalWorkNotification>().ToListAsync()).Last();
         await Assert.That(terminal.State).IsEqualTo(LocalWorkState.Succeeded);
@@ -265,7 +269,7 @@ public sealed partial class LocalExecutionTests
                 }
 
                 return input;
-            }, [], new(3, TimeSpan.FromSeconds(1), TimeSpan.Zero, _ => true));
+            }, [], new() { MaximumAttempts = 3, Budget = TimeSpan.FromSeconds(1), Delay = TimeSpan.Zero, ShouldRetry = _ => true });
         using var host = builder.Build();
         await host.StartAsync();
         var local = host.Services.GetRequiredService<LocalDispatcher>();

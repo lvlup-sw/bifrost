@@ -70,12 +70,12 @@ Suppose an agent proposes to call `CancelOrder` on a `trading.Order` whose lifec
 
 ```csharp
 var intent = new DesignIntent(
-    AffectedNodes: [new OntologyNodeRef("trading", "Order", Key: "ORD-7421")],
+    AffectedNodes: [new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Order", Key = "ORD-7421" }],
     Actions:
     [
         new ProposedAction(
             ActionName: "CancelOrder",
-            Subject: new OntologyNodeRef("trading", "Order", "ORD-7421"),
+            Subject: new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Order", Key = "ORD-7421" },
             Arguments: new Dictionary<string, object?> { ["reason"] = "duplicate" }),
     ],
     KnownProperties: new Dictionary<string, object?> { ["Status"] = "Filled" });

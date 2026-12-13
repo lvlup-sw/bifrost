@@ -17,7 +17,8 @@ public sealed partial class PostgresAllocator
                 AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= timing.now)
                 AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= timing.now)
         ), claimed AS (
-            UPDATE bifrost_allocation.intent i SET external_recheck_at = NULL, fast_claim = false, lease_id = $3, lease_expires_at = eligible.now + $4
+            UPDATE bifrost_allocation.intent i SET external_recheck_at = NULL, fast_claim = false, lease_id = $3, lease_expires_at = eligible.now + $4,
+                supervised_lease = CASE WHEN $6 THEN $3 ELSE i.supervised_lease END
             FROM eligible
             WHERE i.tenant = $1 AND i.work_id = $2
             RETURNING i.lease_expires_at, i.payload, eligible.prior_lease, eligible.now, i.admitted_at,
@@ -92,8 +93,8 @@ public sealed partial class PostgresAllocator
                     ($7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.outcome_kind IS NULL
                         AND i.lease_id = $6 AND i.lease_expires_at > timing.now)
                     OR ($7 <> '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = $8
-                        AND (($13 AND $3 = 3 AND i.outcome_kind = 3 AND i.ever_leased IS FALSE
-                                AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.read_attempt_journal(i.tenant, i.work_id)))
+                        AND (($13 > 0 AND $3 = 3 AND i.outcome_kind = 3 AND (($13 = 2 AND i.foreign_leased IS FALSE) OR (i.ever_leased IS FALSE
+                                AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.read_attempt_journal(i.tenant, i.work_id)))))
                             OR ($12 AND i.outcome_kind IS NULL
                                 AND (($3 = 3 AND i.lease_id IS NULL AND i.external_recheck_at IS NULL AND i.ever_leased IS FALSE)
                                     OR ($3 = 4 AND (i.lease_id IS NOT NULL OR i.external_recheck_at IS NOT NULL OR i.ever_leased IS DISTINCT FROM false))))
@@ -101,7 +102,8 @@ public sealed partial class PostgresAllocator
                                 AND EXISTS (SELECT 1 FROM bifrost_allocation.outcome reviewed
                                     WHERE reviewed.tenant = i.tenant AND reviewed.work_id = i.work_id
                                       AND reviewed.revision = i.revision AND reviewed.decision_id = $14))
-                            OR (NOT $12 AND NOT $13 AND $14 = '00000000-0000-0000-0000-000000000000'::uuid AND (i.outcome_kind = 4 OR ($3 = 3 AND i.outcome_kind IS NULL)))))
+
+                            OR (NOT $12 AND $13 = 0 AND $14 = '00000000-0000-0000-0000-000000000000'::uuid AND (i.outcome_kind = 4 OR ($3 = 3 AND i.outcome_kind IS NULL)))))
                 )
             RETURNING i.tenant, i.work_id, i.revision, timing.now
         ), written AS (
@@ -154,8 +156,15 @@ public sealed partial class PostgresAllocator
         CancellationToken cancellationToken = default) =>
         (await this.ClaimWithTimingAsync(transaction, tenant, workId, duration, cancellationToken)).Lease;
 
+    internal async Task<AllocationLease?> ClaimSupervisedAsync(
+        NpgsqlTransaction transaction, string tenant, Guid workId, TimeSpan duration, CancellationToken cancellationToken) =>
+        (await this.ClaimWithTimingAsync(transaction, tenant, workId, duration, cancellationToken, supervised: true)).Lease;
+
+    // supervised marks the lease as the attempt supervisor's. Only the supervisor records launches, so a stop can prove that
+    // claimed work never ran only when every lease of the work carried this mark.
     internal async Task<(AllocationLease? Lease, TimeSpan? FirstClaimDelay)> ClaimWithTimingAsync(
-        NpgsqlTransaction transaction, string tenant, Guid workId, TimeSpan duration, CancellationToken cancellationToken)
+        NpgsqlTransaction transaction, string tenant, Guid workId, TimeSpan duration, CancellationToken cancellationToken,
+        bool supervised = false)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(duration, TimeSpan.FromMicroseconds(1));
         if (await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken) is not { } scope)
@@ -170,6 +179,7 @@ public sealed partial class PostgresAllocator
         AddGuidParam(claim, leaseId);
         AddIntervalParam(claim, duration);
         AddLongParam(claim, scope.Generation);
+        AddBoolParam(claim, supervised);
         AllocationLease result;
         TimeSpan? delay;
         await using (var reader = await claim.ExecuteReaderAsync(cancellationToken))
@@ -391,9 +401,13 @@ public sealed partial class PostgresAllocator
             await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetBoolean(8));
     }
 
+    // A cancellation replaces unstarted work. Without launchFree the allocator proves that no lease was ever granted. With it the
+    // caller proved, under the scope generation lock, that no supervisor launch exists, and the allocator proves that every lease
+    // was a supervisor lease, so no lease ran anything.
     internal Task<OutcomeResult> RecordUnstartedReplacementAsync(NpgsqlTransaction transaction, string tenant, Guid workId,
-        AllocationDecision decision, CancellationToken cancellationToken) =>
-        this.WriteOutcomeAsync(transaction, tenant, workId, Guid.Empty, decision.Outcome, decision, cancellationToken, replaceUnstarted: true);
+        AllocationDecision decision, bool launchFree, CancellationToken cancellationToken) =>
+        this.WriteOutcomeAsync(transaction, tenant, workId, Guid.Empty, decision.Outcome, decision, cancellationToken,
+            replaceUnstarted: launchFree ? UnstartedProof.NoLaunch : UnstartedProof.NoLease);
 
     internal Task<OutcomeResult> RecordReviewedReplacementAsync(NpgsqlTransaction transaction, string tenant, Guid workId,
         AllocationDecision decision, Guid priorReview, CancellationToken cancellationToken) =>
@@ -401,7 +415,8 @@ public sealed partial class PostgresAllocator
 
     private async Task<OutcomeResult> WriteOutcomeAsync(
         NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, AllocationOutcome outcome,
-        AllocationDecision? decision, CancellationToken cancellationToken, bool stop = false, bool replaceUnstarted = false, Guid? repeatReview = null)
+        AllocationDecision? decision, CancellationToken cancellationToken, bool stop = false, UnstartedProof replaceUnstarted = UnstartedProof.None,
+        Guid? repeatReview = null)
     {
         if (await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken) is not { } scope)
         {
@@ -422,7 +437,7 @@ public sealed partial class PostgresAllocator
         AllocationDecision? decision,
         CancellationToken cancellationToken,
         bool stop = false,
-        bool replaceUnstarted = false,
+        UnstartedProof replaceUnstarted = UnstartedProof.None,
         Guid? repeatReview = null)
     {
         var decisionId = decision?.DecisionId ?? Guid.Empty;
@@ -441,7 +456,7 @@ public sealed partial class PostgresAllocator
             AddTextParam(write, decision?.Reason ?? string.Empty);
             AddLongParam(write, scope.Generation);
             AddBoolParam(write, stop);
-            AddBoolParam(write, replaceUnstarted);
+            AddShortParam(write, (short)replaceUnstarted);
             AddGuidParam(write, repeatReview ?? Guid.Empty);
 
             await using var reader = await write.ExecuteReaderAsync(cancellationToken);
@@ -557,6 +572,14 @@ public sealed partial class PostgresAllocator
     }
 
     private readonly record struct WorkScope(long Generation, Guid InvocationId);
+
+    // How a cancelled replacement proves that the work never started.
+    private enum UnstartedProof : short
+    {
+        None = 0,
+        NoLease = 1,
+        NoLaunch = 2,
+    }
 
     private static void ValidateOutcome(AllocationOutcome outcome)
     {

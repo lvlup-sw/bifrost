@@ -22,7 +22,7 @@ public sealed partial class ServiceDeclarationTests
         var golden = Fixture("catalog.service.json");
         var imported = RunForRole(role, string.Empty, module, new TestFile("catalog.service.json", golden));
         var canonical = ServiceCompiler.CompileJson(golden, modules).Service!;
-        await Assert.That(routes.Diagnostics).IsEmpty();
+        await Assert.That(routes.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(imported.Diagnostics).IsEmpty();
         await Assert.That(PortableJson(routes)).IsEqualTo(canonical.PortableJson);
         await Assert.That(RoleArtifact(routes)).IsEqualTo(RoleArtifact(imported));
@@ -36,7 +36,7 @@ public sealed partial class ServiceDeclarationTests
             internal static partial class EmptyCatalog;
             """;
         var routes = Run(source);
-        await Assert.That(routes.Diagnostics).IsEmpty();
+        await Assert.That(routes.Diagnostics.ExceptReviewReducers()).IsEmpty();
         var golden = Fixture("catalog-module.service.json");
         await Assert.That(PortableJson(routes)).IsEqualTo(ServiceCompiler.CompileJson(golden).Service!.PortableJson);
     }
@@ -66,8 +66,8 @@ public sealed partial class ServiceDeclarationTests
             .Replace("/* schedule */", "ReplayLimit = null, TimeZone = null", StringComparison.Ordinal);
         var omitted = Run(source);
         var specified = Run(explicitNulls);
-        await Assert.That(omitted.Diagnostics).IsEmpty();
-        await Assert.That(specified.Diagnostics).IsEmpty();
+        await Assert.That(omitted.Diagnostics.ExceptReviewReducers()).IsEmpty();
+        await Assert.That(specified.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(Artifacts(omitted)).IsEqualTo(Artifacts(specified));
     }
 

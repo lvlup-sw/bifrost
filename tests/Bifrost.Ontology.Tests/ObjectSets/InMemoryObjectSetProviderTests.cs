@@ -315,8 +315,8 @@ public class InMemoryObjectSetProviderTests
         provider.Seed(new ProvTarget("T3"), "target 3", descriptorName: nameof(ProvTarget));
 
         IObjectSetWriter writer = provider;
-        await writer.RelateAsync(nameof(ProvSource), "S1", "targets", nameof(ProvTarget), "T1");
-        await writer.RelateAsync(nameof(ProvSource), "S1", "targets", nameof(ProvTarget), "T2");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(ProvSource), SourceId = "S1", LinkName = "targets", TargetDescriptor = nameof(ProvTarget), TargetId = "T1" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(ProvSource), SourceId = "S1", LinkName = "targets", TargetDescriptor = nameof(ProvTarget), TargetId = "T2" });
 
         var root = new RootExpression(typeof(ProvSource), nameof(ProvSource));
         var traverse = new TraverseLinkExpression(root, "targets", typeof(ProvTarget));
@@ -393,8 +393,8 @@ public class InMemoryObjectSetProviderTests
         provider.Seed(new ProvTarget("T2"), "target 2", descriptorName: nameof(ProvTarget));
 
         IObjectSetWriter writer = provider;
-        await writer.RelateAsync(nameof(ProvSource), "S1", "targets", nameof(ProvTarget), "T1");
-        await writer.RelateAsync(nameof(ProvSource), "S1", "targets", nameof(ProvTarget), "T2");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(ProvSource), SourceId = "S1", LinkName = "targets", TargetDescriptor = nameof(ProvTarget), TargetId = "T1" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(ProvSource), SourceId = "S1", LinkName = "targets", TargetDescriptor = nameof(ProvTarget), TargetId = "T2" });
 
         var root = new RootExpression(typeof(ProvSource), nameof(ProvSource));
         var traverse = new TraverseLinkExpression(root, "targets", typeof(ProvTarget));

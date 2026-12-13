@@ -11,7 +11,7 @@ namespace Bifrost.Execution;
 /// </remarks>
 internal static class InProcessJobAccess
 {
-    internal static readonly RemoteJobPrincipal Principal = new("local", "in-process");
+    internal static readonly RemoteJobPrincipal Principal = new() { TenantId = "local", ActorId = "in-process" };
 
     private static readonly Func<IServiceProvider, RemoteJobPrincipal> PrincipalFactory = static _ => Principal;
 

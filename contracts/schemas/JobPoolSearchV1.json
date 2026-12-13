@@ -32,6 +32,10 @@
     },
     "cursor": {
       "$ref": "#/$defs/WorkSearchCursor"
+    },
+    "allVersions": {
+      "type": "boolean",
+      "description": "Find work of every version of the job name. Each item carries its own version."
     }
   },
   "required": [

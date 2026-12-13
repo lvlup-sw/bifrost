@@ -94,7 +94,15 @@
             },
             {
               "kind": "ReviewRequired",
-              "label": "review-required"
+              "label": "review-required",
+              "function": {
+                "id": "orders.export.await-review",
+                "inputSchemas": [
+                  "orders.export.state.v2",
+                  "bifrost.review-required.v1"
+                ],
+                "outputSchema": "orders.export.state.v2"
+              }
             }
           ],
           "dispatch": {
@@ -363,7 +371,15 @@
             },
             {
               "kind": "ReviewRequired",
-              "label": "review-required"
+              "label": "review-required",
+              "function": {
+                "id": "orders.prepare.await-review",
+                "inputSchemas": [
+                  "orders.prepare.state.v2",
+                  "bifrost.review-required.v1"
+                ],
+                "outputSchema": "orders.prepare.state.v2"
+              }
             }
           ],
           "dispatch": {
@@ -480,7 +496,15 @@
             },
             {
               "kind": "ReviewRequired",
-              "label": "review-required"
+              "label": "review-required",
+              "function": {
+                "id": "orders.prepare.await-review",
+                "inputSchemas": [
+                  "orders.prepare.state.v2",
+                  "bifrost.review-required.v1"
+                ],
+                "outputSchema": "orders.prepare.state.v2"
+              }
             }
           ],
           "dispatch": {

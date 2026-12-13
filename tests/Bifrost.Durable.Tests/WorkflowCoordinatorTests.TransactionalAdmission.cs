@@ -27,7 +27,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var scope = app.Fixture.OpenEffectScope();
 
         ReceiptV1? pending = null;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(20)));
         var attempt = app.SubmitAsync(scope.ServiceProvider, delivery, async (tx, receipt, ct) =>
         {
             pending = receipt;
@@ -77,7 +77,7 @@ public sealed partial class WorkflowCoordinatorTests
         await app.ReserveAsync("extra");
         await using var first = app.Fixture.OpenEffectScope();
         await using var second = app.Fixture.OpenEffectScope();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(20)));
         var staged = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -165,7 +165,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         int effects = 0;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var producers = deliveries.Select(SubmitAsync).ToArray();
         start.SetResult();
@@ -255,7 +255,7 @@ public sealed partial class WorkflowCoordinatorTests
     private sealed class TransactionalAdmissionFixture(Fixture fixture, JobHandle<int, int> job, string schema) : IAsyncDisposable
     {
         public Fixture Fixture { get; } = fixture;
-        public RemoteJobPrincipal Principal { get; } = new(schema, "author");
+        public RemoteJobPrincipal Principal { get; } = new() { TenantId = schema, ActorId = "author" };
 
         public static async Task<TransactionalAdmissionFixture> StartAsync(int poolCapacity = 5, ITransactionObserver? observer = null)
         {

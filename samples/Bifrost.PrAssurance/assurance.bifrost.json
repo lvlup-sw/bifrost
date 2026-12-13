@@ -100,11 +100,27 @@
             },
             {
               "kind": "Failure",
-              "label": "failure"
+              "label": "failure",
+              "function": {
+                "id": "assurance.review-failed",
+                "inputSchemas": [
+                  "assurance.evaluation.v1",
+                  "bifrost.failure.v1"
+                ],
+                "outputSchema": "assurance.evaluation.v1"
+              }
             },
             {
               "kind": "Cancelled",
-              "label": "cancelled"
+              "label": "cancelled",
+              "function": {
+                "id": "assurance.review-cancelled",
+                "inputSchemas": [
+                  "assurance.evaluation.v1",
+                  "bifrost.cancellation.v1"
+                ],
+                "outputSchema": "assurance.evaluation.v1"
+              }
             },
             {
               "kind": "Superseded",
@@ -112,7 +128,15 @@
             },
             {
               "kind": "ReviewRequired",
-              "label": "review-required"
+              "label": "review-required",
+              "function": {
+                "id": "assurance.await-review",
+                "inputSchemas": [
+                  "assurance.evaluation.v1",
+                  "bifrost.review-required.v1"
+                ],
+                "outputSchema": "assurance.evaluation.v1"
+              }
             }
           ],
           "dispatch": {
@@ -209,11 +233,27 @@
             },
             {
               "kind": "Failure",
-              "label": "failure"
+              "label": "failure",
+              "function": {
+                "id": "repair.patch-failed",
+                "inputSchemas": [
+                  "assurance.repair-state.v1",
+                  "bifrost.failure.v1"
+                ],
+                "outputSchema": "assurance.repair-state.v1"
+              }
             },
             {
               "kind": "Cancelled",
-              "label": "cancelled"
+              "label": "cancelled",
+              "function": {
+                "id": "repair.patch-cancelled",
+                "inputSchemas": [
+                  "assurance.repair-state.v1",
+                  "bifrost.cancellation.v1"
+                ],
+                "outputSchema": "assurance.repair-state.v1"
+              }
             },
             {
               "kind": "Superseded",
@@ -221,7 +261,15 @@
             },
             {
               "kind": "ReviewRequired",
-              "label": "review-required"
+              "label": "review-required",
+              "function": {
+                "id": "repair.await-review",
+                "inputSchemas": [
+                  "assurance.repair-state.v1",
+                  "bifrost.review-required.v1"
+                ],
+                "outputSchema": "assurance.repair-state.v1"
+              }
             }
           ],
           "dispatch": {

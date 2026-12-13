@@ -76,11 +76,14 @@ public sealed class WorkStopClientBufferTests
 
         var result = await client.Operations.StopImportedWorkAsync(
             "tenant-a",
-            new RetainedBifrostWork("legacy_schema", "pool-a", historicalId),
-            5,
-            2,
-            decisionId,
-            reason);
+            new ImportedWorkStop
+            {
+                Work = new RetainedBifrostWork("legacy_schema", "pool-a", historicalId),
+                SourceRevision = 5,
+                NativeRevision = 2,
+                Decision = decisionId,
+                Reason = reason,
+            });
 
         await Assert.That(result.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         await Assert.That(result.Audit).IsEqualTo(audit);

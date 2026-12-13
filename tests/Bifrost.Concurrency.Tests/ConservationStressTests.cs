@@ -77,7 +77,18 @@ public class ConservationStressTests
     /// exists only so a livelock or lost-progress regression fails the run deterministically instead
     /// of hanging the suite.
     /// </summary>
-    private static readonly TimeSpan WatchdogTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan WatchdogTimeout = TestTiming.Deadline(TimeSpan.FromSeconds(30));
+
+    /// <summary>
+    /// The churn test's stall window. Its million operations take seconds on a quiet host and much
+    /// longer when other test processes share the processors, so a total deadline cannot tell a slow
+    /// run from a lost-progress run. The churn watchdog fires only when no element is dequeued for
+    /// this long.
+    /// </summary>
+    private static readonly TimeSpan ChurnStallTimeout = TestTiming.Deadline(TimeSpan.FromSeconds(10));
+
+    /// <summary>The churn test's hang bound, for a run that progresses but never ends.</summary>
+    private static readonly TimeSpan ChurnRunLimit = TimeSpan.FromMinutes(30);
 
     /// <summary>
     /// Many producers enqueue 100,000 disjoint unique elements while as many consumers drain the
@@ -470,7 +481,7 @@ public class ConservationStressTests
     {
         var queue = new ConcurrentPriorityQueue<int, int>();
         int p = Math.Clamp(Math.Min(4, Environment.ProcessorCount / 2), 1, MaxThreads / 2);
-        using var watchdog = new CancellationTokenSource(WatchdogTimeout);
+        using var watchdog = new CancellationTokenSource(ChurnRunLimit);
 
         int perProducer = ChurnTotalElements / p;
         int producedTotal = perProducer * p;
@@ -480,6 +491,7 @@ public class ConservationStressTests
         long dequeuedCount = 0;
         long producersDone = 0;
         long falseWhileResident = 0;
+        using var stallMonitor = StartStallWatchdog(watchdog, () => Volatile.Read(ref dequeuedCount), ChurnStallTimeout);
         var consumed = new List<int>[p];
         var producers = new Thread[p];
         var consumers = new Thread[p];
@@ -572,7 +584,7 @@ public class ConservationStressTests
         sw.Stop();
 
         await Assert.That(watchdog.IsCancellationRequested).IsFalse().Because(
-            $"the churn run exceeded the {WatchdogTimeout.TotalSeconds:N0}s watchdog " +
+            $"the churn run dequeued nothing for {ChurnStallTimeout.TotalSeconds:N0}s or ran past {ChurnRunLimit.TotalMinutes:N0} minutes " +
             $"(dequeued={Volatile.Read(ref dequeuedCount):N0} of {producedTotal:N0}) — lost progress");
         await Assert.That(Volatile.Read(ref falseWhileResident)).IsEqualTo(0L).Because(
             "no TryDequeue may return false while elements demonstrably remained and no producer was " +
@@ -602,5 +614,34 @@ public class ConservationStressTests
 
         await Assert.That(queue.Count).IsEqualTo(0);
         await Assert.That(queue.IsEmpty).IsTrue();
+    }
+
+    /// <summary>Cancels <paramref name="watchdog"/> when <paramref name="progress"/> does not change for <paramref name="window"/>.</summary>
+    /// <param name="watchdog">The run's watchdog.</param>
+    /// <param name="progress">A counter that grows while the run makes progress.</param>
+    /// <param name="window">The longest time without progress.</param>
+    /// <returns>The timer that checks the counter, to dispose after the run.</returns>
+    /// <remarks>A check that runs after the run disposed its watchdog does nothing.</remarks>
+    private static Timer StartStallWatchdog(CancellationTokenSource watchdog, Func<long> progress, TimeSpan window)
+    {
+        long last = -1;
+        return new Timer(
+            _ =>
+            {
+                long now = progress();
+                if (Interlocked.Exchange(ref last, now) == now)
+                {
+                    try
+                    {
+                        watchdog.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                }
+            },
+            null,
+            window,
+            window);
     }
 }

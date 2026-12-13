@@ -19,9 +19,12 @@ public sealed class BifrostEffectFreeRerunClient
         this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
 
     /// <summary>Issues the replacement or reads the original decision receipt after a retry.</summary>
-    public Task<RemoteJobEffectFreeRerun> IssueAsync(JobKeyV1 job, Guid parentWorkId, Guid decisionId,
+    public Task<RemoteJobEffectFreeRerun> IssueAsync(EffectFreeRerunTarget target,
         JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default)
-        => SendAsync(this.httpClient, job, parentWorkId, decisionId, request, null, 0, cancellationToken);
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        return SendAsync(this.httpClient, target.Job, target.WorkId, target.DecisionId, request, null, 0, cancellationToken);
+    }
 
     internal static async Task<RemoteJobEffectFreeRerun> SendAsync(HttpClient client, JobKeyV1 job, Guid parentWorkId,
         Guid decisionId, JobEffectFreeRerunRequestV1 request, Guid? caseId, long caseRevision, CancellationToken cancellationToken)

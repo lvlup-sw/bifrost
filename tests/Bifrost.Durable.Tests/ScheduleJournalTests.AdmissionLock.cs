@@ -13,7 +13,7 @@ public sealed partial class ScheduleJournalTests
     [Test]
     public async Task BlockedPoolDoesNotHoldTheOccurrenceAndAStolenLeaseRollsBackAdmission()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var ct = timeout.Token;
         await using var source = DataSource();
         var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);

@@ -40,7 +40,7 @@ internal static class SharedEcho
         using var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
         {
             options.UseBifrostDurableWorkflow(database, new DurableWorkflowSchemas { Documents = partition + "doc", Messages = partition + "msg", Queues = partition + "queue" }, role);
-            options.Services.AddScoped(_ => new RemoteJobPrincipal("tenant-a", "producer"));
+            options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "tenant-a", ActorId = "producer" });
             options.Services.AddSingleton<IJobStartPolicy, SamplePolicy>();
             options.Services.AddBifrost(compiled, SampleJson.Default.Options)
                 .UseDurableExecution(new(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
@@ -62,14 +62,14 @@ internal static class SharedEcho
         await host.StartAsync(ct);
         await using var producer = host.Services.CreateAsyncScope();
         var client = producer.ServiceProvider.GetRequiredService<IJobClient>();
-        var started = (JobStartResult.Accepted)await client.StartJobAsync(job, new EchoRequest("hello"), "shared-echo", ct);
+        var started = (JobStartResult<string>.Accepted)await client.StartJobAsync(job, new EchoRequest("hello"), "shared-echo", ct);
         var work = started.Receipt;
         while ((await client.GetStatusAsync(job.Ticket(work), ct))?.State != JobStateV1.Succeeded)
         {
             await Task.Delay(40, ct);
         }
         if (await client.GetResultAsync(job.Ticket(work), ct) is not { Outcome: OutcomeKindV1.Succeeded, Value: "hello" } ||
-            await client.StartJobAsync(job, new EchoRequest("changed"), "shared-echo", ct) is not JobStartResult.Rejected { Reason: JobStartFailure.Conflict })
+            await client.StartJobAsync(job, new EchoRequest("changed"), "shared-echo", ct) is not JobStartResult<string>.Rejected { Reason: JobStartFailure.Conflict })
         {
             throw new InvalidOperationException("The shared local/durable declaration must preserve its typed result and delivery identity.");
         }

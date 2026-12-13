@@ -341,6 +341,11 @@ internal static partial class WireValidators
             var value = Read_OutcomeKindV1(ref reader, root);
             result = Unsafe.As<OutcomeKindV1, T>(ref value);
         }
+        else if (typeof(T) == typeof(PoolTenantCountsV1))
+        {
+            var value = Read_PoolTenantCountsV1(ref reader, root);
+            result = Unsafe.As<PoolTenantCountsV1, T>(ref value);
+        }
         else if (typeof(T) == typeof(ReceiptV1))
         {
             var value = Read_ReceiptV1(ref reader, root);
@@ -400,6 +405,21 @@ internal static partial class WireValidators
         {
             var value = Read_ScheduleOperatorRequestV1(ref reader, root);
             result = Unsafe.As<ScheduleOperatorRequestV1, T>(ref value);
+        }
+        else if (typeof(T) == typeof(WorkflowActivationStandingV1))
+        {
+            var value = Read_WorkflowActivationStandingV1(ref reader, root);
+            result = Unsafe.As<WorkflowActivationStandingV1, T>(ref value);
+        }
+        else if (typeof(T) == typeof(WorkflowRunCensusEntryV1))
+        {
+            var value = Read_WorkflowRunCensusEntryV1(ref reader, root);
+            result = Unsafe.As<WorkflowRunCensusEntryV1, T>(ref value);
+        }
+        else if (typeof(T) == typeof(WorkflowRunCensusV1))
+        {
+            var value = Read_WorkflowRunCensusV1(ref reader, root);
+            result = Unsafe.As<WorkflowRunCensusV1, T>(ref value);
         }
         else
         {
@@ -790,6 +810,12 @@ internal static partial class WireValidators
             Validate_OutcomeKindV1(typed, root);
             return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.OutcomeKindV1);
         }
+        else if (typeof(T) == typeof(PoolTenantCountsV1))
+        {
+            var typed = Unsafe.As<T, PoolTenantCountsV1>(ref value);
+            Validate_PoolTenantCountsV1(typed, root);
+            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.PoolTenantCountsV1);
+        }
         else if (typeof(T) == typeof(ReceiptV1))
         {
             var typed = Unsafe.As<T, ReceiptV1>(ref value);
@@ -861,6 +887,24 @@ internal static partial class WireValidators
             var typed = Unsafe.As<T, ScheduleOperatorRequestV1>(ref value);
             Validate_ScheduleOperatorRequestV1(typed, root);
             return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ScheduleOperatorRequestV1);
+        }
+        else if (typeof(T) == typeof(WorkflowActivationStandingV1))
+        {
+            var typed = Unsafe.As<T, WorkflowActivationStandingV1>(ref value);
+            Validate_WorkflowActivationStandingV1(typed, root);
+            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.WorkflowActivationStandingV1);
+        }
+        else if (typeof(T) == typeof(WorkflowRunCensusEntryV1))
+        {
+            var typed = Unsafe.As<T, WorkflowRunCensusEntryV1>(ref value);
+            Validate_WorkflowRunCensusEntryV1(typed, root);
+            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.WorkflowRunCensusEntryV1);
+        }
+        else if (typeof(T) == typeof(WorkflowRunCensusV1))
+        {
+            var typed = Unsafe.As<T, WorkflowRunCensusV1>(ref value);
+            Validate_WorkflowRunCensusV1(typed, root);
+            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.WorkflowRunCensusV1);
         }
         else
         {
@@ -7758,6 +7802,7 @@ internal static partial class WireValidators
         long p_limit = 0;
         JobStateV1? p_state = null;
         string? p_cursor = null;
+        bool? p_allVersions = null;
 
         while (reader.Read())
         {
@@ -7910,6 +7955,22 @@ internal static partial class WireValidators
                 var childPath = new WirePath(path, "cursor");
                 p_cursor = ReadScalar_WorkSearchCursor(ref reader, childPath);
             }
+            else if (reader.ValueTextEquals("allVersions"u8))
+            {
+                if ((seenMask & (1u << 9)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'allVersions'.");
+                }
+
+                seenMask |= 1u << 9;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "allVersions");
+                p_allVersions = WireJson.ReadBoolean(ref reader, childPath);
+            }
             else
             {
                 throw WireJson.Invalid(path, reader.GetString()!, "is an unknown property");
@@ -7948,7 +8009,7 @@ internal static partial class WireValidators
             }
         }
 
-        return new JobPoolSearchV1(p_schemaVersion, p_job, p_tenantId, p_physicalPool, p_admittedFrom, p_admittedBefore, p_limit, p_state, p_cursor);
+        return new JobPoolSearchV1(p_schemaVersion, p_job, p_tenantId, p_physicalPool, p_admittedFrom, p_admittedBefore, p_limit, p_state, p_cursor, p_allVersions);
     }
 
     private static void Validate_JobRequestV1(JobRequestV1? value, scoped WirePath path)
@@ -9088,6 +9149,7 @@ internal static partial class WireValidators
         long p_limit = 0;
         JobStateV1? p_state = null;
         string? p_cursor = null;
+        bool? p_allVersions = null;
 
         while (reader.Read())
         {
@@ -9256,6 +9318,22 @@ internal static partial class WireValidators
                 var childPath = new WirePath(path, "cursor");
                 p_cursor = ReadScalar_WorkSearchCursor(ref reader, childPath);
             }
+            else if (reader.ValueTextEquals("allVersions"u8))
+            {
+                if ((seenMask & (1u << 10)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'allVersions'.");
+                }
+
+                seenMask |= 1u << 10;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "allVersions");
+                p_allVersions = WireJson.ReadBoolean(ref reader, childPath);
+            }
             else
             {
                 throw WireJson.Invalid(path, reader.GetString()!, "is an unknown property");
@@ -9298,7 +9376,7 @@ internal static partial class WireValidators
             }
         }
 
-        return new JobScopeSearchV1(p_schemaVersion, p_job, p_tenantId, p_scope, p_generation, p_admittedFrom, p_admittedBefore, p_limit, p_state, p_cursor);
+        return new JobScopeSearchV1(p_schemaVersion, p_job, p_tenantId, p_scope, p_generation, p_admittedFrom, p_admittedBefore, p_limit, p_state, p_cursor, p_allVersions);
     }
 
     private static void Validate_JobStartKeyV1(JobStartKeyV1? value, scoped WirePath path)
@@ -12453,6 +12531,481 @@ internal static partial class WireValidators
         throw WireJson.Invalid(path, "has an unknown wire value");
     }
 
+    private static void Validate_PoolTenantCountsV1(PoolTenantCountsV1? value, scoped WirePath path)
+    {
+        if (value is null)
+        {
+            throw WireJson.Invalid(path, "must be an object");
+        }
+
+        {
+            var childPath = new WirePath(path, "schemaVersion");
+            if (value.SchemaVersion is < -9_007_199_254_740_991L or > 9_007_199_254_740_991L)
+            {
+                throw WireJson.Invalid(childPath, "must be a JSON safe integer");
+            }
+            if (value.SchemaVersion != 1L)
+            {
+                throw WireJson.Invalid(childPath, "specifies an unsupported schema version");
+            }
+        }
+
+        if (value.Service is null)
+        {
+            throw WireJson.Invalid(path, "service", "is required");
+        }
+
+        {
+            var childPath = new WirePath(path, "service");
+            ValidateScalar_Identifier(value.Service, childPath);
+        }
+
+        if (value.TenantId is null)
+        {
+            throw WireJson.Invalid(path, "tenantId", "is required");
+        }
+
+        {
+            var childPath = new WirePath(path, "tenantId");
+            ValidateScalar_Identifier(value.TenantId, childPath);
+        }
+
+        if (value.PhysicalPool is null)
+        {
+            throw WireJson.Invalid(path, "physicalPool", "is required");
+        }
+
+        {
+            var childPath = new WirePath(path, "physicalPool");
+            ValidateScalar_Identifier(value.PhysicalPool, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "reservedPending");
+            ValidateScalar_NonnegativeInteger(value.ReservedPending, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "admittedPending");
+            ValidateScalar_NonnegativeInteger(value.AdmittedPending, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "running");
+            ValidateScalar_NonnegativeInteger(value.Running, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "reviewRequired");
+            ValidateScalar_NonnegativeInteger(value.ReviewRequired, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "succeeded");
+            ValidateScalar_NonnegativeInteger(value.Succeeded, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "failed");
+            ValidateScalar_NonnegativeInteger(value.Failed, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "cancelled");
+            ValidateScalar_NonnegativeInteger(value.Cancelled, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "superseded");
+            ValidateScalar_NonnegativeInteger(value.Superseded, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "waiting");
+            ValidateScalar_NonnegativeInteger(value.Waiting, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "retryScheduled");
+            ValidateScalar_NonnegativeInteger(value.RetryScheduled, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "retryDue");
+            ValidateScalar_NonnegativeInteger(value.RetryDue, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "unclassified");
+            ValidateScalar_NonnegativeInteger(value.Unclassified, childPath);
+        }
+    }
+
+    private static PoolTenantCountsV1 Read_PoolTenantCountsV1(ref Utf8JsonReader reader, scoped WirePath path)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw WireJson.Invalid(path, "must be an object");
+        }
+
+        uint seenMask = 0;
+        long p_schemaVersion = 0;
+        string p_service = null!;
+        string p_tenantId = null!;
+        string p_physicalPool = null!;
+        long p_reservedPending = 0;
+        long p_admittedPending = 0;
+        long p_running = 0;
+        long p_reviewRequired = 0;
+        long p_succeeded = 0;
+        long p_failed = 0;
+        long p_cancelled = 0;
+        long p_superseded = 0;
+        long p_waiting = 0;
+        long p_retryScheduled = 0;
+        long p_retryDue = 0;
+        long p_unclassified = 0;
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                break;
+            }
+
+            if (reader.ValueTextEquals("schemaVersion"u8))
+            {
+                if ((seenMask & (1u << 0)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'schemaVersion'.");
+                }
+
+                seenMask |= 1u << 0;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "schemaVersion");
+                p_schemaVersion = ReadConstInt64(ref reader, childPath, 1L);
+            }
+            else if (reader.ValueTextEquals("service"u8))
+            {
+                if ((seenMask & (1u << 1)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'service'.");
+                }
+
+                seenMask |= 1u << 1;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "service");
+                p_service = ReadScalar_Identifier(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("tenantId"u8))
+            {
+                if ((seenMask & (1u << 2)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'tenantId'.");
+                }
+
+                seenMask |= 1u << 2;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "tenantId");
+                p_tenantId = ReadScalar_Identifier(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("physicalPool"u8))
+            {
+                if ((seenMask & (1u << 3)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'physicalPool'.");
+                }
+
+                seenMask |= 1u << 3;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "physicalPool");
+                p_physicalPool = ReadScalar_Identifier(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("reservedPending"u8))
+            {
+                if ((seenMask & (1u << 4)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'reservedPending'.");
+                }
+
+                seenMask |= 1u << 4;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "reservedPending");
+                p_reservedPending = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("admittedPending"u8))
+            {
+                if ((seenMask & (1u << 5)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'admittedPending'.");
+                }
+
+                seenMask |= 1u << 5;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "admittedPending");
+                p_admittedPending = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("running"u8))
+            {
+                if ((seenMask & (1u << 6)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'running'.");
+                }
+
+                seenMask |= 1u << 6;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "running");
+                p_running = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("reviewRequired"u8))
+            {
+                if ((seenMask & (1u << 7)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'reviewRequired'.");
+                }
+
+                seenMask |= 1u << 7;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "reviewRequired");
+                p_reviewRequired = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("succeeded"u8))
+            {
+                if ((seenMask & (1u << 8)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'succeeded'.");
+                }
+
+                seenMask |= 1u << 8;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "succeeded");
+                p_succeeded = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("failed"u8))
+            {
+                if ((seenMask & (1u << 9)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'failed'.");
+                }
+
+                seenMask |= 1u << 9;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "failed");
+                p_failed = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("cancelled"u8))
+            {
+                if ((seenMask & (1u << 10)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'cancelled'.");
+                }
+
+                seenMask |= 1u << 10;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "cancelled");
+                p_cancelled = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("superseded"u8))
+            {
+                if ((seenMask & (1u << 11)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'superseded'.");
+                }
+
+                seenMask |= 1u << 11;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "superseded");
+                p_superseded = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("waiting"u8))
+            {
+                if ((seenMask & (1u << 12)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'waiting'.");
+                }
+
+                seenMask |= 1u << 12;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "waiting");
+                p_waiting = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("retryScheduled"u8))
+            {
+                if ((seenMask & (1u << 13)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'retryScheduled'.");
+                }
+
+                seenMask |= 1u << 13;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "retryScheduled");
+                p_retryScheduled = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("retryDue"u8))
+            {
+                if ((seenMask & (1u << 14)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'retryDue'.");
+                }
+
+                seenMask |= 1u << 14;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "retryDue");
+                p_retryDue = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("unclassified"u8))
+            {
+                if ((seenMask & (1u << 15)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'unclassified'.");
+                }
+
+                seenMask |= 1u << 15;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "unclassified");
+                p_unclassified = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else
+            {
+                throw WireJson.Invalid(path, reader.GetString()!, "is an unknown property");
+            }
+        }
+
+        if ((seenMask & 0xffffu) != 0xffffu)
+        {
+            if ((seenMask & (1u << 0)) == 0)
+            {
+                throw WireJson.Invalid(path, "schemaVersion", "is required");
+            }
+            if ((seenMask & (1u << 1)) == 0)
+            {
+                throw WireJson.Invalid(path, "service", "is required");
+            }
+            if ((seenMask & (1u << 2)) == 0)
+            {
+                throw WireJson.Invalid(path, "tenantId", "is required");
+            }
+            if ((seenMask & (1u << 3)) == 0)
+            {
+                throw WireJson.Invalid(path, "physicalPool", "is required");
+            }
+            if ((seenMask & (1u << 4)) == 0)
+            {
+                throw WireJson.Invalid(path, "reservedPending", "is required");
+            }
+            if ((seenMask & (1u << 5)) == 0)
+            {
+                throw WireJson.Invalid(path, "admittedPending", "is required");
+            }
+            if ((seenMask & (1u << 6)) == 0)
+            {
+                throw WireJson.Invalid(path, "running", "is required");
+            }
+            if ((seenMask & (1u << 7)) == 0)
+            {
+                throw WireJson.Invalid(path, "reviewRequired", "is required");
+            }
+            if ((seenMask & (1u << 8)) == 0)
+            {
+                throw WireJson.Invalid(path, "succeeded", "is required");
+            }
+            if ((seenMask & (1u << 9)) == 0)
+            {
+                throw WireJson.Invalid(path, "failed", "is required");
+            }
+            if ((seenMask & (1u << 10)) == 0)
+            {
+                throw WireJson.Invalid(path, "cancelled", "is required");
+            }
+            if ((seenMask & (1u << 11)) == 0)
+            {
+                throw WireJson.Invalid(path, "superseded", "is required");
+            }
+            if ((seenMask & (1u << 12)) == 0)
+            {
+                throw WireJson.Invalid(path, "waiting", "is required");
+            }
+            if ((seenMask & (1u << 13)) == 0)
+            {
+                throw WireJson.Invalid(path, "retryScheduled", "is required");
+            }
+            if ((seenMask & (1u << 14)) == 0)
+            {
+                throw WireJson.Invalid(path, "retryDue", "is required");
+            }
+            if ((seenMask & (1u << 15)) == 0)
+            {
+                throw WireJson.Invalid(path, "unclassified", "is required");
+            }
+        }
+
+        return new PoolTenantCountsV1(p_schemaVersion, p_service, p_tenantId, p_physicalPool, p_reservedPending, p_admittedPending, p_running, p_reviewRequired, p_succeeded, p_failed, p_cancelled, p_superseded, p_waiting, p_retryScheduled, p_retryDue, p_unclassified);
+    }
+
     private static void Validate_ReceiptV1(ReceiptV1? value, scoped WirePath path)
     {
         if (value is null)
@@ -13502,6 +14055,7 @@ internal static partial class WireValidators
         long p_revision = 0;
         DateTimeOffset? p_lastFiredAt = null;
         DateTimeOffset? p_nextFireAt = null;
+        string? p_tenant = null;
 
         while (reader.Read())
         {
@@ -13638,6 +14192,22 @@ internal static partial class WireValidators
                 var childPath = new WirePath(path, "nextFireAt");
                 p_nextFireAt = WireJson.ReadUtcInstant(ref reader, childPath);
             }
+            else if (reader.ValueTextEquals("tenant"u8))
+            {
+                if ((seenMask & (1u << 8)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'tenant'.");
+                }
+
+                seenMask |= 1u << 8;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "tenant");
+                p_tenant = ReadPlainString(ref reader, childPath);
+            }
             else
             {
                 throw WireJson.Invalid(path, reader.GetString()!, "is an unknown property");
@@ -13672,7 +14242,7 @@ internal static partial class WireValidators
             }
         }
 
-        return new ScheduleDescriptorV1(p_name, p_state, p_cadence, p_isRunning, p_generation, p_revision, p_lastFiredAt, p_nextFireAt);
+        return new ScheduleDescriptorV1(p_name, p_state, p_cadence, p_isRunning, p_generation, p_revision, p_lastFiredAt, p_nextFireAt, p_tenant);
     }
 
     private static void Validate_ScheduleDiscoveryPageV1(ScheduleDiscoveryPageV1? value, scoped WirePath path)
@@ -13908,6 +14478,7 @@ internal static partial class WireValidators
         string? p_name = null;
         long? p_limit = null;
         string? p_cursor = null;
+        bool? p_allTenants = null;
 
         while (reader.Read())
         {
@@ -14012,6 +14583,22 @@ internal static partial class WireValidators
                 var childPath = new WirePath(path, "cursor");
                 p_cursor = ReadPlainString(ref reader, childPath);
             }
+            else if (reader.ValueTextEquals("allTenants"u8))
+            {
+                if ((seenMask & (1u << 6)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'allTenants'.");
+                }
+
+                seenMask |= 1u << 6;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "allTenants");
+                p_allTenants = WireJson.ReadBoolean(ref reader, childPath);
+            }
             else
             {
                 throw WireJson.Invalid(path, reader.GetString()!, "is an unknown property");
@@ -14034,7 +14621,7 @@ internal static partial class WireValidators
             }
         }
 
-        return new ScheduleDiscoveryQueryV1(p_schemaVersion, p_service, p_tenant, p_name, p_limit, p_cursor);
+        return new ScheduleDiscoveryQueryV1(p_schemaVersion, p_service, p_tenant, p_name, p_limit, p_cursor, p_allTenants);
     }
 
     private static void Validate_ScheduleOccurrenceStatusV1(ScheduleOccurrenceStatusV1 value, scoped WirePath path)
@@ -15188,6 +15775,506 @@ internal static partial class WireValidators
         }
 
         return new ScheduleOperatorRequestV1(p_schemaVersion, p_service, p_tenant, p_schedule, p_action, p_targetGeneration, p_expectedGeneration, p_expectedRevision, p_requestId, p_occurrenceId, p_after, p_limit, p_historyId, p_status, p_cursor);
+    }
+
+    private static void Validate_WorkflowActivationStandingV1(WorkflowActivationStandingV1 value, scoped WirePath path)
+    {
+        if (value is not (WorkflowActivationStandingV1.Current or WorkflowActivationStandingV1.Retained or WorkflowActivationStandingV1.NotServed))
+        {
+            throw WireJson.Invalid(path, "has an unknown wire value");
+        }
+    }
+
+    private static WorkflowActivationStandingV1 Read_WorkflowActivationStandingV1(ref Utf8JsonReader reader, scoped WirePath path)
+    {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            throw WireJson.Invalid(path, "must be a string");
+        }
+
+        if (reader.ValueTextEquals("current"u8))
+        {
+            return WorkflowActivationStandingV1.Current;
+        }
+        else if (reader.ValueTextEquals("retained"u8))
+        {
+            return WorkflowActivationStandingV1.Retained;
+        }
+        else if (reader.ValueTextEquals("notServed"u8))
+        {
+            return WorkflowActivationStandingV1.NotServed;
+        }
+
+        throw WireJson.Invalid(path, "has an unknown wire value");
+    }
+
+    private static void Validate_WorkflowRunCensusEntryV1(WorkflowRunCensusEntryV1? value, scoped WirePath path)
+    {
+        if (value is null)
+        {
+            throw WireJson.Invalid(path, "must be an object");
+        }
+
+        if (value.ActivationId is { } v_activationId)
+        {
+            var childPath = new WirePath(path, "activationId");
+            ValidateScalar_Sha256(v_activationId, childPath);
+        }
+
+        if (value.GraphDigest is null)
+        {
+            throw WireJson.Invalid(path, "graphDigest", "is required");
+        }
+
+        {
+            var childPath = new WirePath(path, "graphDigest");
+            ValidateScalar_Sha256(value.GraphDigest, childPath);
+        }
+
+        if (value.Workflow is null)
+        {
+            throw WireJson.Invalid(path, "workflow", "is required");
+        }
+
+        {
+            var childPath = new WirePath(path, "workflow");
+            ValidateScalar_Identifier(value.Workflow, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "workflowVersion");
+            ValidateScalar_SequenceNumber(value.WorkflowVersion, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "standing");
+            Validate_WorkflowActivationStandingV1(value.Standing, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "unfinished");
+            ValidateScalar_NonnegativeInteger(value.Unfinished, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "sleeping");
+            ValidateScalar_NonnegativeInteger(value.Sleeping, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "awaitingSignal");
+            ValidateScalar_NonnegativeInteger(value.AwaitingSignal, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "awaitingApproval");
+            ValidateScalar_NonnegativeInteger(value.AwaitingApproval, childPath);
+        }
+    }
+
+    private static WorkflowRunCensusEntryV1 Read_WorkflowRunCensusEntryV1(ref Utf8JsonReader reader, scoped WirePath path)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw WireJson.Invalid(path, "must be an object");
+        }
+
+        uint seenMask = 0;
+        string? p_activationId = null;
+        string p_graphDigest = null!;
+        string p_workflow = null!;
+        long p_workflowVersion = 0;
+        WorkflowActivationStandingV1 p_standing = default;
+        long p_unfinished = 0;
+        long p_sleeping = 0;
+        long p_awaitingSignal = 0;
+        long p_awaitingApproval = 0;
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                break;
+            }
+
+            if (reader.ValueTextEquals("activationId"u8))
+            {
+                if ((seenMask & (1u << 0)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'activationId'.");
+                }
+
+                seenMask |= 1u << 0;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "activationId");
+                p_activationId = ReadScalar_Sha256(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("graphDigest"u8))
+            {
+                if ((seenMask & (1u << 1)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'graphDigest'.");
+                }
+
+                seenMask |= 1u << 1;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "graphDigest");
+                p_graphDigest = ReadScalar_Sha256(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("workflow"u8))
+            {
+                if ((seenMask & (1u << 2)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'workflow'.");
+                }
+
+                seenMask |= 1u << 2;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "workflow");
+                p_workflow = ReadScalar_Identifier(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("workflowVersion"u8))
+            {
+                if ((seenMask & (1u << 3)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'workflowVersion'.");
+                }
+
+                seenMask |= 1u << 3;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "workflowVersion");
+                p_workflowVersion = ReadScalar_SequenceNumber(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("standing"u8))
+            {
+                if ((seenMask & (1u << 4)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'standing'.");
+                }
+
+                seenMask |= 1u << 4;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "standing");
+                p_standing = Read_WorkflowActivationStandingV1(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("unfinished"u8))
+            {
+                if ((seenMask & (1u << 5)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'unfinished'.");
+                }
+
+                seenMask |= 1u << 5;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "unfinished");
+                p_unfinished = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("sleeping"u8))
+            {
+                if ((seenMask & (1u << 6)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'sleeping'.");
+                }
+
+                seenMask |= 1u << 6;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "sleeping");
+                p_sleeping = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("awaitingSignal"u8))
+            {
+                if ((seenMask & (1u << 7)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'awaitingSignal'.");
+                }
+
+                seenMask |= 1u << 7;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "awaitingSignal");
+                p_awaitingSignal = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("awaitingApproval"u8))
+            {
+                if ((seenMask & (1u << 8)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'awaitingApproval'.");
+                }
+
+                seenMask |= 1u << 8;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "awaitingApproval");
+                p_awaitingApproval = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else
+            {
+                throw WireJson.Invalid(path, reader.GetString()!, "is an unknown property");
+            }
+        }
+
+        if ((seenMask & 0x1feu) != 0x1feu)
+        {
+            if ((seenMask & (1u << 1)) == 0)
+            {
+                throw WireJson.Invalid(path, "graphDigest", "is required");
+            }
+            if ((seenMask & (1u << 2)) == 0)
+            {
+                throw WireJson.Invalid(path, "workflow", "is required");
+            }
+            if ((seenMask & (1u << 3)) == 0)
+            {
+                throw WireJson.Invalid(path, "workflowVersion", "is required");
+            }
+            if ((seenMask & (1u << 4)) == 0)
+            {
+                throw WireJson.Invalid(path, "standing", "is required");
+            }
+            if ((seenMask & (1u << 5)) == 0)
+            {
+                throw WireJson.Invalid(path, "unfinished", "is required");
+            }
+            if ((seenMask & (1u << 6)) == 0)
+            {
+                throw WireJson.Invalid(path, "sleeping", "is required");
+            }
+            if ((seenMask & (1u << 7)) == 0)
+            {
+                throw WireJson.Invalid(path, "awaitingSignal", "is required");
+            }
+            if ((seenMask & (1u << 8)) == 0)
+            {
+                throw WireJson.Invalid(path, "awaitingApproval", "is required");
+            }
+        }
+
+        return new WorkflowRunCensusEntryV1(p_graphDigest, p_workflow, p_workflowVersion, p_standing, p_unfinished, p_sleeping, p_awaitingSignal, p_awaitingApproval, p_activationId);
+    }
+
+    private static void Validate_WorkflowRunCensusV1(WorkflowRunCensusV1? value, scoped WirePath path)
+    {
+        if (value is null)
+        {
+            throw WireJson.Invalid(path, "must be an object");
+        }
+
+        {
+            var childPath = new WirePath(path, "schemaVersion");
+            if (value.SchemaVersion is < -9_007_199_254_740_991L or > 9_007_199_254_740_991L)
+            {
+                throw WireJson.Invalid(childPath, "must be a JSON safe integer");
+            }
+            if (value.SchemaVersion != 1L)
+            {
+                throw WireJson.Invalid(childPath, "specifies an unsupported schema version");
+            }
+        }
+
+        if (value.Service is null)
+        {
+            throw WireJson.Invalid(path, "service", "is required");
+        }
+
+        {
+            var childPath = new WirePath(path, "service");
+            ValidateScalar_Identifier(value.Service, childPath);
+        }
+
+        if (value.TenantId is { } v_tenantId)
+        {
+            var childPath = new WirePath(path, "tenantId");
+            ValidateScalar_Identifier(v_tenantId, childPath);
+        }
+
+        if (value.ActivationId is { } v_activationId)
+        {
+            var childPath = new WirePath(path, "activationId");
+            ValidateScalar_Sha256(v_activationId, childPath);
+        }
+
+        if (value.Entries is null)
+        {
+            throw WireJson.Invalid(path, "entries", "is required");
+        }
+
+        {
+            var childPath = new WirePath(path, "entries");
+            if (value.Entries.Length > 1000)
+            {
+                throw WireJson.Invalid(childPath, "exceeds the declared item limit");
+            }
+            for (int i = 0; i < value.Entries.Length; i++)
+            {
+                var item_childPath = value.Entries[i];
+                var itemPath_childPath = new WirePath(childPath, i);
+                if (item_childPath is null)
+                {
+                    throw WireJson.Invalid(itemPath_childPath, "must be an object");
+                }
+                Validate_WorkflowRunCensusEntryV1(item_childPath, itemPath_childPath);
+            }
+        }
+    }
+
+    private static WorkflowRunCensusV1 Read_WorkflowRunCensusV1(ref Utf8JsonReader reader, scoped WirePath path)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw WireJson.Invalid(path, "must be an object");
+        }
+
+        uint seenMask = 0;
+        long p_schemaVersion = 0;
+        string p_service = null!;
+        string? p_tenantId = null;
+        string? p_activationId = null;
+        WorkflowRunCensusEntryV1[] p_entries = null!;
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                break;
+            }
+
+            if (reader.ValueTextEquals("schemaVersion"u8))
+            {
+                if ((seenMask & (1u << 0)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'schemaVersion'.");
+                }
+
+                seenMask |= 1u << 0;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "schemaVersion");
+                p_schemaVersion = ReadConstInt64(ref reader, childPath, 1L);
+            }
+            else if (reader.ValueTextEquals("service"u8))
+            {
+                if ((seenMask & (1u << 1)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'service'.");
+                }
+
+                seenMask |= 1u << 1;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "service");
+                p_service = ReadScalar_Identifier(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("tenantId"u8))
+            {
+                if ((seenMask & (1u << 2)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'tenantId'.");
+                }
+
+                seenMask |= 1u << 2;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "tenantId");
+                p_tenantId = ReadScalar_Identifier(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("activationId"u8))
+            {
+                if ((seenMask & (1u << 3)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'activationId'.");
+                }
+
+                seenMask |= 1u << 3;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "activationId");
+                p_activationId = ReadScalar_Sha256(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("entries"u8))
+            {
+                if ((seenMask & (1u << 4)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'entries'.");
+                }
+
+                seenMask |= 1u << 4;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "entries");
+                p_entries = ReadArray(ref reader, childPath, 1000, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_WorkflowRunCensusEntryV1(ref reader, itemPath));
+            }
+            else
+            {
+                throw WireJson.Invalid(path, reader.GetString()!, "is an unknown property");
+            }
+        }
+
+        if ((seenMask & 0x13u) != 0x13u)
+        {
+            if ((seenMask & (1u << 0)) == 0)
+            {
+                throw WireJson.Invalid(path, "schemaVersion", "is required");
+            }
+            if ((seenMask & (1u << 1)) == 0)
+            {
+                throw WireJson.Invalid(path, "service", "is required");
+            }
+            if ((seenMask & (1u << 4)) == 0)
+            {
+                throw WireJson.Invalid(path, "entries", "is required");
+            }
+        }
+
+        return new WorkflowRunCensusV1(p_schemaVersion, p_service, p_entries, p_tenantId, p_activationId);
     }
 
 

@@ -81,7 +81,7 @@ public class EdgeFailureModeMatrixNpgsqlTests
         IObjectSetWriter writer = harness.Provider;
 
         await Assert.That(async () =>
-                await writer.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "ghost"))
+                await writer.RelateAsync(new RelateRequest { SourceDescriptor = NodeDescriptor, SourceId = "a", LinkName = LinkName, TargetDescriptor = NodeDescriptor, TargetId = "ghost" }))
             .Throws<RelationEndpointNotFoundException>();
 
         await Assert.That(await harness.JunctionRowCountAsync()).IsEqualTo(0);
@@ -106,7 +106,7 @@ public class EdgeFailureModeMatrixNpgsqlTests
         IObjectSetWriter writer = harness.Provider;
 
         await Assert.That(async () =>
-                await writer.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "a"))
+                await writer.RelateAsync(new RelateRequest { SourceDescriptor = NodeDescriptor, SourceId = "a", LinkName = LinkName, TargetDescriptor = NodeDescriptor, TargetId = "a" }))
             .Throws<SelfLoopNotAllowedException>();
 
         await Assert.That(await harness.JunctionRowCountAsync()).IsEqualTo(0);
@@ -124,7 +124,7 @@ public class EdgeFailureModeMatrixNpgsqlTests
 
         IObjectSetWriter writer = harness.Provider;
 
-        await writer.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "a");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = NodeDescriptor, SourceId = "a", LinkName = LinkName, TargetDescriptor = NodeDescriptor, TargetId = "a" });
 
         await Assert.That(await harness.JunctionRowCountAsync()).IsEqualTo(1);
     }
@@ -147,7 +147,7 @@ public class EdgeFailureModeMatrixNpgsqlTests
         await harness.SeedNodeAsync("b");
         await harness.SeedNodeAsync("c");
 
-        await harness.Provider.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "b");
+        await harness.Provider.RelateAsync(new RelateRequest { SourceDescriptor = NodeDescriptor, SourceId = "a", LinkName = LinkName, TargetDescriptor = NodeDescriptor, TargetId = "b" });
 
         var count = await harness.TraverseTargetCountAsync("c");
 
@@ -220,7 +220,7 @@ public class EdgeFailureModeMatrixNpgsqlTests
         IObjectSetWriter writer = harness.Provider;
 
         await Assert.That(async () =>
-                await writer.RelateAsync(NodeDescriptor, "a", "not_a_declared_link", NodeDescriptor, "b"))
+                await writer.RelateAsync(new RelateRequest { SourceDescriptor = NodeDescriptor, SourceId = "a", LinkName = "not_a_declared_link", TargetDescriptor = NodeDescriptor, TargetId = "b" }))
             .Throws<InvalidOperationException>();
 
         await Assert.That(await harness.JunctionRowCountAsync()).IsEqualTo(0);

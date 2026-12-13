@@ -34,20 +34,20 @@ public interface IOntologyQuery
     /// Returns available and indeterminate candidates for a domain-qualified
     /// object type, excluding actions proven unavailable.
     /// </summary>
-    IReadOnlyList<ActionCandidateEvaluation> GetCandidateActions(
-        string domain,
-        string objectType) =>
-        GetCandidateActions(domain, objectType, facts: null);
+    /// <param name="type">The domain and object type name. The key is not used.</param>
+    IReadOnlyList<ActionCandidateEvaluation> GetCandidateActions(OntologyNodeRef type) =>
+        GetCandidateActions(type, facts: null);
 
     /// <summary>
     /// Returns available and indeterminate candidates for a domain-qualified
     /// object type, excluding actions proven unavailable.
     /// </summary>
+    /// <param name="type">The domain and object type name. The key is not used.</param>
+    /// <param name="facts">Optional typed facts for local predicate evaluation.</param>
     IReadOnlyList<ActionCandidateEvaluation> GetCandidateActions(
-        string domain,
-        string objectType,
+        OntologyNodeRef type,
         ActionFacts? facts) =>
-        GetCandidateActions(objectType, facts);
+        GetCandidateActions((type ?? throw new ArgumentNullException(nameof(type))).ObjectTypeName, facts);
 
     IReadOnlyList<ActionDescriptor> GetValidActions(
         string objectType,
@@ -58,17 +58,13 @@ public interface IOntologyQuery
     /// specific target instance. Indeterminate actions are retained.
     /// </summary>
     /// <param name="principal">Authenticated principal requesting an action.</param>
-    /// <param name="domain">Domain that owns the target object type.</param>
-    /// <param name="objectType">Target object descriptor name.</param>
-    /// <param name="objectId">Target object identifier.</param>
+    /// <param name="target">The domain, the object type name and the key of the target instance.</param>
     /// <param name="facts">Optional typed facts for local predicate evaluation.</param>
-    /// <param name="ct">Cancellation token.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Actions whose hard preconditions are satisfied or indeterminate.</returns>
     Task<IReadOnlyList<ActionDescriptor>> GetValidActionsAsync(
         ActionPrincipal principal,
-        string domain,
-        string objectType,
-        string objectId,
+        OntologyNodeRef target,
         ActionFacts? facts = null,
         CancellationToken cancellationToken = default) =>
         throw new NotSupportedException(
@@ -78,11 +74,13 @@ public interface IOntologyQuery
     /// Returns available and indeterminate candidates, excluding actions proven
     /// unavailable by the supplied discovery facts and evaluators.
     /// </summary>
+    /// <param name="principal">Authenticated principal requesting an action.</param>
+    /// <param name="target">The domain, the object type name and the key of the target instance.</param>
+    /// <param name="facts">Optional typed facts for local predicate evaluation.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     Task<IReadOnlyList<ActionCandidateEvaluation>> GetCandidateActionsAsync(
         ActionPrincipal principal,
-        string domain,
-        string objectType,
-        string objectId,
+        OntologyNodeRef target,
         ActionFacts? facts = null,
         CancellationToken cancellationToken = default) =>
         throw new NotSupportedException(
@@ -98,17 +96,13 @@ public interface IOntologyQuery
     /// <summary>
     /// Domain-qualified overload of <see cref="GetActionConstraintReport(string, ActionFacts?)"/>.
     /// Implementations that walk multiple domains should resolve the
-    /// descriptor by <c>(domain, objectType)</c> to avoid returning
+    /// descriptor by domain and object type name to avoid returning
     /// constraints from a same-named type in a different domain.
     /// </summary>
-    /// <param name="domain">Domain that owns <paramref name="objectType"/>.</param>
-    /// <param name="objectType">Simple object type name within <paramref name="domain"/>.</param>
-    /// <param name="facts">
-    /// Optional typed facts consumed by precondition evaluation.
-    /// </param>
+    /// <param name="type">The domain and object type name. The key is not used.</param>
     /// <returns>
     /// One <see cref="ActionConstraintReport"/> per registered action on the
-    /// resolved type; empty when the <c>(domain, objectType)</c> pair is
+    /// resolved type; empty when the domain and object type name pair is
     /// unknown.
     /// </returns>
     /// <remarks>
@@ -116,19 +110,18 @@ public interface IOntologyQuery
     /// backwards compatibility with test doubles that have not been updated;
     /// concrete implementations should override to honor the domain context.
     /// </remarks>
-    IReadOnlyList<ActionConstraintReport> GetActionConstraintReport(
-        string domain,
-        string objectType) =>
-        GetActionConstraintReport(domain, objectType, facts: null);
+    IReadOnlyList<ActionConstraintReport> GetActionConstraintReport(OntologyNodeRef type) =>
+        GetActionConstraintReport(type, facts: null);
 
     /// <summary>
     /// Domain-qualified overload accepting explicit typed facts.
     /// </summary>
+    /// <param name="type">The domain and object type name. The key is not used.</param>
+    /// <param name="facts">Optional typed facts consumed by precondition evaluation.</param>
     IReadOnlyList<ActionConstraintReport> GetActionConstraintReport(
-        string domain,
-        string objectType,
+        OntologyNodeRef type,
         ActionFacts? facts)
-        => GetActionConstraintReport(objectType, facts);
+        => GetActionConstraintReport((type ?? throw new ArgumentNullException(nameof(type))).ObjectTypeName, facts);
 
     IReadOnlyList<PostconditionTrace> TracePostconditions(
         string objectType, string actionName, int maxDepth = 1);

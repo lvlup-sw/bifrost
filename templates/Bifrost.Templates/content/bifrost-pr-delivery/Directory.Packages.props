@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="Aspire.Hosting.AppHost" Version="17.0.1" />
+    <PackageVersion Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
+    <PackageVersion Include="LevelUp.Bifrost" Version="4.0.1" />
+    <PackageVersion Include="LevelUp.Bifrost.Aspire" Version="4.0.1" />
+    <PackageVersion Include="LevelUp.Bifrost.Durable" Version="4.0.1" />
+    <PackageVersion Include="LevelUp.Bifrost.WorkerRunner.Docker" Version="4.0.1" />
+    <PackageVersion Include="LevelUp.Bifrost.WorkerRunner.Hosting" Version="4.0.1" />
+    <PackageVersion Include="LevelUp.Bifrost.WorkerRunner.Testing" Version="4.0.1" />
+    <PackageVersion Include="TUnit" Version="1.90.6" />
+  </ItemGroup>
+</Project>

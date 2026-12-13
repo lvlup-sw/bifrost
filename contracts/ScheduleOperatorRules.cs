@@ -28,7 +28,7 @@ public static class ScheduleOperatorRules
     /// <summary>Validates an exact lookup or a bounded directory seek.</summary>
     public static bool IsValidDiscovery(ScheduleDiscoveryQueryV1 query) =>
         query.SchemaVersion == 1 && Identifier(query.Service) && Identifier(query.Tenant) &&
-        (query.Name is not null ? Identifier(query.Name) && query.Cursor is null && query.Limit is null :
+        (query.Name is not null ? Identifier(query.Name) && query.Cursor is null && query.Limit is null && query.AllTenants != true :
             query.Limit is not (< 1 or > 100) && (query.Cursor is null or { Length: > 0 and <= 2048 }));
 
     private static bool Identifier(string? value) => value is { Length: > 0 and <= 128 } &&

@@ -54,7 +54,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         var first = finish[0]();
-        await barrier.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await barrier.Started.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(10)));
         var second = finish[1]();
         barrier.Continue.TrySetResult();
         if (crashSignals is not null)
@@ -78,7 +78,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(rolledBack is true).IsTrue();
             barrier.ResetForReplay();
             first = finish[0]();
-            await barrier.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await barrier.Started.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(10)));
             second = finish[1]();
             barrier.Continue.TrySetResult();
         }

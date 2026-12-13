@@ -37,7 +37,7 @@ public sealed class KnowledgeCompositionTests
         await writer.StoreAsync(new Note("other-actor", "tenant-a", "bob", "alpha confidential", "r3"));
 
         var worker = scope.ServiceProvider.GetRequiredKeyedService<AgentWorker<string, string, string>>(binding.Identity);
-        var attempt = new AgentAttempt(binding.Identity, new("tenant-a", "alice", ["notes.read"]), "visit-1", 1, "claim-1");
+        var attempt = new AgentAttempt(binding.Identity, new() { Tenant = "tenant-a", Actor = "alice", Grants = ["notes.read"] }, "visit-1", 1, "claim-1");
         var candidate = await worker.RunAsync("alpha", attempt);
         await Assert.That(candidate!.ReadOutput(FixtureJson.Default.String)).IsEqualTo("alpha visible");
         await Assert.That(candidate.ModelId).IsEqualTo("fixture-model-v1");
@@ -48,7 +48,7 @@ public sealed class KnowledgeCompositionTests
         await Assert.That(evidence.RetrievalProfile).IsEqualTo("notes-lexical-v1");
         await Assert.That(evidence.Sha256.Length).IsEqualTo(64);
 
-        var denied = new AgentAttempt(binding.Identity, new("tenant-a", "alice", []), "visit-2", 1, "claim-2");
+        var denied = new AgentAttempt(binding.Identity, new() { Tenant = "tenant-a", Actor = "alice", Grants = [] }, "visit-2", 1, "claim-2");
         await Assert.That(async () => await worker.RunAsync("alpha", denied)).Throws<UnauthorizedAccessException>();
     }
 

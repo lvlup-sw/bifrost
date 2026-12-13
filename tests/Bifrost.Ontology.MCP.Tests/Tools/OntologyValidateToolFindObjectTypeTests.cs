@@ -51,9 +51,11 @@ public sealed class OntologyValidateToolFindObjectTypeTests
         var query = provider.GetRequiredService<IOntologyQuery>();
 
         var tradingReports = query.GetActionConstraintReport(
-            "trading", "Order", facts: null);
+            new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Order" },
+            facts: null);
         var fulfillmentReports = query.GetActionConstraintReport(
-            "fulfillment", "Order", facts: null);
+            new OntologyNodeRef { Domain = "fulfillment", ObjectTypeName = "Order" },
+            facts: null);
 
         await Assert.That(tradingReports.Any(r => r.Action.Name == "submit_order")).IsTrue();
         await Assert.That(fulfillmentReports.Any(r => r.Action.Name == "ship_order")).IsTrue();

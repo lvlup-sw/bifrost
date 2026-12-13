@@ -22,6 +22,9 @@ using Bifrost.Services.Routes;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Time.Testing;
 
+// These catalogs do not exercise review; BF113 asks production catalogs for an onReviewRequired reducer.
+#pragma warning disable BF113
+
 namespace Bifrost.Agents.AgentFramework.Tests;
 
 public sealed record SupportConversationState(
@@ -214,19 +217,15 @@ public sealed class DurableAgentFrameworkTests
 
         string workflowScope = "conv-alice-1";
         var buffered = await workflowRunner.DeliverSignalAsync(
-            "contoso",
-            workflowScope,
-            "support.user-reply",
-            "delivery-1",
-            SupportAgentTestService.ReplySchemaId,
+            new LocalWorkflowScope { Tenant = "contoso", Scope = workflowScope },
+            new WorkflowSignal { Name = "support.user-reply", DeliveryKey = "delivery-1", PayloadSchema = SupportAgentTestService.ReplySchemaId },
             "Can you void the second charge?",
             AgentFrameworkTestJsonContext.Default.String);
         await Assert.That(buffered.Disposition).IsEqualTo(LocalSignalDeliveryDisposition.Buffered);
 
         var completed = await workflowRunner.RunAsync(
             new VersionedKey("support-conversation", 1),
-            "contoso",
-            workflowScope,
+            new LocalWorkflowScope { Tenant = "contoso", Scope = workflowScope },
             new SupportConversationState(
                 SessionId: "alice-session",
                 LatestPrompt: "My invoice #404 is duplicated.",
@@ -301,8 +300,7 @@ public sealed class DurableAgentFrameworkTests
 
         var outcome = await workflowRunner.RunAsync(
             new VersionedKey("retrying-support-turn", 1),
-            "contoso",
-            "retry-scope-1",
+            new LocalWorkflowScope { Tenant = "contoso", Scope = "retry-scope-1" },
             new SupportConversationState("retry-session", "Check T-100", null, null, null, anchor.AddHours(1)),
             AgentFrameworkTestJsonContext.Default.SupportConversationState);
 
@@ -466,7 +464,7 @@ public sealed class DurableAgentFrameworkTests
         var successorOutcome = await successor.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         await Assert.That(successorOutcome.ResponseText).IsEqualTo("[2] Echo: Still there?");
         await Assert.That(sessionStore.ActiveCheckedOutSessions).IsEqualTo(0);
-        await Assert.That(sessionStore.ReadSnapshot(new AgentSessionIdentity("contoso", "bob")).Version).IsEqualTo(2);
+        await Assert.That(sessionStore.ReadSnapshot(new AgentSessionIdentity { Tenant = "contoso", SessionId = "bob" }).Version).IsEqualTo(2);
     }
 
     [Test]

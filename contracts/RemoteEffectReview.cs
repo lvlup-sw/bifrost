@@ -5,10 +5,35 @@ using Bifrost.Contracts;
 namespace Bifrost.Execution;
 
 /// <summary>The stable work, effect case and decision addressed by an operator.</summary>
-public sealed record EffectReviewTarget(JobKeyV1 Job, Guid WorkId, Guid CaseId, Guid DecisionId)
+public sealed record EffectReviewTarget
 {
+    /// <summary>Gets the job that ran the work.</summary>
+    public required JobKeyV1 Job { get; init; }
+
+    /// <summary>Gets the work that recorded the effect.</summary>
+    public required Guid WorkId { get; init; }
+
+    /// <summary>Gets the effect review case.</summary>
+    public required Guid CaseId { get; init; }
+
+    /// <summary>Gets the operator decision that the caller records or recovers.</summary>
+    public required Guid DecisionId { get; init; }
+
     /// <summary>Checks the mandatory nonempty identifiers.</summary>
     public bool IsValid => this.Job is not null && this.WorkId != Guid.Empty && this.CaseId != Guid.Empty && this.DecisionId != Guid.Empty;
+}
+
+/// <summary>The retained work and the operator decision of an effect-free rerun.</summary>
+public sealed record EffectFreeRerunTarget
+{
+    /// <summary>Gets the job that ran the work.</summary>
+    public required JobKeyV1 Job { get; init; }
+
+    /// <summary>Gets the retained parent work that the replacement reruns.</summary>
+    public required Guid WorkId { get; init; }
+
+    /// <summary>Gets the operator decision that the caller records or recovers.</summary>
+    public required Guid DecisionId { get; init; }
 }
 
 /// <summary>A recorded receipt, an invisible target, or a conflicting revision or observation.</summary>

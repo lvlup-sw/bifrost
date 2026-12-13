@@ -15,5 +15,6 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="TUnit" />
     <EmbeddedResource Include="Fixtures/*.sql" />
+    <Using Include="Bifrost.Tests.Shared" />
   </ItemGroup>
 </Project>

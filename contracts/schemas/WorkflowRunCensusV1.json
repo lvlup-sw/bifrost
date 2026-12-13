@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/WorkflowRunCensusV1.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "service": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "tenantId": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "activationId": {
+      "$ref": "#/$defs/Sha256"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/WorkflowRunCensusEntryV1"
+      },
+      "maxItems": 1000
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "service",
+    "entries"
+  ],
+  "description": "The unfinished runs of a service, grouped by activation and workflow version, for a drain before a graph change.",
+  "additionalProperties": false,
+  "$defs": {
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+      "description": "Logical identifier. Opaque and case-sensitive."
+    },
+    "NonnegativeInteger": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Nonnegative JSON safe integer."
+    },
+    "SequenceNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Positive JSON safe integer, shared with JavaScript consumers."
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+      "description": "The lower-case hexadecimal SHA-256 digest of the immutable content."
+    },
+    "WorkflowActivationStandingV1": {
+      "type": "string",
+      "enum": [
+        "current",
+        "retained",
+        "notServed"
+      ],
+      "description": "Whether the reading host can resume runs of an activation."
+    },
+    "WorkflowRunCensusEntryV1": {
+      "type": "object",
+      "properties": {
+        "activationId": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "graphDigest": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "workflow": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "workflowVersion": {
+          "$ref": "#/$defs/SequenceNumber"
+        },
+        "standing": {
+          "$ref": "#/$defs/WorkflowActivationStandingV1"
+        },
+        "unfinished": {
+          "$ref": "#/$defs/NonnegativeInteger"
+        },
+        "sleeping": {
+          "$ref": "#/$defs/NonnegativeInteger"
+        },
+        "awaitingSignal": {
+          "$ref": "#/$defs/NonnegativeInteger"
+        },
+        "awaitingApproval": {
+          "$ref": "#/$defs/NonnegativeInteger"
+        }
+      },
+      "required": [
+        "graphDigest",
+        "workflow",
+        "workflowVersion",
+        "standing",
+        "unfinished",
+        "sleeping",
+        "awaitingSignal",
+        "awaitingApproval"
+      ],
+      "description": "Unfinished runs of one workflow version on one activation.",
+      "additionalProperties": false
+    }
+  }
+}

@@ -395,6 +395,10 @@ internal static partial class ServiceDeclarationPipeline
                         wfLoc,
                         nodeActions,
                         nodeLocs));
+                    if (binder.WorkflowLocations.ContainsKey(wf.Key))
+                    {
+                        ReportSilentReviews(diagnostics, wf, wfLoc, nodeLocs, location);
+                    }
                 }
 
                 return compiled;
@@ -417,6 +421,32 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         return null;
+    }
+
+    // BF113: a review-required outcome with no target suspends the run, and without a reducer the run state does not change, so the
+    // application cannot tell that the step waits for review. Only workflows declared in C# in this compilation are checked.
+    private static void ReportSilentReviews(
+        List<Diagnostic> diagnostics,
+        WorkflowDefinition workflow,
+        EquatableLocation workflowLocation,
+        IReadOnlyDictionary<string, EquatableLocation>? nodeLocations,
+        Location catalogLocation)
+    {
+        foreach (var node in workflow.Nodes)
+        {
+            if (node.Kind != NodeKind.Dispatch ||
+                !node.Edges.Any(static edge => edge.Kind == EdgeKind.ReviewRequired && edge.Target is null && edge.Function is null))
+            {
+                continue;
+            }
+
+            var at = nodeLocations is not null && nodeLocations.TryGetValue(node.Key, out var nodeLocation) && nodeLocation.ToLocation() != Location.None
+                ? nodeLocation.ToLocation()
+                : workflowLocation.ToLocation() is { } declared && declared != Location.None ? declared : catalogLocation;
+            Report(diagnostics, at, new("BF113", $"workflows/{workflow.Key.Name}/{workflow.Key.Version}/nodes/{node.Key}",
+                $"Dispatch '{node.Key}' suspends its run for review without an onReviewRequired reducer, so the run state does not show that the step waits for review. " +
+                "Add an onReviewRequired reducer, or route review to an approval."), DiagnosticSeverity.Warning);
+        }
     }
 
     private static void RecordUnclosedIncludedWorkflows(

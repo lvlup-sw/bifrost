@@ -40,7 +40,7 @@ public sealed partial class JobHttpIngressPooledBodyAndClaimsParityTests
             static (_, _) => true);
 
         await using var app = builder.Build();
-        app.MapBifrostJobHttp(maxBodyBytes: maxBytes);
+        app.MapBifrostJobHttp(options => options.MaxBodyBytes = maxBytes);
         var dataSource = ((IEndpointRouteBuilder)app).DataSources.Single();
         var submitEndpoint = dataSource.Endpoints.OfType<RouteEndpoint>()
             .Single(e => e.RoutePattern.RawText == "/bifrost/v1/jobs");
@@ -122,7 +122,7 @@ public sealed partial class JobHttpIngressPooledBodyAndClaimsParityTests
             static (_, _) => true);
 
         await using var app = builder.Build();
-        app.MapBifrostJobHttp(maxBodyBytes: int.MaxValue);
+        app.MapBifrostJobHttp(options => options.MaxBodyBytes = int.MaxValue);
         var dataSource = ((IEndpointRouteBuilder)app).DataSources.Single();
         var submitEndpoint = dataSource.Endpoints.OfType<RouteEndpoint>()
             .Single(e => e.RoutePattern.RawText == "/bifrost/v1/jobs");
@@ -176,7 +176,7 @@ public sealed partial class JobHttpIngressPooledBodyAndClaimsParityTests
             static (_, _) => true);
 
         await using var app240 = builder240.Build();
-        app240.MapBifrostJobHttp(maxBodyBytes: 240);
+        app240.MapBifrostJobHttp(options => options.MaxBodyBytes = 240);
         var endpoint240 = ((IEndpointRouteBuilder)app240).DataSources.Single().Endpoints.OfType<RouteEndpoint>()
             .Single(e => e.RoutePattern.RawText == "/bifrost/v1/jobs");
 
@@ -214,7 +214,7 @@ public sealed partial class JobHttpIngressPooledBodyAndClaimsParityTests
                 static (_, _) => true);
 
             await using var tinyApp = tinyBuilder.Build();
-            tinyApp.MapBifrostJobHttp(maxBodyBytes: tinyCap);
+            tinyApp.MapBifrostJobHttp(options => options.MaxBodyBytes = tinyCap);
             var tinyEndpoint = ((IEndpointRouteBuilder)tinyApp).DataSources.Single().Endpoints.OfType<RouteEndpoint>()
                 .Single(e => e.RoutePattern.RawText == "/bifrost/v1/jobs");
 
@@ -274,7 +274,7 @@ public sealed partial class JobHttpIngressPooledBodyAndClaimsParityTests
         var unauthenticated = new ClaimsIdentity([new Claim("extra", "ignored")]);
         var combinedValid = new ClaimsPrincipal([unauthenticated, primaryAuth]);
         var resolved = resolver.Resolve(combinedValid);
-        await Assert.That(resolved).IsEqualTo(new JobHttpPrincipal("t-1", "u-1"));
+        await Assert.That(resolved).IsEqualTo(new JobHttpPrincipal { TenantId = "t-1", ActorId = "u-1" });
 
         var secondAuth = new ClaimsIdentity(
             [new Claim(JobHttpClaimsResolver.TenantClaim, "t-1"), new Claim("sub", "u-1")],

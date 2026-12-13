@@ -49,8 +49,25 @@ public sealed partial class BifrostClient
         if (page is not null && (page.SchemaVersion != 1 || page.Service != query.Service || page.Tenant != query.Tenant ||
             page.Items.Length > (query.Name is null ? query.Limit ?? 25 : 1) ||
             (query.Name is not null && (page.Cursor is not null || page.Items.Any(item => item.Name != query.Name))) ||
-            !page.Items.Select(item => item.Name).SequenceEqual(page.Items.Select(item => item.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))))
+            !IsOrderedPage(page.Items, query.AllTenants == true)))
             throw new HttpRequestException("The server returned a different schedule scope or an invalid page.");
         return page;
+    }
+
+    /// <summary>
+    /// Checks that a page is strictly ordered: by name in one tenant, or by (tenant, name) in a page of every tenant, where each item
+    /// names its tenant. An item of a one-tenant page names no tenant.
+    /// </summary>
+    private static bool IsOrderedPage(ScheduleDescriptorV1[] items, bool allTenants)
+    {
+        for (int index = 0; index < items.Length; index++)
+        {
+            if ((items[index].Tenant is null) == allTenants) return false;
+            if (index == 0) continue;
+            int tenant = allTenants ? string.CompareOrdinal(items[index - 1].Tenant, items[index].Tenant) : 0;
+            if (tenant > 0 || (tenant == 0 && string.CompareOrdinal(items[index - 1].Name, items[index].Name) >= 0)) return false;
+        }
+
+        return true;
     }
 }

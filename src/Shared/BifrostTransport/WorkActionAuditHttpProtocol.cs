@@ -10,6 +10,8 @@ internal static class WorkActionAuditHttpProtocol
     private const string WorkResource = "/jobs/by-work";
     internal const string Route = WorkResource + "/{service}/{job}/{version:long:min(1)}/{workId:guid}/actions/{decisionId:guid}";
     internal const string StopRoute = Route + "/stop";
+    internal const string FailReviewRoute = Route + "/revisions/{expectedRevision:long}/fail";
+    internal const string CancelReviewRoute = Route + "/revisions/{expectedRevision:long}/cancel";
 
     internal static string Path(JobKeyV1 job, Guid workId, Guid decisionId) => string.Create(CultureInfo.InvariantCulture,
         $"{WorkResource}/{Uri.EscapeDataString(job.Service)}/{Uri.EscapeDataString(job.Job)}/{job.Version}/{workId:N}/actions/{decisionId:N}");

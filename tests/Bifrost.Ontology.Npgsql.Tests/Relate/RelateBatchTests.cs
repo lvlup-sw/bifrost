@@ -93,7 +93,7 @@ public class RelateBatchTests
         IObjectSetWriter writer = harness.Provider;
 
         await Assert.That(async () =>
-                await writer.RelateAsync("FmNode", "a", "links_to", "FmNode", "ghost"))
+                await writer.RelateAsync(new RelateRequest { SourceDescriptor = "FmNode", SourceId = "a", LinkName = "links_to", TargetDescriptor = "FmNode", TargetId = "ghost" }))
             .Throws<RelationEndpointNotFoundException>();
 
         await Assert.That(await harness.JunctionRowCountAsync()).IsEqualTo(0);

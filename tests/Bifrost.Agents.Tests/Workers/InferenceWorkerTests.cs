@@ -40,7 +40,7 @@ public sealed class InferenceWorkerTests
         var summary = scope.ServiceProvider.GetRequiredKeyedService<AgentWorker<string, string, string>>(Binding.Identity);
         var excerpt = scope.ServiceProvider.GetRequiredKeyedService<AgentWorker<string, string, string>>(second.Identity);
 
-        var authority = new AgentAuthority("tenant-a", "operator", []);
+        var authority = new AgentAuthority { Tenant = "tenant-a", Actor = "operator", Grants = [] };
         var summaryStamp = new AgentAttempt(Binding.Identity, authority, "review-1", 1, "attempt-1");
         var excerptStamp = new AgentAttempt(second.Identity, authority, "review-2", 1, "attempt-2");
         await Assert.That(summary.Binding.Handler).IsEqualTo("notes.inference");
@@ -62,7 +62,7 @@ public sealed class InferenceWorkerTests
         AgentToolSession? retained = null;
         var audit = new AuditSink();
         var grants = new List<string> { "note.read" };
-        var authority = new AgentAuthority("tenant-a", "sam", grants);
+        var authority = new AgentAuthority { Tenant = "tenant-a", Actor = "sam", Grants = [.. grants] };
         var stamp = new AgentAttempt(Binding.Identity, authority, "review-1", 2, "claim-1");
         grants.Add("note.write");
 
@@ -128,7 +128,7 @@ public sealed class InferenceWorkerTests
         });
         var worker = new AgentWorker<string, string, string>(Binding, provider, new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 1 }, FixtureJson.Default.String,
             FixtureJson.Default.String, tools: [tool], authorizer: new GrantAuthorizer());
-        var attempt = new AgentAttempt(Binding.Identity, new("team-a", "reviewer", ["summarize.read"]), "visit-4", 1, "attempt-4");
+        var attempt = new AgentAttempt(Binding.Identity, new() { Tenant = "team-a", Actor = "reviewer", Grants = ["summarize.read"] }, "visit-4", 1, "attempt-4");
         var pending = worker.RunAsync("note", attempt).AsTask();
         try
         {
@@ -155,7 +155,7 @@ public sealed class InferenceWorkerTests
             var evidence = context.Evidence.Single();
             return new AgentFinal<string>($"{evidence.Value}:{evidence.Source}:{evidence.Revision}");
         }), new AgentLimits { EvidenceItems = 3, EvidenceBytes = 20, ToolCalls = 0 }, FixtureJson.Default.String, FixtureJson.Default.String, [source]);
-        var authority = new AgentAuthority("tenant-b", "reviewer", ["evidence.read"]);
+        var authority = new AgentAuthority { Tenant = "tenant-b", Actor = "reviewer", Grants = ["evidence.read"] };
         var candidate = await worker.RunAsync("bound", new(Binding.Identity, authority, "review-2", 1, "attempt-1"));
         await Assert.That(candidate!.ReadOutput(FixtureJson.Default.String)).IsEqualTo("abc:notes:v1");
         await Assert.That(source.ItemsRead).IsEqualTo(2);
@@ -176,7 +176,7 @@ public sealed class InferenceWorkerTests
     [Test]
     public async Task OnlyCommittedFinalOutputCanAdvance()
     {
-        var authority = new AgentAuthority("tenant-a", "reviewer", []);
+        var authority = new AgentAuthority { Tenant = "tenant-a", Actor = "reviewer", Grants = [] };
         var initial = new AgentAttempt(Binding.Identity, authority, "visit-1", 1, "claim-1");
         var current = new AgentAttempt(Binding.Identity, authority, "visit-1", 2, "claim-2");
         var outputStore = new FixtureOutputStore(current);
@@ -218,7 +218,7 @@ public sealed class InferenceWorkerTests
                 return final.Text;
             });
         var worker = new AgentWorker<string, string, string>(Binding, provider, new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 0 }, FixtureJson.Default.String, FixtureJson.Default.String);
-        var attempt = new AgentAttempt(Binding.Identity, new("tenant-a", "reviewer", []), "visit-2", 1, "claim-3");
+        var attempt = new AgentAttempt(Binding.Identity, new() { Tenant = "tenant-a", Actor = "reviewer", Grants = [] }, "visit-2", 1, "claim-3");
         await Assert.That(await worker.RunAsync("summarize the note", attempt)).IsNull();
         await Assert.That(decoded).IsEqualTo(0);
 
@@ -257,7 +257,7 @@ public sealed class InferenceWorkerTests
         });
         var worker = new AgentWorker<string, string, string>(Binding, provider, new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 1 }, FixtureJson.Default.String,
             FixtureJson.Default.String, tools: [tool], authorizer: authorizer);
-        var attempt = new AgentAttempt(Binding.Identity, new("tenant-a", "sam", ["note.read"]), "review-4", 1, "attempt-4");
+        var attempt = new AgentAttempt(Binding.Identity, new() { Tenant = "tenant-a", Actor = "sam", Grants = ["note.read"] }, "review-4", 1, "attempt-4");
         await Assert.That(await worker.RunAsync("review", attempt)).IsNull();
         await Assert.That(invoked).IsEqualTo(0);
     }
@@ -289,7 +289,7 @@ public sealed class InferenceWorkerTests
         });
         var worker = new AgentWorker<string, string, string>(Binding, provider, new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 1 }, FixtureJson.Default.String,
             FixtureJson.Default.String, tools: [tool], authorizer: authorizer, audit: audit);
-        var attempt = new AgentAttempt(Binding.Identity, new("tenant-a", "sam", ["note.read"]), "review-4", 1, "attempt-4");
+        var attempt = new AgentAttempt(Binding.Identity, new() { Tenant = "tenant-a", Actor = "sam", Grants = ["note.read"] }, "review-4", 1, "attempt-4");
         await Assert.That(await worker.RunAsync("review", attempt)).IsNull();
         await Assert.That(invoked).IsEqualTo(0);
         await Assert.That(audit.Decisions.Last().Status).IsEqualTo(AgentToolStatus.Denied);
@@ -310,7 +310,7 @@ public sealed class InferenceWorkerTests
         });
         var worker = new AgentWorker<string, string, string>(Binding, provider, new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 1, ToolOutputBytes = 10 },
             FixtureJson.Default.String, FixtureJson.Default.String, tools: [tool], authorizer: new GrantAuthorizer());
-        var attempt = new AgentAttempt(Binding.Identity, new("tenant-a", "sam", ["note.read"]), "review-4", 1, "attempt-4");
+        var attempt = new AgentAttempt(Binding.Identity, new() { Tenant = "tenant-a", Actor = "sam", Grants = ["note.read"] }, "review-4", 1, "attempt-4");
         await Assert.That(await worker.RunAsync("review", attempt)).IsNull();
     }
 
@@ -320,7 +320,7 @@ public sealed class InferenceWorkerTests
         var provider = new FixtureProvider(_ => new AgentFinal<string>(null!));
         var worker = new AgentWorker<string, string, string>(Binding, provider, new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 0 }, FixtureJson.Default.String,
             FixtureJson.Default.String);
-        var attempt = new AgentAttempt(Binding.Identity, new("tenant-a", "sam", []), "review-4", 1, "attempt-4");
+        var attempt = new AgentAttempt(Binding.Identity, new() { Tenant = "tenant-a", Actor = "sam", Grants = [] }, "review-4", 1, "attempt-4");
         var store = new FixtureOutputStore(attempt);
         await Assert.That(await worker.RunAndCommitAsync("review", attempt, store)).IsNull();
         await Assert.That(store.Advances).IsEqualTo(0);

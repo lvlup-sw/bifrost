@@ -232,7 +232,6 @@ public sealed class BuilderApiBaselineTests
         "Bifrost.Steps.StepContext.Timestamp.init -> void",
         "Bifrost.Steps.StepContext.WorkflowId.get -> System.Guid",
         "Bifrost.Steps.StepContext.WorkflowId.init -> void",
-        "static Bifrost.Steps.StepContext.Create(System.Guid workflowId, string! stepName, string! currentPhase) -> Bifrost.Steps.StepContext!",
         "Bifrost.Definitions.WorkflowActionReference.ActionName.get -> string!",
         "Bifrost.Definitions.WorkflowActionReference.Deconstruct(out string! domainName, out string! objectTypeName, out string! actionName) -> void",
         "Bifrost.Definitions.WorkflowActionReference.DomainName.get -> string!",
@@ -245,9 +244,10 @@ public sealed class BuilderApiBaselineTests
     {
         var shipped = await File.ReadAllTextAsync(ShippedBaselinePath);
         var unshipped = await File.ReadAllTextAsync(UnshippedBaselinePath);
-        var baselineLines = (shipped + "\n" + unshipped)
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(static line => !line.StartsWith("*REMOVED*", StringComparison.Ordinal));
+        var lines = (shipped + "\n" + unshipped).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var removed = lines.Where(static line => line.StartsWith("*REMOVED*", StringComparison.Ordinal))
+            .Select(static line => line["*REMOVED*".Length..]).ToHashSet(StringComparer.Ordinal);
+        var baselineLines = lines.Where(line => !line.StartsWith("*REMOVED*", StringComparison.Ordinal) && !removed.Contains(line));
 
         var (unreviewed, missing) = ReviewMemberLines(baselineLines);
 

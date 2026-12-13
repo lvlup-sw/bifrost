@@ -44,7 +44,7 @@ public class BestObservedContractTests
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
         {
-            await held.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await held.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
             await Assert.That(queue.Count).IsEqualTo(1);
             await Assert.That(queue.TryPeekBestObserved(out _, out _)).IsFalse();
             await Assert.That(queue.TryDequeueBestObserved(out _, out _)).IsFalse();
@@ -52,7 +52,7 @@ public class BestObservedContractTests
         finally
         {
             release.Set();
-            await writer.WaitAsync(TimeSpan.FromSeconds(5));
+            await writer.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
         }
     }
 }

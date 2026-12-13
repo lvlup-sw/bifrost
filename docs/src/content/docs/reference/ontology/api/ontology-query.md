@@ -17,12 +17,12 @@ Namespace: `Bifrost.Ontology.Query`. Source: `src/Bifrost.Ontology/Query/IOntolo
 | Core | `GetLinks(string objectType)` | `IReadOnlyList<LinkDescriptor>` |
 | Core | `GetImplementors(string interfaceName)` | `IReadOnlyList<ObjectTypeDescriptor>` |
 | Preconditions | `GetCandidateActions(string objectType, ActionFacts? facts)` | `IReadOnlyList<ActionCandidateEvaluation>` |
-| Preconditions | `GetCandidateActions(string domain, string objectType, ActionFacts? facts)` | `IReadOnlyList<ActionCandidateEvaluation>` |
-| Preconditions | `GetCandidateActionsAsync(ActionPrincipal, domain, objectType, objectId, ActionFacts?, CancellationToken)` | `Task<IReadOnlyList<ActionCandidateEvaluation>>` |
+| Preconditions | `GetCandidateActions(OntologyNodeRef type, ActionFacts? facts)` | `IReadOnlyList<ActionCandidateEvaluation>` |
+| Preconditions | `GetCandidateActionsAsync(ActionPrincipal, OntologyNodeRef target, ActionFacts?, CancellationToken)` | `Task<IReadOnlyList<ActionCandidateEvaluation>>` |
 | Preconditions | `GetValidActions(string objectType, ActionFacts? facts)` | `IReadOnlyList<ActionDescriptor>` |
-| Preconditions | `GetValidActionsAsync(ActionPrincipal, domain, objectType, objectId, ActionFacts?, CancellationToken)` | `Task<IReadOnlyList<ActionDescriptor>>` |
+| Preconditions | `GetValidActionsAsync(ActionPrincipal, OntologyNodeRef target, ActionFacts?, CancellationToken)` | `Task<IReadOnlyList<ActionDescriptor>>` |
 | Preconditions | `GetActionConstraintReport(string objectType, ActionFacts? facts)` | `IReadOnlyList<ActionConstraintReport>` |
-| Preconditions | `GetActionConstraintReport(string domain, string objectType, ActionFacts? facts)` | `IReadOnlyList<ActionConstraintReport>` |
+| Preconditions | `GetActionConstraintReport(OntologyNodeRef type, ActionFacts? facts)` | `IReadOnlyList<ActionConstraintReport>` |
 | Postconditions | `TracePostconditions(string objectType, string actionName, int maxDepth)` | `IReadOnlyList<PostconditionTrace>` |
 | Lifecycle | `GetActionsForState(string objectType, string stateName)` | `IReadOnlyList<ActionDescriptor>` |
 | Lifecycle | `GetTransitionsFrom(string objectType, string stateName)` | `IReadOnlyList<LifecycleTransitionDescriptor>` |
@@ -63,7 +63,7 @@ forms supply the principal/target context needed by relation and custom evaluato
 
 Domain-qualified overloads are the recommended call site when multiple domains
 may register the same object name. The default
-`GetActionConstraintReport(domain, objectType, facts)` implementation falls
+`GetActionConstraintReport(type, facts)` implementation falls
 back to the simple-name overload only for compatibility with test doubles.
 
 ### Postcondition tracing

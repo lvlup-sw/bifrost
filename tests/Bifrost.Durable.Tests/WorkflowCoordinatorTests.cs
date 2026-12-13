@@ -217,7 +217,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task ApprovalCommitsOneEligibleDecisionAndUsesTheOriginalTimeout()
     {
-        await using var fixture = await Fixture.StartAsync(approvalTimeout: TimeSpan.FromMilliseconds(900));
+        await using var fixture = await Fixture.StartAsync(approvalTimeout: TestTiming.Deadline(TimeSpan.FromMilliseconds(900)));
         var timely = fixture.NewRun();
         await fixture.Coordinator.StartAsync(timely, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
         var first = (await fixture.ReadRunAsync(timely))!;
@@ -503,6 +503,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteJobWorkStop? WorkStop => scope.ServiceProvider.GetService<IRemoteJobWorkStop>();
 
+        public IRemoteJobWorkReviewResolution? ReviewResolution => scope.ServiceProvider.GetService<IRemoteJobWorkReviewResolution>();
+
         public IRemoteJobActionAudit? ActionAudit => scope.ServiceProvider.GetService<IRemoteJobActionAudit>();
 
         public IRemoteTenantCounts? TenantCounts => scope.ServiceProvider.GetService<IRemoteTenantCounts>();
@@ -661,7 +663,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<Guid> WaitForAsync(string hop, Func<Task<Guid?>> load)
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var limit = TestTiming.Deadline(TimeSpan.FromSeconds(15));
+            using var timeout = new CancellationTokenSource(limit);
             try
             {
                 while (true)
@@ -676,7 +679,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
             catch (OperationCanceledException exception) when (timeout.IsCancellationRequested)
             {
-                throw new TimeoutException($"The durable fixture did not observe {hop} within 15 seconds.", exception);
+                throw new TimeoutException($"The durable fixture did not observe {hop} within {limit.TotalSeconds:N0} seconds.", exception);
             }
         }
 
@@ -698,7 +701,7 @@ public sealed partial class WorkflowCoordinatorTests
             string? coordinatorArtifact = null, WorkflowActivation? retained = null,
             Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customBindings = null,
             bool productionFastPath = false, Func<int, JobAttemptContext, CancellationToken, ValueTask<int>>? inProcessWorker = null,
-            Func<DurableJobRoute, DurableJobRoute>? configureRoute = null)
+            Func<DurableJobRoute, DurableJobRoute>? configureRoute = null, CompiledService? retainedService = null)
         {
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
@@ -765,6 +768,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     options.Services.AddBifrostDurableRemoteCancelledWorkReruns<ParityAuthority>();
                     options.Services.AddBifrostDurableWorkStop<ParityAuthority>();
+                    options.Services.AddBifrostDurableWorkReviewResolution<ParityAuthority>();
                     options.Services.AddBifrostDurableWorkActionAudit<ParityAuthority>();
                 }
 
@@ -799,9 +803,10 @@ public sealed partial class WorkflowCoordinatorTests
                     options.Services.AddBifrostDurableRemoteEffectFreeReruns<FixtureRerunAccess>();
                 }
 
+                CompiledService[] graphs = retainedService is null ? [compiled] : [compiled, retainedService];
                 options.Services.AddSingleton(new DurableDispatchRoutes(
-                    [compiled.Dispatcher],
-                    [.. compiled.Worker.Jobs.Select(job => (configureRoute ?? (route => route))(new DurableJobRoute(compiled.Digest, job.Key, pool, allocationLimits ?? (fork ? new() { Pool = 2, PerTenant = 2 } : new() { Pool = 1, PerTenant = 1 })) { Pending = pending ?? new() { Pool = 64, PerTenant = 16 }, WorkClass = workClass }))],
+                    [.. graphs.Select(graph => graph.Dispatcher)],
+                    [.. graphs.SelectMany(graph => graph.Worker.Jobs.Select(job => (configureRoute ?? (route => route))(new DurableJobRoute(graph.Digest, job.Key, pool, allocationLimits ?? (fork ? new() { Pool = 2, PerTenant = 2 } : new() { Pool = 1, PerTenant = 1 })) { Pending = pending ?? new() { Pool = 64, PerTenant = 16 }, WorkClass = workClass })))],
                     fairnessKey is null ? [] :
                         [DurableFairnessBinding.Create(compiled.Digest, "logical", "durable.conversation",
                             new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, fairnessKey)],
@@ -813,8 +818,13 @@ public sealed partial class WorkflowCoordinatorTests
                     if (inProcessWorker is not null)
                     {
                         var handle = new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema);
-                        options.Services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, FixtureFairnessJson.Default.Options)
-                            .Bind(handle, (_, input, attempt, ct) => inProcessWorker(input, attempt, ct));
+                        var workers = options.Services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, FixtureFairnessJson.Default.Options);
+                        if (retainedService is not null)
+                        {
+                            workers.Retain(retainedService.Worker, retained!.Manifest, retained.Manifest.Workers);
+                        }
+
+                        workers.Bind(handle, (_, input, attempt, ct) => inProcessWorker(input, attempt, ct));
                         options.Services.AddBifrostInProcessWorker();
                     }
                     else
@@ -844,6 +854,11 @@ public sealed partial class WorkflowCoordinatorTests
                         ? [Check(RoleArtifacts.Requirements(compiled.Coordinator)), Check(RoleArtifacts.Requirements(compiled.Dispatcher))]
                         : [Check(RoleArtifacts.Requirements(compiled.Coordinator)), Check(RoleArtifacts.Requirements(compiled.Dispatcher)),
                             Check(RoleArtifacts.Requirements(compiled.Worker))];
+                    if (retainedService is not null)
+                    {
+                        hosted = [.. hosted, Check(RoleArtifacts.Requirements(retainedService.Dispatcher)), Check(RoleArtifacts.Requirements(retainedService.Worker))];
+                    }
+
                     options.UseBifrostDurableWorkflow(connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" }, hosted);
                     if (polling is null)
                     {
@@ -899,7 +914,10 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 await host.StartAsync();
-                return new Fixture(host, host.Services.CreateAsyncScope(), NpgsqlDataSource.Create(connection), compiled.Digest, pool, fault, schema + "doc");
+                return new Fixture(host, host.Services.CreateAsyncScope(), NpgsqlDataSource.Create(connection), compiled.Digest, pool, fault, schema + "doc")
+                {
+                    OwnedSchema = providerSchema is null ? schema : null,
+                };
             }
             catch
             {
@@ -925,11 +943,25 @@ public sealed partial class WorkflowCoordinatorTests
             return await command.ExecuteScalarAsync();
         }
 
+        /// <summary>Gets the schema prefix that this fixture generated and drops on dispose, or null when a test shares its schema.</summary>
+        /// <remarks>
+        /// Each fixture creates three schemas. Left behind, they grow the catalog by hundreds of schemas a run,
+        /// and every later run on the same database migrates and queries more slowly.
+        /// </remarks>
+        public string? OwnedSchema { get; init; }
+
         public async ValueTask DisposeAsync()
         {
             await scope.DisposeAsync();
             await host.StopAsync();
             host.Dispose();
+            if (this.OwnedSchema is { } owned)
+            {
+                await using var drop = inspector.CreateCommand(
+                    $"DROP SCHEMA IF EXISTS \"{owned}doc\", \"{owned}msg\", \"{owned}queue\" CASCADE");
+                await drop.ExecuteNonQueryAsync();
+            }
+
             await inspector.DisposeAsync();
         }
 

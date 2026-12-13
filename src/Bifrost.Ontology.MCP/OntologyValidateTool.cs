@@ -110,10 +110,7 @@ public sealed class OntologyValidateTool
         {
             var facts = MergeKnownPropsAndArgs(intent.KnownProperties, action.Arguments);
 
-            var reports = _query.GetActionConstraintReport(
-                action.Subject.Domain,
-                action.Subject.ObjectTypeName,
-                facts);
+            var reports = _query.GetActionConstraintReport(action.Subject, facts);
 
             ActionConstraintReport? report = null;
             for (var r = 0; r < reports.Count; r++)

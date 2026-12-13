@@ -9,7 +9,7 @@ public sealed class InProcessOutputPersistenceTests
     public async Task ATransientStorageFailureIsRetriedUntilTheOutputIsStored()
     {
         var attempts = 0;
-        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var lifetime = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
 
         await InProcessWorkerLauncher.PersistAsync(() =>
             ++attempts < 3 ? Task.FromException(new InvalidOperationException("storage unavailable")) : Task.CompletedTask,

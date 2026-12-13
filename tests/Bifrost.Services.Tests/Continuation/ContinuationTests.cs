@@ -268,7 +268,7 @@ public sealed class ContinuationTests
         var planned = await planner.ResumeAsync(notice, transaction);
         await Assert.That(planned.Disposition).IsEqualTo(ContinuationDisposition.Selected);
         var commit = transaction.CommitAsync();
-        await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(3));
+        await barrier.Reached.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(3)));
         barrier.Interrupt();
         try
         {

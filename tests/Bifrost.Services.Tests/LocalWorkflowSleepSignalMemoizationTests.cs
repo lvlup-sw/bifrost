@@ -99,40 +99,52 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
         var timers = new TimerSignalingTimeProvider(clock);
         var runner = new LocalWorkflowRunner(compiled, new TestBindings(anchor), dispatcher, jobs, timers);
 
+        var blankKey = await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await runner.DeliverSignalAsync(
+                new LocalWorkflowScope { Tenant = "tenant-a", Scope = "order-1" },
+                new WorkflowSignal { Name = "payment.webhook", DeliveryKey = " ", PayloadSchema = SignalSchemaId },
+                new WebhookPayload(25, "early"),
+                SleepSignalTestJsonContext.Default.WebhookPayload));
+        await Assert.That(blankKey!.ParamName).IsEqualTo("signal");
+        var noGeneration = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
+            await runner.DeliverSignalAsync(
+                new LocalWorkflowScope { Tenant = "tenant-a", Scope = "order-1", Generation = 0 },
+                new WorkflowSignal { Name = "payment.webhook", DeliveryKey = "deliv-0", PayloadSchema = SignalSchemaId },
+                new WebhookPayload(25, "early"),
+                SleepSignalTestJsonContext.Default.WebhookPayload));
+        await Assert.That(noGeneration!.ParamName).IsEqualTo("scope");
+        var blankTenant = await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await runner.RunAsync(
+                new VersionedKey("checkout", 1),
+                new LocalWorkflowScope { Tenant = " ", Scope = "order-1" },
+                new FlowState(10, "init"),
+                SleepSignalTestJsonContext.Default.FlowState));
+        await Assert.That(blankTenant!.ParamName).IsEqualTo("scope");
+
         var early = await runner.DeliverSignalAsync(
-            "tenant-a",
-            "order-1",
-            "payment.webhook",
-            "deliv-1",
-            SignalSchemaId,
+            new LocalWorkflowScope { Tenant = "tenant-a", Scope = "order-1" },
+            new WorkflowSignal { Name = "payment.webhook", DeliveryKey = "deliv-1", PayloadSchema = SignalSchemaId },
             new WebhookPayload(25, "early"),
             SleepSignalTestJsonContext.Default.WebhookPayload);
         await Assert.That(early.Disposition).IsEqualTo(LocalSignalDeliveryDisposition.Buffered);
 
         var duplicateEarly = await runner.DeliverSignalAsync(
-            "tenant-a",
-            "order-1",
-            "payment.webhook",
-            "deliv-1",
-            SignalSchemaId,
+            new LocalWorkflowScope { Tenant = "tenant-a", Scope = "order-1" },
+            new WorkflowSignal { Name = "payment.webhook", DeliveryKey = "deliv-1", PayloadSchema = SignalSchemaId },
             new WebhookPayload(25, "early"),
             SleepSignalTestJsonContext.Default.WebhookPayload);
         await Assert.That(duplicateEarly.Disposition).IsEqualTo(LocalSignalDeliveryDisposition.Duplicate);
 
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await runner.DeliverSignalAsync(
-                "tenant-a",
-                "order-1",
-                "payment.webhook",
-                "deliv-1",
-                SignalSchemaId,
+                new LocalWorkflowScope { Tenant = "tenant-a", Scope = "order-1" },
+                new WorkflowSignal { Name = "payment.webhook", DeliveryKey = "deliv-1", PayloadSchema = SignalSchemaId },
                 new WebhookPayload(999, "tampered"),
                 SleepSignalTestJsonContext.Default.WebhookPayload));
 
         var runTask = runner.RunAsync(
             new VersionedKey("checkout", 1),
-            "tenant-a",
-            "order-1",
+            new LocalWorkflowScope { Tenant = "tenant-a", Scope = "order-1" },
             new FlowState(10, "init"),
             SleepSignalTestJsonContext.Default.FlowState);
 
@@ -148,11 +160,8 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
         await Assert.That(runTask.IsCompleted).IsFalse();
 
         var active = await runner.DeliverSignalAsync(
-            "tenant-a",
-            "order-1",
-            "payment.webhook",
-            "deliv-2",
-            SignalSchemaId,
+            new LocalWorkflowScope { Tenant = "tenant-a", Scope = "order-1" },
+            new WorkflowSignal { Name = "payment.webhook", DeliveryKey = "deliv-2", PayloadSchema = SignalSchemaId },
             new WebhookPayload(40, "live"),
             SleepSignalTestJsonContext.Default.WebhookPayload);
         await Assert.That(active.Disposition).IsEqualTo(LocalSignalDeliveryDisposition.Consumed);
@@ -212,8 +221,7 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
 
         var runTask = runner.RunAsync(
             new VersionedKey("await-only", 1),
-            "tenant-a",
-            "order-timeout",
+            new LocalWorkflowScope { Tenant = "tenant-a", Scope = "order-timeout" },
             new FlowState(7, "waiting"),
             SleepSignalTestJsonContext.Default.FlowState);
 
@@ -273,15 +281,23 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
 
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await runner.DeliverSignalAsync(
-                "tenant-a", "order-1", "approval.webhook", "deliv-1", IntSchemaId, 5, SleepSignalTestJsonContext.Default.Int32));
+                new LocalWorkflowScope { Tenant = "tenant-a", Scope = "order-1" },
+                new WorkflowSignal { Name = "approval.webhook", DeliveryKey = "deliv-1", PayloadSchema = IntSchemaId },
+                5,
+                SleepSignalTestJsonContext.Default.Int32));
 
         var valid = await runner.DeliverSignalAsync(
-            "tenant-a", "order-1", "approval.webhook", "deliv-1", SignalSchemaId, new WebhookPayload(5, "fixed"),
+            new LocalWorkflowScope { Tenant = "tenant-a", Scope = "order-1" },
+            new WorkflowSignal { Name = "approval.webhook", DeliveryKey = "deliv-1", PayloadSchema = SignalSchemaId },
+            new WebhookPayload(5, "fixed"),
             SleepSignalTestJsonContext.Default.WebhookPayload);
         await Assert.That(valid.Disposition).IsEqualTo(LocalSignalDeliveryDisposition.Buffered);
 
         var completed = await runner.RunAsync(
-            new VersionedKey("await-only", 1), "tenant-a", "order-1", new FlowState(1, "waiting"), SleepSignalTestJsonContext.Default.FlowState);
+            new VersionedKey("await-only", 1),
+            new LocalWorkflowScope { Tenant = "tenant-a", Scope = "order-1" },
+            new FlowState(1, "waiting"),
+            SleepSignalTestJsonContext.Default.FlowState);
         await Assert.That(completed.Outcome).IsEqualTo(EdgeKind.Success);
         await Assert.That(completed.State.Total).IsEqualTo(6);
     }
@@ -366,8 +382,7 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
 
         var result = await runner.RunAsync(
             new VersionedKey("memo-flow", 1),
-            "tenant-a",
-            "memo-scope-1",
+            new LocalWorkflowScope { Tenant = "tenant-a", Scope = "memo-scope-1" },
             new FlowState(5, "start"),
             SleepSignalTestJsonContext.Default.FlowState);
 
@@ -430,7 +445,7 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
 
                 var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 this.waiters.Add((count, ready));
-                return ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                return ready.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
             }
         }
 

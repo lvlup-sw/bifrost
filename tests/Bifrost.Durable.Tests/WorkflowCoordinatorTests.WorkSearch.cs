@@ -25,7 +25,7 @@ public sealed partial class WorkflowCoordinatorTests
             allocationLimits: new AllocationLimits { Pool = 12, PerTenant = 12, ReceiptRetention = TimeSpan.FromMicroseconds(1) });
         var run = fixture.NewRun();
         var other = fixture.NewRun();
-        var principal = new RemoteJobPrincipal(run.Tenant, "producer");
+        var principal = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "producer" };
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var from = DateTimeOffset.UtcNow.AddMinutes(-1);
         await fixture.Coordinator.StartAsync(run, Json(0), inputs);

@@ -30,7 +30,7 @@ public sealed partial class ScheduleJournalTests
     public async Task ArchivedManualOccurrenceRetainsItsWorkAndRejectsASecondAdmission(bool postgres)
     {
         await using var source = DataSource();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var ct = timeout.Token;
         var scope = new ScheduleScope($"archive-{Guid.NewGuid():N}", "tenant-a", "report");
         var service = Service.Create(scope.Service);

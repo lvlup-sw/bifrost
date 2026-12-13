@@ -54,7 +54,7 @@ public sealed partial class WorkflowTransactions
         if (this.recovery is not null)
         {
             throw new InvalidOperationException(
-                "A host protected by an independent recovery session cannot admit work in a caller-owned transaction.");
+                "A host protected by an independent recovery session cannot write workflow state in a caller-owned transaction.");
         }
 
         if (this.runtime.Storage is not MessageDatabase<NpgsqlConnection> database)
@@ -85,11 +85,22 @@ public sealed partial class WorkflowTransactions
                 BatchDispatch = this.BatchDispatchAvailable,
             };
 
-            result = await work(context, cancellationToken);
-            await context.WriteHistoryAsync(cancellationToken);
-            await session.SaveChangesAsync(cancellationToken);
-            await context.ObserveWriteAsync("documents", cancellationToken);
-            await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken);
+            await transaction.SaveAsync(CallerSavepoint, cancellationToken);
+            try
+            {
+                result = await work(context, cancellationToken);
+                await context.WriteHistoryAsync(cancellationToken);
+                await session.SaveChangesAsync(cancellationToken);
+                await context.ObserveWriteAsync("documents", cancellationToken);
+                await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken);
+                await transaction.ReleaseAsync(CallerSavepoint, CancellationToken.None);
+            }
+            catch (Exception) when (transaction.Connection is not null)
+            {
+                await UndoCallerWritesAsync(transaction);
+                throw;
+            }
+
             stagedAdmissions = context.TakeStagedAdmissions();
             stagedPoolWakes = context.TakeStagedPoolWakes();
             stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
@@ -99,13 +110,29 @@ public sealed partial class WorkflowTransactions
             () => this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes)));
     }
 
+    private const string CallerSavepoint = "bifrost_caller_owned";
+
+    // Defense in depth: the contract is that a throw requires the caller to roll back. Returning to the savepoint keeps a
+    // caller that commits anyway from committing half-staged state when the failure was client-side. If the undo itself
+    // fails, the original exception still propagates and the caller must roll back.
+    private static async Task UndoCallerWritesAsync(NpgsqlTransaction transaction)
+    {
+        try
+        {
+            await transaction.RollbackAsync(CallerSavepoint, CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is NpgsqlException or InvalidOperationException)
+        {
+        }
+    }
+
     private void ValidateCallerTransaction(NpgsqlTransaction transaction)
     {
         var connection = transaction.Connection
             ?? throw new InvalidOperationException("The caller's transaction has already completed.");
         if (transaction.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.Unspecified))
         {
-            throw new InvalidOperationException("Caller-owned admission requires a read-committed transaction.");
+            throw new InvalidOperationException("A caller-owned transaction must be read-committed.");
         }
 
         var owned = new NpgsqlConnectionStringBuilder(this.dataSource.ConnectionString);

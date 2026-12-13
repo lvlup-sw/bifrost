@@ -46,7 +46,7 @@ public static partial class JobHttpEndpoints
 
         var (principal, target) = access;
         var reader = context.RequestServices.GetRequiredService<IRemoteLegacyWorkStatus>();
-        var status = await reader.FindLegacyWorkStatusAsync(new(principal.TenantId, principal.ActorId), target.Job, target.PhysicalPool,
+        var status = await reader.FindLegacyWorkStatusAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, target.Job, target.PhysicalPool,
             workId, context.RequestAborted);
         if (status is null)
         {

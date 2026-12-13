@@ -8,6 +8,7 @@ using Npgsql;
 using Quartz;
 using Quartz.Configuration;
 
+using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Execution.Scheduling;
@@ -22,10 +23,10 @@ public sealed class QuartzWakeOptions
     /// <summary>Gets or sets the compiled schedule service key whose journal receives wakes. Required.</summary>
     public string Service { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets the PostgreSQL connection used by Quartz. Required.</summary>
+    /// <summary>Gets or sets the PostgreSQL connection used by Quartz. Required unless <see cref="DataSourceFactory"/> is set.</summary>
     /// <remarks>
     /// With <see cref="ConfigureDataSource"/>, leave out the credential the callback supplies. With
-    /// <see cref="DataSourceFactory"/>, the factory's data source supplies every connection.
+    /// <see cref="DataSourceFactory"/>, leave it empty: the factory's data source supplies every connection.
     /// </remarks>
     public string ConnectionString { get; set; } = string.Empty;
 
@@ -46,6 +47,10 @@ public sealed class QuartzWakeOptions
     public Func<IServiceProvider, NpgsqlDataSource>? DataSourceFactory { get; set; }
 
     /// <summary>Gets or sets the real-time wake interval.</summary>
+    /// <remarks>
+    /// A host that starts with another interval than the stored poll trigger reschedules that trigger. In a cluster, the
+    /// last host to start sets the interval.
+    /// </remarks>
     public TimeSpan WakeInterval { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Gets or sets the scheduler idle wait period.</summary>
@@ -61,12 +66,24 @@ public sealed class QuartzWakeOptions
     public TimeProvider? CalendarClock { get; set; }
 
     /// <summary>Gets or sets whether Quartz can provision missing tables.</summary>
+    /// <remarks>
+    /// When it is set and <see cref="TablePrefix"/> names a schema, <c>MigrateBifrostWorkflowStorageAsync</c> creates that
+    /// schema. Quartz creates its tables when the scheduler starts.
+    /// </remarks>
     public bool ProvisionQuartzSchema { get; set; }
 
     /// <summary>Gets or sets whether the persistent store is enrolled in the PostgreSQL recovery epoch fence.</summary>
     public bool UseRecoveryFence { get; set; }
 
     internal bool UsesDataSource => this.ConfigureDataSource is not null || this.DataSourceFactory is not null;
+
+    /// <summary>
+    /// Quartz's PostgreSQL store refuses an empty connection string, even when a connection provider opens every
+    /// connection. A factory host with no connection string gives Quartz this placeholder, which never connects.
+    /// </summary>
+    internal string QuartzConnectionString =>
+        string.IsNullOrWhiteSpace(this.ConnectionString) && this.DataSourceFactory is not null
+            ? "Host=bifrost-quartz-data-source-factory" : this.ConnectionString;
 
     internal string SchedulerName =>
         "bifrost-schedule-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(this.Service)));
@@ -86,7 +103,11 @@ public static class QuartzWakeRegistration
         var options = new QuartzWakeOptions();
         configure(options);
         _ = new OperationKey(options.Service);
-        ArgumentException.ThrowIfNullOrWhiteSpace(options.ConnectionString);
+        if (options.DataSourceFactory is null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(options.ConnectionString);
+        }
+
         ArgumentOutOfRangeException.ThrowIfLessThan(options.WakeInterval, TimeSpan.FromMilliseconds(10));
         ArgumentOutOfRangeException.ThrowIfLessThan(options.IdleWaitTime, TimeSpan.FromSeconds(1));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.WakeLimit);
@@ -128,11 +149,11 @@ public static class QuartzWakeRegistration
             });
             builder.UsePersistentStore(store =>
             {
-                store.UsePostgres(NpgsqlFactory.Instance, options.ConnectionString);
+                store.UsePostgres(NpgsqlFactory.Instance, options.QuartzConnectionString);
                 if (options.UsesDataSource)
                 {
                     store.UseConnectionProvider(provider => new QuartzDataSourceProvider(
-                        provider.GetRequiredService<QuartzWakeDataSource>().Value, options.ConnectionString));
+                        provider.GetRequiredService<QuartzWakeDataSource>().Value));
                 }
 
                 store.UseClustering(cluster =>
@@ -155,6 +176,11 @@ public static class QuartzWakeRegistration
         if (options.UsesDataSource)
         {
             services.AddSingleton(provider => QuartzWakeDataSource.Create(options, provider));
+        }
+
+        if (options.ProvisionQuartzSchema && QuartzStorageMigration.Schema(options.TablePrefix) is not null)
+        {
+            services.AddSingleton<IDurableStorageMigration, QuartzStorageMigration>();
         }
 
         services.AddSingleton(provider => new WorkflowQuartzClock(new WorkflowScheduleRunner(
@@ -250,11 +276,16 @@ public static class QuartzWakeRegistration
             catch (ObjectAlreadyExistsException)
             {
                 if (await scheduler.GetTrigger(triggerKey, cancellationToken) is not ISimpleTrigger installed ||
-                    !installed.JobKey.Equals(jobKey) || installed.RepeatInterval != options.WakeInterval ||
+                    !installed.JobKey.Equals(jobKey) ||
                     installed.RepeatCount != ((ISimpleTrigger)expected).RepeatCount ||
                     installed.MisfireInstruction != ((ISimpleTrigger)expected).MisfireInstruction)
                 {
                     throw new InvalidOperationException("The installed Quartz poll differs from this service's wake settings.");
+                }
+
+                if (installed.RepeatInterval != options.WakeInterval)
+                {
+                    _ = await scheduler.RescheduleJob(triggerKey, expected, cancellationToken);
                 }
             }
         }

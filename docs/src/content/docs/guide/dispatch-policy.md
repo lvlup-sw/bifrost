@@ -54,6 +54,18 @@ A durable admission wake gives the physical pool a chance to grant its next elig
 
 A synchronous admission request returns the receipt for the requested invocation. A paused dispatcher can recover an existing receipt or schedule a retry. A scheduled occurrence keeps its own admission and settlement transaction.
 
+### When a supervised step waits to retry
+
+A supervised step that fails and waits for a scheduled retry gives back its place in the tenant limit (`PerTenant`) and in its fairness-key limit. Other work of the same tenant can start while it waits. The retry still counts toward the pool limit. A deferred visit of the tenant gets the free place on its next admission retry or pool wake.
+
+When the retry comes due, it counts toward the tenant and key limits again. The supervisor starts it only when the running work of the tenant and key, plus the due retries that came due before it, is below the limits. Otherwise the poll ends throttled. Due retries of one tenant start in due-time order, so they never block each other. The wait spends no attempt, dependency token or permit. In pools without relaxed priority, no new visit of the tenant gets the place first. In relaxed-priority pools, the shard counters count a retry again only when it starts. A deferred launch with a start time follows the same rules. A retry that waits past its external deadline ends as any late retry does.
+
+This applies to every grant path: single grants, batch grants, first-in-first-out pools and relaxed-priority pools. You do not need a flow delay to keep a tenant moving while one step backs off.
+
+### End a step with a failure that a retry cannot fix
+
+Throw `NonRetryableJobException` (namespace `Bifrost.Execution`) from a step to end it Failed at once, with no retry. The exception message becomes the failure reason, cut to 256 characters. Use it for errors that the same input always causes, such as input that is not valid. A routed launcher reports the same result with `IsolatedWorkerObservation.FinalFailure(reason)`. The effect reconciler still decides first: if it reports that the effect occurred, the work goes to review.
+
 [Dispatch policy benchmarks](../../../../architecture/benchmarks/dispatch-policies.md) · [PostgreSQL comparison (Warp, TickerQ, Hangfire)](../../../../architecture/benchmarks/postgres-dispatch-comparison.md)
 
 ### Commit application records with a PostgreSQL job

@@ -87,12 +87,13 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var actor = new RemoteJobPrincipal(principal.TenantId, principal.ActorId);
+        var actor = new RemoteJobPrincipal { TenantId = principal.TenantId, ActorId = principal.ActorId };
         var result = caseId is { } effect
             ? await context.RequestServices.GetRequiredService<IRemoteJobExternalRerun>()
-                .IssueExternalRerunAsync(actor, job, workId, decisionId, effect, caseRevision, body!, context.RequestAborted)
+                .IssueExternalRerunAsync(actor, new EffectReviewTarget { Job = job, WorkId = workId, CaseId = effect, DecisionId = decisionId },
+                    caseRevision, body!, context.RequestAborted)
             : await context.RequestServices.GetRequiredService<IRemoteJobEffectFreeRerun>()
-                .IssueEffectFreeRerunAsync(actor, job, workId, decisionId, body!, context.RequestAborted);
+                .IssueEffectFreeRerunAsync(actor, new EffectFreeRerunTarget { Job = job, WorkId = workId, DecisionId = decisionId }, body!, context.RequestAborted);
         if (result.Status != RemoteJobEffectFreeRerunStatus.Recorded)
         {
             context.Response.StatusCode = result.Status switch

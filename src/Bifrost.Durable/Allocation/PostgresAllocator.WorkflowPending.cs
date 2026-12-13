@@ -121,6 +121,60 @@ internal readonly record struct PendingIntentFacts(
 
 public sealed partial class PostgresAllocator
 {
+    /// <summary>
+    /// True for an allocated intent that holds a place in its tenant's and key's running limits. An intent whose supervised
+    /// retry is scheduled later than now gives its place back until the retry comes due. The pool-wide limit still counts it.
+    /// </summary>
+    internal const string HoldsTenantPlace = "(supervisor_retry_at IS NULL OR supervisor_retry_at <= clock_timestamp())";
+
+    /// <summary>The same test as <see cref="HoldsTenantPlace"/> for an intent row aliased as <c>i</c>.</summary>
+    internal const string HoldsTenantPlaceOfI = "(i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= clock_timestamp())";
+
+    private const string DueRetryHasPlaceSql = """
+        WITH me AS (
+            SELECT coalesce(supervisor_retry_at, '-infinity'::timestamptz) AS due
+            FROM bifrost_allocation.intent WHERE tenant = $2 AND work_id = $3
+        ), ahead AS (
+            SELECT i.fairness_key
+            FROM bifrost_allocation.intent AS i CROSS JOIN me
+            WHERE i.pool = $1 AND i.tenant = $2 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL AND i.work_id <> $3
+                AND (i.supervisor_retry_at IS NULL OR (i.supervisor_retry_at, i.work_id) < (me.due, $3))
+        )
+        SELECT count(*) < $4 AND ($5::text IS NULL OR count(*) FILTER (WHERE fairness_key = $5) < $6)
+        FROM ahead
+        """;
+
+    /// <summary>
+    /// Tells if a due supervised retry has a place in its tenant's and key's running limits. The count holds the work
+    /// with no retry mark and the due retries before this retry in due-time order. A later retry does not count, so
+    /// due retries of one tenant start one after another and never block each other.
+    /// </summary>
+    /// <param name="transaction">The supervisor transaction that holds the claim of the work.</param>
+    /// <param name="pool">The physical pool of the work.</param>
+    /// <param name="tenant">The tenant of the work.</param>
+    /// <param name="workId">The work that waits to retry.</param>
+    /// <param name="fairnessKey">The fairness key of the work, or null.</param>
+    /// <param name="limits">The route limits of the work.</param>
+    /// <param name="cancellationToken">Cancellation for the read.</param>
+    /// <returns>True when the retry can start.</returns>
+    internal static async Task<bool> DueRetryHasPlaceAsync(NpgsqlTransaction transaction, string pool, string tenant, Guid workId,
+        string? fairnessKey, AllocationLimits limits, CancellationToken cancellationToken)
+    {
+        string? key = limits.FairnessKey is null ? null : fairnessKey;
+        await using var command = new NpgsqlCommand(DueRetryHasPlaceSql, transaction.Connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pool });
+        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = tenant });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = workId });
+        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = limits.PerTenant });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)key ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter<int>
+        {
+            NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer,
+            TypedValue = limits.FairnessKey?.Concurrency ?? 0,
+        });
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     private const string ReadTenantPendingSql =
         "SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1 AND tenant = $2";
 
@@ -231,12 +285,12 @@ public sealed partial class PostgresAllocator
         FOR UPDATE OF i, p SKIP LOCKED
         """;
 
-    private const string SelectGlobalFifoWorkflowSql = """
+    private const string SelectGlobalFifoWorkflowSql = $"""
         WITH activity AS MATERIALIZED (
             SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
                    sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
             FROM bifrost_allocation.intent
-            WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
+            WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL AND {HoldsTenantPlace}
             GROUP BY tenant, coalesce(fairness_key, '')
         ), fast AS MATERIALIZED (
             SELECT fq.tenant, fq.lane_key, fq.scope, fq.generation, fq.invocation_id
@@ -277,12 +331,12 @@ public sealed partial class PostgresAllocator
         LIMIT 1
         """;
 
-    private const string SelectGlobalRankWorkflowSql = """
+    private const string SelectGlobalRankWorkflowSql = $"""
         WITH activity AS MATERIALIZED (
             SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
                    sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
             FROM bifrost_allocation.intent
-            WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
+            WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL AND {HoldsTenantPlace}
             GROUP BY tenant, coalesce(fairness_key, '')
         ), fast AS MATERIALIZED (
             SELECT fq.tenant, fq.lane_key, fq.scope, fq.generation, fq.invocation_id
@@ -323,12 +377,12 @@ public sealed partial class PostgresAllocator
         LIMIT 1
         """;
 
-    private const string SelectRotatedExactWorkflowSql = """
+    private const string SelectRotatedExactWorkflowSql = $"""
         WITH activity AS MATERIALIZED (
             SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
                    sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
             FROM bifrost_allocation.intent
-            WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
+            WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL AND {HoldsTenantPlace}
             GROUP BY tenant, coalesce(fairness_key, '')
         ), turn_fast AS MATERIALIZED (
             SELECT t.tenant, t.key AS lane_key, h.deadline, h.scope, h.generation, h.invocation_id
@@ -414,12 +468,12 @@ public sealed partial class PostgresAllocator
         LIMIT 1
         """;
 
-    private const string SelectRotatedRelaxedWorkflowSql = """
+    private const string SelectRotatedRelaxedWorkflowSql = $"""
         WITH activity AS MATERIALIZED (
             SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
                    sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
             FROM bifrost_allocation.intent
-            WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
+            WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL AND {HoldsTenantPlace}
             GROUP BY tenant, coalesce(fairness_key, '')
         ), turn_fast AS MATERIALIZED (
             SELECT t.tenant, t.key AS lane_key, h.deadline, h.scope, h.generation, h.invocation_id

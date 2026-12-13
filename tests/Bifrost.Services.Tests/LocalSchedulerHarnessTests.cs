@@ -14,7 +14,7 @@ public sealed class LocalSchedulerHarnessTests
     [Test]
     public async Task AdvancesDeliveryAndWaitsForHandlerCompletion()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
         var ct = timeout.Token;
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var schema = new Schema<string>("harness.input");

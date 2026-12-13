@@ -40,8 +40,7 @@ internal static class CoderSession
 
         var result = await runner.RunAsync(
             CoderCatalog.CompiledService.Transitions.Single().Key,
-            "coder-sample",
-            initialState.WorkflowId.ToString("N"),
+            new LocalWorkflowScope { Tenant = "coder-sample", Scope = initialState.WorkflowId.ToString("N") },
             new CoderRun(initialState, clock.GetUtcNow().Add(RunBudget)),
             CoderJson.Default.CoderRun,
             cancellationToken: cancellationToken);

@@ -145,17 +145,17 @@ public sealed partial class DurableCoordinator
     /// <summary>Delivers an external signal to a workflow run under the generation lock, consuming an active signal cursor or buffering early arrivals in FIFO order.</summary>
     public Task<DurableSignalDeliveryResult> DeliverSignalAsync(
         WorkflowRunIdentity run,
-        string signalName,
-        string deliveryId,
-        string payloadSchema,
+        WorkflowSignal signal,
         JsonElement payload,
         string? actor = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
-        ArgumentException.ThrowIfNullOrWhiteSpace(signalName);
-        ArgumentException.ThrowIfNullOrWhiteSpace(deliveryId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(payloadSchema);
+        ArgumentNullException.ThrowIfNull(signal);
+        var (signalName, deliveryId, payloadSchema) = (signal.Name, signal.DeliveryKey, signal.PayloadSchema);
+        ArgumentException.ThrowIfNullOrWhiteSpace(signalName, nameof(signal));
+        ArgumentException.ThrowIfNullOrWhiteSpace(deliveryId, nameof(signal));
+        ArgumentException.ThrowIfNullOrWhiteSpace(payloadSchema, nameof(signal));
         if (payload.ValueKind == JsonValueKind.Undefined)
         {
             throw new ArgumentException("Signal payload must be a defined JSON value.", nameof(payload));

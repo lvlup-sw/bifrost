@@ -197,7 +197,7 @@ public sealed class DurableDispatcher(
                             return null;
                         }
 
-                        var lease = await allocator.ClaimAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, cancellationToken);
+                        var lease = await allocator.ClaimSupervisedAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, cancellationToken);
                         return lease is null ? null : new(address, receipt.WorkId, lease.LeaseId);
                     }, cancellationToken);
                 if (claim is not null)
@@ -212,6 +212,15 @@ public sealed class DurableDispatcher(
         }
 
         return null;
+    }
+
+    // Allocation migration 28 records a lease as supervised only while this transaction-local setting is on. Only the
+    // supervisor's batch grant turns it on, so a batch grant of the work dispatcher still marks its leases as foreign.
+    private static async Task MarkSupervisedClaimsAsync(NpgsqlTransaction transaction, bool supervised, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("SELECT set_config('bifrost.supervised_claim', $1, true)", transaction.Connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter { Value = supervised ? "on" : "off" });
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     // Grants, leases and links up to `wanted` visits in one workflow transaction through the set-based grant.
@@ -231,7 +240,9 @@ public sealed class DurableDispatcher(
             return await transactions.ExecuteScopedAsync<IReadOnlyList<SupervisedClaim>>(ExecutionTransaction.Admit, Guid.NewGuid(), null, null,
                 async (context, cancellationToken) =>
                 {
+                    await MarkSupervisedClaimsAsync(context.Transaction, true, cancellationToken);
                     var grants = await allocator.GrantBatchAsync(context.Transaction, pool, wanted, limits, duration, cancellationToken);
+                    await MarkSupervisedClaimsAsync(context.Transaction, false, cancellationToken);
                     if (grants.Count == 0)
                     {
                         return [];

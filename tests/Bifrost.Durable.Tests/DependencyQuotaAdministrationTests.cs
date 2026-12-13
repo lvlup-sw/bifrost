@@ -15,8 +15,8 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var runner = new SupervisorRunner { LoseResponse = false };
         var dependency = "metered-" + Guid.NewGuid().ToString("N");
-        var stored = new DurableDependencyQuota(2, 5, 5m);
-        var declared = new DurableDependencyQuota(2, 10, 10m);
+        var stored = new DurableDependencyQuota { MaximumConcurrent = 2, Burst = 5, StartsPerSecond = 5m };
+        var declared = new DurableDependencyQuota { MaximumConcurrent = 2, Burst = 10, StartsPerSecond = 10m };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
             service: Compile(dependency: dependency),
             configureRoute: route => route with { Dependency = dependency, DependencyQuota = declared });
@@ -32,7 +32,7 @@ public sealed partial class WorkflowCoordinatorTests
         var startup = fixture.Services.GetServices<IHostedService>().OfType<IHostedLifecycleService>()
             .Single(service => service.GetType().Name == "SupervisorStartup");
         await Assert.That(async () => await startup.StartingAsync(CancellationToken.None)).Throws<InvalidOperationException>();
-        await Assert.That(async () => await fixture.Services.ChangeBifrostDependencyQuotaAsync(dependency, new(3, 10, 10m)))
+        await Assert.That(async () => await fixture.Services.ChangeBifrostDependencyQuotaAsync(dependency, new() { MaximumConcurrent = 3, Burst = 10, StartsPerSecond = 10m }))
             .Throws<InvalidOperationException>();
 
         await fixture.Services.ChangeBifrostDependencyQuotaAsync(dependency, declared);

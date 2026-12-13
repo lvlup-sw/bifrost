@@ -77,7 +77,7 @@ internal sealed class HandlerReentry(string database, string activation) : IWork
             var client=actor.ServiceProvider.GetRequiredService<IJobClient>();var supervisor=actor.ServiceProvider.GetRequiredService<AttemptSupervisor>();
             foreach(var input in new[]{8000,8001,8002})
             {
-                var receipt=((JobStartResult.Accepted)await client.StartJobAsync(job,input,"yield-"+input,ct)).Receipt;
+                var receipt=((JobStartResult<int>.Accepted)await client.StartJobAsync(job,input,"yield-"+input,ct)).Receipt;
                 var invocation=Guid.Parse(receipt.InvocationId);var work=Guid.Parse(receipt.WorkId);
                 var claim=(await supervisor.ClaimAsync(new(receipt.TenantId,$"standalone-{invocation:N}",1,invocation),work,ct))!;
                 if(input==8000)

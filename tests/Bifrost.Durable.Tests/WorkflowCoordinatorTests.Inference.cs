@@ -34,9 +34,9 @@ public sealed partial class WorkflowCoordinatorTests
         var lease = (await fixture.ClaimAsync(run.Tenant, work))!;
         var admission = new WorkerInferenceAdmission(intent.Address, work, lease.LeaseId, intent.Run.ActivationId!, intent.Executable!, Schema);
         var job = new CompiledJobIdentity("durable-proof", "execute", 1);
-        var actor = new AgentAttempt(job, new(run.Tenant, "admitted", ["knowledge.read"]), intent.InvocationId.ToString("N"),
+        var actor = new AgentAttempt(job, new() { Tenant = run.Tenant, Actor = "admitted", Grants = ["knowledge.read"] }, intent.InvocationId.ToString("N"),
             run.Generation, lease.LeaseId.ToString("N"));
-        var impersonation = new AgentAttempt(job, new(run.Tenant, "other", ["knowledge.read"]), actor.Invocation,
+        var impersonation = new AgentAttempt(job, new() { Tenant = run.Tenant, Actor = "other", Grants = ["knowledge.read"] }, actor.Invocation,
             actor.Generation, actor.Attempt);
         WorkerInferenceCandidate? offered = null;
         var connector = new AgentFinalOutputConnector<int>(actor, (candidate, ct) =>

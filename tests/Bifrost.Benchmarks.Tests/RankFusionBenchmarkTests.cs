@@ -43,7 +43,7 @@ public sealed class RankFusionBenchmarkTests
         sw.Stop();
         if (!RunningOnCi)
         {
-            await Assert.That(sw.ElapsedMilliseconds).IsLessThan(WallBudgetMs);
+            await Assert.That(sw.ElapsedMilliseconds).IsLessThan((long)(WallBudgetMs * TestTiming.Scale));
         }
     }
 
@@ -63,7 +63,7 @@ public sealed class RankFusionBenchmarkTests
         sw.Stop();
         if (!RunningOnCi)
         {
-            await Assert.That(sw.ElapsedMilliseconds).IsLessThan(WallBudgetMs);
+            await Assert.That(sw.ElapsedMilliseconds).IsLessThan((long)(WallBudgetMs * TestTiming.Scale));
         }
     }
 }

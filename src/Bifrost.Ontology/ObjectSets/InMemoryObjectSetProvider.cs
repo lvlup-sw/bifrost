@@ -218,13 +218,11 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     // Plain (unattributed) DR-2 relate: no association object backs the row.
 
     /// <inheritdoc />
-    public Task RelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken cancellationToken = default)
+    public Task RelateAsync(RelateRequest relation, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(srcDescriptor);
-        ArgumentNullException.ThrowIfNull(srcId);
-        ArgumentNullException.ThrowIfNull(linkName);
-        ArgumentNullException.ThrowIfNull(tgtDescriptor);
-        ArgumentNullException.ThrowIfNull(tgtId);
+        ArgumentNullException.ThrowIfNull(relation);
+        var (srcDescriptor, srcId, linkName, tgtDescriptor, tgtId) =
+            (relation.SourceDescriptor, relation.SourceId, relation.LinkName, relation.TargetDescriptor, relation.TargetId);
         cancellationToken.ThrowIfCancellationRequested();
 
         WriteRelationRow(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId, associationObjectId: null, associationDescriptor: null);
@@ -247,7 +245,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     /// <inheritdoc />
     /// <remarks>
     /// DR-13/R6: the in-memory provider fulfils the batch reservation with a naive
-    /// per-request loop over the single-pair <see cref="RelateAsync(string, string, string, string, string, CancellationToken)"/>,
+    /// per-request loop over the single-pair <see cref="RelateAsync(RelateRequest, CancellationToken)"/>,
     /// so each request keeps the identical eager-validation, self-loop, and
     /// idempotency contract. The set-based fast path is an Npgsql concern (#115);
     /// in memory there is no round-trip to amortize.
@@ -269,13 +267,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
 
             try
             {
-                await RelateAsync(
-                    request.SourceDescriptor,
-                    request.SourceId,
-                    request.LinkName,
-                    request.TargetDescriptor,
-                    request.TargetId,
-                    cancellationToken);
+                await RelateAsync(request, cancellationToken);
             }
             catch (Exception ex)
             {
@@ -305,22 +297,12 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     /// traversal can resolve the exact association partition. The relation and
     /// its association object are published under the same gate.
     /// </remarks>
-    public async Task RelateAsync<TRel>(
-        string srcDescriptor,
-        string srcId,
-        string linkName,
-        string tgtDescriptor,
-        string tgtId,
-        string associationDescriptor,
-        TRel association,
-        CancellationToken cancellationToken = default)
+    public async Task RelateAsync<TRel>(RelateRequest relation, string associationDescriptor, TRel association, CancellationToken cancellationToken = default)
         where TRel : class
     {
-        ArgumentNullException.ThrowIfNull(srcDescriptor);
-        ArgumentNullException.ThrowIfNull(srcId);
-        ArgumentNullException.ThrowIfNull(linkName);
-        ArgumentNullException.ThrowIfNull(tgtDescriptor);
-        ArgumentNullException.ThrowIfNull(tgtId);
+        ArgumentNullException.ThrowIfNull(relation);
+        var (srcDescriptor, srcId, linkName, tgtDescriptor, tgtId) =
+            (relation.SourceDescriptor, relation.SourceId, relation.LinkName, relation.TargetDescriptor, relation.TargetId);
         ArgumentNullException.ThrowIfNull(associationDescriptor);
         ArgumentNullException.ThrowIfNull(association);
         cancellationToken.ThrowIfCancellationRequested();
@@ -428,13 +410,11 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     // attributed UnrelateAsync overload, which also cleans up the object.
 
     /// <inheritdoc />
-    public Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken cancellationToken = default)
+    public Task UnrelateAsync(RelateRequest relation, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(srcDescriptor);
-        ArgumentNullException.ThrowIfNull(srcId);
-        ArgumentNullException.ThrowIfNull(linkName);
-        ArgumentNullException.ThrowIfNull(tgtDescriptor);
-        ArgumentNullException.ThrowIfNull(tgtId);
+        ArgumentNullException.ThrowIfNull(relation);
+        var (srcDescriptor, srcId, linkName, tgtDescriptor, tgtId) =
+            (relation.SourceDescriptor, relation.SourceId, relation.LinkName, relation.TargetDescriptor, relation.TargetId);
         cancellationToken.ThrowIfCancellationRequested();
 
         lock (_relationsGate)
@@ -466,15 +446,13 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     // another row still points at the same association object, it must survive.
 
     /// <inheritdoc />
-    public Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, string associationId, CancellationToken cancellationToken = default)
+    public Task UnrelateAsync(RelateRequest relation, RelationAssociation association, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(srcDescriptor);
-        ArgumentNullException.ThrowIfNull(srcId);
-        ArgumentNullException.ThrowIfNull(linkName);
-        ArgumentNullException.ThrowIfNull(tgtDescriptor);
-        ArgumentNullException.ThrowIfNull(tgtId);
-        ArgumentNullException.ThrowIfNull(associationDescriptor);
-        ArgumentNullException.ThrowIfNull(associationId);
+        ArgumentNullException.ThrowIfNull(relation);
+        var (srcDescriptor, srcId, linkName, tgtDescriptor, tgtId) =
+            (relation.SourceDescriptor, relation.SourceId, relation.LinkName, relation.TargetDescriptor, relation.TargetId);
+        ArgumentNullException.ThrowIfNull(association);
+        var (associationDescriptor, associationId) = (association.Descriptor, association.Id);
         cancellationToken.ThrowIfCancellationRequested();
 
         lock (_relationsGate)

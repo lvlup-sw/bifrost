@@ -13,7 +13,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task WorkIdStatusRequiresTheCurrentActorAndRetainedExactVisit()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(20)));
         var ct = timeout.Token;
         var compiled = Compile();
         await using var fixture = await Fixture.StartAsync(service: compiled,

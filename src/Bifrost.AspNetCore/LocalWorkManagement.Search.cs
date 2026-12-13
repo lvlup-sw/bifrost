@@ -18,6 +18,8 @@ internal sealed partial class LocalWorkManagement
             throw new ArgumentException("Specify a workflow scope and positive generation.", nameof(query));
         }
 
+        RefuseAllVersions(query.AllVersions);
+
         var page = this.Search(principal, query.Job, this.Pool(query.Job), query.Scope, query.Generation, query.AdmittedFrom,
             query.AdmittedBefore, query.State, null, query.AfterWorkId, query.Limit, cancellationToken);
         return ValueTask.FromResult(page);
@@ -27,6 +29,7 @@ internal sealed partial class LocalWorkManagement
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
+        RefuseAllVersions(query.AllVersions);
         var filter = query with { Cursor = null };
         if (query.PhysicalPool != this.Pool(query.Job) || (query.Cursor is { } cursor && (cursor.Principal != principal || cursor.Filter != filter)))
         {
@@ -45,6 +48,15 @@ internal sealed partial class LocalWorkManagement
             workClass, query.Cursor?.WorkId, query.Limit, cancellationToken);
         return ValueTask.FromResult<WorkflowPoolWorkSearchPage?>(page is null ? null : new(page.Items,
             page.NextAfterWorkId is { } next ? new(principal, filter, next) : null, page.WindowTooBroad));
+    }
+
+    // Local hosts keep no retained activations, so a search spans one job version only.
+    private static void RefuseAllVersions(bool allVersions)
+    {
+        if (allVersions)
+        {
+            throw new ArgumentException("A local host searches one job version. Version-spanning search needs a durable host.");
+        }
     }
 
     private WorkflowWorkSearchPage? Search(RemoteJobPrincipal principal, JobKeyV1 job, string? pool, string? scope,

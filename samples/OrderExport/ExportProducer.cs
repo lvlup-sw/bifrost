@@ -13,7 +13,7 @@ internal sealed class ExportProducer : IDurableWorkflowStartPolicy
 {
     private WorkflowRunIdentity? run;
 
-    internal RemoteJobPrincipal Principal => new(this.Run.Tenant, "orders-ingress");
+    internal RemoteJobPrincipal Principal => new() { TenantId = this.Run.Tenant, ActorId = "orders-ingress" };
     internal string Delivery => LocalExportWorker.Digest(Encoding.UTF8.GetBytes(
         FormattableString.Invariant($"{this.Run.Scope}/{this.Run.Generation}")));
     private WorkflowRunIdentity Run => this.run ?? throw new InvalidOperationException("Order export needs an authorized warehouse generation.");

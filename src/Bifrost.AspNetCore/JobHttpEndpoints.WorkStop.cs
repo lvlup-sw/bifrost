@@ -62,7 +62,7 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var actor = new RemoteJobPrincipal(principal.TenantId, principal.ActorId);
+        var actor = new RemoteJobPrincipal { TenantId = principal.TenantId, ActorId = principal.ActorId };
         var result = expectedRevision is { } revision
             ? await ((IRemoteRevisionCheckedJobWorkStop)stop).RequestStopAsync(actor, job, workId, decisionId, revision, reason!, context.RequestAborted)
             : await stop.RequestStopAsync(actor, job, workId, decisionId, reason!, context.RequestAborted);

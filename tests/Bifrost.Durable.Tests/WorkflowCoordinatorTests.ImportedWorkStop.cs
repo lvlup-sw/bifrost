@@ -28,7 +28,7 @@ public sealed partial class WorkflowCoordinatorTests
     [HistoricalOperatorDatabase]
     public async Task ImportedStopChecksBothIdentitiesAndFencesCompetingCompletion()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(45)));
         var ct = timeout.Token;
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("BIFROST_TEST_HISTORICAL_WORK_CONN"))
             { Options = "-c default_transaction_read_only=on" };
@@ -75,12 +75,12 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         await using var scope = fixture.OpenEffectScope();
         var store = scope.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
-        var actor = new RemoteJobPrincipal("tenant-test", "different-actor");
+        var actor = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "different-actor" };
         SupervisedClaim? active = null;
         Guid? activeLaunch = null;
         foreach (var original in historical)
         {
-            var admission = (JobStartResult.Accepted)await store.StartAsync(new("tenant-test", "importer"),
+            var admission = (JobStartResult.Accepted)await store.StartAsync(new() { TenantId = "tenant-test", ActorId = "importer" },
                 new(1, key, "import-" + original.Work.WorkId.ToString("N"), job.InputSchema, Json(2)), ct);
             var id = Guid.Parse(admission.Receipt.InvocationId);
             var work = Guid.Parse(admission.Receipt.WorkId);
@@ -106,8 +106,10 @@ public sealed partial class WorkflowCoordinatorTests
         await using var disabled = await StartHandoffApiAsync(null);
         using var disabledHttp = new HttpClient { BaseAddress = new Uri(disabled.Urls.Single()) };
         disabledHttp.DefaultRequestHeaders.Authorization = new("Bearer", "other-actor-fixture");
-        var missingPort = await new BifrostClient(disabledHttp).Operations.StopImportedWorkAsync("tenant-test", historical[0].Work,
-            1, 0, Guid.NewGuid(), "Disabled.", ct);
+        var missingPort = await new BifrostClient(disabledHttp).Operations.StopImportedWorkAsync(
+            "tenant-test",
+            new ImportedWorkStop { Work = historical[0].Work, SourceRevision = 1, NativeRevision = 0, Decision = Guid.NewGuid(), Reason = "Disabled." },
+            ct);
         await Assert.That(missingPort.Status).IsEqualTo(RemoteJobWorkStopStatus.NotFound);
         var decision = Guid.NewGuid();
         const string reason = "Stop transferred invoice.";
@@ -115,8 +117,10 @@ public sealed partial class WorkflowCoordinatorTests
         {
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
                 who.TenantId == actor.TenantId ? "other-actor-fixture" : "other-tenant-fixture");
-            return client.Operations.StopImportedWorkAsync(historical[index].Tenant, historical[index].Work,
-                sourceRevision, nativeRevision, decision, reason, ct);
+            return client.Operations.StopImportedWorkAsync(
+                historical[index].Tenant,
+                new ImportedWorkStop { Work = historical[index].Work, SourceRevision = sourceRevision, NativeRevision = nativeRevision, Decision = decision, Reason = reason },
+                ct);
         }
 
         await Assert.That((await Stop(0, actor with { TenantId = "other" })).Status).IsEqualTo(RemoteJobWorkStopStatus.NotFound);
@@ -172,10 +176,10 @@ public sealed partial class WorkflowCoordinatorTests
         public bool Granted { get; set; } = true;
 
         public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, RetainedBifrostWork work, bool actionAudit, CancellationToken ct) =>
-            ValueTask.FromResult(principal == new RemoteJobPrincipal("tenant-test", "different-actor"));
+            ValueTask.FromResult(principal == new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "different-actor" });
 
         public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, ImportedWorkHandoff handoff, Guid decision, string reason, CancellationToken ct) =>
-            ValueTask.FromResult(this.Granted && principal == new RemoteJobPrincipal("tenant-test", "different-actor"));
+            ValueTask.FromResult(this.Granted && principal == new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "different-actor" });
     }
 
     internal sealed class HistoricalOperatorDatabaseAttribute() : SkipAttribute("Requires a frozen database populated by the historical 0.7.3 writer.")

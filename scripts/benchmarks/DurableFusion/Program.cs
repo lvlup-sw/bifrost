@@ -445,7 +445,7 @@ public static class Program
             resultSession4KiB.LoadAsync<WorkflowResultDocument>(resultKey, Arg.Any<CancellationToken>())
                 .Returns(Task.FromResult<WorkflowResultDocument?>(resultDoc4KiB));
 
-            var samplePrincipal = new RemoteJobPrincipal(Tenant, "actor-fusion");
+            var samplePrincipal = new RemoteJobPrincipal { TenantId = Tenant, ActorId = "actor-fusion" };
             var wireJobKey = new JobKeyV1(activationManifest.Service, worker.Key.Name, worker.Key.Version);
 
             return new FusionBenchmarkHarness(

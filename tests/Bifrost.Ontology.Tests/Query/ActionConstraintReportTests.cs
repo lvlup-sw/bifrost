@@ -274,4 +274,35 @@ public class ActionConstraintReportTests
         await Assert.That(reports.Single(report => report.Action.Name == "Close").Availability)
             .IsEqualTo(ActionAvailability.Unavailable);
     }
+
+    /// <summary>
+    /// Verifies that the domain-qualified record forms give the same results as the simple-name forms.
+    /// </summary>
+    [Test]
+    public async Task DomainQualifiedRecordForms_MatchSimpleNameForms()
+    {
+        var query = ReportTestGraphFactory.CreateQueryService();
+        var type = new OntologyNodeRef { Domain = "report-test", ObjectTypeName = "ReportItem" };
+
+        var byRecord = query.GetActionConstraintReport(type).Select(report => (report.Action.Name, report.Availability));
+        var byName = query.GetActionConstraintReport("ReportItem").Select(report => (report.Action.Name, report.Availability));
+        await Assert.That(byRecord).IsEquivalentTo(byName);
+        await Assert.That(query.GetCandidateActions(type).Select(candidate => candidate.Action.Name))
+            .IsEquivalentTo(query.GetCandidateActions("ReportItem").Select(candidate => candidate.Action.Name));
+        await Assert.That(query.GetActionConstraintReport(type with { Domain = "other" })).IsEmpty();
+    }
+
+    /// <summary>
+    /// Verifies that principal-aware discovery refuses a target without an instance key.
+    /// </summary>
+    [Test]
+    public async Task GetCandidateActionsAsync_TargetWithoutKey_ThrowsForTarget()
+    {
+        var query = ReportTestGraphFactory.CreateQueryService();
+        var type = new OntologyNodeRef { Domain = "report-test", ObjectTypeName = "ReportItem" };
+
+        var refused = await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await query.GetCandidateActionsAsync(new ActionPrincipal("User", "user-1"), type));
+        await Assert.That(refused!.ParamName).IsEqualTo("target");
+    }
 }

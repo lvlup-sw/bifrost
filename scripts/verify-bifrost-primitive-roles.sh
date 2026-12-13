@@ -22,7 +22,7 @@ cp "$root"/tests/bifrost-primitive-roles/{Consumer.csproj,NuGet.Config} "$probe/
 export BIFROST_PRIMITIVE_FEED="$archives"
 export BIFROST_PRIMITIVE_DEPENDENCIES="${BIFROST_NUGET_SOURCE:-https://api.nuget.org/v3/index.json}"
 cp "$root/Directory.Packages.props" "$probe/consumer/"
-cp "$root/tests/Bifrost.Services.Tests/LocalSchedulerHarnessTests.cs" "$probe/consumer/"
+cp "$root/tests/Bifrost.Services.Tests/LocalSchedulerHarnessTests.cs" "$root/tests/Shared/TestTiming.cs" "$probe/consumer/"
 cp "$root"/tests/Bifrost.Quartz.Tests/*.cs "$probe/consumer/"
 cp -r "$root/tests/Bifrost.Quartz.Tests/Fixtures" "$probe/consumer/"
 cd "$probe/consumer"

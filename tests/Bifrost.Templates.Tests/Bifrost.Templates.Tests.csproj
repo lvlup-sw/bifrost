@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Compiles the bifrost-pr-delivery template sources by link against the repository projects, so every build checks
+       the template code and dotnet test runs the template's own tests. The template's projects stay outside
+       bifrost.slnx because a user builds them against packages; scripts/verify-pr-delivery-template.sh checks that build. -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+    <PrDeliveryTemplate>$(MSBuildThisFileDirectory)../../templates/Bifrost.Templates/content/bifrost-pr-delivery/</PrDeliveryTemplate>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../src/Bifrost/Bifrost.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
+    <ProjectReference Include="../../src/Bifrost.WorkerRunner.Docker/Bifrost.WorkerRunner.Docker.csproj" />
+    <ProjectReference Include="../../src/Bifrost.WorkerRunner.Hosting/Bifrost.WorkerRunner.Hosting.csproj" />
+    <ProjectReference Include="../../src/Bifrost.WorkerRunner.Testing/Bifrost.WorkerRunner.Testing.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="$(PrDeliveryTemplate)PrDelivery.Catalog/*.cs" Link="Template/Catalog/%(Filename)%(Extension)" />
+    <Compile Include="$(PrDeliveryTemplate)PrDelivery.Worker/*.cs" Exclude="$(PrDeliveryTemplate)PrDelivery.Worker/Program.cs" Link="Template/Worker/%(Filename)%(Extension)" />
+    <Compile Include="$(PrDeliveryTemplate)PrDelivery.Coordinator/*.cs" Exclude="$(PrDeliveryTemplate)PrDelivery.Coordinator/Program.cs" Link="Template/Coordinator/%(Filename)%(Extension)" />
+    <Compile Include="$(PrDeliveryTemplate)PrDelivery.Runner/*.cs" Exclude="$(PrDeliveryTemplate)PrDelivery.Runner/Program.cs" Link="Template/Runner/%(Filename)%(Extension)" />
+    <Compile Include="$(PrDeliveryTemplate)PrDelivery.Tests/*.cs" Link="Template/Tests/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

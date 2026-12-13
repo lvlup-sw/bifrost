@@ -244,8 +244,9 @@ public class PgVectorAssociationTests
         var provider = CreateGraphlessProvider();
 
         await Assert.That(async () => await provider.RelateAsync(
-                "AssocPerson", "p1", "Employs", "AssocCompany", "c1",
-                "Employment", new AssocEmployment { Id = "e1" }))
+                new RelateRequest { SourceDescriptor = "AssocPerson", SourceId = "p1", LinkName = "Employs", TargetDescriptor = "AssocCompany", TargetId = "c1" },
+                "Employment",
+                new AssocEmployment { Id = "e1" }))
             .ThrowsException()
             .WithExceptionType(typeof(InvalidOperationException));
     }
@@ -256,8 +257,8 @@ public class PgVectorAssociationTests
         var provider = CreateGraphlessProvider();
 
         await Assert.That(async () => await provider.UnrelateAsync(
-                "AssocPerson", "p1", "Employs", "AssocCompany", "c1",
-                "Employment", "e1"))
+                new RelateRequest { SourceDescriptor = "AssocPerson", SourceId = "p1", LinkName = "Employs", TargetDescriptor = "AssocCompany", TargetId = "c1" },
+                new RelationAssociation { Descriptor = "Employment", Id = "e1" }))
             .ThrowsException()
             .WithExceptionType(typeof(InvalidOperationException));
     }

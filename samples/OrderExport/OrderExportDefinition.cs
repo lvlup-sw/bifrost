@@ -91,6 +91,9 @@ internal static partial class OrderExportDefinition
     [Binding("orders.export.deadline")]
     internal static DateTimeOffset Deadline(ExportState state) => state.AdmissionDeadline;
 
+    [Binding("orders.export.await-review")]
+    internal static ExportState AwaitReview(ExportState state, DispatchReviewRequired review) => state with { PendingReview = review.Code };
+
     [Binding("orders.export.record")]
     internal static ExportState Record(ExportState state, ExportResult result)
     {
@@ -99,7 +102,7 @@ internal static partial class OrderExportDefinition
             throw new InvalidOperationException("The export result does not identify the pinned source snapshot.");
         }
 
-        return state with { Result = result };
+        return state with { Result = result, PendingReview = null };
     }
 
     private static CompiledService Require(ServiceCompilation result) => result.Service ??
@@ -114,7 +117,7 @@ internal sealed record ExportResult(ArtifactRefV1 Artifact, Guid EffectId, int R
 
 internal sealed record ExportState(
     string Batch, long Generation, DateTimeOffset AdmissionDeadline, ExportSourceVersion Source, ImmutableArray<OrderRow> Rows,
-    ExportResult? Result = null);
+    ExportResult? Result = null, string? PendingReview = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false,

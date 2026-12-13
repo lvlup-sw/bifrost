@@ -87,15 +87,18 @@ public interface IBifrostOperations
     BifrostWorkStopClient Stops { get; }
 
     /// <summary>Stops an approved historical transfer using the original work and both observed revisions.</summary>
-    Task<RemoteJobWorkStop> StopImportedWorkAsync(string tenant, RetainedBifrostWork work, long sourceRevision,
-        long nativeRevision, Guid decision, string reason, CancellationToken cancellationToken = default);
+    Task<RemoteJobWorkStop> StopImportedWorkAsync(string tenant, ImportedWorkStop stop, CancellationToken cancellationToken = default);
 
     /// <summary>Issues or recovers a replacement for eligible effect-free work.</summary>
     BifrostEffectFreeRerunClient Reruns { get; }
 
+    /// <summary>Fails or cancels reviewed work that has no effect case, at its expected revision.</summary>
+    BifrostWorkReviewClient ReviewResolutions { get; }
+
     /// <summary>Issues a reviewed replacement under its original external effect identity.</summary>
-    Task<RemoteJobEffectFreeRerun> IssueExternalRerunAsync(JobKeyV1 job, Guid parentWorkId, Guid decisionId,
-        Guid caseId, long caseRevision, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default);
+    /// <remarks><see cref="EffectReviewTarget.WorkId"/> names the parent work that the replacement reruns.</remarks>
+    Task<RemoteJobEffectFreeRerun> IssueExternalRerunAsync(EffectReviewTarget target, long caseRevision, JobEffectFreeRerunRequestV1 request,
+        CancellationToken cancellationToken = default);
 
     /// <summary>Records or recovers a decision on an exact effect review case.</summary>
     Task<EffectReviewReceiptV1?> DecideEffectAsync(string tenant, EffectReviewTarget target, EffectReviewCommandV1 command,
@@ -126,4 +129,6 @@ public sealed partial class BifrostClient : IBifrostInspection, IBifrostOperatio
     BifrostWorkStopClient IBifrostOperations.Stops => new(this.httpClient);
 
     BifrostEffectFreeRerunClient IBifrostOperations.Reruns => new(this.httpClient);
+
+    BifrostWorkReviewClient IBifrostOperations.ReviewResolutions => new(this.httpClient);
 }

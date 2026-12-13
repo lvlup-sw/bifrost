@@ -196,6 +196,12 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("fast_lease_id");
 
+                    b.Property<bool?>("ForeignLeased")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("foreign_leased");
+
                     b.Property<long>("Generation")
                         .HasColumnType("bigint")
                         .HasColumnName("generation");
@@ -258,6 +264,10 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.Property<DateTime?>("SupervisorRetryAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("supervisor_retry_at");
+
+                    b.Property<Guid?>("SupervisedLease")
+                        .HasColumnType("uuid")
+                        .HasColumnName("supervised_lease");
 
                     b.Property<bool?>("SupervisorWaiting")
                         .HasColumnType("boolean")

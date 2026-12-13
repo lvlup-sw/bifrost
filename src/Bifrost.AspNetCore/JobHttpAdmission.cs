@@ -3,7 +3,14 @@ using Bifrost.Contracts;
 namespace Bifrost.AspNetCore;
 
 /// <summary>The authenticated tenant and actor that may access a registered job.</summary>
-public sealed record JobHttpPrincipal(string TenantId, string ActorId);
+public sealed record JobHttpPrincipal
+{
+    /// <summary>Gets the authoritative tenant partition.</summary>
+    public required string TenantId { get; init; }
+
+    /// <summary>Gets the authenticated actor within the tenant.</summary>
+    public required string ActorId { get; init; }
+}
 
 /// <summary>The authorized operation on the job route.</summary>
 public enum JobHttpOperation

@@ -424,7 +424,7 @@ public sealed partial class DurableCoordinator
             : new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "The reviewed work was replaced.");
         var decision = new AllocationDecision(request.DecisionId, request.ExpectedWorkRevision, principal.ActorId, request.Reason, outcome);
         var stopped = cancelled
-            ? await allocator.RecordUnstartedReplacementAsync(tx, request.Parent.Tenant, request.ParentWorkId, decision, cancellationToken)
+            ? await allocator.RecordUnstartedReplacementAsync(tx, request.Parent.Tenant, request.ParentWorkId, decision, launchFree: true, cancellationToken)
             : parent.RepeatApproval is { } review
             ? await allocator.RecordReviewedReplacementAsync(tx, request.Parent.Tenant, request.ParentWorkId, decision, review.Decision.DecisionId, cancellationToken)
             : await allocator.DecideAsync(tx, request.Parent.Tenant, request.ParentWorkId, decision, cancellationToken);

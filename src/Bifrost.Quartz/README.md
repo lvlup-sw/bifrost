@@ -1,6 +1,6 @@
 # Bifrost Quartz
 
-Register the Bifrost PostgreSQL schedule journal before calling `AddBifrostQuartzWake`. Apply the journal and allocation schema changes before host startup. Provision the Quartz schema through the deployment migration owner, or enable `ProvisionQuartzSchema` when initializing a test database.
+Register the Bifrost PostgreSQL schedule journal before calling `AddBifrostQuartzWake`. `MigrateBifrostWorkflowStorageAsync` applies the journal and allocation schemas before host startup. Provision the Quartz tables through the deployment migration owner, or enable `ProvisionQuartzSchema`: then the storage migration creates the schema named in `TablePrefix`, and Quartz creates its tables at start.
 
 <!-- snippet: quartz-wake -->
 ```csharp
@@ -12,7 +12,9 @@ services.AddBifrostQuartzWake(options =>
 });
 ```
 
-The adapter installs a clustered periodic wake job for the configured service. Use the same service identity, table prefix, and wake interval on every node. Each wake lets the Bifrost journal reconcile its due cursors and record occurrences. The journal owns calendar rules, missed occurrences, and duplicate suppression. Register scheduled delivery through the durable package to admit recorded occurrences.
+With `DataSourceFactory`, leave `ConnectionString` empty: the factory's data source opens every connection. `ConfigureDataSource` builds the data source from `ConnectionString`, so it still needs one.
+
+The adapter installs a clustered periodic wake job for the configured service. Use the same service identity and table prefix on every node. A node that starts with another wake interval reschedules the stored poll trigger, so the last node to start sets the interval. Each wake lets the Bifrost journal reconcile its due cursors and record occurrences. The journal owns calendar rules, missed occurrences, and duplicate suppression. Register scheduled delivery through the durable package to admit recorded occurrences.
 
 For a compiled interval, `CadenceDefinition.Every(interval, jitter, minimumSpacing)` spreads the actual due times while keeping the nominal occurrence identities stable. The local and PostgreSQL journals apply the same rule. The fraction must be between zero and one. The minimum spacing must be positive and no longer than the interval.
 

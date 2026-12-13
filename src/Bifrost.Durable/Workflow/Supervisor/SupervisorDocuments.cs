@@ -52,6 +52,9 @@ internal sealed record WorkflowSupervisorLaunch(
     /// <summary>The route's external-deadline outcome, pinned when the launch was reserved.</summary>
     public ExternalDeadlineOutcome DeadlineOutcome { get; init; }
 
+    /// <summary>The reason of a failure that the launcher reported as final, which ends the work with no retry.</summary>
+    public string? FinalFailureReason { get; init; }
+
     internal int Attempt => this.Number - this.DeferredLaunches;
 
     internal DateTimeOffset? ExternalDeadline => WaitUntil < InheritedWaitUntil ? WaitUntil : InheritedWaitUntil ?? WaitUntil;

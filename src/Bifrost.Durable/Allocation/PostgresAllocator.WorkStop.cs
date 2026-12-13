@@ -12,6 +12,7 @@ public sealed partial class PostgresAllocator
             UPDATE bifrost_allocation.intent AS i
             SET external_recheck_at = NULL,
                 outcome_kind = CASE
+                    WHEN $7 AND i.foreign_leased IS FALSE THEN 3::smallint
                     WHEN i.ever_leased IS DISTINCT FROM false OR i.lease_id IS NOT NULL OR i.external_recheck_at IS NOT NULL THEN 4::smallint
                     ELSE 3::smallint
                 END,
@@ -24,7 +25,7 @@ public sealed partial class PostgresAllocator
                     SELECT 1 FROM bifrost_allocation.outcome AS prior
                     WHERE prior.tenant = $1 AND prior.work_id = $2 AND prior.decision_id = $4
                 )
-            RETURNING i.tenant, i.work_id, i.revision, i.outcome_kind, timing.now
+            RETURNING i.tenant, i.work_id, i.revision, i.outcome_kind, i.ever_leased, timing.now
         ),
         written AS (
             INSERT INTO bifrost_allocation.outcome (
@@ -37,6 +38,7 @@ public sealed partial class PostgresAllocator
                    NULL,
                    CASE
                        WHEN revised.outcome_kind = 4 THEN 'An authorized stop requires review of the prior worker lease.'
+                       WHEN revised.ever_leased IS DISTINCT FROM false THEN 'An authorized stop withdrew work before its first worker launch.'
                        ELSE 'An authorized stop withdrew work before its first worker lease.'
                    END,
                    NULL,
@@ -51,8 +53,12 @@ public sealed partial class PostgresAllocator
         SELECT revision, outcome_kind, result_reference, reason, recorded_at FROM written
         """;
 
+    // neverLaunched is the caller's proof, read under the scope generation lock, that no supervisor launch exists for the work.
+    // When the supervisor also granted every lease of the work, no worker can have acted for it, so the stop cancels it even
+    // when a lease was granted.
     internal async Task<OutcomeResult> RequestStopAsync(
-        NpgsqlTransaction transaction, string tenant, Guid workId, Guid decisionId, string actor, string reason, CancellationToken cancellationToken)
+        NpgsqlTransaction transaction, string tenant, Guid workId, Guid decisionId, string actor, string reason, CancellationToken cancellationToken,
+        bool neverLaunched = false)
     {
         ValidateKey(tenant, nameof(tenant));
         ValidateId(workId, nameof(workId));
@@ -72,6 +78,7 @@ public sealed partial class PostgresAllocator
         AddGuidParam(write, decisionId);
         AddTextParam(write, actor);
         AddTextParam(write, reason);
+        AddBoolParam(write, neverLaunched);
 
         AllocationOutcomeReceipt receipt;
         await using (var reader = await write.ExecuteReaderAsync(cancellationToken))

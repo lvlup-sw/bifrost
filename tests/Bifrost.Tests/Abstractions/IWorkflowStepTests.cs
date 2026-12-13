@@ -28,7 +28,7 @@ public class IWorkflowStepTests
     {
         var step = new TestWorkflowStep();
         var state = new TestWorkflowState { WorkflowId = Guid.NewGuid(), TestData = "initial" };
-        var context = StepContext.Create(state.WorkflowId, "TestStep", "Testing");
+        var context = new StepContext { WorkflowId = state.WorkflowId, StepName = "TestStep", CurrentPhase = "Testing" };
 
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
@@ -52,7 +52,7 @@ public class IWorkflowStepTests
         var capturedContext = Substitute.For<IContextCapture>();
         var step = new ContextCapturingStep(capturedContext);
         var state = new TestWorkflowState { WorkflowId = Guid.NewGuid() };
-        var context = StepContext.Create(state.WorkflowId, "CapturingStep", "Executing");
+        var context = new StepContext { WorkflowId = state.WorkflowId, StepName = "CapturingStep", CurrentPhase = "Executing" };
 
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
@@ -73,7 +73,7 @@ public class IWorkflowStepTests
     {
         var step = new CancellableStep();
         var state = new TestWorkflowState { WorkflowId = Guid.NewGuid() };
-        var context = StepContext.Create(state.WorkflowId, "CancellableStep", "Testing");
+        var context = new StepContext { WorkflowId = state.WorkflowId, StepName = "CancellableStep", CurrentPhase = "Testing" };
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
@@ -95,7 +95,7 @@ public class IWorkflowStepTests
     {
         var step = new ConfidenceReturningStep();
         var state = new TestWorkflowState { WorkflowId = Guid.NewGuid() };
-        var context = StepContext.Create(state.WorkflowId, "ConfidenceStep", "Analyzing");
+        var context = new StepContext { WorkflowId = state.WorkflowId, StepName = "ConfidenceStep", CurrentPhase = "Analyzing" };
 
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 

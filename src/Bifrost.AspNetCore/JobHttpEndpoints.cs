@@ -34,12 +34,15 @@ public static partial class JobHttpEndpoints
 
     /// <summary>Maps the versioned job protocol beneath a host-selected path prefix.</summary>
     /// <param name="endpoints">The host route builder.</param>
-    /// <param name="maxBodyBytes">The maximum UTF-8 body size for a request envelope.</param>
+    /// <param name="configure">Changes the protocol options, such as the maximum body size. When null, the defaults apply.</param>
     /// <returns>The route group for host-specific authorization configuration.</returns>
-    public static RouteGroupBuilder MapBifrostJobHttp(this IEndpointRouteBuilder endpoints, int maxBodyBytes = 1_048_576)
+    public static RouteGroupBuilder MapBifrostJobHttp(this IEndpointRouteBuilder endpoints, Action<JobHttpOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBodyBytes);
+        var options = new JobHttpOptions();
+        configure?.Invoke(options);
+        var maxBodyBytes = options.MaxBodyBytes;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBodyBytes, nameof(JobHttpOptions.MaxBodyBytes));
         var group = endpoints.MapGroup(JobHttpProtocol.Prefix).RequireAuthorization();
         group.AddEndpointFilter(async (invocationContext, next) =>
         {
@@ -183,6 +186,17 @@ public static partial class JobHttpEndpoints
         {
             group.MapGet(JobHttpProtocol.TenantCountsPattern, (HttpContext context, string service, string job, long version, string physicalPool) =>
                 ReadTenantCountsAsync(context, new(service, job, version), physicalPool));
+        }
+
+        if (registered?.IsService(typeof(IRemotePoolTenantCounts)) == true)
+        {
+            group.MapGet(JobHttpProtocol.PoolTenantCountsPattern, (HttpContext context, string service, string physicalPool) =>
+                ReadPoolTenantCountsAsync(context, service, physicalPool));
+        }
+
+        if (registered?.IsService(typeof(IWorkflowRunCensus)) == true)
+        {
+            group.MapGet(JobHttpProtocol.RunCensusPattern, (HttpContext context, string service) => ReadRunCensusAsync(context, service));
         }
 
         return group;
@@ -353,7 +367,7 @@ public static partial class JobHttpEndpoints
     private static async Task ReadStatusAsync(HttpContext context, JobHttpPrincipal principal, JobRequestV1 request)
     {
         var reader = context.RequestServices.GetService<IRemoteJobStatus>();
-        var status = reader is null ? null : await reader.FindStatusAsync(new(principal.TenantId, principal.ActorId),
+        var status = reader is null ? null : await reader.FindStatusAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId },
             request, context.RequestAborted);
         if (status is null)
         {
@@ -377,7 +391,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobStatusByWorkId>();
-        var status = await reader.FindStatusByWorkIdAsync(new(principal.TenantId, principal.ActorId), job, workId, context.RequestAborted);
+        var status = await reader.FindStatusByWorkIdAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, context.RequestAborted);
         if (status is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -406,7 +420,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobOutcomeHistory>();
-        var page = await reader.FindOutcomeHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, context.RequestAborted);
+        var page = await reader.FindOutcomeHistoryAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, after, limit, context.RequestAborted);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -435,7 +449,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobAttemptHistory>();
-        var page = await reader.FindAttemptHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, context.RequestAborted);
+        var page = await reader.FindAttemptHistoryAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, after, limit, context.RequestAborted);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -464,7 +478,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobAttemptHistoryV2>();
-        var page = await reader.FindAttemptHistoryV2Async(new(principal.TenantId, principal.ActorId), job, workId, after, limit, context.RequestAborted);
+        var page = await reader.FindAttemptHistoryV2Async(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, after, limit, context.RequestAborted);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -502,6 +516,14 @@ public static partial class JobHttpEndpoints
         }
 
         return CanReadRegisteredJob(context, principal, workId == Guid.Empty ? null : job) ? principal : null;
+    }
+
+    // A version-spanning search shows another version only when the host declares it and lets the caller read its status.
+    private static JobStatusV1[] ReadableVersions(HttpContext context, JobHttpPrincipal principal, JobKeyV1 named, IEnumerable<JobStatusV1> items)
+    {
+        var catalog = context.RequestServices.GetRequiredService<JobHttpCatalog>();
+        return [.. items.Where(item => item.Receipt.Job == named ||
+            catalog.Find(item.Receipt.Job)?.Authorize(principal, JobHttpOperation.Status) == true)];
     }
 
     private static bool CanReadRegisteredJob(HttpContext context, JobHttpPrincipal principal, JobKeyV1? job)

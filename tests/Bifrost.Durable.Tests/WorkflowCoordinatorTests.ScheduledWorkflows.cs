@@ -23,7 +23,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task WorkflowScheduleStartsOneDurableRunPerOccurrence()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(45)));
         var ct = timeout.Token;
         var service = Service.Create("scheduled-flow-" + Guid.NewGuid().ToString("N"));
         var number = new Schema<int>(Schema);
@@ -85,7 +85,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             await using var replayScope = fixture.OpenEffectScope();
             var coordinator = replayScope.ServiceProvider.GetRequiredService<DurableCoordinator>();
-            var replay = await coordinator.StartProducerAsync(new RemoteJobPrincipal(tenant, "schedule:nightly"),
+            var replay = await coordinator.StartProducerAsync(new RemoteJobPrincipal { TenantId = tenant, ActorId = "schedule:nightly" },
                 new JobKeyV1(schedule.Service, "flow", 1), new("flow", 1), Schema, JsonSerializer.SerializeToElement(5),
                 trigger.OccurrenceId!, new(JobStartAccess.Allowed, JsonSerializer.SerializeToElement(new { }), run.Scope, 1), ct);
             await Assert.That(((WorkflowStartResult.Accepted)replay).Replayed).IsTrue();

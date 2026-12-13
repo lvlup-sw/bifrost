@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "Levelup Software",
+  "classifications": [
+    "Bifrost",
+    "Aspire",
+    "Workflow",
+    "Pull Request"
+  ],
+  "identity": "LevelUp.Bifrost.Templates.PrDelivery",
+  "name": "Bifrost pull request delivery",
+  "shortName": "bifrost-pr-delivery",
+  "description": "Intake keyed by pull request head, an isolated Docker worker that returns a patch, and a publisher fenced on the head.",
+  "sourceName": "PrDelivery",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "solution"
+  },
+  "symbols": {
+    "BifrostVersion": {
+      "type": "parameter",
+      "datatype": "string",
+      "defaultValue": "4.0.1",
+      "replaces": "4.0.1",
+      "description": "The LevelUp.Bifrost package version to reference."
+    }
+  },
+  "sources": [
+    {
+      "modifiers": [
+        {
+          "exclude": [
+            "**/bin/**",
+            "**/obj/**",
+            ".delivery/**"
+          ]
+        }
+      ]
+    }
+  ]
+}

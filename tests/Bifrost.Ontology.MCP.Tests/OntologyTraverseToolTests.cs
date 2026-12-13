@@ -57,11 +57,13 @@ public sealed class OntologyTraverseToolTests
 
         IObjectSetWriter writer = provider;
         writer.RelateAsync(
-            nameof(TravNode), "x", "link", nameof(TravNode), "y1",
-            "TravEdge", new TravEdge("e1", new TravNode("x"), new TravNode("y1"), "active")).GetAwaiter().GetResult();
+            new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = "x", LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = "y1" },
+            "TravEdge",
+            new TravEdge("e1", new TravNode("x"), new TravNode("y1"), "active")).GetAwaiter().GetResult();
         writer.RelateAsync(
-            nameof(TravNode), "x", "link", nameof(TravNode), "y2",
-            "TravEdge", new TravEdge("e2", new TravNode("x"), new TravNode("y2"), "inactive")).GetAwaiter().GetResult();
+            new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = "x", LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = "y2" },
+            "TravEdge",
+            new TravEdge("e2", new TravNode("x"), new TravNode("y2"), "inactive")).GetAwaiter().GetResult();
 
         return (graph, provider);
     }
@@ -94,8 +96,9 @@ public sealed class OntologyTraverseToolTests
         {
             edgeCounter++;
             writer.RelateAsync(
-                nameof(TravNode), from, "link", nameof(TravNode), to,
-                "TravEdge", new TravEdge($"e{edgeCounter}", new TravNode(from), new TravNode(to), "active"))
+                new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = from, LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = to },
+                "TravEdge",
+                new TravEdge($"e{edgeCounter}", new TravNode(from), new TravNode(to), "active"))
                 .GetAwaiter().GetResult();
         }
 
@@ -337,8 +340,9 @@ public sealed class OntologyTraverseToolTests
             expectedIds.Add(farId);
             provider.Seed(new TravNode(farId), farId, nameof(TravNode));
             writer.RelateAsync(
-                nameof(TravNode), "x", "link", nameof(TravNode), farId,
-                "TravEdge", new TravEdge($"e{i}", new TravNode("x"), new TravNode(farId), "active"))
+                new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = "x", LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = farId },
+                "TravEdge",
+                new TravEdge($"e{i}", new TravNode("x"), new TravNode(farId), "active"))
                 .GetAwaiter().GetResult();
         }
 

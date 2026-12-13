@@ -25,7 +25,7 @@ public static partial class JobHttpEndpoints
 
         var ct = context.RequestAborted;
         var reader = context.RequestServices.GetRequiredService<IRemoteExternalWaitHistory>();
-        var page = await reader.FindWaitHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, ct);
+        var page = await reader.FindWaitHistoryAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, after, limit, ct);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -55,7 +55,7 @@ public static partial class JobHttpEndpoints
 
         var ct = context.RequestAborted;
         var reader = context.RequestServices.GetRequiredService<IRemoteJobWorkHistory>();
-        var page = await reader.FindWorkHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, ct);
+        var page = await reader.FindWorkHistoryAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, after, limit, ct);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -85,7 +85,7 @@ public static partial class JobHttpEndpoints
 
         var ct = context.RequestAborted;
         var reader = context.RequestServices.GetRequiredService<IRemoteJobDependencyHistory>();
-        var page = await reader.FindDependencyHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, ct);
+        var page = await reader.FindDependencyHistoryAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, after, limit, ct);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -115,7 +115,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobWorkerLaunchHistory>();
-        var page = await reader.FindWorkerLaunchHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit,
+        var page = await reader.FindWorkerLaunchHistoryAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, after, limit,
             context.RequestAborted);
         if (page is null)
         {

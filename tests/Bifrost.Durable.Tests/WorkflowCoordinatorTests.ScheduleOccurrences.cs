@@ -17,7 +17,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(true)]
     public async Task ScheduleOperatorPagesOccurrencesNewestFirst(bool durable)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(50)));
         var ct = timeout.Token;
         var scope = new ScheduleScope("occurrences-" + Guid.NewGuid().ToString("N"), "tenant-test", "nightly");
         var now = DateTimeOffset.UtcNow;

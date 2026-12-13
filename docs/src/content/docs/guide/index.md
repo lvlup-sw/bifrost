@@ -10,6 +10,7 @@ Declare a workflow as a `[Service]` catalog. Its pools, jobs and schedules are s
 | --- | --- |
 | [Installation](./installation) | Packages for local, durable and HTTP hosts |
 | [Workflow routes](./workflow-routes/) | Declare a catalog, its jobs and its workflow routes, with a complete example |
+| [Change a deployed workflow](./change-a-workflow/) | Know when the graph changes, keep the old activation running and drain it with the run census |
 | [Dispatch policy](./dispatch-policy/) | Pools, work classes and admission |
 | [Caching](./caching/) | Memoized steps and the cache backplane |
 | [Agent selection](./agents) | Thompson sampling for agent routing |

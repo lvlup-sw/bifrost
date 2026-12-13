@@ -45,7 +45,7 @@ public static partial class JobHttpEndpoints
         }
 
         var (principal, target) = access;
-        var remote = new RemoteJobPrincipal(principal.TenantId, principal.ActorId);
+        var remote = new RemoteJobPrincipal { TenantId = principal.TenantId, ActorId = principal.ActorId };
         var services = context.RequestServices;
         var stop = services.GetService<IRemoteLegacyWorkStopAudit>();
         if (stop is not null && await stop.FindLegacyWorkStopAuditAsync(remote, target.Job, target.PhysicalPool,

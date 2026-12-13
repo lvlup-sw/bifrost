@@ -154,8 +154,8 @@ public sealed class Plane4CachingAndPolyglotTests
         await provider.StoreAsync("PolyOrder", order);
         await provider.StoreAsync("PolySku", sku1);
         await provider.StoreAsync("PolySku", sku2);
-        await provider.RelateAsync("PolyOrder", "ord-1", "Allocations", "PolySku", "sku-1", "PolyAllocation", edge1);
-        await provider.RelateAsync("PolyOrder", "ord-1", "Allocations", "PolySku", "sku-2", "PolyAllocation", edge2);
+        await provider.RelateAsync(new RelateRequest { SourceDescriptor = "PolyOrder", SourceId = "ord-1", LinkName = "Allocations", TargetDescriptor = "PolySku", TargetId = "sku-1" }, "PolyAllocation", edge1);
+        await provider.RelateAsync(new RelateRequest { SourceDescriptor = "PolyOrder", SourceId = "ord-1", LinkName = "Allocations", TargetDescriptor = "PolySku", TargetId = "sku-2" }, "PolyAllocation", edge2);
 
         var traverseTool = new OntologyTraverseTool(graph, provider);
         var filtered = await traverseTool.TraverseAsync(new TraversalRequest(
@@ -288,13 +288,10 @@ public sealed class Plane4CachingAndPolyglotTests
         await provider.StoreAsync("AbsOrder", new Dictionary<string, object?> { ["Id"] = "ord-1" });
         await provider.StoreAsync("AbsSku", new Dictionary<string, object?> { ["Id"] = "sku-1" });
         await provider.RelateAsync(
-            "AbsOrder",
-            "ord-1",
-            "Allocations",
-            "AbsSku",
-            "sku-1",
+            new RelateRequest { SourceDescriptor = "AbsOrder", SourceId = "ord-1", LinkName = "Allocations", TargetDescriptor = "AbsSku", TargetId = "sku-1" },
             "AbsAllocation",
-            new Dictionary<string, object?> { ["Id"] = "edge-1" });
+            new Dictionary<string,
+            object?> { ["Id"] = "edge-1" });
 
         var traverseTool = new OntologyTraverseTool(graph, provider);
         var absentFilterResult = await traverseTool.TraverseAsync(new TraversalRequest(

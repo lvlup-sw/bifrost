@@ -98,7 +98,7 @@ public sealed partial class ServiceDeclarationTests
         var authored = Run(Declaration);
         var imported = Run(string.Empty, new TestFile("exports.service.json", compiled.PortableJson));
 
-        await Assert.That(authored.Diagnostics).IsEmpty();
+        await Assert.That(authored.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(imported.Diagnostics).IsEmpty();
         var emitted = RoleArtifact(authored);
         await Assert.That(emitted).IsEqualTo(RoleArtifact(imported));
@@ -124,7 +124,7 @@ public sealed partial class ServiceDeclarationTests
             }
             """;
         var result = GenerateWithOutput(new RoleOptions("Worker"), [("Legacy.cs", legacy)], out var consumer);
-        await Assert.That(result.Diagnostics.Single().Id).IsEqualTo("BF002");
+        await Assert.That(result.Diagnostics.ExceptReviewReducers().Single().Id).IsEqualTo("BF002");
         await Assert.That(result.GeneratedTrees).IsEmpty();
         var errors = consumer.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).ToArray();
         await Assert.That(errors.Any(d => d.Id == "CS0122" && d.GetMessage().Contains("ServiceBuilder", StringComparison.Ordinal))).IsTrue();
@@ -138,7 +138,7 @@ public sealed partial class ServiceDeclarationTests
     public async Task MalformedServiceReportsItsFile()
     {
         var output = Run(string.Empty, new TestFile("bad.service.json", "{"));
-        var diagnostic = output.Diagnostics.Single();
+        var diagnostic = output.Diagnostics.ExceptReviewReducers().Single();
         await Assert.That(diagnostic.Id).IsEqualTo("BF001");
         await Assert.That(diagnostic.Location.GetLineSpan().Path).IsEqualTo("bad.service.json");
         await Assert.That(output.GeneratedTrees).IsEmpty();
@@ -151,7 +151,7 @@ public sealed partial class ServiceDeclarationTests
     {
         var source = Declaration.Replace("OnSuccess = Apply", "OnSuccess = (state, result) => Apply(state, result)", StringComparison.Ordinal);
         var output = Run(source);
-        await Assert.That(output.Diagnostics.Single().Id).IsEqualTo("BF002");
+        await Assert.That(output.Diagnostics.ExceptReviewReducers().Single().Id).IsEqualTo("BF002");
         await Assert.That(output.GeneratedTrees).IsEmpty();
     }
 

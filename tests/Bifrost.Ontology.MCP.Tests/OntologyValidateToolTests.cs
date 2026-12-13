@@ -7,7 +7,7 @@ namespace Bifrost.Ontology.MCP.Tests;
 public class OntologyValidateToolTests
 {
     private static OntologyNodeRef Node(string typeName = "Order", string key = "ord-1") =>
-        new("trading", typeName, key);
+        new() { Domain = "trading", ObjectTypeName = typeName, Key = key };
 
     private static ProposedAction Action(string actionName = "Ship", OntologyNodeRef? subject = null) =>
         new(actionName, subject ?? Node(), null);
@@ -69,7 +69,7 @@ public class OntologyValidateToolTests
             .GetActionConstraintReport(Arg.Any<string>(), Arg.Any<ActionFacts?>())
             .Returns(constraintReports ?? Array.Empty<ActionConstraintReport>());
         query
-            .GetActionConstraintReport(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ActionFacts?>())
+            .GetActionConstraintReport(Arg.Any<OntologyNodeRef>(), Arg.Any<ActionFacts?>())
             .Returns(constraintReports ?? Array.Empty<ActionConstraintReport>());
         query
             .EstimateBlastRadius(Arg.Any<IReadOnlyList<OntologyNodeRef>>(), Arg.Any<BlastRadiusOptions?>())
@@ -291,10 +291,10 @@ public class OntologyValidateToolTests
                 return Array.Empty<ActionConstraintReport>();
             });
         query
-            .GetActionConstraintReport(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ActionFacts?>())
+            .GetActionConstraintReport(Arg.Any<OntologyNodeRef>(), Arg.Any<ActionFacts?>())
             .Returns(call =>
             {
-                captured = call.ArgAt<ActionFacts?>(2);
+                captured = call.ArgAt<ActionFacts?>(1);
                 var precond = new ActionPrecondition(
                     ActionPredicate.True,
                     "always-satisfied",

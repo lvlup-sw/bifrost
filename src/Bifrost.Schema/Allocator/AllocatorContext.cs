@@ -194,6 +194,10 @@ internal partial class AllocatorContext : DbContext
                 .HasDefaultValue(false)
                 .HasColumnName("fast_claim");
             entity.Property(e => e.FastLeaseId).HasColumnName("fast_lease_id");
+            entity.Property(e => e.SupervisedLease).HasColumnName("supervised_lease");
+            entity.Property(e => e.ForeignLeased)
+                .HasDefaultValue(false)
+                .HasColumnName("foreign_leased");
             entity.Property(e => e.ExternalRecheckAt).HasColumnName("external_recheck_at");
             entity.Property(e => e.FairnessKey)
                 .UseCollation("C")

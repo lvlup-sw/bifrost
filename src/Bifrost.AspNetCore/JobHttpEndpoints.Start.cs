@@ -68,7 +68,7 @@ public static partial class JobHttpEndpoints
         }
 
         var store = context.RequestServices.GetRequiredService<IStandaloneJobStore>();
-        var principal = new RemoteJobPrincipal(identity.TenantId, identity.ActorId);
+        var principal = new RemoteJobPrincipal { TenantId = identity.TenantId, ActorId = identity.ActorId };
         var decision = start is null ? await store.RecoverAsync(principal, key, ct)
             : await store.StartAsync(principal, start, ct);
         if (decision is JobStartResult.Rejected rejected)
@@ -109,7 +109,7 @@ public static partial class JobHttpEndpoints
 
         var ct = context.RequestAborted;
         var store = context.RequestServices.GetRequiredService<IStandaloneJobCapabilities>();
-        var caps = await store.GetCapabilitiesAsync(new(identity.TenantId, identity.ActorId), job, ct);
+        var caps = await store.GetCapabilitiesAsync(new() { TenantId = identity.TenantId, ActorId = identity.ActorId }, job, ct);
         if (caps is null)
         {
             await RejectStartAsync(context, JobStartFailure.NotFound);
@@ -131,7 +131,7 @@ public static partial class JobHttpEndpoints
 
         var ct = context.RequestAborted;
         var store = context.RequestServices.GetRequiredService<IStandaloneJobStore>();
-        var status = await store.GetStatusAsync(new(identity.TenantId, identity.ActorId), job, workId, ct);
+        var status = await store.GetStatusAsync(new() { TenantId = identity.TenantId, ActorId = identity.ActorId }, job, workId, ct);
         if (status is null)
         {
             await RejectStartAsync(context, JobStartFailure.NotFound);
@@ -156,7 +156,7 @@ public static partial class JobHttpEndpoints
 
         var ct = context.RequestAborted;
         var results = context.RequestServices.GetRequiredService<IStandaloneJobStore>();
-        var result = await results.GetResultAsync(new(identity.TenantId, identity.ActorId), job, workId, ct);
+        var result = await results.GetResultAsync(new() { TenantId = identity.TenantId, ActorId = identity.ActorId }, job, workId, ct);
         if (result is null)
         {
             await RejectStartAsync(context, JobStartFailure.NotFound);

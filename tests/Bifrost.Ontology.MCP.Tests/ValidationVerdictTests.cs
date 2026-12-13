@@ -36,7 +36,7 @@ public class ValidationVerdictTests
             FailureReason: "preferred status missing",
             ExpectedShape: null);
 
-        var nodeRef = new OntologyNodeRef("trading", "Order", "ord-1");
+        var nodeRef = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Order", Key = "ord-1" };
         var blastRadius = new BlastRadius(
             DirectlyAffected: new List<OntologyNodeRef> { nodeRef },
             TransitivelyAffected: new List<OntologyNodeRef>(),

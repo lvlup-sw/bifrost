@@ -20,7 +20,7 @@ public sealed partial class WorkflowCoordinatorTests
         var run = fixture.NewRun();
         var intent = (await fixture.Coordinator.StartAsync(run, Json(31), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var request = ToWire(intent);
-        var producer = new RemoteJobPrincipal(run.Tenant, "producer");
+        var producer = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "producer" };
         var admission = fixture.CallerTransactionAdmission;
         await using var connection = await fixture.Database.OpenConnectionAsync();
         await using (var create = new NpgsqlCommand("CREATE TEMP TABLE domain_record(id uuid PRIMARY KEY, work_id text)", connection))
@@ -73,7 +73,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var serializable = await connection.BeginTransactionAsync(IsolationLevel.Serializable);
         var other = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(33), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await admission.SubmitAsync(serializable, new RemoteJobPrincipal(other.Run.Tenant, "producer"), ToWire(other)));
+            await admission.SubmitAsync(serializable, new RemoteJobPrincipal { TenantId = other.Run.Tenant, ActorId = "producer" }, ToWire(other)));
     }
 
     [Test]
@@ -91,16 +91,16 @@ public sealed partial class WorkflowCoordinatorTests
         await using var connection = await fixture.Database.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
 
-        var invalid = await typed.SubmitAsync(transaction, new RemoteJobPrincipal(accepted.TenantId, "producer"), accepted with { Input = Json(-1) });
+        var invalid = await typed.SubmitAsync(transaction, new RemoteJobPrincipal { TenantId = accepted.TenantId, ActorId = "producer" }, accepted with { Input = Json(-1) });
         await Assert.That(invalid.Admission.Disposition).IsEqualTo(RemoteJobAdmissionDisposition.InvalidPayload);
-        var wrongVersion = await typed.SubmitAsync(transaction, new RemoteJobPrincipal(accepted.TenantId, "producer"),
+        var wrongVersion = await typed.SubmitAsync(transaction, new RemoteJobPrincipal { TenantId = accepted.TenantId, ActorId = "producer" },
             accepted with { Job = accepted.Job with { Version = 2 } });
         await Assert.That(wrongVersion.Admission.Disposition).IsEqualTo(RemoteJobAdmissionDisposition.NotFound);
-        var admitted = await typed.SubmitAsync(transaction, new RemoteJobPrincipal(accepted.TenantId, "producer"), accepted);
+        var admitted = await typed.SubmitAsync(transaction, new RemoteJobPrincipal { TenantId = accepted.TenantId, ActorId = "producer" }, accepted);
         await Assert.That(admitted.Admission.Disposition).IsEqualTo(RemoteJobAdmissionDisposition.Admitted);
         await transaction.CommitAsync();
         await admitted.Commit.AfterCommitAsync();
-        await Assert.That((await fixture.TypedAdmission(key).FindReceiptAsync(new RemoteJobPrincipal(accepted.TenantId, "producer"), accepted)).Receipt)
+        await Assert.That((await fixture.TypedAdmission(key).FindReceiptAsync(new RemoteJobPrincipal { TenantId = accepted.TenantId, ActorId = "producer" }, accepted)).Receipt)
             .IsEqualTo(admitted.Admission.Receipt);
     }
 
@@ -119,7 +119,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(service: compiled, configureProducer: services =>
         {
             services.AddSingleton<IDurableWorkflowStartPolicy>(policy);
-            services.AddScoped(_ => new RemoteJobPrincipal(tenant, "author"));
+            services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
             services.AddDurableWorkflowStarts(JsonSerializerOptions.Web);
         });
         await using var scope = fixture.OpenEffectScope();

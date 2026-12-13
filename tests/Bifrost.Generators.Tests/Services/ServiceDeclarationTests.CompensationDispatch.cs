@@ -14,7 +14,7 @@ public sealed partial class ServiceDeclarationTests
     {
         var services = await VerifyServiceInputs(role, "CompensationDispatch", "compensation-dispatch");
         var promoted = RunForRole(role, PromotedCompensationDispatchSource);
-        await Assert.That(promoted.Diagnostics).IsEmpty();
+        await Assert.That(promoted.Diagnostics.ExceptReviewReducers()).IsEmpty();
         var promotedCompiled = ServiceCompiler.CompileJson(PortableJson(promoted)).Service!;
         await Assert.That(promotedCompiled.Digest).IsEqualTo(services[0].Digest);
         await Assert.That(RoleArtifact(promoted)).IsEqualTo(

@@ -128,8 +128,7 @@ public partial class ConcurrentWorkflowBenchmarks
         var initial = new ConcurrentWorkflowState(id, 0);
         var result = await _runner.RunAsync(
             WorkflowKey,
-            "bench-tenant",
-            id.ToString("N"),
+            new LocalWorkflowScope { Tenant = "bench-tenant", Scope = id.ToString("N") },
             initial,
             ConcurrentBenchJsonContext.Default.ConcurrentWorkflowState);
         return result.State;

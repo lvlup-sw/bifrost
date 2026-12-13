@@ -9,6 +9,33 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Public API freeze for GA (#449)
+
+This section removes the last positional strings and same-type pairs from the public surface. Each change is a source break with no shim. The JSON wire format does not change. See `docs/handoffs/2026-12-10-public-api-freeze.md` for each before and after form.
+
+- **Breaking: caller identities name the tenant and the actor.** `RemoteJobPrincipal` and `JobHttpPrincipal` have required `TenantId` and `ActorId` init properties. `AgentAuthority` has required `Tenant`, `Actor` and `Grants` (`ImmutableHashSet<string>`). `AgentSessionIdentity` has required `Tenant` and `SessionId`. The positional constructors are removed, so a swapped tenant and actor no longer compiles.
+- **Breaking: same-type values are named.** `HostProfile`, `LocalHandlerRetry` and `DurableDependencyQuota` have required init properties in place of positional constructors.
+- **Breaking: a typed start returns a typed ticket.** `IJobClient.StartJobAsync` and `RecoverAsync` return `JobStartResult<TResult>`. `JobStartResult<TResult>.Accepted` carries `JobTicket<TResult>`, the receipt and `Replayed`. Match on `JobStartResult<TResult>.Accepted { Ticket: var ticket }`.
+- **Breaking: local workflows take a scope record.** `LocalWorkflowRunner.RunAsync`, `RunJsonAsync`, `DeliverSignalAsync` and `DeliverSignalJsonAsync` take `LocalWorkflowScope` (`Tenant`, `Scope`, `Generation`, default 1) in place of the tenant, scope and generation values. A run now refuses a generation of zero or less, as signal delivery already did.
+- **Breaking: signals take a signal record.** The local runner, `DurableCoordinator.DeliverSignalAsync` and `DurableWorkflowClient.SendSignalAsync` take `WorkflowSignal` (`Name`, `PayloadSchema`, `DeliveryKey`) in place of three strings.
+- **Breaking: operator decisions take request records.** `IssueExternalRerunAsync` on `BifrostClient`, `IBifrostOperations` and `IRemoteJobExternalRerun` takes `EffectReviewTarget` (`Job`, `WorkId`, `CaseId`, `DecisionId`) and the case revision. `IRemoteJobEffectFreeRerun.IssueEffectFreeRerunAsync` and `BifrostEffectFreeRerunClient.IssueAsync` take `EffectFreeRerunTarget` (`Job`, `WorkId`, `DecisionId`). `StopImportedWorkAsync` takes the tenant and `ImportedWorkStop` (`Work`, `SourceRevision`, `NativeRevision`, `Decision`, `Reason`).
+- **Breaking: `StepContext.Create` is removed.** Use an initializer with `WorkflowId`, `StepName` and `CurrentPhase`. `CorrelationId`, `ExecutionId` and `Timestamp` now have defaults.
+- **Breaking: HTTP and worker options.** `MapBifrostJobHttp` takes an optional `Action<JobHttpOptions>` (`MaxBodyBytes`, default 1 MiB) in place of an `int`. `AddBifrostDurableWorker` has no `capabilities` parameter. Declare capabilities with `DurableWorkerHandlerBuilder.WithCapabilities`.
+- `AddBifrostJobClient`, `AddDurableWorkflowStarts` and `AddBifrostDurableWorker` have overloads that take a `JsonSerializerContext`.
+- **Breaking: Knowledge writes and queries take identity records.** `IObjectSetWriter.RelateAsync` and `UnrelateAsync` take `RelateRequest`. The attributed `RelateAsync<TRel>` takes the `RelateRequest`, the association descriptor and the association. The attributed `UnrelateAsync` takes the `RelateRequest` and `RelationAssociation` (`Descriptor`, `Id`). `OntologyNodeRef` has required `Domain` and `ObjectTypeName` init properties and an optional `Key`. The domain-qualified `IOntologyQuery` overloads (`GetCandidateActions`, `GetActionConstraintReport`, `GetCandidateActionsAsync`, `GetValidActionsAsync`) take an `OntologyNodeRef`. The async forms read the instance from `Key`. The in-memory and PostgreSQL providers write the same rows as before.
+- `Bind` and `BindPipeline` with no work class bind the job to `PoolWorkClass.Default`. Their documentation now says so, and a test holds it.
+- `LevelUp.Bifrost.Contracts` is 0.28.0.
+
+### Release tooling
+
+- The tag-push release job uses the changelog section of the tag as the GitHub release notes, and links its `docs/` pages at the tag.
+
+### Pull request delivery template (#505)
+
+- New template `bifrost-pr-delivery` in `LevelUp.Bifrost.Templates`: `dotnet new bifrost-pr-delivery -n Acme.Delivery` creates an Aspire solution with an intake that keys each delivery by the pull request head, a worker that runs in an isolated Docker container and returns a patch, and a publisher that applies the patch only if the head did not move. The publisher uses a local Git host. Implement `IPullRequestHost` for another forge.
+- `LevelUp.Bifrost.Templates` is now in the release roster and is published with the product packages. The pack sets the default `BifrostVersion` of each template to the release version.
+- `scripts/verify-pr-delivery-template.sh <feed>` installs the template from a package feed, creates a solution, builds it with warnings as errors, runs its tests and builds the worker image.
+
 ### Local installations and worker isolation (#504)
 
 - `AddBifrostInstallation(name, new BifrostInstallationProjects { CoordinatorProjectPath = ..., RunnerProjectPath = ... }, configure)` in `LevelUp.Bifrost.Aspire` adds a coordinator host, a trusted worker runner host, a workload database and a runner ledger database in one call. It starts two PostgreSQL servers by default; `SharePostgresServer` puts both databases on one. The hosts read their role and connection names from `BifrostInstallationVariables`. `LevelUp.Bifrost.Aspire` now depends on `Aspire.Hosting.PostgreSQL` and `Aspire.Hosting.Dotnet`.
@@ -16,6 +43,10 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - New package `LevelUp.Bifrost.WorkerRunner.Testing`: a conformance kit of 11 cases that any `IWorkerIsolationBackend` runs from any test framework.
 - `WorkerIsolationProtocol` in `LevelUp.Bifrost.Durable` states the paths and the JSON contract between a backend and its worker image, so one image runs on every backend.
 - `LevelUp.Bifrost.WorkerRunner.Hosting` (`MapBifrostTrustedWorkerRunner`) is published for the first time.
+
+### Completion in a caller-owned transaction (#337)
+
+- `DurableOutcomeWriter.CompleteAsync(NpgsqlTransaction, ...)` completes an attempt inside a read-committed PostgreSQL transaction that the host owns, so the terminal outcome and the host's own record commit or roll back together. It returns `PostgresOutcomeCompletion` with the `OutcomeResult`, an `IsRecorded` flag (true for `Applied` and `Duplicate`) and a `CallerTransactionCommit` for post-commit delivery. An expired or replaced lease returns `Stale` and stages nothing. The overload without a transaction is unchanged. Hosts protected by an independent recovery session refuse the new path. If a caller-owned call throws (completion, typed admission or workflow start), the host must roll back; Bifrost also undoes its own writes to a savepoint first.
 
 ### Dependencies
 
@@ -26,6 +57,25 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - Other updates: WolverineFx 6.68.1, Marten 9.64.0, Npgsql and its EF Core provider 10.0.4 (Npgsql 11 and EF Core 11 need net11.0), ModelContextProtocol 2.4.1, Quartz 4.9.2, StackExchange.Redis 3.5.0, FusionCache 2.10.0, Testcontainers.PostgreSql 4.17.0, BitFaster.Caching 2.6.1, CommunityToolkit.HighPerformance 8.4.2, NJsonSchema 11.6.2, MinVer 8.0.0, SourceLink 11.0.101, TUnit 1.90.6 and NSubstitute 6.2.0.
 - `LevelUp.Bifrost.Agents.Mcp` and `LevelUp.Bifrost.Ontology.MCP.Hosting` no longer override Microsoft.Extensions.AI.Abstractions to 10.8.3.
 - An MCP peer that reports no server information is refused as unavailable. ModelContextProtocol 2.4 makes `McpClient.ServerInfo` nullable.
+
+### rc.7 consumer gaps: review dead ends
+
+- **New warning `BF113`.** A dispatch that suspends its run for review with no `onReviewRequired` reducer and no review target now warns. With warnings as errors this fails the build. Add a reducer, route review to an approval, or suppress `BF113`. The samples and the `bifrost-aspire` template now record the review in their state.
+- A stop of work that only the supervisor leased and never launched records `Cancelled`, not `ReviewRequired`. This holds for the supervisor's single claim and its batch grant. Allocation migration 28 adds `supervised_lease` and `foreign_leased` to the allocation intents. Work leased any other way, or launched, still goes to review.
+- Operators can fail or cancel reviewed work that has no effect case and no open launch: `AddBifrostDurableWorkReviewResolution<TAccess>()`, `MapBifrostWorkReviewResolution()` (`POST .../revisions/{expectedRevision}/fail` and `.../cancel`) and `BifrostClient.Operations.ReviewResolutions`. The run takes the dispatch's failure or cancellation edge. `IBifrostOperations` gains the `ReviewResolutions` property, so a class outside Bifrost that implements that interface must add it.
+- `LevelUp.Bifrost.Contracts` 0.24.0 adds `IRemoteJobWorkReviewResolution`, `RemoteJobReviewOutcome` and `RemoteJobWorkReviewResolution`.
+
+### rc.7 consumer report: retries and final failures
+
+- **Behavior change: a scheduled retry frees its tenant place.** A supervised step that waits for a retry no longer counts toward `PerTenant` or its fairness-key limit, so other work of the tenant can start. A due retry counts again and starts only when its tenant and key have a place, in due-time order with other due retries of the tenant. Until then the poll ends throttled and spends no attempt, token or permit. A deferred launch with a start time follows the same rules. The pool limit still counts a waiting retry. The flow-delay workaround is no longer needed.
+- **Schema: allocator migration 29.** It changes the batch grant functions and the relaxed-priority key counters, and recounts those counters. Stop the hosts that write to the allocator, apply the migration, then start the updated hosts.
+- `NonRetryableJobException` (`Bifrost.Execution`) ends a supervised step Failed at once, with its message as the reason (at most 256 characters). `IsolatedWorkerObservation.FinalFailure(reason)` reports the same result from a routed launcher. The effect reconciler still decides first. Spans of the in-process step carry `bifrost.failure.final`.
+
+### rc.7 consumer gaps: deferral after a start (L5, L10, L11)
+
+- A launcher that starts its provider work in the background can report a refusal from `LookupAsync` as `IsolatedWorkerObservation.Deferred(retryAt, reason)`. The supervisor accepts it while the launch has no provider identity and is not in an external wait, with the same refunds as a deferred start, and spends no attempt. Before, a lookup deferral always read as `Unknown`.
+- `IIsolatedWorkerLauncher.CallTimeout` (default null) lets a launcher set its own call bound instead of `SupervisorLimits.LauncherCallTimeout`. It must be below half the heartbeat lease; the supervisor refuses a larger value at construction.
+- A job handler can defer its attempt with `throw new JobDeferredException(retryAt, reason)`. The in-process worker closes the launch with nothing held and no attempt spent, and the local workflow runner frees the pool place and runs the step again at `retryAt`. A retry at or past the step deadline fails the step with `DeferredPastDeadline`. An out-of-process worker's `IWorkerIsolationBackend` reports it as `Deferred(retryAt, reason)`; `TrustedWorkerRunner` and its HTTP contract carry it unchanged, including a timed start deferral that the backend returns before acceptance.
 
 ### Durable runtime
 
@@ -45,6 +95,29 @@ Host configuration from the rc.7 consumer report (see the [design](docs/designs/
 - A gracefully stopping supervisor gives its claims back. It cancels its in-process launches, waits up to five seconds for them, and expires its owned leases so another replica reclaims them on its next poll instead of after the heartbeat lease. If an in-process handler is still running, the leases are kept and lapse as before.
 - `WorkflowPendingLimits.TenantClassWatermarks` applies class fractions to a tenant's pending ceiling. A start whose class is over its fraction of `PerTenant` returns `Rejected(Full)`. Like `ClassWatermarks`, the fractions are not stored, so every dispatcher of a pool must use the same values.
 - The Aspire README shows how a resource without an environment passes the telemetry names as parameters. `WithBifrostTelemetry` keeps its constraint.
+
+### Schedules (rc.7: S8 to S13, see the [upgrade notice](docs/handoffs/2026-12-10-schedule-storage-and-routing-consumer-upgrade.md))
+
+- **S10. The storage migration covers schedules.** `MigrateBifrostWorkflowStorageAsync` applies the schema of every store the host's registrations need, so a host with `AddBifrostPostgresSchedules` no longer calls `PostgresWorkflowScheduleJournal.InitializeAsync` itself. With `ProvisionQuartzSchema` and a schema-qualified `TablePrefix`, it also creates the Quartz schema; Quartz still creates its tables at start.
+- **S11. Schedule delivery can use the runtime's routes.** `new PostgresScheduleBindings(manifest, graphDigest, projections)` takes no routes. `AddBifrostPostgresScheduleDelivery` takes each job's route from the registered `DurableDispatchRoutes`, and fails at resolution if the host registers none. The constructors with routes are unchanged.
+- **S12. The Quartz connection string is optional with `DataSourceFactory`.** The factory's data source opens every connection. `ConfigureDataSource` and the plain form still need `ConnectionString`.
+- **S9. A changed `WakeInterval` reschedules the stored poll trigger** instead of stopping the host. Any other difference in that trigger still stops it.
+- **S8. A service-wide calendar listing.** `IWorkflowScheduleServiceDiscovery.DiscoverServiceAsync(service, after, limit)` pages the live calendars of a service in all tenants, in ordinal (tenant, key) order after a named `ScheduleListingCursor`. Both journals implement it, and `AddBifrostPostgresSchedules` registers it. The operator `/discover` route serves it when the query sets `allTenants`, behind the new `IScheduleOperatorAccess.AllowsServiceListingAsync` grant (default: refused); each calendar still needs its state-read grant in its own tenant, and each item carries its `tenant` (`LevelUp.Bifrost.Contracts` 0.26.0).
+- **S13. Rollback across a schedule generation.** `InstallCatalogSchedulesAsync` rebinds a higher stored generation to an older graph that has the same target and input contract, and answers `Rebound`. The calendar keeps its definition, generation and cadence, and roll-forward rebinds it back. A higher generation that the older graph cannot deliver still answers `Superseded`.
+
+### Retained activations on workers (rc.7: H6, O1, N6; see the [upgrade notice](docs/handoffs/2026-12-10-retained-activation-workers-upgrade.md))
+
+- `DurableWorkerHandlerBuilder.Retain(role, activation, deployed)` lets one worker serve the jobs of retained activations. A handler binds once for every activation with the same job key and schemas. A retained job with no handler fails the build, and a request for an activation that the worker does not serve fails.
+- `IRemoteTenantCounts` counts a job that the current or a retained activation declares. The new `IRemotePoolTenantCounts` (`AddBifrostDurablePoolTenantCounts<TAccess>`, `GET /bifrost/v1/jobs/tenant-counts/{service}/{physicalPool}`, `BifrostClient.ReadPoolTenantCountsAsync`) reads the pool census without a job.
+- `AllVersions` on scope and pool work search finds each version of the named job. Access is asked once for each version found. Local hosts refuse it.
+- `IWorkflowRunCensus` (`AddBifrostWorkflowRunCensus<TAccess>`, `GET /bifrost/v1/workflows/run-census/{service}`, `BifrostClient.ReadRunCensusAsync`) counts unfinished runs per activation and workflow version, with sleeping and waiting counts and the activation's standing on the host.
+- Contracts 0.25.0: `PoolTenantCountsV1`, `WorkflowActivationStandingV1`, `WorkflowRunCensusEntryV1`, `WorkflowRunCensusV1`, and the optional `allVersions` on `JobScopeSearchV1` and `JobPoolSearchV1`.
+- New guide: [Change a deployed workflow](docs/src/content/docs/guide/change-a-workflow.md).
+
+### Tests
+
+- Whole-suite `dotnet test` runs scale hang-guard deadlines to the host and carry their CI parallel limits, so they pass on 4-core and shared machines.
+- Durable test fixtures drop their PostgreSQL schemas, so a reused test database does not slow later runs.
 
 ## [4.1.0-rc.7] - 2026-12-09
 
@@ -702,7 +775,6 @@ and the import front-end read four closed enums as free strings.
 #### Fixed
 
 - Fixed the workflow binding proof failing open on an internal error: a compilation declaring typed derived compensation without any `BoundToWorkflow` call now reports `AGWF042` instead of emitting an unproved compensation saga with no diagnostic, because the fail-closed gate is derived from the workflow models rather than from a text scan for the binding builder method.
-
 
 ### Action calculus — the object (planned as 2.12.0; PRs #200, #201)
 

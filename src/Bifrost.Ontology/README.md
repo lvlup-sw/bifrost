@@ -83,10 +83,10 @@ var facts = new ActionFacts(
             "Status",
             PredicateLiteral.Enum("PositionStatus", "Active")),
     ]);
-var candidates = query.GetCandidateActions("trading", "Position", facts);
+var candidates = query.GetCandidateActions(new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Position" }, facts);
 
 // Structured constraint report with failure reasons
-var report = query.GetActionConstraintReport("trading", "Position", facts);
+var report = query.GetActionConstraintReport(new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Position" }, facts);
 
 // What would ExecuteTrade affect?
 var effects = query.TracePostconditions("Position", "ExecuteTrade");

@@ -98,8 +98,7 @@ public partial class WorkflowExecutionBenchmarks
         var state = _initialState with { WorkflowId = id, Counter = 0 };
         var result = await _runner.RunAsync(
             new VersionedKey("simple-workflow", 1),
-            "bench-tenant",
-            id.ToString("N"),
+            new LocalWorkflowScope { Tenant = "bench-tenant", Scope = id.ToString("N") },
             state,
             ExecutionBenchJsonContext.Default.BenchmarkWorkflowState);
         return result.State;
@@ -115,8 +114,7 @@ public partial class WorkflowExecutionBenchmarks
         var state = _initialState with { WorkflowId = id, Counter = 0 };
         var result = await _runner.RunAsync(
             new VersionedKey("complex-workflow", 1),
-            "bench-tenant",
-            id.ToString("N"),
+            new LocalWorkflowScope { Tenant = "bench-tenant", Scope = id.ToString("N") },
             state,
             ExecutionBenchJsonContext.Default.BenchmarkWorkflowState);
         return result.State;
@@ -137,8 +135,7 @@ public partial class WorkflowExecutionBenchmarks
         };
         var result = await _runner.RunAsync(
             new VersionedKey("budget-workflow", 1),
-            "bench-tenant",
-            id.ToString("N"),
+            new LocalWorkflowScope { Tenant = "bench-tenant", Scope = id.ToString("N") },
             state,
             ExecutionBenchJsonContext.Default.BenchmarkWorkflowState);
         return result.State;

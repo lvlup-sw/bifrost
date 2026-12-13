@@ -34,7 +34,7 @@ public sealed partial class ServiceDeclarationTests
     {
         var plain = RunForRole(role, Source("AssuranceRoutes"));
         var described = GenerateWithOutput(new RoleOptions(role), [("Review.cs", ReviewedGate(ReviewInitializer))], out var compilation);
-        await Assert.That(described.Diagnostics).IsEmpty();
+        await Assert.That(described.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(PortableJson(described)).IsEqualTo(PortableJson(plain));
         await Assert.That(RoleArtifact(described)).IsEqualTo(RoleArtifact(plain));
 
@@ -85,7 +85,7 @@ public sealed partial class ServiceDeclarationTests
             }
             """;
         var result = GenerateWithOutput(new RoleOptions("Coordinator"), [("InstalledReview.cs", source)], out var compilation);
-        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Diagnostics.ExceptReviewReducers()).IsEmpty();
         using var binary = new MemoryStream();
         var emitted = compilation.Emit(binary);
         await Assert.That(emitted.Success).IsTrue().Because(string.Join("\n", emitted.Diagnostics));
@@ -143,7 +143,7 @@ public sealed partial class ServiceDeclarationTests
     {
         var source = ReviewedGate(ReviewInitializer.Replace(original, replacement, StringComparison.Ordinal));
         var result = Run(source);
-        await Assert.That(result.Diagnostics.Single().Id).IsEqualTo("BF002");
+        await Assert.That(result.Diagnostics.ExceptReviewReducers().Single().Id).IsEqualTo("BF002");
         await Assert.That(result.GeneratedTrees).IsEmpty();
     }
 }

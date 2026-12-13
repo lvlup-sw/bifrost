@@ -81,7 +81,7 @@ IHost Build(RemoteJobPrincipal caller, bool supervise, string? supervisionBudget
     return host;
 }
 
-var caller = new RemoteJobPrincipal(tenant, "producer");
+var caller = new RemoteJobPrincipal { TenantId = tenant, ActorId = "producer" };
 ReceiptV1 first;
 ReceiptV1 second;
 using (var producer = Build(caller, false))
@@ -90,10 +90,10 @@ using (var producer = Build(caller, false))
     await producer.StartAsync(ct);
     await using var scope = producer.Services.CreateAsyncScope();
     var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
-    var start = (JobStartResult.Accepted)await client.StartJobAsync(job, 4, "one", ct);
+    var start = (JobStartResult<int>.Accepted)await client.StartJobAsync(job, 4, "one", ct);
     first = start.Receipt;
     second = await HttpIngress.CommitAndLoseResponseAsync(scope.ServiceProvider, compiled.Dispatcher, worker.Key, job, caller, first, client, ct);
-    Require(!start.Replayed && await client.StartJobAsync(job, 8, "full", ct) is JobStartResult.Rejected { Reason: JobStartFailure.Full }, "first admission and capacity");
+    Require(!start.Replayed && await client.StartJobAsync(job, 8, "full", ct) is JobStartResult<int>.Rejected { Reason: JobStartFailure.Full }, "first admission and capacity");
     await producer.StopAsync(ct);
 }
 
@@ -114,7 +114,7 @@ using (var restarted = Build(caller, true))
     await restarted.StartAsync(ct);
     await using var scope = restarted.Services.CreateAsyncScope();
     var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
-    var replay = (JobStartResult.Accepted)await client.RecoverAsync(job, "one", ct);
+    var replay = (JobStartResult<int>.Accepted)await client.RecoverAsync(job, "one", ct);
     Require(replay.Replayed && replay.Receipt == first, "restart recovery");
     var supervisor = scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
     var capabilities = await scope.ServiceProvider.GetRequiredService<IJobCapabilities>().GetCapabilitiesAsync(job.Key, ct);

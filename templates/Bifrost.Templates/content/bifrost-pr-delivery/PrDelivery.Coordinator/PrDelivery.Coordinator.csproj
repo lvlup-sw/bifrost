@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <ItemGroup>
+    <PackageReference Include="LevelUp.Bifrost.WorkerRunner.Docker" />
+    <ProjectReference Include="../PrDelivery.Catalog/PrDelivery.Catalog.csproj" />
+  </ItemGroup>
+</Project>

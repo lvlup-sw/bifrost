@@ -36,7 +36,14 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 /// </para>
 /// <para>
 /// A handler that throws is logged once with its exception, and the launch's execution span records the exception with an
-/// error status, before the launch reads as failed.
+/// error status, before the launch reads as failed. A handler that throws <see cref="Execution.NonRetryableJobException"/>
+/// reads as a final failure, so the supervisor schedules no retry for it.
+/// </para>
+/// <para>
+/// A handler that throws <see cref="Execution.JobDeferredException"/> is not a failure: the launch reads as
+/// <see cref="IsolatedWorkerState.Deferred"/> with the exception's time and reason, and the supervisor closes it with nothing
+/// held and no attempt spent. A deferred launch lost to a process restart before the supervisor reads it reads as missing,
+/// and the supervisor starts it again under the same effect identity.
 /// </para>
 /// </remarks>
 public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IDisposable
@@ -306,11 +313,13 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     private static IsolatedWorkerObservation Stopped() => new(IsolatedWorkerState.Stopped, ActualSpend: 0);
 
     private void ReportFault(IsolatedWorkerRequest request, Exception error) =>
-        LogHandlerFailed(this.logger, request.Executable.Job.Name, request.LaunchId, request.EffectId, error.GetType().Name, error);
+        LogHandlerFailed(this.logger, request.Executable.Job.Name, request.LaunchId, request.EffectId, error.GetType().Name,
+            error is Bifrost.Execution.NonRetryableJobException, error);
 
     [LoggerMessage(EventId = 1210, Level = LogLevel.Error,
-        Message = "In-process handler for job {Job} failed in launch {LaunchId} (effect {EffectId}) with {ErrorType}.")]
-    private static partial void LogHandlerFailed(ILogger logger, string job, Guid launchId, Guid effectId, string errorType, Exception error);
+        Message = "In-process handler for job {Job} failed in launch {LaunchId} (effect {EffectId}) with {ErrorType} (final: {Final}).")]
+    private static partial void LogHandlerFailed(
+        ILogger logger, string job, Guid launchId, Guid effectId, string errorType, bool final, Exception error);
 
     private static IsolatedWorkerObservation Observe(Launch launch)
     {
@@ -319,8 +328,19 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
             return Observe(completed);
         }
 
-        return launch.Execution is { IsCompleted: true }
-            ? new(IsolatedWorkerState.Failed, ActualSpend: 0) : new(IsolatedWorkerState.Running);
+        if (launch.Deferral is { } deferral)
+        {
+            return IsolatedWorkerObservation.Deferred(deferral.RetryAt, deferral.Reason);
+        }
+
+        if (launch.Execution is not { IsCompleted: true } execution)
+        {
+            return new(IsolatedWorkerState.Running);
+        }
+
+        return execution.Exception?.InnerException is Bifrost.Execution.NonRetryableJobException final
+            ? IsolatedWorkerObservation.FinalFailure(final.Message, actualSpend: 0)
+            : new(IsolatedWorkerState.Failed, ActualSpend: 0);
     }
 
     private static IsolatedWorkerObservation Observe(CompletedOutput completed) =>
@@ -361,6 +381,7 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     private sealed class Launch(IsolatedWorkerRequest request, CancellationTokenSource lifetime)
     {
         private CompletedOutput? completed;
+        private Execution.JobDeferredException? deferral;
 
         public IsolatedWorkerRequest Request { get; } = request;
 
@@ -369,6 +390,8 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
         public Task? Execution { get; private set; }
 
         public CompletedOutput? Completed => Volatile.Read(ref this.completed);
+
+        public Execution.JobDeferredException? Deferral => Volatile.Read(ref this.deferral);
 
         public void Run(DurableWorkerHandlers handlers, Func<IsolatedWorkerRequest, JsonElement, Task> record,
             Action<IsolatedWorkerRequest, Exception> fault, ActivityContext parent)
@@ -380,6 +403,11 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
                 try
                 {
                     output = (await handlers.InvokeAsync(this.Request, token)).Clone();
+                }
+                catch (Execution.JobDeferredException deferred) when (!token.IsCancellationRequested)
+                {
+                    Volatile.Write(ref this.deferral, deferred);
+                    return;
                 }
                 catch (Exception error) when (!token.IsCancellationRequested)
                 {

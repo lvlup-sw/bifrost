@@ -39,7 +39,7 @@ public sealed class GettingStartedTests
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<IRenderer>(new FakeRenderer());
-        builder.Services.AddScoped(_ => new RemoteJobPrincipal("tenant-a", "web"));
+        builder.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "tenant-a", ActorId = "web" });
         builder.Services.AddBifrost(Documents.CompiledService, AppJson.Default)
             .UseLocalExecution()
             .For(Documents.Jobs.RenderV1).Use<PdfRenderer>();
@@ -84,7 +84,7 @@ public sealed class GettingStartedTests
 
         await app.StopAsync(timeout.Token);
         await Assert.That(result?.Value).IsEqualTo(new Pdf("invoice-42", 3));
-        await Assert.That(concealed).IsEqualTo<JobStartResult>(new JobStartResult.Rejected(JobStartFailure.NotFound));
+        await Assert.That(concealed).IsEqualTo<JobStartResult<Pdf>>(new JobStartResult<Pdf>.Rejected(JobStartFailure.NotFound));
     }
 
     [Test]

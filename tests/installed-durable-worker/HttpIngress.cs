@@ -31,7 +31,7 @@ internal static class HttpIngress
         Require(advertised is { Durable: true, Management: false, ExternalWait: false, DependencyLimits: false } && advertised == await services.GetRequiredService<IJobCapabilities>().GetCapabilitiesAsync(job.Key, ct),
             "A status-only host must advertise the same read-only capabilities over HTTP and DI");
         var client = new JobClient(transport, WorkerJson.Default.Options);
-        Require(await client.RecoverAsync(job, "one", ct) == new JobStartResult.Accepted(first, true), "HTTP recovers DI receipt");
+        Require(await client.RecoverAsync(job, "one", ct) == new JobStartResult<int>.Accepted(job.Ticket(first), first, true), "HTTP recovers DI receipt");
         var missingKey = JsonNode.Parse(WireJson.Serialize(new JobStartV1(1, job.Key, "missing-key", job.InputSchema,
             JsonSerializer.SerializeToElement(6))))!.AsObject();
         Require(missingKey.Remove("deliveryKey"), "remove the authenticated request's delivery key");
@@ -48,8 +48,8 @@ internal static class HttpIngress
         Require(unauthenticated.StatusCode == HttpStatusCode.Unauthorized, "receipt lookup requires authentication");
         using var viewer = Connect(app, new HttpClientHandler(), "viewer");
         Require(await new BifrostClient(viewer).Jobs(WorkerJson.Default.Options).RecoverAsync(job, "one", ct)
-            is JobStartResult.Rejected { Reason: JobStartFailure.Forbidden }, "current actor grant protects replay");
-        var invalid = new JobStartResult.Rejected(JobStartFailure.InvalidRequest);
+            is JobStartResult<int>.Rejected { Reason: JobStartFailure.Forbidden }, "current actor grant protects replay");
+        var invalid = new JobStartResult<int>.Rejected(JobStartFailure.InvalidRequest);
         Require(await client.StartJobAsync(job, -1, "invalid", ct) == invalid && await direct.StartJobAsync(job, -1, "invalid", ct) == invalid,
             "HTTP and DI validate the same input");
 
@@ -64,23 +64,23 @@ internal static class HttpIngress
         {
         }
 
-        var replay = (JobStartResult.Accepted)await client.RecoverAsync(job, "two", ct);
+        var replay = (JobStartResult<int>.Accepted)await client.RecoverAsync(job, "two", ct);
         Require(loss.StatusLocation is not null, "newly accepted work has a status location");
         using var located = await http.GetAsync(loss.StatusLocation, ct);
         located.EnsureSuccessStatusCode();
         var locatedStatus = WireJson.Deserialize<JobStatusV1>(await located.Content.ReadAsByteArrayAsync(ct));
         Require(locatedStatus.Receipt == replay.Receipt, "Location resolves to the exact committed work receipt");
-        Require(await client.StartJobAsync(job, 8, "saturated", ct) is JobStartResult.Rejected { Reason: JobStartFailure.Full } &&
-            await client.RecoverAsync(job, "saturated", ct) is JobStartResult.Rejected { Reason: JobStartFailure.NotFound },
+        Require(await client.StartJobAsync(job, 8, "saturated", ct) is JobStartResult<int>.Rejected { Reason: JobStartFailure.Full } &&
+            await client.RecoverAsync(job, "saturated", ct) is JobStartResult<int>.Rejected { Reason: JobStartFailure.NotFound },
             "saturated HTTP admission leaves no receipt");
-        Require(await client.RecoverAsync(job, "invalid", ct) is JobStartResult.Rejected { Reason: JobStartFailure.NotFound },
+        Require(await client.RecoverAsync(job, "invalid", ct) is JobStartResult<int>.Rejected { Reason: JobStartFailure.NotFound },
             "invalid input leaves no receipt");
         Require(replay.Replayed && replay.Receipt.OperationKey == "two" && replay == await direct.RecoverAsync(job, "two", ct), "lost response recovery");
         Require(await client.StartJobAsync(job, 6, "two", ct) == replay && await direct.StartJobAsync(job, 6, "two", ct) == replay, "full-capacity replay");
-        Require(await client.StartJobAsync(job, 8, "two", ct) is JobStartResult.Rejected { Reason: JobStartFailure.Conflict }, "HTTP payload conflict");
+        Require(await client.StartJobAsync(job, 8, "two", ct) is JobStartResult<int>.Rejected { Reason: JobStartFailure.Conflict }, "HTTP payload conflict");
         using var foreign = Connect(app, new HttpClientHandler(), "other");
         var hidden = await new JobClient(new BifrostClient(foreign), WorkerJson.Default.Options).RecoverAsync(job, "two", ct);
-        Require(hidden is JobStartResult.Rejected { Reason: JobStartFailure.NotFound }, "HTTP tenant visibility");
+        Require(hidden is JobStartResult<int>.Rejected { Reason: JobStartFailure.NotFound }, "HTTP tenant visibility");
         return replay.Receipt;
     }
 
@@ -105,7 +105,7 @@ internal static class HttpIngress
         var history = await new BifrostClient(http).FindDependencyHistoryAsync(receipt.TenantId, job.Key, work, cancellationToken: ct);
         Require(history is { PermitHeld: false } && history.Receipt == receipt &&
             history.Entries.LastOrDefault()?.State == JobWorkerLaunchStateV1.Closed, "HTTP authenticated dependency history retained the producer receipt and closure");
-        Require(await client.RecoverAsync(job, "two", ct) == new JobStartResult.Accepted(receipt, true) &&
+        Require(await client.RecoverAsync(job, "two", ct) == new JobStartResult<int>.Accepted(job.Ticket(receipt), receipt, true) &&
             (await client.GetStatusAsync(job.Ticket(receipt), ct))?.Receipt == receipt && (await client.GetResultAsync(job.Ticket(receipt), ct))?.Value == 12,
             "HTTP recovery, status and typed result after restart");
     }

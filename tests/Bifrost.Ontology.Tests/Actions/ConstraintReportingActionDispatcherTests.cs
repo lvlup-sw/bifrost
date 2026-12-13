@@ -42,8 +42,7 @@ public class ConstraintReportingActionDispatcherTests
         var inner = Substitute.For<IActionDispatcher>();
         var query = Substitute.For<IOntologyQuery>();
         query.GetActionConstraintReport(
-                Arg.Any<string>(),
-                Arg.Any<string>(),
+                Arg.Any<OntologyNodeRef>(),
                 Arg.Any<ActionFacts?>())
             .Returns([]);
         var innerResult = new ActionResult(true, Result: "ok");
@@ -69,7 +68,7 @@ public class ConstraintReportingActionDispatcherTests
         var query = Substitute.For<IOntologyQuery>();
         var descriptor = MakeDescriptor("Ship");
         var hard = MakeEvaluation("Quantity > 0", isSatisfied: false, ConstraintStrength.Hard, "Quantity must be positive");
-        query.GetActionConstraintReport("CRM", "Order", Arg.Any<ActionFacts?>())
+        query.GetActionConstraintReport(new OntologyNodeRef { Domain = "CRM", ObjectTypeName = "Order" }, Arg.Any<ActionFacts?>())
             .Returns([new ActionConstraintReport(descriptor, ActionAvailability.Unavailable, Constraints: [hard])]);
         var ctx = MakeContext("Ship", descriptor);
         inner.DispatchAsync(ctx, Arg.Any<object>(), Arg.Any<CancellationToken>())
@@ -116,8 +115,7 @@ public class ConstraintReportingActionDispatcherTests
         await Assert.That(result).IsSameReferenceAs(innerResult);
         await Assert.That(result.Violations).IsSameReferenceAs(authoritative);
         query.DidNotReceive().GetActionConstraintReport(
-            Arg.Any<string>(),
-            Arg.Any<string>(),
+            Arg.Any<OntologyNodeRef>(),
             Arg.Any<ActionFacts?>());
     }
 
@@ -128,7 +126,7 @@ public class ConstraintReportingActionDispatcherTests
         var query = Substitute.For<IOntologyQuery>();
         var descriptor = MakeDescriptor("Audit");
         var soft = MakeEvaluation("LinkedTo(Approval)", isSatisfied: false, ConstraintStrength.Soft);
-        query.GetActionConstraintReport("CRM", "Order", Arg.Any<ActionFacts?>())
+        query.GetActionConstraintReport(new OntologyNodeRef { Domain = "CRM", ObjectTypeName = "Order" }, Arg.Any<ActionFacts?>())
             .Returns([new ActionConstraintReport(descriptor, ActionAvailability.Available, Constraints: [soft])]);
         var ctx = MakeContext("Audit", descriptor);
         inner.DispatchAsync(ctx, Arg.Any<object>(), Arg.Any<CancellationToken>())
@@ -153,7 +151,7 @@ public class ConstraintReportingActionDispatcherTests
         var inner = Substitute.For<IActionDispatcher>();
         var query = Substitute.For<IOntologyQuery>();
         var descriptor = MakeDescriptor("Create");
-        query.GetActionConstraintReport("CRM", "Order", Arg.Any<ActionFacts?>())
+        query.GetActionConstraintReport(new OntologyNodeRef { Domain = "CRM", ObjectTypeName = "Order" }, Arg.Any<ActionFacts?>())
             .Returns([new ActionConstraintReport(descriptor, ActionAvailability.Available, Constraints: [])]);
         var ctx = MakeContext("Create", descriptor);
         inner.DispatchAsync(ctx, Arg.Any<object>(), Arg.Any<CancellationToken>())
@@ -187,8 +185,7 @@ public class ConstraintReportingActionDispatcherTests
 
         await Assert.That(result).IsSameReferenceAs(innerResult);
         query.DidNotReceive().GetActionConstraintReport(
-            Arg.Any<string>(),
-            Arg.Any<string>(),
+            Arg.Any<OntologyNodeRef>(),
             Arg.Any<ActionFacts?>());
     }
 

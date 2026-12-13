@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Contracts;
@@ -69,6 +70,13 @@ public static class DurableProducerRegistration
             sp.GetRequiredService<IDurableWorkflowStartPolicy>(), sp.GetRequiredService<RemoteJobPrincipal>(), serializers));
         services.TryAddScoped<IWorkflowClient>(sp => sp.GetRequiredService<DurableWorkflowClient>());
         return services;
+    }
+
+    /// <summary>Adds normalized workflow starts with the application's source-generated JSON metadata.</summary>
+    public static IServiceCollection AddDurableWorkflowStarts(this IServiceCollection services, JsonSerializerContext serializers)
+    {
+        ArgumentNullException.ThrowIfNull(serializers);
+        return services.AddDurableWorkflowStarts(serializers.Options);
     }
 }
 

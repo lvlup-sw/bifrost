@@ -23,10 +23,10 @@ public class StepContextTests
     // Assert
 
     /// <summary>
-    /// Verifies that StepContext requires CorrelationId.
+    /// Verifies that an initializer keeps a supplied CorrelationId in place of the default.
     /// </summary>
     [Test]
-    public async Task StepContext_RequiresCorrelationId()
+    public async Task StepContext_KeepsSuppliedCorrelationId()
     {
         var correlationId = "corr-12345";
         var context = CreateValidContext() with { CorrelationId = correlationId };
@@ -71,10 +71,10 @@ public class StepContextTests
     // Assert
 
     /// <summary>
-    /// Verifies that StepContext requires Timestamp.
+    /// Verifies that an initializer keeps a supplied Timestamp in place of the default.
     /// </summary>
     [Test]
-    public async Task StepContext_RequiresTimestamp()
+    public async Task StepContext_KeepsSuppliedTimestamp()
     {
         var timestamp = DateTimeOffset.UtcNow;
         var context = CreateValidContext() with { Timestamp = timestamp };
@@ -222,16 +222,16 @@ public class StepContextTests
     // Assert
 
     /// <summary>
-    /// Verifies that Create factory method creates a valid context.
+    /// Verifies that an initializer with only the required members creates a valid context.
     /// </summary>
     [Test]
-    public async Task Create_WithValidParameters_CreatesContext()
+    public async Task Initializer_WithRequiredMembers_CreatesContext()
     {
         var workflowId = Guid.NewGuid();
         var stepName = "ProcessOrder";
         var phase = "Processing";
 
-        var context = StepContext.Create(workflowId, stepName, phase);
+        var context = new StepContext { WorkflowId = workflowId, StepName = stepName, CurrentPhase = phase };
 
         await Assert.That(context.WorkflowId).IsEqualTo(workflowId);
         await Assert.That(context.StepName).IsEqualTo(stepName);
@@ -248,14 +248,14 @@ public class StepContextTests
     // Assert
 
     /// <summary>
-    /// Verifies that Create mints a non-empty execution identity on the legacy
-    /// non-derived path, where no dispatched command supplies one.
+    /// Verifies that the default execution identity is new and not empty
+    /// when no dispatched command supplies one.
     /// </summary>
     [Test]
-    public async Task Create_MintsNonEmptyExecutionId()
+    public async Task Initializer_MintsNonEmptyExecutionId()
     {
-        var first = StepContext.Create(Guid.NewGuid(), "Step1", "Phase1");
-        var second = StepContext.Create(Guid.NewGuid(), "Step1", "Phase1");
+        var first = new StepContext { WorkflowId = Guid.NewGuid(), StepName = "Step1", CurrentPhase = "Phase1" };
+        var second = new StepContext { WorkflowId = Guid.NewGuid(), StepName = "Step1", CurrentPhase = "Phase1" };
 
         await Assert.That(first.ExecutionId).IsNotEqualTo(Guid.Empty);
         await Assert.That(second.ExecutionId).IsNotEqualTo(Guid.Empty);
@@ -269,15 +269,15 @@ public class StepContextTests
     // Assert
 
     /// <summary>
-    /// Verifies that Create generates unique CorrelationIds.
+    /// Verifies that the default correlation identity is unique.
     /// </summary>
     [Test]
-    public async Task Create_GeneratesUniqueCorrelationId()
+    public async Task Initializer_GeneratesUniqueCorrelationId()
     {
         var workflowId = Guid.NewGuid();
 
-        var context1 = StepContext.Create(workflowId, "Step1", "Phase1");
-        var context2 = StepContext.Create(workflowId, "Step1", "Phase1");
+        var context1 = new StepContext { WorkflowId = workflowId, StepName = "Step1", CurrentPhase = "Phase1" };
+        var context2 = new StepContext { WorkflowId = workflowId, StepName = "Step1", CurrentPhase = "Phase1" };
 
         await Assert.That(context1.CorrelationId).IsNotEqualTo(context2.CorrelationId);
     }

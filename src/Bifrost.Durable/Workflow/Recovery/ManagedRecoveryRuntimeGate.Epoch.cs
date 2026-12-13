@@ -168,7 +168,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
                 LogDrainTimeout(this.logger, this.options.Installation, Interlocked.Read(ref this.inFlight));
             }
 
-            for (int attempt = 1; !await this.MoveAsync(preflight, deadline.Token); attempt++)
+            for (int attempt = 1; !await (this.LastMove = this.MoveAsync(preflight, deadline.Token)).WaitAsync(deadline.Token); attempt++)
             {
                 if (attempt == 3)
                 {
@@ -181,6 +181,9 @@ public sealed partial class ManagedRecoveryRuntimeGate
             throw new RecoveryGateException("The managed recovery epoch renewal did not finish in time. The mutation is refused.");
         }
     }
+
+    /// <summary>The last epoch move that a start ran, which can go on after the start gave up at its deadline.</summary>
+    internal Task<bool>? LastMove { get; private set; }
 
     private async Task<bool> MoveAsync(bool preflight, CancellationToken cancellationToken)
     {
@@ -281,7 +284,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
         await transaction.CommitAsync(cancellationToken);
         var epoch = new RecoveryEpoch(installation, next);
         await this.highWater.WriteAsync(epoch, cancellationToken);
-        var previous = Interlocked.Exchange(ref this.current, epoch);
+        var previous = this.Adopt(epoch, cancellationToken);
         if (preflight && !server.HasSystemIdentifier)
         {
             LogSystemIdentifierUnavailable(this.logger, installation);
@@ -349,7 +352,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
         await transaction.CommitAsync(cancellationToken);
         var epoch = new RecoveryEpoch(this.options.Installation, row);
         await this.highWater.WriteAsync(epoch, cancellationToken);
-        var previous = Interlocked.Exchange(ref this.current, epoch);
+        var previous = this.Adopt(epoch, cancellationToken);
         if (previous is not null && previous.Value != row)
         {
             Interlocked.Increment(ref this.renewalCount);
@@ -358,6 +361,16 @@ public sealed partial class ManagedRecoveryRuntimeGate
         }
 
         return true;
+    }
+
+    /// <summary>Publishes the epoch unless the renewal deadline passed, so a late renewal never replaces the current epoch.</summary>
+    private RecoveryEpoch? Adopt(RecoveryEpoch epoch, CancellationToken cancellationToken)
+    {
+        lock (this.sync)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Interlocked.Exchange(ref this.current, epoch);
+        }
     }
 
     private async ValueTask<string?> ReadGenerationAsync(CancellationToken cancellationToken) =>

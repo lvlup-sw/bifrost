@@ -44,7 +44,7 @@ public sealed partial class WorkflowCoordinatorTests
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         await using var scope = fixture.OpenEffectScope();
-        var caller = new RemoteJobPrincipal("retry-" + Guid.NewGuid().ToString("N"), "author");
+        var caller = new RemoteJobPrincipal { TenantId = "retry-" + Guid.NewGuid().ToString("N"), ActorId = "author" };
         var result = await scope.ServiceProvider.GetRequiredService<IStandaloneJobStore>()
             .StartAsync(caller, new(1, key, "delivery", job.InputSchema, Json(2)), default);
         await Assert.That(result).IsTypeOf<JobStartResult.Accepted>();
@@ -76,7 +76,7 @@ public sealed partial class WorkflowCoordinatorTests
         var job = compiled.Worker.Jobs.First();
         var key = new JobKeyV1(compiled.Coordinator.Header.ServiceKey, job.Key.Name, job.Key.Version);
         var policy = new ProducerPolicy();
-        var caller = new RemoteJobPrincipal("standalone-" + Guid.NewGuid().ToString("N"), "author");
+        var caller = new RemoteJobPrincipal { TenantId = "standalone-" + Guid.NewGuid().ToString("N"), ActorId = "author" };
         var request = new JobStartV1(1, key, "delivery", job.InputSchema, Json(17));
         string schema = "p" + Guid.NewGuid().ToString("N");
         void Configure(IServiceCollection services)
@@ -155,7 +155,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = Compile();
         var job = compiled.Worker.Jobs.First();
         var key = new JobKeyV1(compiled.Coordinator.Header.ServiceKey, job.Key.Name, job.Key.Version);
-        var caller = new RemoteJobPrincipal("wait-" + Guid.NewGuid().ToString("N"), "author");
+        var caller = new RemoteJobPrincipal { TenantId = "wait-" + Guid.NewGuid().ToString("N"), ActorId = "author" };
         var limits = NewSupervisorLimits() with { TenantProviderPermits = 1 };
         await using var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new() { Pool = 4, PerTenant = 4 }, supervisedRunner: runner,
             supervisedLimits: limits, configureProducer: services =>
@@ -205,7 +205,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(service: compiled, configureProducer: services =>
         {
             services.AddSingleton<IDurableWorkflowStartPolicy>(policy);
-            services.AddScoped(_ => new RemoteJobPrincipal(tenant, "author"));
+            services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
             services.AddDurableWorkflowStarts(JsonSerializerOptions.Web);
         });
         await using var scope = fixture.OpenEffectScope();

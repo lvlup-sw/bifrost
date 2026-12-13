@@ -74,8 +74,11 @@ return passed ? 0 : 1;
 DateTimeOffset Deadline() => clock.GetUtcNow().AddDays(30);
 
 ValueTask<LocalSignalDeliveryResult> PayAsync(string invoice, string deliveryId, decimal amount) =>
-    runner.DeliverSignalAsync(Tenant, invoice, ReminderCatalog.PaymentSignal, deliveryId, ReminderCatalog.PaymentSchemaId,
-        new PaymentReceived(amount, deliveryId), ReminderJson.Default.PaymentReceived);
+    runner.DeliverSignalAsync(
+        new LocalWorkflowScope { Tenant = Tenant, Scope = invoice },
+        new WorkflowSignal { Name = ReminderCatalog.PaymentSignal, DeliveryKey = deliveryId, PayloadSchema = ReminderCatalog.PaymentSchemaId },
+        new PaymentReceived(amount, deliveryId),
+        ReminderJson.Default.PaymentReceived);
 
 async Task AdvanceUntilAsync(Func<bool> done)
 {
@@ -98,7 +101,7 @@ async Task AdvanceUntilAsync(Func<bool> done)
 
 async Task<LocalWorkflowRunResult<InvoiceState>> RunUntilDoneAsync(InvoiceState invoice, Func<Task>? afterReminder = null)
 {
-    var run = runner.RunAsync(workflow, Tenant, invoice.InvoiceId, invoice, ReminderJson.Default.InvoiceState);
+    var run = runner.RunAsync(workflow, new LocalWorkflowScope { Tenant = Tenant, Scope = invoice.InvoiceId }, invoice, ReminderJson.Default.InvoiceState);
     if (afterReminder is not null)
     {
         await AdvanceUntilAsync(() => mailer.SentTo(invoice.Customer) == 1);

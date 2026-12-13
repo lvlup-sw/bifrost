@@ -58,19 +58,25 @@ internal sealed class DurableRemoteEffectFreeReruns(
     DurableRemoteJobAdmission admissions, DurableCoordinator coordinator, IWorkflowWorkRerunAccess access,
     IWorkerEffectPlan? effects, WorkflowEffectJournal? journal) : IRemoteJobEffectFreeRerun
 {
-    public ValueTask<RemoteJobEffectFreeRerun> IssueEffectFreeRerunAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid parentWorkId,
-        Guid decisionId, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default) =>
-        admissions.IssueReviewedRerunAsync(coordinator, access, effects, journal, principal, job, parentWorkId, decisionId, request,
-            null, cancellationToken);
+    public ValueTask<RemoteJobEffectFreeRerun> IssueEffectFreeRerunAsync(RemoteJobPrincipal principal, EffectFreeRerunTarget target,
+        JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        return admissions.IssueReviewedRerunAsync(coordinator, access, effects, journal, principal, target.Job, target.WorkId, target.DecisionId,
+            request, null, cancellationToken);
+    }
 }
 
 internal sealed class DurableRemoteExternalReruns(DurableRemoteJobAdmission admissions, DurableCoordinator coordinator,
     IExternalWorkRerunAccess access, IWorkerEffectPlan effects, WorkflowEffectJournal journal) : IRemoteJobExternalRerun
 {
-    public ValueTask<RemoteJobEffectFreeRerun> IssueExternalRerunAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid parentWorkId,
-        Guid decisionId, Guid caseId, long caseRevision, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default) =>
-        admissions.IssueReviewedRerunAsync(coordinator, access, effects, journal, principal, job, parentWorkId, decisionId, request,
-            new(caseId, caseRevision), cancellationToken);
+    public ValueTask<RemoteJobEffectFreeRerun> IssueExternalRerunAsync(RemoteJobPrincipal principal, EffectReviewTarget target, long caseRevision,
+        JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        return admissions.IssueReviewedRerunAsync(coordinator, access, effects, journal, principal, target.Job, target.WorkId, target.DecisionId,
+            request, new(target.CaseId, caseRevision), cancellationToken);
+    }
 }
 
 internal sealed partial class DurableRemoteJobAdmission

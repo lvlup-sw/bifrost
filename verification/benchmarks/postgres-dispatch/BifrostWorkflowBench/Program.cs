@@ -86,7 +86,7 @@ internal static class Program
             {
                 options.Services.AddSingleton(new WorkflowActivationCatalog(new WorkflowActivation(activation, graph.Coordinator, bindings)));
                 options.Services.AddScoped<IDurableWorkflowStartPolicy, AllowAll>();
-                options.Services.AddScoped(_ => new RemoteJobPrincipal("bench-tenant", "bench-producer"));
+                options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "bench-tenant", ActorId = "bench-producer" });
                 options.Services.AddDurableWorkflowStarts(BenchJson.Default.Options);
                 options.Services.AddSingleton<IDurableResultReader>(new NumberReader(digest));
                 options.Services.AddBifrostDurableWorker(graph.Worker, activation, activation.Workers, BenchJson.Default.Options)

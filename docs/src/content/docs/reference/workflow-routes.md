@@ -61,7 +61,9 @@ In the workflow's `Define(WorkflowRoute<TState> flow)`, select one entry with `S
 | `Subworkflow<TState,TChild,TWorkflow>` | Include the child declaration. Set `Input(TState) → TChild` and `OnCompleted(TState, TChild) → TState`. | `Then(target)` or `Complete()`. |
 | `End<TState>`, `End<TState,TMessage>(schema, version)` | An emitting end requires `Emit(TState, CompletionReceipt) → TMessage`. | An explicit terminal has zero outgoing edges. |
 
-`FinishWith(end)` enters a named end. `Complete()` writes an edge with a null target. A null target on a review-required outcome parks the visit for reconciliation. A review-required destination must be an approval. Non-success outcomes can route without a state reducer or apply a reducer without a successor. To configure these outcomes on an entry dispatch, declare `flow.StartWith(jobNode);` and its outgoing routes in `flow.From(jobNode)`.
+`FinishWith(end)` enters a named end. `Complete()` writes an edge with a null target. A null target on a review-required outcome parks the visit for reconciliation. A review-required destination must be an approval.
+
+A dispatch with no review target also parks for review. The run does not end and does not move. When the dispatch has an `OnReviewRequired` reducer, the reducer runs first, so the run state can show the wait. Without a reducer the generator reports warning `BF113`. An operator ends parked work in one of three ways. Rerun it, when the work is eligible for a rerun. Resolve its effect case, when the work has one. Fail or cancel it through `MapBifrostWorkReviewResolution`, when the work has no effect case and no open launch. A failure takes the dispatch's failure edge, and a cancellation takes its cancellation edge. Non-success outcomes can route without a state reducer or apply a reducer without a successor. To configure these outcomes on an entry dispatch, declare `flow.StartWith(jobNode);` and its outgoing routes in `flow.From(jobNode)`.
 
 Pass a label to preserve a non-default edge identity, for example `IfCancelled(closed, "abandoned")`, `Then(target, "copied")` or `Complete("finished")`.
 
@@ -98,7 +100,7 @@ Both C# authoring forms and portable JSON feed the same graph validator and role
 
 Set `BifrostServiceRole` to `Coordinator`, `Dispatcher`, or `Worker` for a role-specific build. Each role has its own manifest, requirements, and job catalog. The coordinator owns workflow bindings, the dispatcher owns pool selectors and schedule inputs, and the worker owns handler contracts. `<Catalog>.CompiledService` exposes the normalized graph and digest. Generated job and workflow handles preserve their typed wire contracts.
 
-The [authoring guide](../../guide/workflow-routes/) shows a complete route and a migration check. When migrating, compare canonical graph bytes, the digest, and each role artifact. Keep IDs, versions, normalization, policy values and ordered edges intact.
+The [authoring guide](../../guide/workflow-routes/) shows a complete route and a migration check. To change a graph that already has durable runs, follow [Change a deployed workflow](../../guide/change-a-workflow/): keep the old activation on each role and drain it with the run census. When migrating, compare canonical graph bytes, the digest, and each role artifact. Keep IDs, versions, normalization, policy values and ordered edges intact.
 
 
 ## Terminal delivery

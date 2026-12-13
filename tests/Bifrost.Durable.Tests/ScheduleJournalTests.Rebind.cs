@@ -117,7 +117,7 @@ public sealed partial class ScheduleJournalTests
         var moved = await InstallAsync(journal, dispatcher, NewDigest, service, tenant, now);
         await Assert.That(moved.Select(installed => installed.Outcome))
             .IsEquivalentTo([ScheduleRegistrationOutcome.Rebound, ScheduleRegistrationOutcome.Rebound]);
-        var lower = Dispatcher(EveryMinute(now, 1).Definition with { Key = "second" });
+        var lower = Dispatcher(EveryMinute(now, 1).Definition with { Key = "second", Job = new(Job.Name, Job.Version + 1) });
         await Assert.That((await InstallAsync(journal, lower, NewDigest, service, tenant, now)).Single().Outcome)
             .IsEqualTo(ScheduleRegistrationOutcome.Superseded);
     }

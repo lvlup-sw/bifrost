@@ -35,7 +35,7 @@ public static partial class JobHttpEndpoints
         }
 
         var store = context.RequestServices.GetRequiredService<IRemoteJobActionAudit>();
-        var audit = await store.FindActionAuditAsync(new(principal.TenantId, principal.ActorId), job, workId, decisionId, context.RequestAborted);
+        var audit = await store.FindActionAuditAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, decisionId, context.RequestAborted);
         if (audit is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;

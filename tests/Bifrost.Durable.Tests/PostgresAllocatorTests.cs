@@ -321,7 +321,7 @@ public sealed partial class PostgresAllocatorTests
 
     private static async Task WaitUntilBlockedAsync(NpgsqlConnection connection, int processId)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(8)));
         while (await ExecuteAsync(connection, null, "SELECT cardinality(pg_blocking_pids($1)) > 0", processId) is false)
         {
             await Task.Delay(10, timeout.Token);
@@ -348,9 +348,9 @@ public sealed partial class PostgresAllocatorTests
         return await command.ExecuteScalarAsync();
     }
 
-    private async Task<NpgsqlDataSource> StartAsync()
+    private async Task<NpgsqlDataSource> StartAsync(int minimumPoolSize = 0)
     {
-        var dataSource = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(DatabaseVariable)!);
+        var dataSource = NpgsqlDataSource.Create(TestDatabases.WithMinimumPoolSize(Environment.GetEnvironmentVariable(DatabaseVariable)!, minimumPoolSize));
         await using var connection = await dataSource.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         await this.allocator.InitializeAsync(transaction);

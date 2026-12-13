@@ -13,7 +13,8 @@ internal sealed record InvoiceState(
     DateTimeOffset Deadline,
     string Status = "issued",
     string? ReminderMessageId = null,
-    decimal AmountPaid = 0);
+    decimal AmountPaid = 0,
+    string? PendingReview = null);
 
 internal sealed record ReminderRequest(string InvoiceId, string Customer, decimal AmountDue);
 
@@ -48,6 +49,9 @@ internal sealed class InvoiceReminderWorkflow : Workflow<InvoiceState>
             InvoiceBindings.BuildReminder,
             InvoiceBindings.ReadDeadline,
             InvoiceBindings.ApplyReminder,
+            onFailure: InvoiceBindings.MarkReminderFailed,
+            onCancelled: InvoiceBindings.MarkReminderCancelled,
+            onReviewRequired: InvoiceBindings.AwaitReview,
             policy: new(Retry: new RetryPolicy(3, TimeSpan.Zero))),
         AwaitSignal<PaymentReceived>(
             "await-payment",
@@ -75,7 +79,22 @@ internal static class InvoiceBindings
 
     [Binding("invoice.apply-reminder")]
     public static InvoiceState ApplyReminder(InvoiceState state, ReminderReceipt receipt) =>
-        state with { Status = "reminded", ReminderMessageId = receipt.MessageId };
+        state with { Status = "reminded", ReminderMessageId = receipt.MessageId, PendingReview = null };
+
+    /// <summary>Records why the reminder waits for an operator, so the run shows the review.</summary>
+    [Binding("invoice.await-review")]
+    public static InvoiceState AwaitReview(InvoiceState state, DispatchReviewRequired review) =>
+        state with { Status = "awaiting-review", PendingReview = review.Code };
+
+    /// <summary>Records that the reminder failed and clears any review code.</summary>
+    [Binding("invoice.reminder-failed")]
+    public static InvoiceState MarkReminderFailed(InvoiceState state, DispatchFailure failure) =>
+        state with { Status = "reminder-failed", PendingReview = null };
+
+    /// <summary>Records that the reminder was cancelled and clears any review code.</summary>
+    [Binding("invoice.reminder-cancelled")]
+    public static InvoiceState MarkReminderCancelled(InvoiceState state, DispatchCancellation cancellation) =>
+        state with { Status = "reminder-cancelled", PendingReview = null };
 
     [Binding("invoice.apply-payment")]
     public static InvoiceState ApplyPayment(InvoiceState state, PaymentReceived payment) =>

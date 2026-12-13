@@ -17,7 +17,7 @@ public interface IObjectSetWriter
     /// </summary>
     /// <typeparam name="T">The domain object type to store.</typeparam>
     /// <param name="item">The item to store.</param>
-    /// <param name="ct">Cancellation token.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when the item has been written.</returns>
     Task StoreAsync<T>(T item, CancellationToken cancellationToken = default) where T : class;
 
@@ -27,7 +27,7 @@ public interface IObjectSetWriter
     /// </summary>
     /// <typeparam name="T">The domain object type to store.</typeparam>
     /// <param name="items">The items to store.</param>
-    /// <param name="ct">Cancellation token.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when all items have been written.</returns>
     Task StoreBatchAsync<T>(IReadOnlyList<T> items, CancellationToken cancellationToken = default) where T : class;
 
@@ -42,7 +42,7 @@ public interface IObjectSetWriter
     /// The descriptor name selecting which registered partition to write to.
     /// </param>
     /// <param name="item">The item to store.</param>
-    /// <param name="ct">Cancellation token.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when the item has been written.</returns>
     Task StoreAsync<T>(string descriptorName, T item, CancellationToken cancellationToken = default) where T : class;
 
@@ -57,7 +57,7 @@ public interface IObjectSetWriter
     /// The descriptor name selecting which registered partition to write to.
     /// </param>
     /// <param name="items">The items to store.</param>
-    /// <param name="ct">Cancellation token.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when all items have been written.</returns>
     Task StoreBatchAsync<T>(string descriptorName, IReadOnlyList<T> items, CancellationToken cancellationToken = default) where T : class;
 
@@ -66,26 +66,22 @@ public interface IObjectSetWriter
     /// to the stored target instance under the named link.
     /// </summary>
     /// <remarks>
-    /// Endpoint validation is EAGER: both <paramref name="srcId"/> and
-    /// <paramref name="tgtId"/> must correspond to instances already stored for
+    /// Endpoint validation is EAGER: both endpoints of
+    /// <paramref name="relation"/> must correspond to instances already stored for
     /// their respective descriptors, or a
     /// <see cref="RelationEndpointNotFoundException"/> is thrown and no row is
     /// written. This eager posture is the contract the future Npgsql provider
     /// mirrors via foreign-key constraints.
     /// </remarks>
-    /// <param name="srcDescriptor">Descriptor name of the source endpoint.</param>
-    /// <param name="srcId">Projected id of the source instance.</param>
-    /// <param name="linkName">Name of the link being materialized.</param>
-    /// <param name="tgtDescriptor">Descriptor name of the target endpoint.</param>
-    /// <param name="tgtId">Projected id of the target instance.</param>
-    /// <param name="ct">Cancellation token.</param>
+    /// <param name="relation">The source endpoint, the link name and the target endpoint.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when the relation has been written.</returns>
-    Task RelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken cancellationToken = default);
+    Task RelateAsync(RelateRequest relation, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Materializes a BATCH of pure-link relations (DR-13/R6) — the set-based
     /// counterpart to the single-pair
-    /// <see cref="RelateAsync(string, string, string, string, string, CancellationToken)"/>,
+    /// <see cref="RelateAsync(RelateRequest, CancellationToken)"/>,
     /// reserved for bulk edge ingestion (#115) so many relations can be submitted
     /// in one call rather than a round-trip per edge.
     /// </summary>
@@ -98,7 +94,7 @@ public interface IObjectSetWriter
     /// degrading to a per-edge round-trip loop. An empty batch is a no-op.
     /// </remarks>
     /// <param name="requests">The relations to materialize.</param>
-    /// <param name="ct">Cancellation token.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when all relations have been written.</returns>
     Task RelateBatchAsync(IReadOnlyList<RelateRequest> requests, CancellationToken cancellationToken = default);
 
@@ -112,79 +108,58 @@ public interface IObjectSetWriter
     /// </summary>
     /// <remarks>
     /// Endpoint validation is EAGER, identical to the plain
-    /// <see cref="RelateAsync(string, string, string, string, string, CancellationToken)"/>:
-    /// both <paramref name="srcId"/> and <paramref name="tgtId"/> must correspond
+    /// <see cref="RelateAsync(RelateRequest, CancellationToken)"/>:
+    /// both endpoints of <paramref name="relation"/> must correspond
     /// to stored instances or a <see cref="RelationEndpointNotFoundException"/>
     /// is thrown and neither the association nor a row is written. The self-loop
     /// policy applies as well.
     /// </remarks>
     /// <typeparam name="TRel">CLR type backing the association object.</typeparam>
-    /// <param name="srcDescriptor">Descriptor name of the source endpoint.</param>
-    /// <param name="srcId">Projected id of the source instance.</param>
-    /// <param name="linkName">Name of the link being materialized.</param>
-    /// <param name="tgtDescriptor">Descriptor name of the target endpoint.</param>
-    /// <param name="tgtId">Projected id of the target instance.</param>
+    /// <param name="relation">The source endpoint, the link name and the target endpoint.</param>
     /// <param name="associationDescriptor">Descriptor name of the association object type.</param>
     /// <param name="association">The association instance to store and reference.</param>
-    /// <param name="ct">Cancellation token.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when the association and row are written.</returns>
-    Task RelateAsync<TRel>(
-        string srcDescriptor,
-        string srcId,
-        string linkName,
-        string tgtDescriptor,
-        string tgtId,
-        string associationDescriptor,
-        TRel association,
-        CancellationToken cancellationToken = default)
+    Task RelateAsync<TRel>(RelateRequest relation, string associationDescriptor, TRel association, CancellationToken cancellationToken = default)
         where TRel : class;
 
     /// <summary>
     /// Removes a previously-materialized relation. Removing a relation that does
     /// not exist is a no-op (no throw).
     /// </summary>
-    /// <param name="srcDescriptor">Descriptor name of the source endpoint.</param>
-    /// <param name="srcId">Projected id of the source instance.</param>
-    /// <param name="linkName">Name of the link being removed.</param>
-    /// <param name="tgtDescriptor">Descriptor name of the target endpoint.</param>
-    /// <param name="tgtId">Projected id of the target instance.</param>
-    /// <param name="ct">Cancellation token.</param>
+    /// <param name="relation">The source endpoint, the link name and the target endpoint.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when the relation has been removed.</returns>
     /// <remarks>
     /// Removal is symmetric with the plain
-    /// <see cref="RelateAsync(string, string, string, string, string, CancellationToken)"/>
+    /// <see cref="RelateAsync(RelateRequest, CancellationToken)"/>
     /// write key: this overload removes ONLY the plain (unattributed) row for the
     /// endpoint pair. An attributed row backed by an association object is removed
     /// via the
-    /// <see cref="UnrelateAsync(string, string, string, string, string, string, string, CancellationToken)"/>
+    /// <see cref="UnrelateAsync(RelateRequest, RelationAssociation, CancellationToken)"/>
     /// overload, which also deletes the orphaned association object.
     /// </remarks>
-    Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken cancellationToken = default);
+    Task UnrelateAsync(RelateRequest relation, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Removes a previously-materialized ATTRIBUTED relation (DR-4): the single
     /// relation row whose <see cref="RelationRow.AssociationObjectId"/> equals
-    /// <paramref name="associationId"/>, and the now-orphaned association object
-    /// stored under <paramref name="associationDescriptor"/>. After removal the
+    /// the id in <paramref name="association"/>, and the now-orphaned association object
+    /// stored under its descriptor. After removal the
     /// association object is no longer queryable or traversable. Removing a
     /// relation that does not exist is a no-op (no throw).
     /// </summary>
     /// <remarks>
     /// This is the symmetric counterpart to the attributed
-    /// <see cref="RelateAsync{TRel}(string, string, string, string, string, string, TRel, CancellationToken)"/>:
+    /// <see cref="RelateAsync{TRel}(RelateRequest, string, TRel, CancellationToken)"/>:
     /// the relate-store write key is
     /// (TargetDescriptor, TargetId, AssociationObjectId), so removal targets that
     /// same triple. Plain rows and sibling attributed rows (different association
     /// ids) for the same endpoint pair are left intact.
     /// </remarks>
-    /// <param name="srcDescriptor">Descriptor name of the source endpoint.</param>
-    /// <param name="srcId">Projected id of the source instance.</param>
-    /// <param name="linkName">Name of the link being removed.</param>
-    /// <param name="tgtDescriptor">Descriptor name of the target endpoint.</param>
-    /// <param name="tgtId">Projected id of the target instance.</param>
-    /// <param name="associationDescriptor">Descriptor name of the association object type.</param>
-    /// <param name="associationId">Projected id of the association object backing the row.</param>
-    /// <param name="ct">Cancellation token.</param>
+    /// <param name="relation">The source endpoint, the link name and the target endpoint.</param>
+    /// <param name="association">The descriptor name and projected id of the association object backing the row.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when the relation and association object have been removed.</returns>
-    Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, string associationId, CancellationToken cancellationToken = default);
+    Task UnrelateAsync(RelateRequest relation, RelationAssociation association, CancellationToken cancellationToken = default);
 }

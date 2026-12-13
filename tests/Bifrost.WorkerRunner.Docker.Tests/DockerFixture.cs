@@ -99,7 +99,7 @@ internal static class DockerFixture
     private static string BuildImage()
     {
         string context = Path.Combine(AppContext.BaseDirectory, "ConformanceWorker");
-        Docker("build", "--quiet", "--tag", "bifrost-conformance-worker:test", context);
+        Docker("build", "--quiet", "--load", "--tag", "bifrost-conformance-worker:test", context);
         return Docker("image", "inspect", "--format", "{{.Id}}", "bifrost-conformance-worker:test");
     }
 }

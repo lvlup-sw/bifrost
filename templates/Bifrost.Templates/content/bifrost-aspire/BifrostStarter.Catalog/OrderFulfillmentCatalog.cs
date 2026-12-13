@@ -14,7 +14,8 @@ public sealed record OrderFulfillmentState(
     OrderRequest Order,
     DateTimeOffset Deadline,
     PricedOrder? Priced = null,
-    bool HighValueApproved = false);
+    bool HighValueApproved = false,
+    string? PendingReview = null);
 
 /// <summary>Compiled order-fulfillment service catalog with a KeyedRelaxed pool.</summary>
 [Service(ServiceId)]

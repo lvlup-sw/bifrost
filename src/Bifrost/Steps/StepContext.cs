@@ -34,8 +34,9 @@ public sealed record StepContext
     /// This value exists for tracing only. Its textual shape is not part of the supported
     /// contract and must never be parsed. Use <see cref="ExecutionId"/> as the durable
     /// idempotency key, and <see cref="RollbackId"/> to identify an inverse execution.
+    /// A new context gets a fresh value.
     /// </remarks>
-    public required string CorrelationId { get; init; }
+    public string CorrelationId { get; init; } = Guid.NewGuid().ToString("N");
 
     /// <summary>
     /// Gets the parent workflow identifier.
@@ -48,9 +49,9 @@ public sealed record StepContext
     public required string StepName { get; init; }
 
     /// <summary>
-    /// Gets the timestamp when step execution started.
+    /// Gets the timestamp when step execution started. A new context gets the current UTC time.
     /// </summary>
-    public required DateTimeOffset Timestamp { get; init; }
+    public DateTimeOffset Timestamp { get; init; } = DateTimeOffset.UtcNow;
 
     /// <summary>
     /// Gets the current workflow phase (maps to generated Phase enum).
@@ -74,11 +75,12 @@ public sealed record StepContext
     /// </para>
     /// <para>
     /// Generated derived-runtime handlers always set this explicitly from the dispatched
-    /// command. <see cref="Create(System.Guid, string, string)"/> mints a fresh value for
-    /// the legacy non-derived path, where no durable dispatch identity exists.
+    /// command. A context that the caller builds without it gets a fresh value, which is
+    /// a durable idempotency key only on the non-derived path, where no durable dispatch
+    /// identity exists.
     /// </para>
     /// </remarks>
-    public required Guid ExecutionId { get; init; }
+    public Guid ExecutionId { get; init; } = Guid.NewGuid();
 
     /// <summary>
     /// Gets a value indicating whether this execution is compensating a completed
@@ -101,30 +103,4 @@ public sealed record StepContext
     /// is the value surfaced as <see cref="ExecutionId"/> for an inverse execution.
     /// </remarks>
     public Guid? RollbackId { get; init; }
-
-    /// <summary>
-    /// Creates a new step context with auto-generated correlation ID and timestamp.
-    /// </summary>
-    /// <param name="workflowId">The parent workflow identifier.</param>
-    /// <param name="stepName">The step name.</param>
-    /// <param name="currentPhase">The current workflow phase.</param>
-    /// <returns>A new step context.</returns>
-    /// <remarks>
-    /// The minted <see cref="ExecutionId"/> is fresh per call, so it is a durable
-    /// idempotency key only on the legacy non-derived path this factory serves. Generated
-    /// derived-runtime handlers overwrite it with the dispatched command's execution
-    /// identity before the step runs.
-    /// </remarks>
-    public static StepContext Create(Guid workflowId, string stepName, string currentPhase)
-    {
-        return new StepContext
-        {
-            CorrelationId = Guid.NewGuid().ToString("N"),
-            ExecutionId = Guid.NewGuid(),
-            WorkflowId = workflowId,
-            StepName = stepName,
-            Timestamp = DateTimeOffset.UtcNow,
-            CurrentPhase = currentPhase,
-        };
-    }
 }

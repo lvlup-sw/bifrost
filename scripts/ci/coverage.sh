@@ -75,6 +75,7 @@ PROJECTS=(
   tests/Bifrost.Rag.Tests/Bifrost.Rag.Tests.csproj
   tests/Bifrost.SampleCatalogs.Tests/Bifrost.SampleCatalogs.Tests.csproj
   tests/Bifrost.Services.Tests/Bifrost.Services.Tests.csproj
+  tests/Bifrost.Templates.Tests/Bifrost.Templates.Tests.csproj
   tests/Bifrost.Testing.Tests/Bifrost.Testing.Tests.csproj
   tests/Bifrost.Tests/Bifrost.Tests.csproj
   tests/Bifrost.WorkerRunner.Docker.Tests/Bifrost.WorkerRunner.Docker.Tests.csproj
@@ -212,7 +213,7 @@ project_index() {
 
 # Transport and Concurrency tests have one-second deadlines, so they run alone
 # first. Then four lanes share the runner:
-# - durable: Durable and Quartz share the allocation database, so they stay in
+# - durable: Durable, Quartz and Templates share the allocation database, so they stay in
 #   one lane.
 # - roslyn: the Roslyn suite uses private test binaries and no database. It
 #   uses at most four processors and leaves room for the other lanes.
@@ -220,7 +221,7 @@ project_index() {
 # - core: the remaining larger suites.
 # Every roster project must be in exactly one lane; run_tests checks that.
 SOLO=(Bifrost.Concurrency.Tests Bifrost.Transport.Tests)
-LANE_DURABLE=(Bifrost.Durable.Tests Bifrost.Quartz.Tests)
+LANE_DURABLE=(Bifrost.Durable.Tests Bifrost.Quartz.Tests Bifrost.Templates.Tests)
 LANE_ROSLYN=(Bifrost.Generators.Tests)
 LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
   Bifrost.Architecture.Tests Bifrost.Caching.Fusion.Tests Bifrost.Durable.Redis.Tests Bifrost.EnumJson.SourceGeneration.Tests

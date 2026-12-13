@@ -100,7 +100,7 @@ public sealed class JobHttpClaimsResolver : IJobHttpPrincipalResolver
 
         var actor = mapped ?? subject;
         return !string.IsNullOrWhiteSpace(actor)
-            ? new JobHttpPrincipal(tenant, actor)
+            ? new JobHttpPrincipal { TenantId = tenant, ActorId = actor }
             : null;
     }
 }

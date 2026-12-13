@@ -32,6 +32,9 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
         Request = Request,
         AdmissionDeadline = Deadline,
         OnSuccess = ApplyResult,
+        OnFailure = EndAfterFailure,
+        OnCancelled = EndAfterCancellation,
+        OnReviewRequired = AwaitReview,
     };
 
     [Node("plan")]
@@ -41,6 +44,9 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
         Request = Request,
         AdmissionDeadline = Deadline,
         OnSuccess = ApplyResult,
+        OnFailure = EndAfterFailure,
+        OnCancelled = EndAfterCancellation,
+        OnReviewRequired = AwaitReview,
     };
 
     [Node("generate")]
@@ -50,6 +56,9 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
         Request = Request,
         AdmissionDeadline = Deadline,
         OnSuccess = ApplyResult,
+        OnFailure = EndAfterFailure,
+        OnCancelled = EndAfterCancellation,
+        OnReviewRequired = AwaitReview,
     };
 
     [Node("test")]
@@ -59,6 +68,9 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
         Request = Request,
         AdmissionDeadline = Deadline,
         OnSuccess = ApplyResult,
+        OnFailure = EndAfterFailure,
+        OnCancelled = EndAfterCancellation,
+        OnReviewRequired = AwaitReview,
     };
 
     [Node("review")]
@@ -68,6 +80,9 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
         Request = Request,
         AdmissionDeadline = Deadline,
         OnSuccess = ApplyResult,
+        OnFailure = EndAfterFailure,
+        OnCancelled = EndAfterCancellation,
+        OnReviewRequired = AwaitReview,
     };
 
     [Node("complete")]
@@ -77,6 +92,9 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
         Request = Request,
         AdmissionDeadline = Deadline,
         OnSuccess = ApplyResult,
+        OnFailure = EndAfterFailure,
+        OnCancelled = EndAfterCancellation,
+        OnReviewRequired = AwaitReview,
     };
 
     [Node(RefinementKey)]
@@ -117,7 +135,18 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
     internal static DateTimeOffset Deadline(CoderRun run) => run.Deadline;
 
     [Binding("coder.apply-result")]
-    internal static CoderRun ApplyResult(CoderRun run, CoderState result) => run with { State = result };
+    internal static CoderRun ApplyResult(CoderRun run, CoderState result) => run with { State = result, PendingReview = null };
+
+    /// <summary>Clears the review code when a step job fails, so a failed run shows no pending review.</summary>
+    [Binding("coder.step-failed")]
+    internal static CoderRun EndAfterFailure(CoderRun run, DispatchFailure failure) => run with { PendingReview = null };
+
+    /// <summary>Clears the review code when a step job is cancelled.</summary>
+    [Binding("coder.step-cancelled")]
+    internal static CoderRun EndAfterCancellation(CoderRun run, DispatchCancellation cancellation) => run with { PendingReview = null };
+
+    [Binding("coder.await-review")]
+    internal static CoderRun AwaitReview(CoderRun run, DispatchReviewRequired review) => run with { PendingReview = review.Code };
 
     [Binding("coder.needs-refinement")]
     internal static bool NeedsRefinement(CoderRun run) => run.State.LatestTestResults?.Passed != true;
@@ -129,4 +158,4 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
     internal static CoderRun MarkApproved(CoderRun run) => run with { State = run.State with { HumanApproved = true } };
 }
 
-internal sealed record CoderRun(CoderState State, DateTimeOffset Deadline);
+internal sealed record CoderRun(CoderState State, DateTimeOffset Deadline, string? PendingReview = null);

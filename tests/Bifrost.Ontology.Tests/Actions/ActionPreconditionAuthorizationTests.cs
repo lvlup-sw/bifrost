@@ -283,19 +283,13 @@ public sealed class ActionPreconditionAuthorizationTests
 
         var satisfied = await satisfiedQuery.GetCandidateActionsAsync(
             new ActionPrincipal("User", "user-1"),
-            "runtime",
-            nameof(RuntimeOrder),
-            "order-1");
+            new OntologyNodeRef { Domain = "runtime", ObjectTypeName = nameof(RuntimeOrder), Key = "order-1" });
         var indeterminate = await indeterminateQuery.GetCandidateActionsAsync(
             new ActionPrincipal("User", "user-1"),
-            "runtime",
-            nameof(RuntimeOrder),
-            "order-1");
+            new OntologyNodeRef { Domain = "runtime", ObjectTypeName = nameof(RuntimeOrder), Key = "order-1" });
         var unsatisfied = await unsatisfiedQuery.GetCandidateActionsAsync(
             new ActionPrincipal("User", "user-1"),
-            "runtime",
-            nameof(RuntimeOrder),
-            "order-1");
+            new OntologyNodeRef { Domain = "runtime", ObjectTypeName = nameof(RuntimeOrder), Key = "order-1" });
 
         await Assert.That(satisfied.Single(candidate => candidate.Action.Name == "Approve").Availability)
             .IsEqualTo(ActionAvailability.Available);
@@ -322,9 +316,7 @@ public sealed class ActionPreconditionAuthorizationTests
 
         var candidates = await query.GetCandidateActionsAsync(
             new ActionPrincipal("User", "user-1"),
-            "runtime",
-            nameof(RuntimeOrder),
-            "order-1");
+            new OntologyNodeRef { Domain = "runtime", ObjectTypeName = nameof(RuntimeOrder), Key = "order-1" });
 
         var repeated = candidates.Single(candidate => candidate.Action.Name == "RepeatApproval");
         await Assert.That(repeated.Availability).IsEqualTo(ActionAvailability.Available);

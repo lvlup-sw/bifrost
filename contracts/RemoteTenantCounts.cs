@@ -13,3 +13,11 @@ public interface IRemoteTenantCounts
     ValueTask<JobTenantCountsV1?> ReadAsync(RemoteJobPrincipal principal, JobKeyV1 job, string physicalPool,
         CancellationToken cancellationToken = default);
 }
+
+/// <summary>Reads the same pool-wide census as <see cref="IRemoteTenantCounts"/> without naming a job.</summary>
+public interface IRemotePoolTenantCounts
+{
+    /// <summary>Returns a single committed snapshot, or null when the actor lacks a census grant for the service and pool.</summary>
+    ValueTask<PoolTenantCountsV1?> ReadAsync(RemoteJobPrincipal principal, string service, string physicalPool,
+        CancellationToken cancellationToken = default);
+}

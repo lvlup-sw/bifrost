@@ -106,6 +106,10 @@
         },
         "nextFireAt": {
           "$ref": "#/$defs/UtcInstant"
+        },
+        "tenant": {
+          "type": "string",
+          "description": "The tenant that owns the calendar. Set only in a page that lists every tenant of the service."
         }
       },
       "required": [

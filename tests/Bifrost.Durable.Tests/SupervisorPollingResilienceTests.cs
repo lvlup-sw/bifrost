@@ -77,6 +77,57 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
+    // A launcher's own bound replaces the host bound for its calls, so its provider timeout and the supervisor's do not race.
+    [Test]
+    public async Task LauncherOwnCallTimeoutBoundsItsCallsInsteadOfTheHostBound()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false, CallTimeout = TimeSpan.FromMilliseconds(200) };
+        var limits = NewSupervisorLimits() with { LauncherCallTimeout = TimeSpan.FromSeconds(20) };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits);
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Interpose = (call, _, _) => call == "start" ? release.Task : Task.CompletedTask;
+        var claim = await StartSupervisedAsync(fixture);
+        try
+        {
+            var started = DateTimeOffset.UtcNow;
+            var hung = await supervisor.AdvanceAsync(claim);
+            await Assert.That(hung.Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+            await Assert.That(DateTimeOffset.UtcNow - started).IsLessThan(TimeSpan.FromSeconds(5));
+            await Assert.That(await supervisor.VerifyLaunchAuthorityAsync(claim, hung.LaunchId!.Value)).IsTrue();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Test]
+    [Arguments(30_000)]
+    [Arguments(45_000)]
+    [Arguments(0)]
+    public async Task LauncherCallTimeoutOutsideTheLeaseBoundIsRefusedAtConstruction(int milliseconds)
+    {
+        var runner = new SupervisorRunner { LoseResponse = false, CallTimeout = TimeSpan.FromMilliseconds(milliseconds) };
+        Fixture? fixture = null;
+        try
+        {
+            await Assert.That(async () =>
+            {
+                fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits());
+                _ = fixture.Supervisor;
+            }).Throws<ArgumentOutOfRangeException>().WithMessageContaining(nameof(SupervisorRunner));
+        }
+        finally
+        {
+            if (fixture is not null)
+            {
+                await fixture.DisposeAsync();
+            }
+        }
+    }
+
     [Test]
     public async Task UnknownReleasesTheClaimUntilItsRecheckOrBacksOffFromOneSecondToAMinute()
     {

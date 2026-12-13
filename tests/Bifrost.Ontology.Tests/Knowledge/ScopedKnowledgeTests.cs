@@ -148,10 +148,10 @@ public static class ScopedKnowledgeFixture
         await writer.StoreAsync(nameof(Document), new Document("other-tenant", "tenant-b", "alice", "alpha alpha alpha", [1, 0, 0]));
         await writer.StoreAsync(nameof(Document), new Document("source", "tenant-a", "alice", "root", [0, 1, 0]));
         await writer.StoreAsync(nameof(Document), new Document("hidden-source-child", "tenant-a", "alice", "hidden", [0, 1, 0]));
-        await writer.RelateAsync(nameof(Document), "source", "related", nameof(Document), "allowed");
-        await writer.RelateAsync(nameof(Document), "source", "related", nameof(Document), "other-tenant");
-        await writer.RelateAsync(nameof(Document), "source", "related", nameof(Document), "other-actor");
-        await writer.RelateAsync(nameof(Document), "other-actor", "related", nameof(Document), "hidden-source-child");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(Document), SourceId = "source", LinkName = "related", TargetDescriptor = nameof(Document), TargetId = "allowed" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(Document), SourceId = "source", LinkName = "related", TargetDescriptor = nameof(Document), TargetId = "other-tenant" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(Document), SourceId = "source", LinkName = "related", TargetDescriptor = nameof(Document), TargetId = "other-actor" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(Document), SourceId = "other-actor", LinkName = "related", TargetDescriptor = nameof(Document), TargetId = "hidden-source-child" });
     }
 
     public static async Task SeedRankingTiesAsync(IObjectSetWriter writer)
@@ -182,7 +182,7 @@ public static class ScopedKnowledgeFixture
             ("hidden-tenant-root", "hidden-tenant-parent"),
         })
         {
-            await writer.RelateAsync(nameof(Folder), source, "contains", nameof(Document), target);
+            await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(Folder), SourceId = source, LinkName = "contains", TargetDescriptor = nameof(Document), TargetId = target });
         }
 
         var root = query.For<Folder>(GrantedScope(), FolderSubject);

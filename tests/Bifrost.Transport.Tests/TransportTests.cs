@@ -416,7 +416,7 @@ public sealed partial class TransportTests
         var app = builder.Build();
         app.UseAuthentication();
         app.UseAuthorization();
-        app.MapBifrostJobHttp(maxBodyBytes);
+        app.MapBifrostJobHttp(options => options.MaxBodyBytes = maxBodyBytes);
         try
         {
             await app.StartAsync();

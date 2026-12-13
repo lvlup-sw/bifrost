@@ -857,8 +857,9 @@ fi
 fixtures="$SCRIPT_DIR/../tests/Bifrost.Generators.Tests/Services/RouteFixtures"
 cp "$fixtures/OrderExportRoutes.cs.txt" "$SERVICE_DIR/Orders.cs"
 echo 'global using ExportCatalog = OrderExport.Design.Orders;' > "$SERVICE_DIR/CatalogAlias.cs"
+# The fixture keeps its pinned digest, so its dispatches have no review reducer. BF113 stays a warning here, as in the generator tests.
 for role in Coordinator Dispatcher Worker; do
-  if ! dotnet build "$SERVICE_DIR/ServiceProbe.csproj" --nologo -v:m -warnaserror --no-restore --no-incremental \
+  if ! dotnet build "$SERVICE_DIR/ServiceProbe.csproj" --nologo -v:m -warnaserror -warnNotAsError:BF113 --no-restore --no-incremental \
        /p:BifrostServiceRole="$role" /p:RestorePackagesPath="$PROBE_GLOBAL_PACKAGES" \
        /p:NuGetPackageRoot="$PROBE_GLOBAL_PACKAGES" > "$PROBE_DIR/service-build.log" 2>&1; then
     echo "FAIL: the packed property consumer failed to compile for $role." >&2

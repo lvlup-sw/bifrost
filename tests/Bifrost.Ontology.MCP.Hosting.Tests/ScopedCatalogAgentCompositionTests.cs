@@ -24,7 +24,7 @@ public sealed partial class ProviderBoundDispatchTests
     {
         var worker = new AgentWorker<string, string, string[]>(PositionBinding, new ScopedPositionProvider(), new AgentLimits { EvidenceItems = 10, EvidenceBytes = 4096, ToolCalls = 0 },
             PositionEvidenceJson, PositionResultJson, [new ScopedPositionSource(knowledge)]);
-        var attempt = new AgentAttempt(PositionBinding.Identity, new(tenant, actor, ["read"]),
+        var attempt = new AgentAttempt(PositionBinding.Identity, new() { Tenant = tenant, Actor = actor, Grants = ["read"] },
             Guid.NewGuid().ToString("N"), 1, Guid.NewGuid().ToString("N"));
         var candidate = await worker.RunAsync("position summary", attempt);
         var visibleSymbols = ReadProperty(mcp, "items").EnumerateArray()

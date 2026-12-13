@@ -68,9 +68,9 @@ public sealed class FixedCatalogParityTests
         await Assert.That(actual.PortableJson).IsEqualTo(expected.PortableJson);
         await Assert.That(actual.Digest).IsEqualTo(expected.Digest);
         await Assert.That(RoleOutputs(actual)).IsEquivalentTo(RoleOutputs(expected), TUnit.Assertions.Enums.CollectionOrdering.Matching);
-        await Assert.That(actual.Digest).IsEqualTo("342ada759af3760ecac04f7c76bf1bc11057e56bb72a05b0bdfa9f06e0749e1c");
+        await Assert.That(actual.Digest).IsEqualTo("05e7b41b6f01f3e64803789393287eacd86812d7cbb4cc3f0d416079c7cad808");
         await Assert.That(Hash(string.Join('\n', RoleOutputs(actual).Select(a => a.Json))))
-            .IsEqualTo("061f65e7b38fc53ccb62bbc9845661ed969832bc36f980560c3eda670c1e3260");
+            .IsEqualTo("01e51745c5c94db587cccd6f3c46a83dc14bc73162c5fe62884735dde9d0eed9");
     }
 
     internal static (string Name, string Json)[] RoleOutputs(CompiledService service) =>

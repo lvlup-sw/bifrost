@@ -38,8 +38,8 @@ public class BlastRadiusTypesTests
     [Test]
     public async Task CrossDomainHop_Construction_PreservesAllFields()
     {
-        var sourceNode = new OntologyNodeRef("trading", "Position");
-        var targetNode = new OntologyNodeRef("market-data", "Instrument");
+        var sourceNode = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Position" };
+        var targetNode = new OntologyNodeRef { Domain = "market-data", ObjectTypeName = "Instrument" };
 
         var hop = new CrossDomainHop(
             FromDomain: "trading",
@@ -56,10 +56,10 @@ public class BlastRadiusTypesTests
     [Test]
     public async Task BlastRadius_Construction_PreservesAllFields()
     {
-        var directNode = new OntologyNodeRef("trading", "Order");
-        var transitiveNode = new OntologyNodeRef("trading", "Position");
-        var sourceNode = new OntologyNodeRef("trading", "Position");
-        var targetNode = new OntologyNodeRef("market-data", "Instrument");
+        var directNode = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Order" };
+        var transitiveNode = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Position" };
+        var sourceNode = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Position" };
+        var targetNode = new OntologyNodeRef { Domain = "market-data", ObjectTypeName = "Instrument" };
 
         var hop = new CrossDomainHop(
             FromDomain: "trading",
