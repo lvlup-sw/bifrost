@@ -762,6 +762,71 @@ SDK 10/10, Architecture 52/52, Durable 660 with 52 skips. Both crash checks and
 fast gates passed. Coverage includes fragmented input, cancellation, trailing JSON,
 frame order, preambles, Unicode, memo publication and deployment group isolation.
 
+### T-02c state encoding and binding queue (2026-12-12 UTC)
+
+Two further exploratory comparisons with three extended warm-ups and three rounds
+each qualified 126/126 cells. In `digests` (52 → 53 µs), hashing raw UTF-8 and sizing
+the state directly (`raw`) raised the HTTP 2,048 median from 2,453.2 to 2,492.2 runs/s.
+The 1.59% gain fell below twice the 4.24% session CV. Writing each signed token
+into one string (`token`) gave 2,444.2. Setting the deployment threshold to four
+(`early`) or ten (`late`) on that version gave 2,389.0 and 2,492.1. Neither the
+digest nor token bytes changed in the reference examples.
+
+In `bindingq` (51 → 52 µs), `raw` reached 2,468.6 runs/s versus 2,598.7 original.
+The binding request pipe and pre-sized collections (`compact`) gave 2,420.9, or
+2,432.0 with a ten-request threshold (`aligned`). Inline start continuations
+(`inline`) gave 2,417.8, or 2,403.7 with the collection changes (`serial`).
+We dropped these experiments and kept the HTTP changes isolated.
+
+**Test attribution.** The empty standalone admission test counted an unrelated
+`grant_workflow_batch` query. We reproduced it in isolation with a different
+activity parent. `ff8bb7a5` limits the listener to the admission execution context.
+Injecting a SELECT inside that context failed the zero-SQL assertion. After removing
+the probe, five consecutive isolated runs and the branch's 48 Server tests passed.
+
+**First VM.** From provisioning at 20:02:43 UTC until verified deletion at
+23:42:08 UTC on December 12, we reserved 3.66 hours, rounded to four at $0.452/hour.
+The estimated $1.808 brings Lane B to $5.424 of $30, excluding the earlier $0.904
+sync already counted in the shared ledger. This estimate covers compute only.
+
+### T-02c isolated HTTP/2 batch prototype (2026-12-13 UTC)
+
+The maintainer approved a prototype with the existing gates. It lives on the local
+branch `codex/528-duplex-prototype`. Only the benchmark and tests can turn it on.
+The normal SDK advertises no new capability. The HTTP tests cover an unadvertised
+endpoint, malformed correlation without inline replay, cancellation before dispatch
+and cancellation of just one of two overlapping attempts for the same work ID.
+
+The first version failed the workflow soak with an HTTP/2 ENHANCE_YOUR_CALM reset.
+The client was closing the response before it finished the upload. After adding a
+clean end-of-stream exchange the soak passed three times. The test hosts opt in
+explicitly. On `78d0ae2c` the Release build had no warnings, Server passed 54/54,
+SDK 12/12, Architecture 52/52, Durable 660 with 52 fixture skips, both crash checks
+and fast gates passed.
+
+**Exploratory results.** On a second Central US Xeon 8370C D8ds_v5, 99/99 cells
+qualified. Each session used three rounds, three 2,048-run warm-ups, section 3
+pins, TieredPGO off and both hosted controls. In `duplexq` (60 → 54 µs) immediate
+dispatch gave a median 5,787 requests for 6,144 steps. It reached 2,198.1 runs/s,
+below 2,436.3 for `trialspan`. In `duplexwindows` (58 → 60 µs) we waited until the
+batch filled or the 1 ms timer fired. The table shows median HTTP rates at 2,048.
+
+| Arm | Maximum steps per request | Median requests | Runs/s | Worker µs/run |
+|---|---:|---:|---:|---:|
+| original | 1 | 6,144 | 2,583.6 | 726 |
+| frozen | 1 | 6,144 | 2,220.5 | 815 |
+| trialspan | 1 | 6,144 | 2,459.5 | 768 |
+| four | 4 | 1,623 | 2,494.6 | 770 |
+| eight | 8 | 874 | 2,503.0 | 754 |
+| flush | 8 | 877 | 2,543.1 | 742 |
+| sixteen | 16 | 531 | 2,654.0 | 708 |
+
+`flush` and `sixteen` also buffered immediately available terminal frames until
+the worker had scheduled every item. Heartbeat and memo frames still flushed
+immediately. The 16-item version gained 7.91% over `trialspan` with 1.11% more
+WAL than original. For the formal runs we removed already cancelled members
+before sending, bounded the closing exchange and restricted the opt-in to test hosts.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.

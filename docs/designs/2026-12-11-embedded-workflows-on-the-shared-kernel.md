@@ -410,6 +410,23 @@ under both warm-up protocols. WAL stayed within 1.20%. At 2,048 the remaining
 throughput gaps were 5.78% and 5.96%. The extended embedded 20,000 guard also
 missed. Keep T-03 blocked. See the [matched comparisons](../plans/2026-12-11-issue-528-gate-campaign.md#t-02c-five-round-http-comparison-2026-12-12-utc).
 
+**Isolated wire experiment, 2026-12-13 UTC.** The maintainer authorized prototyping
+only. Commit `78d0ae2c` adds an internal opt-in to the benchmark and test hosts.
+An ordinary HTTP/2 step can advertise `duplex-v1`. After the endpoint resolver runs
+for each attempt, the client groups at most 16 eligible requests with the same tenant,
+deployment, destination and job. The window closes on fill or a 1 ms timer. Signed
+transport, custom clients, unadvertised peers, standalone requests and payloads over
+64 KiB retain the single-step path. The deployment and effect checks remain in force.
+
+Each slot has a separate lease token, nonce, cancellation signal, frame queue and
+terminal outcome. The worker validates every request before starting the batch.
+A transport failure cannot trigger direct resubmission through the unary endpoint.
+The normal permit check and retry policy still apply. Common transport failure can
+affect multiple attempts. The prototype limits a response frame to 4 MiB and a
+receiver backlog to 64 frames. Before production adoption, resolve these limits,
+failure isolation, rollout across mixed worker versions and the signed transport
+contract. See the [prototype results](../plans/2026-12-11-issue-528-gate-campaign.md#t-02c-isolated-http2-batch-prototype-2026-12-13-utc).
+
 **Allocator handoff.** The unpublished compact-lease migration moved from 0034 to 0037. It builds on the
 dispatch layer's 0034–0036, retaining ordered row locks, lease and generation predicates, shard-held work and
 the guarded admission shortcut. The kernel accounts for each replacement once. The two lanes must agree on
