@@ -51,6 +51,7 @@ fi
 # Adding or removing a test project must change this list, so the gate cannot
 # shrink without a reviewed scripts/ci change. Benchmarks.Tests is out of scope
 # and Contracts.Tests runs in the contracts step.
+PROBE_PROJECT=tests/Bifrost.Imperative.Tests/Bifrost.Imperative.Tests.csproj
 PROJECTS=(
   tests/Bifrost.Concurrency.Tests/Bifrost.Concurrency.Tests.csproj
   tests/Bifrost.Agents.AgentFramework.Npgsql.Tests/Bifrost.Agents.AgentFramework.Npgsql.Tests.csproj
@@ -89,7 +90,7 @@ check_roster() {
   local discovered expected
   discovered=$(find tests -mindepth 2 -maxdepth 2 -path 'tests/*Tests/*.csproj' \
     ! -path '*Benchmarks.Tests*' ! -path '*Contracts.Tests*' | LC_ALL=C sort)
-  expected=$(printf '%s\n' "${PROJECTS[@]}" | LC_ALL=C sort)
+  expected=$(printf '%s\n' "${PROJECTS[@]}" "$PROBE_PROJECT" | LC_ALL=C sort)
   if [[ "$discovered" != "$expected" ]]; then
     diff <(echo "$expected") <(echo "$discovered") >&2 || true
     die 'test projects differ from the coverage roster in scripts/ci/coverage.sh'
@@ -242,6 +243,13 @@ run_tests() {
     "${LANE_CORE[@]}" | LC_ALL=C sort)
   if [[ "$scheduled" != "$(printf '%s\n' "${PROJECTS[@]}" | sed 's#.*/##; s#\.csproj$##' | LC_ALL=C sort)" ]]; then
     die 'the coverage lanes in scripts/ci/coverage.sh do not schedule every roster project exactly once'
+  fi
+
+  # The probe builds a second copy of the generator. Test that copy independently of product coverage.
+  echo "--- Testing imperative workflow declarations"
+  dotnet run --project "$PROBE_PROJECT" -c Release
+  if [[ $(dotnet --version) == 11.* ]]; then
+    dotnet run --project "$PROBE_PROJECT" -c Release -p:BifrostMultiTarget=true -f net11.0
   fi
 
   for project in "${SOLO[@]}"; do

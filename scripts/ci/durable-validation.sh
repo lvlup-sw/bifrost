@@ -127,13 +127,6 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     dotnet build bifrost.slnx --configuration Release
   fi
 
-  # The probe builds a second copy of the generator. Test that copy independently of product coverage.
-  echo "--- Testing imperative workflow declarations"
-  dotnet run --project tests/Bifrost.Imperative.Tests -c Release
-  if [[ $(dotnet --version) == 11.* ]]; then
-    dotnet run --project tests/Bifrost.Imperative.Tests -c Release -p:BifrostMultiTarget=true -f net11.0
-  fi
-
   # The replay uses SQLite and the emulator, independently of the PostgreSQL migrations.
   if [[ "$mode" == source-with-coverage ]]; then
     dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Bifrost.ManagedWork.dll verify-replay --runtime both >"$work/replay.log" 2>&1 &
