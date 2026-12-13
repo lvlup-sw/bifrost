@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <DefineConstants>$(DefineConstants);IMPERATIVE_BODY</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Controls/Order.cs" Link="Order.cs" />
+    <ProjectReference Include="../Authoring/ExperimentalAuthoring.csproj" />
+    <ProjectReference Include="../Packaging/ExperimentalGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <Compile Include="../Approvals/Review.cs" Link="Review.cs" Condition="Exists('../Approvals/Review.cs')" />
+    <InternalsVisibleTo Include="Bifrost.Durable.Tests" />
+  </ItemGroup>
+</Project>
