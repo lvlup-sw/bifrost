@@ -438,6 +438,12 @@ missed the floor by 74.7 workflows/s. The campaign branch retains the unary
 contract. Keep T-02c open and T-03 blocked. See the
 [five-round results](../plans/2026-12-11-issue-528-gate-campaign.md#five-round-gate-for-the-isolated-endpoint-2026-12-13-utc).
 
+**Next experiment.** The [Lane B implementation plan](../plans/2026-12-12-lane-b-unary-and-isolated-batching.md)
+groups ready work while preserving a separate HTTP/2 stream per attempt. Compare
+this with optimized unary execution under the same faults and load. Adopt workload
+selection only if the measurements justify it. The negotiated endpoint remains
+experimental and the public protocol stays unchanged.
+
 **Allocator handoff.** The unpublished compact-lease migration moved from 0034 to 0037. It builds on the
 dispatch layer's 0034–0036, retaining ordered row locks, lease and generation predicates, shard-held work and
 the guarded admission shortcut. The kernel accounts for each replacement once. The two lanes must agree on

@@ -6,6 +6,11 @@ Date: 2026-12-11. Branch: `claude/workflow-group-commit-fusion-a7c947`. Refs #52
 This plan describes how we measure, change and accept work until every #528 gate passes. It replaces ad hoc
 benchmarking with a fixed protocol, a costed cloud test bed, and a ranked experiment backlog.
 
+**Next T-02c work.** Follow the [Lane B implementation plan](2026-12-12-lane-b-unary-and-isolated-batching.md)
+for parallel unary optimization, independent-stream batching, fault tests and the
+decision on workload selection. The sections below retain the historical measurements
+and the acceptance protocol.
+
 ## 1. Gates
 
 The gates come from the roadmap and #528. G3 baselines are from `e9d5dd90` (v4.2.0) on the i9-13900K host
