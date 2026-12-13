@@ -184,6 +184,147 @@ public sealed class ServerRecoveryAndSoakTests
     }
 
     [Test]
+    public async Task ThreeStepKernelLeaseWorkflowSkipsReviewCaseProbesWhileCarrierWorkflowChecksPermits()
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        await using var db = await PrivateDatabase.CreateAsync(GetBaseConnectionString()!);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var token = timeout.Token;
+
+        await using var worker = await StartSdkWorkerAsync(
+            configureOptions: opts => opts.DeploymentName = "dep-kernel-nocheck",
+            configureServices: _ => { },
+            configureHandlers: (registry, _) => registry
+                .AddJobHandler<StepValue, StepValue>("k-step-1", 1, (ctx, input, _) =>
+                {
+                    var next = new StepValue(input.Value + 1);
+                    ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                        NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(next, WireOptions)),
+                        NextNode = "step-2",
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        NextDispatch = MakeDispatch("k-step-2", next, "k-op-2"),
+                    });
+                    return ValueTask.FromResult(next);
+                })
+                .AddJobHandler<StepValue, StepValue>("k-step-2", 1, (ctx, input, _) =>
+                {
+                    var next = new StepValue(input.Value + 1);
+                    ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                        NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(next, WireOptions)),
+                        NextNode = "step-3",
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        NextDispatch = MakeDispatch("k-step-3", next, "k-op-3"),
+                    });
+                    return ValueTask.FromResult(next);
+                })
+                .AddJobHandler<StepValue, StepValue>("k-step-3", 1, (ctx, input, _) =>
+                {
+                    var next = new StepValue(input.Value + 1);
+                    ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                        NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(next, WireOptions)),
+                        NextNode = null,
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        NextDispatch = null,
+                    });
+                    return ValueTask.FromResult(next);
+                }));
+
+        await using var server = await StartServerHostAsync(db.ConnectionString, worker.BaseUri, TimeSpan.FromSeconds(30));
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.RegisterWorkflowRoute("dep-kernel-nocheck", ServerWorkflowRuntime.EmptyGraphDigest, "kernel-nocheck", 1);
+
+        await using var observer = new NpgsqlConnection(db.ConnectionString);
+        await observer.OpenAsync(token);
+        await using var blocker = new NpgsqlConnection(db.ConnectionString);
+        await blocker.OpenAsync(token);
+        await using var lockTx = await blocker.BeginTransactionAsync(token);
+        await using (var lockCmd = new NpgsqlCommand("LOCK TABLE bifrost_effects.review_case IN ACCESS EXCLUSIVE MODE", blocker, lockTx))
+        {
+            await lockCmd.ExecuteNonQueryAsync(token);
+        }
+
+        var initState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new StepValue(10), WireOptions));
+
+        await runtime.StartWorkflowAsync("tenant-k", new ServerWorkflowStartRequest
+        {
+            WorkflowName = "kernel-nocheck",
+            Scope = "kernel-run-1",
+            DeploymentId = "dep-kernel-nocheck",
+            InitialState = initState,
+            PrecomputedStart = new SpeculativeContinuationV1
+            {
+                ExpectedRunRevision = 0,
+                NextState = initState,
+                NextNode = "step-1",
+                LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                NextDispatch = MakeDispatch("k-step-1", new StepValue(10), "k-op-1"),
+            },
+        }, token);
+
+        var kernelSettled = await runtime.AttachWorkflowAsync("tenant-k", "kernel-nocheck", 1, "kernel-run-1", token);
+        await Assert.That(kernelSettled?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(kernelSettled?.Revision).IsEqualTo(4);
+
+        await using (var checkCmd = new NpgsqlCommand(
+            """
+            SELECT (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = 'tenant-k'),
+                   (SELECT count(*) FROM bifrost_server.workflow_slot WHERE tenant = 'tenant-k')
+            """,
+            observer))
+        await using (var reader = await checkCmd.ExecuteReaderAsync(token))
+        {
+            await Assert.That(await reader.ReadAsync(token)).IsTrue();
+            await Assert.That(reader.GetInt64(0)).IsEqualTo(0L);
+            await Assert.That(reader.GetInt64(1)).IsEqualTo(0L);
+        }
+
+        runtime.AdmitThroughAllocatorOnly = true;
+        await runtime.StartWorkflowAsync("tenant-c", new ServerWorkflowStartRequest
+        {
+            WorkflowName = "kernel-nocheck",
+            Scope = "carrier-run-1",
+            DeploymentId = "dep-kernel-nocheck",
+            InitialState = initState,
+            PrecomputedStart = new SpeculativeContinuationV1
+            {
+                ExpectedRunRevision = 0,
+                NextState = initState,
+                NextNode = "step-1",
+                LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                NextDispatch = MakeDispatch("k-step-1", new StepValue(10), "c-op-1"),
+            },
+        }, token);
+
+        await using (var blocked = new NpgsqlCommand(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM pg_stat_activity
+                WHERE datname = current_database()
+                  AND wait_event_type = 'Lock'
+                  AND strpos(query, 'bifrost_effects.review_case') > 0)
+            """,
+            observer))
+        {
+            while (await blocked.ExecuteScalarAsync(token) is not true)
+            {
+                await Task.Delay(10, token);
+            }
+        }
+
+        await lockTx.CommitAsync(token);
+
+        var carrierSettled = await runtime.AttachWorkflowAsync("tenant-c", "kernel-nocheck", 1, "carrier-run-1", token);
+        await Assert.That(carrierSettled?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(carrierSettled?.Revision).IsEqualTo(4);
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task MidStepStreamAbortReclaimsLeaseHydratesInlineMemoSnapshotAndCompletesWithoutDuplicateSubstepOrForkedCursor(bool carrierLeases)

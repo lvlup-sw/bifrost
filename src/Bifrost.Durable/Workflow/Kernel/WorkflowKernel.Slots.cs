@@ -474,9 +474,17 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = maxDirectLeaseCount });
     }
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string WorkflowName, int WorkflowVersion), string> cachedCarrierStubs = new();
+
+    private string GetCachedCarrierStubPayload(string workflowName, int workflowVersion) =>
+        this.cachedCarrierStubs.GetOrAdd(
+            (workflowName, workflowVersion),
+            key => this.SerializeCarrierStubPayload(key.WorkflowName, key.WorkflowVersion));
+
     /// <summary>Runs the carrier finishes that <paramref name="indexes"/> names and marks the applied ones.</summary>
     private static async Task FinishCarriersAsync(
         NpgsqlConnection connection,
+        List<PendingFusedTerminalStep> terminalBatch,
         List<int> indexes,
         string[] tenants,
         string[] wfNames,
@@ -485,7 +493,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         long[] expectedGens,
         int[] expectedRevs,
         Guid[] workIds,
-        Guid[] invocationIds,
         Guid[] prevLeaseIds,
         string[] prevResults,
         string[] statusTexts,
@@ -493,6 +500,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         string[] loopsJsons,
         bool[] applied)
     {
+        var invocationIds = new Guid[indexes.Count];
+        for (int i = 0; i < indexes.Count; i++)
+        {
+            invocationIds[i] = terminalBatch[indexes[i]].CurrentGrant.InvocationId;
+        }
+
         await using var cmd = new NpgsqlCommand(FinishCarriersCallSql, connection);
         PopulateTerminalBatchParameters(
             cmd.Parameters,
@@ -509,7 +522,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             Pick(statusTexts, indexes),
             Pick(stateJsons, indexes),
             Pick(loopsJsons, indexes));
-        cmd.Parameters.AddWithValue(Pick(invocationIds, indexes));
+        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocationIds });
         await using var tx = await LockCarriersAsync(cmd);
         await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
         while (await reader.ReadAsync(CancellationToken.None))
@@ -565,7 +578,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var termScopes = termCount > 0 ? new string[termCount] : [];
         var termExpectedGens = termCount > 0 ? new long[termCount] : [];
         var termExpectedRevs = termCount > 0 ? new int[termCount] : [];
-        var termInvocationIds = new Guid[termCount];
         var termCarrierWorkIds = termCount > 0 ? new Guid[termCount] : [];
         var termPrevLeaseIds = termCount > 0 ? new Guid[termCount] : [];
         var termPrevResults = termCount > 0 ? new string[termCount] : [];
@@ -587,7 +599,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             termScopes[j] = entry.Run.Scope;
             termExpectedGens[j] = entry.Run.Generation;
             termExpectedRevs[j] = entry.Continuation.ExpectedRunRevision;
-            termInvocationIds[j] = entry.CurrentGrant.InvocationId;
             termCarrierWorkIds[j] = entry.CurrentGrant.WorkId;
             termPrevLeaseIds[j] = entry.CurrentLease.LeaseId;
             termPrevResults[j] = entry.PreviousResultReference;
@@ -639,7 +650,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var step1InvIds = startCount > 0 ? new Guid[startCount] : [];
         var step1WorkIds = startCount > 0 ? new Guid[startCount] : [];
         var step1LeaseIds = startCount > 0 ? new Guid[startCount] : [];
-        var step1Payloads = startCount > 0 ? new string[startCount] : [];
         var step1HydratedPayloads = startCount > 0 ? new TPayload?[startCount] : [];
         var startedTimes = startCount > 0 ? new DateTimeOffset?[startCount] : [];
         var leasedTimes = startCount > 0 ? new DateTimeOffset?[startCount] : [];
@@ -677,9 +687,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     directCandidateCount++;
                     step1WorkIds[i] = Guid.CreateVersion7();
                     step1LeaseIds[i] = Guid.CreateVersion7();
-
                     step1HydratedPayloads[i] = entry.Continuation.CreatePayload(entry.Run, 1, invId, effectScope);
-                    step1Payloads[i] = this.SerializeCarrierStubPayload(entry.Run.WorkflowName, entry.Run.WorkflowVersion);
                     continue;
                 }
             }
@@ -691,7 +699,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             canDirect[i] = false;
             step1WorkIds[i] = Guid.Empty;
             step1LeaseIds[i] = Guid.Empty;
-            step1Payloads[i] = string.Empty;
         }
 
         object? preReservedRunToken = null;
@@ -712,6 +719,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 {
                     await FinishCarriersAsync(
                         connection,
+                        terminalBatch,
                         carrierTerminals,
                         termTenants,
                         termWfNames,
@@ -720,7 +728,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         termExpectedGens,
                         termExpectedRevs,
                         termCarrierWorkIds,
-                        termInvocationIds,
                         termPrevLeaseIds,
                         termPrevResults,
                         termStatusTexts,
@@ -731,6 +738,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
                 bool allKernel = kernelTerminals is null;
                 int kernelCount = allKernel ? termCount : kernelTerminals!.Count;
+                int kernelTermApplied = 0;
                 if (kernelCount > 0 || startCount > 0)
                 {
                     await using var cmd = new NpgsqlCommand(AdvanceLeasesCallSql, connection);
@@ -772,7 +780,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         step1WorkIds,
                         step1LeaseIds,
                         maxDirectLeaseCount);
-                    cmd.Parameters.AddWithValue(allKernel ? termInvocationIds : Pick(termInvocationIds, kernelTerminals!));
 
                     await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
                     while (await reader.ReadAsync(CancellationToken.None))
@@ -781,6 +788,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         if (reader.GetInt16(0) == SlotResultFinish)
                         {
                             termApplied[ord] = true;
+                            kernelTermApplied++;
                             continue;
                         }
 
@@ -796,7 +804,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     }
                 }
 
-                if (kernelCount > 0)
+                if (kernelTermApplied < kernelCount)
                 {
                     List<int>? retry = null;
                     for (int j = 0; j < termCount; j++)
@@ -811,6 +819,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     {
                         await FinishCarriersAsync(
                             connection,
+                            terminalBatch,
                             retry,
                             termTenants,
                             termWfNames,
@@ -819,7 +828,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                             termExpectedGens,
                             termExpectedRevs,
                             termCarrierWorkIds,
-                            termInvocationIds,
                             termPrevLeaseIds,
                             termPrevResults,
                             termStatusTexts,
@@ -837,26 +845,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 throw;
             }
 
-            for (int i = 0; i < startCount; i++)
-            {
-                if (startedTimes[i] is { } committedAt)
-                {
-                    CompleteStartedWaiter(startBatch[i], runIds[i], committedAt);
-                }
-            }
-
-            for (int j = 0; j < termCount; j++)
-            {
-                if (termApplied[j])
-                {
-                    terminalBatch[j].Tcs.TrySetResult(true);
-                }
-            }
-
             int transferCursor = 0;
             var terminalSlotTransferred = termCount > 0 ? new bool[termCount] : [];
+            var directGrants = directCandidateCount > 0 ? new (object Token, AllocatedWorkGrant Grant)[directCandidateCount] : [];
+            int directGrantCount = 0;
+            List<AllocationRequest>? spillDispatches = null;
 
-            var spillDispatches = startCount > 0 ? new List<AllocationRequest>() : null;
             for (int i = 0; i < startCount; i++)
             {
                 var entry = startBatch[i];
@@ -868,26 +862,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
                 if (leasedTimes[i] is { } admittedAt)
                 {
-                    if (step1HydratedPayloads[i] is { } hydratedStep1)
-                    {
-                        this.CacheResidentGrantPayload(step1InvIds[i], hydratedStep1);
-                    }
-
-                    var lease = new AllocationLease(
-                        step1WorkIds[i],
-                        step1LeaseIds[i],
-                        admittedAt + this.StepLeaseDuration,
-                        step1Payloads[i]);
-                    var grant = new AllocatedWorkGrant(
-                        tenants[i],
-                        step1InvIds[i],
-                        step1WorkIds[i],
-                        admittedAt,
-                        lease)
-                    {
-                        KernelLease = true,
-                    };
-
                     object? dispatchToken = null;
                     if (preReservedUsed < preReservedSlots && preReservedRunToken is not null)
                     {
@@ -919,12 +893,31 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
                     if (dispatchToken is not null)
                     {
-                        _ = this.Dispatcher.TryDispatchReservedDirectGrant(dispatchToken, grant);
+                        if (step1HydratedPayloads[i] is { } hydratedStep1)
+                        {
+                            this.CacheResidentGrantPayload(step1InvIds[i], hydratedStep1);
+                        }
+
+                        var lease = new AllocationLease(
+                            step1WorkIds[i],
+                            step1LeaseIds[i],
+                            admittedAt + this.StepLeaseDuration,
+                            this.GetCachedCarrierStubPayload(wfNames[i], wfVers[i]));
+                        var grant = new AllocatedWorkGrant(
+                            tenants[i],
+                            step1InvIds[i],
+                            step1WorkIds[i],
+                            admittedAt,
+                            lease)
+                        {
+                            KernelLease = true,
+                        };
+                        directGrants[directGrantCount++] = (dispatchToken, grant);
                     }
                 }
                 else if (entry.Continuation.HasDispatch && entry.Continuation.NextNode is not null)
                 {
-                    spillDispatches!.Add(entry.Continuation.BuildAllocation(entry.Tenant, entry.Run, 1, effectScopes[i]));
+                    (spillDispatches ??= []).Add(entry.Continuation.BuildAllocation(entry.Tenant, entry.Run, 1, effectScopes[i]));
                 }
             }
 
@@ -950,6 +943,26 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 termEntry.Tcs.TrySetResult(termApplied[j]);
             }
 
+            for (int i = 0; i < startCount; i++)
+            {
+                var entry = startBatch[i];
+                if (startedTimes[i] is { } committedAt)
+                {
+                    if (!entry.Continuation.HasDispatch && entry.Continuation.IsSettled)
+                    {
+                        this.PulseAttachWaiters(entry.Tenant, entry.Run.WorkflowName, entry.Run.WorkflowVersion, entry.Run.Scope);
+                    }
+
+                    CompleteStartedWaiter(entry, runIds[i], committedAt);
+                }
+            }
+
+            for (int g = 0; g < directGrantCount; g++)
+            {
+                var (dispatchToken, grant) = directGrants[g];
+                _ = this.Dispatcher.TryDispatchReservedDirectGrant(dispatchToken, grant);
+            }
+
             if (spillDispatches is { Count: > 0 })
             {
                 await this.Dispatcher.StartAndClaimAsync(spillDispatches, this.PendingLimits, CancellationToken.None);
@@ -966,18 +979,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         for (int i = 0; i < startCount; i++)
         {
-            var entry = startBatch[i];
-            if (startedTimes[i] is { } startedAt)
+            if (!startedTimes[i].HasValue)
             {
-                if (!entry.Continuation.HasDispatch && entry.Continuation.IsSettled)
-                {
-                    this.PulseAttachWaiters(entry.Tenant, entry.Run.WorkflowName, entry.Run.WorkflowVersion, entry.Run.Scope);
-                }
-
-                CompleteStartedWaiter(entry, runIds[i], startedAt);
-            }
-            else
-            {
+                var entry = startBatch[i];
                 var existing = await this.QueryWorkflowStateAsync(
                     entry.Tenant,
                     entry.Run.WorkflowName,

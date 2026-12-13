@@ -160,13 +160,18 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var nextEffectScopes = new string[count];
         var stagedJsons = new string[count];
         var nextLeaseIds = new Guid[count];
-        var nextDeadlines = new DateTimeOffset[count];
+        DateTimeOffset[]? nextDeadlines = null;
         var nextPayloadObjects = new TPayload[count];
         var rotatedTimes = new DateTimeOffset?[count];
         var asCarrier = new bool[count];
         List<int>? carrierRows = null;
         List<int>? kernelRows = null;
         DateTimeOffset approxNowUtc = DateTimeOffset.UtcNow;
+
+        DateTimeOffset ParseCarrierDeadline(int index) =>
+            DateTimeOffset.TryParse(batch[index].Continuation.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDeadline)
+                ? parsedDeadline
+                : approxNowUtc.AddHours(1);
 
         for (int i = 0; i < count; i++)
         {
@@ -181,6 +186,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 {
                     carrierRows = new List<int>(count);
                     kernelRows = new List<int>(count);
+                    nextDeadlines = new DateTimeOffset[count];
                     for (int earlier = 0; earlier < i; earlier++)
                     {
                         kernelRows.Add(earlier);
@@ -189,6 +195,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
                 carrierRows.Add(i);
                 asCarrier[i] = true;
+                nextDeadlines![i] = ParseCarrierDeadline(i);
             }
 
             string nextNode = entry.Continuation.NextNode!;
@@ -201,9 +208,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             Guid carrierWorkId = entry.CurrentGrant.WorkId;
             string nextEffectScope = Guid.CreateVersion7().ToString("N");
             var hydratedNextPayload = entry.Continuation.CreatePayload(entry.Run, expectedRev + 1, carrierInvId, nextEffectScope);
-            DateTimeOffset deadline = DateTimeOffset.TryParse(entry.Continuation.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDeadline)
-                ? parsedDeadline
-                : approxNowUtc.AddHours(1);
 
             ords[i] = i;
             tenants[i] = entry.CurrentGrant.Tenant;
@@ -221,7 +225,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             nextEffectScopes[i] = nextEffectScope;
             stagedJsons[i] = entry.Continuation.StagedJson;
             nextLeaseIds[i] = Guid.CreateVersion7();
-            nextDeadlines[i] = deadline;
             nextPayloadObjects[i] = hydratedNextPayload;
         }
 
@@ -249,12 +252,15 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = rows is null ? nextLeaseIds : Pick(nextLeaseIds, rows) });
                 if (!kernel)
                 {
-                    cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = rows is null ? nextDeadlines : Pick(nextDeadlines, rows) });
+                    cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = rows is null ? nextDeadlines! : Pick(nextDeadlines!, rows) });
                 }
 
                 cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
+                if (!kernel)
+                {
+                    cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = rows is null ? invocationIds : Pick(invocationIds, rows) });
+                }
 
-                cmd.Parameters.AddWithValue(rows is null ? invocationIds : Pick(invocationIds, rows));
                 await using var tx = kernel ? null : await LockCarriersAsync(cmd);
                 await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
                 while (await reader.ReadAsync(CancellationToken.None))
@@ -272,20 +278,26 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             }
 
             bool allKernel = kernelRows is null;
-            if (allKernel || kernelRows!.Count > 0)
+            int expectedKernelCount = allKernel ? count : kernelRows!.Count;
+            if (expectedKernelCount > 0)
             {
                 await SendAsync(kernel: true, kernelRows);
 
-                for (int i = 0; i < count; i++)
+                if (appliedCount < expectedKernelCount)
                 {
-                    if (rotatedTimes[i] is null && !asCarrier[i])
+                    nextDeadlines ??= new DateTimeOffset[count];
+                    for (int i = 0; i < count; i++)
                     {
-                        (carrierRows ??= []).Add(i);
-                        asCarrier[i] = true;
+                        if (rotatedTimes[i] is null && !asCarrier[i])
+                        {
+                            (carrierRows ??= []).Add(i);
+                            asCarrier[i] = true;
+                            nextDeadlines[i] = ParseCarrierDeadline(i);
+                        }
                     }
-                }
 
-                carrierRows?.Sort();
+                    carrierRows?.Sort();
+                }
             }
 
             if (carrierRows is { Count: > 0 })

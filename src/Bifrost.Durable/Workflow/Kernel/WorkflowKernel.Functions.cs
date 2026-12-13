@@ -76,14 +76,18 @@ internal abstract partial class WorkflowKernel
     }
 
     /// <summary>
-    /// The four lane calls take tenant, work and previous lease at positions 2, 8 and 9. Match every
-    /// invocation against durable permits before applying its transition. A null previous lease fails
-    /// the equality fence for that row only. Preserve array order even when input keys repeat.
+    /// Carrier lane calls (<see cref="HandOffCallSql"/> and <see cref="FinishCarriersCallSql"/>) take tenant, work and
+    /// previous lease at positions 2, 8 and 9. Match every carrier invocation against durable permits before applying
+    /// its transition. A null previous lease fails the equality fence for that row only. Preserve array order even when
+    /// input keys repeat.
     /// </summary>
     /// <remarks>
-    /// A permit materializes a carrier under the run lock, clearing its kernel lease. If materialization
-    /// wins a race with the snapshot, the kernel update fails the lease fence and the carrier retry
-    /// takes a fresh snapshot. A rejected retry goes back to the host for quarantine.
+    /// Kernel-leased calls (<see cref="HandOffLeaseCallSql"/> and <see cref="AdvanceLeasesCallSql"/>) pass <c>$9</c>
+    /// directly because <c>bifrost_effects.review_case</c> enforces a foreign key to <c>bifrost_allocation.intent</c>
+    /// and <c>materialize_carrier_v1</c> atomically locks <c>workflow_run</c>, inserts <c>intent</c>, and clears
+    /// <c>wr.lease_id = NULL</c>. Any permit race causes the kernel update to fail its <c>wr.lease_id = inp.prev_lease_id</c>
+    /// fence and fall back to the carrier statement on only the unapplied rows, where <see cref="CheckedLeases"/>
+    /// quarantines the run into <c>ReviewRequired</c> (<c>I-4</c>).
     /// </remarks>
     private static string CheckedLeases(string invocations) => $"""
         ARRAY(
@@ -102,17 +106,17 @@ internal abstract partial class WorkflowKernel
         "SELECT o_ord, o_rotated_at FROM bifrost_server.hand_off_v1($1, $2, $3, $4, $5, $6, $7, $8, " + CheckedLeases("$18") + ", $10, $11, $12, $13, $14, $15, $16, $17)";
 
     /// <summary>One step-lane flush of kernel leases: every hand-off of the batch.</summary>
-    internal static readonly string HandOffLeaseCallSql =
-        "SELECT o_ord, o_rotated_at FROM bifrost_server.hand_off_lease_v1($1, $2, $3, $4, $5, $6, $7, $8, " + CheckedLeases("$17") + ", $10, $11, $12, $13, $14, $15, $16)";
+    internal const string HandOffLeaseCallSql =
+        "SELECT o_ord, o_rotated_at FROM bifrost_server.hand_off_lease_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)";
 
     /// <summary>The finishes of carrier leases in a slot-lane flush.</summary>
     internal static readonly string FinishCarriersCallSql =
         "SELECT o_ord FROM bifrost_server.finish_carriers_v1($1, $2, $3, $4, $5, $6, $7, $8, " + CheckedLeases("$14") + ", $10, $11, $12, $13)";
 
     /// <summary>One slot-lane flush: the finishes of kernel leases first, then the starts, so a start sees the slots the finishes freed.</summary>
-    internal static readonly string AdvanceLeasesCallSql =
+    internal const string AdvanceLeasesCallSql =
         "SELECT o_kind, o_ord, o_started_at, o_admitted_at FROM bifrost_server.advance_leases_v1(" +
-        "$1, $2, $3, $4, $5, $6, $7, $8, " + CheckedLeases("$40") + ", $10, $11, $12, " +
+        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, " +
         "$13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, " +
         "$33, $34, $35, $36, $37, $38, $39)";
 
