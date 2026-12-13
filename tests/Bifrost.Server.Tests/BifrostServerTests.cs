@@ -18,6 +18,7 @@ using Bifrost.Inspector;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -27,7 +28,7 @@ using Npgsql;
 
 namespace Bifrost.Server.Tests;
 
-public sealed class BifrostServerTests
+public sealed partial class BifrostServerTests
 {
     private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
     {
@@ -1288,7 +1289,8 @@ public sealed class BifrostServerTests
     }
 
     /// <summary>Maps a worker for the <c>hot-three-step</c> workflow: three steps with a hand-off between them and no callback.</summary>
-    private static void MapHotThreeStepWorker(Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, TimeSpan stepDelay)
+    private static void MapHotThreeStepWorker(Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, TimeSpan stepDelay,
+        Func<HttpContext, StepExecuteRequestV1, Task<bool>>? intercept = null)
     {
         endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
         {
@@ -1326,6 +1328,11 @@ public sealed class BifrostServerTests
         endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
         {
             var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+            if (intercept is not null && await intercept(http, req))
+            {
+                return;
+            }
+
             if (stepDelay > TimeSpan.Zero)
             {
                 await Task.Delay(stepDelay, http.RequestAborted);
@@ -1433,7 +1440,9 @@ public sealed class BifrostServerTests
         return client;
     }
 
-    private static async Task<RunningApp> StartLoopbackHttp2AppAsync(Action<WebApplication> mapRoutes)
+    private static async Task<RunningApp> StartLoopbackHttp2AppAsync(
+        Action<WebApplication> mapRoutes,
+        Action<ConnectionContext>? observeConnection = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -1441,6 +1450,15 @@ public sealed class BifrostServerTests
         {
             kestrel.Listen(IPAddress.Loopback, 0, listen =>
             {
+                if (observeConnection is not null)
+                {
+                    listen.Use(next => connection =>
+                    {
+                        observeConnection(connection);
+                        return next(connection);
+                    });
+                }
+
                 listen.Protocols = HttpProtocols.Http2;
             });
         });

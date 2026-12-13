@@ -1,0 +1,175 @@
+// =============================================================================
+// <copyright file="BifrostServerTests.Streams.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Concurrent;
+using System.Text.Json;
+
+using Bifrost.Contracts.Generated;
+
+using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.DependencyInjection;
+
+using Npgsql;
+
+namespace Bifrost.Server.Tests;
+
+public sealed partial class BifrostServerTests
+{
+    [Test]
+    [Arguments("reset")]
+    [Arguments("malformed")]
+    [Arguments("throw")]
+    [Arguments("connection")]
+    public async Task WorkflowStreamFaultRecoversOnlyUnresolvedAttempts(string fault)
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        await using var db = await PrivateDatabase.CreateAsync(GetBaseConnectionString()!);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = timeout.Token;
+        var connections = new ConcurrentDictionary<string, ConnectionContext>();
+        var entries = new ConcurrentQueue<(string Scope, string Connection, StepExecuteRequestV1 Request)>();
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool disconnect = fault == "connection";
+        string[] scopes = disconnect ? ["slow", "other", "healthy"] : ["slow", "healthy"];
+        int waiting = 0;
+        async Task<bool> InterceptAsync(HttpContext http, StepExecuteRequestV1 step)
+        {
+            string scope = step.ContinuationContext!.Scope;
+            entries.Enqueue((scope, http.Connection.Id, step));
+            if (step.JobName != "hot-step-1")
+            {
+                return false;
+            }
+
+            if (step.Attempt > 1)
+            {
+                retry.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return false;
+            }
+
+            if (Interlocked.Increment(ref waiting) == scopes.Length)
+            {
+                ready.TrySetResult();
+            }
+
+            await ready.Task.WaitAsync(token);
+            if (scope == "healthy")
+            {
+                // Keep the healthy request in flight until its peer has failed. For connection
+                // loss, first prove the healthy result is durable before cutting both other streams.
+                if (!disconnect)
+                {
+                    await retry.Task.WaitAsync(token);
+                }
+
+                return false;
+            }
+
+            await WriteNdjsonFrameAsync(http.Response, new StepHeartbeatFrameV1
+            {
+                ObservedAtUtc = "2026-12-12T00:00:00Z",
+            }, token);
+            switch (fault)
+            {
+                case "reset":
+                    http.Features.Get<IHttpResetFeature>()!.Reset(8);
+                    break;
+                case "malformed":
+                    await http.Response.WriteAsync("{broken}\n", token);
+                    break;
+                case "throw":
+                    throw new InvalidOperationException("Injected handler failure after a heartbeat.");
+                default:
+                    await Task.Delay(Timeout.InfiniteTimeSpan, http.RequestAborted);
+                    break;
+            }
+
+            return true;
+        }
+
+        await using var worker = await StartLoopbackHttp2AppAsync(
+            app => MapHotThreeStepWorker(app, TimeSpan.Zero, InterceptAsync),
+            connection => connections[connection.ConnectionId] = connection);
+        await using var server = await StartServerHostAsync(db.ConnectionString, worker.BaseUri);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.RegisterWorkflowRoute("dep-hot-wf", ServerWorkflowRuntime.EmptyGraphDigest, "hot-three-step", 1);
+        try
+        {
+            await Task.WhenAll(scopes.Select(async scope => await runtime.StartWorkflowAsync("tenant-hot", new ServerWorkflowStartRequest
+            {
+                WorkflowName = "hot-three-step",
+                WorkflowVersion = 1,
+                Scope = scope,
+                DeploymentId = "dep-hot-wf",
+                InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { step = 0 }, WireOptions)),
+            }, token)));
+            await ready.Task.WaitAsync(token);
+            var healthy = await runtime.AttachWorkflowAsync("tenant-hot", "hot-three-step", 1, "healthy", token);
+            await Assert.That(healthy?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+            await Assert.That(healthy?.Revision).IsEqualTo(4);
+            var originalConnections = entries.Where(e => e.Request.JobName == "hot-step-1" && e.Request.Attempt == 1)
+                .Select(e => e.Connection).Distinct().ToArray();
+            await Assert.That(originalConnections.Length).IsEqualTo(1);
+            if (disconnect)
+            {
+                connections[originalConnections.Single()].Abort();
+                await retry.Task.WaitAsync(token);
+            }
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        var codec = server.App.Services.GetRequiredService<ServerLeaseTokenCodec>();
+        foreach (var scope in scopes)
+        {
+            var result = await runtime.AttachWorkflowAsync("tenant-hot", "hot-three-step", 1, scope, token);
+            await Assert.That(result?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+            await Assert.That(result?.Revision).IsEqualTo(4);
+            var calls = entries.Where(e => e.Scope == scope).ToArray();
+            await Assert.That(calls.Length).IsEqualTo(scope == "healthy" ? 3 : 4);
+            var starts = calls.Where(e => e.Request.JobName == "hot-step-1").ToArray();
+            if (scope != "healthy")
+            {
+                await Assert.That(starts.Length).IsEqualTo(2);
+                await Assert.That(starts[1].Request.Attempt).IsEqualTo(2);
+                await Assert.That(starts[1].Request.EffectScope).IsEqualTo(starts[0].Request.EffectScope);
+                await Assert.That(starts[1].Request.WorkId).IsEqualTo(starts[0].Request.WorkId);
+                await Assert.That(codec.TryValidate(starts[0].Request.LeaseToken, DateTimeOffset.UtcNow, out var first, out _)).IsTrue();
+                await Assert.That(codec.TryValidate(starts[1].Request.LeaseToken, DateTimeOffset.UtcNow, out var second, out _)).IsTrue();
+                await Assert.That(first!.LeaseId).IsNotEqualTo(second!.LeaseId);
+                await Assert.That(first.Generation).IsEqualTo(second.Generation);
+                await Assert.That(first.InvocationId).IsEqualTo(second.InvocationId);
+                await Assert.That(starts[1].Connection != starts[0].Connection).IsEqualTo(disconnect);
+            }
+        }
+
+        await using var conn = new NpgsqlConnection(db.ConnectionString);
+        await conn.OpenAsync(token);
+        await using var verify = new NpgsqlCommand(
+            """
+            SELECT (SELECT count(*) FROM bifrost_server.workflow_checkpoint),
+                   (SELECT count(*) FROM bifrost_server.workflow_slot),
+                   (SELECT count(*) FROM bifrost_server.workflow_run WHERE lease_id IS NOT NULL OR lease_expires_at IS NOT NULL),
+                   (SELECT count(*) FROM bifrost_allocation.pool WHERE active_count <> 0),
+                   (SELECT count(*) FROM bifrost_allocation.pool_tenant_active WHERE active_count <> 0),
+                   (SELECT count(*) FROM bifrost_allocation.intent WHERE outcome_kind IS NULL)
+            """, conn);
+        await using var reader = await verify.ExecuteReaderAsync(token);
+        await Assert.That(await reader.ReadAsync(token)).IsTrue();
+        await Assert.That(reader.GetInt64(0)).IsEqualTo(3L * scopes.Length);
+        for (int index = 1; index < reader.FieldCount; index++)
+        {
+            await Assert.That(reader.GetInt64(index)).IsEqualTo(0L);
+        }
+    }
+}
