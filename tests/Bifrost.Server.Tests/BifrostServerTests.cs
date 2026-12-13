@@ -892,6 +892,9 @@ public sealed class BifrostServerTests
         var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
 
         string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database!;
+        // The host polls this same database concurrently. Attribute SQL to the empty
+        // admission call and include nested commands in its execution context.
+        var admission = new AsyncLocal<bool>();
         int zeroBatchSqlCount = 0;
         using (var listener = new ActivityListener
         {
@@ -899,7 +902,7 @@ public sealed class BifrostServerTests
             Sample = static (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
             ActivityStopped = activity =>
             {
-                if (activity.GetTagItem("db.namespace") is string ns &&
+                if (admission.Value && activity.GetTagItem("db.namespace") is string ns &&
                     string.Equals(ns, databaseName, StringComparison.Ordinal))
                 {
                     Interlocked.Increment(ref zeroBatchSqlCount);
@@ -908,7 +911,9 @@ public sealed class BifrostServerTests
         })
         {
             ActivitySource.AddActivityListener(listener);
+            admission.Value = true;
             var emptyIds = await runtime.StartJobBatchAsync("tenant-boundary-0", []);
+            admission.Value = false;
             await Assert.That(emptyIds.Count).IsEqualTo(0);
             await Assert.That(Volatile.Read(ref zeroBatchSqlCount)).IsEqualTo(0);
         }
