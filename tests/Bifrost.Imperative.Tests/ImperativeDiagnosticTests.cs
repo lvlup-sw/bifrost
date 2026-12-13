@@ -1,6 +1,6 @@
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Bifrost.Generators.Tests.Services;
+namespace Bifrost.Imperative.Tests;
 
 /// <summary>Every case is legal C# in a bound method. Only the durable compiler should reject it.</summary>
 public sealed class ImperativeDiagnosticTests

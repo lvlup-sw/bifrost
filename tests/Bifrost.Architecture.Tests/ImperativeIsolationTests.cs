@@ -40,6 +40,21 @@ public sealed class ImperativeIsolationTests
     }
 
     [Test]
+    public async Task CompilerComparisonRunsSeparatelyFromShippingGeneratorTests()
+    {
+        var product = XDocument.Load(RepoTree.RequireFile("tests/Bifrost.Generators.Tests/Bifrost.Generators.Tests.csproj"));
+        await Assert.That(product.Descendants().Attributes("Include").Any(a => a.Value.Contains("bifrost-imperative-probe", StringComparison.Ordinal))).IsFalse();
+        const string suite = "tests/Bifrost.Imperative.Tests/Bifrost.Imperative.Tests.csproj";
+        var research = XDocument.Load(RepoTree.RequireFile(suite));
+        await Assert.That(research.Descendants("IsTestProject").Single().Value).IsEqualTo("true");
+        await Assert.That(research.Descendants("IsPackable").Single().Value).IsEqualTo("false");
+        await Assert.That(research.Descendants("ProjectReference").Attributes("Include").Select(a => a.Value))
+            .Contains("../bifrost-imperative-probe/Packaging/ExperimentalGenerator.csproj");
+        var solution = XDocument.Load(RepoTree.RequireFile("bifrost.slnx"));
+        await Assert.That(solution.Descendants("Project").Attributes("Path").Select(a => a.Value)).Contains(suite);
+    }
+
+    [Test]
     public async Task ProductionRegistrationsAndPublicContractsHaveNoProbeDependency()
     {
         var sources = RepoTree.Files(["src", "contracts"], "*.cs", "PublicAPI.*.txt")

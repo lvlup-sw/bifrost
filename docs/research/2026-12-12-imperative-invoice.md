@@ -76,7 +76,7 @@ Use a disposable PostgreSQL instance with database creation rights, following th
 ```bash
 for tfm in net10.0 net11.0; do
   export BIFROST_PROBE_EVIDENCE="$PWD/artifacts/invoice/$tfm"
-  dotnet run --project tests/Bifrost.Generators.Tests -c Release -p:BifrostMultiTarget=true -f "$tfm" -- \
+  dotnet run --project tests/Bifrost.Imperative.Tests -c Release -p:BifrostMultiTarget=true -f "$tfm" -- \
     --treenode-filter '/*/*/(ImperativeBaselineTests|ImperativeInvoiceTests)/*'
   dotnet run --project tests/Bifrost.Durable.Tests -c Release -p:BifrostMultiTarget=true -f "$tfm" -- \
     --treenode-filter '/*/*/WorkflowCoordinatorTests/(ImperativeInvoice*|ImperativeSize*)'

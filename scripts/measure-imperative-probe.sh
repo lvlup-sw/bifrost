@@ -30,7 +30,7 @@ source=Path(sys.argv[1]).resolve()
 scratch=Path(sys.argv[2]).resolve()
 bench=root/'verification/benchmarks/postgres-dispatch'
 probe=source/'tests/bifrost-imperative-probe'
-fixture=source/'tests/Bifrost.Generators.Tests/Services/ImperativeFlowTests.cs'
+fixture=source/'tests/Bifrost.Imperative.Tests/ImperativeFlowTests.cs'
 def make(name, extra="", generate=True):
     where=scratch/name
     where.mkdir(exist_ok=True)

@@ -6,7 +6,7 @@ using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Probe = Bifrost.ImperativeProbe.ExecutionFixtures;
 
-namespace Bifrost.Generators.Tests.Services;
+namespace Bifrost.Imperative.Tests;
 
 public sealed class ImperativeIdentityTests
 {

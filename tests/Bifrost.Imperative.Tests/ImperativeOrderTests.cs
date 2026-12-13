@@ -6,7 +6,7 @@ using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Reader = probe::Bifrost.Generators.Services.DeclarationReader;
 
-namespace Bifrost.Generators.Tests.Services;
+namespace Bifrost.Imperative.Tests;
 
 /// <summary>Exercise each emitted role and run business values through the actual generated bindings.</summary>
 public sealed class ImperativeOrderTests

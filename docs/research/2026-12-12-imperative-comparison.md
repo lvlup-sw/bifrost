@@ -123,7 +123,7 @@ dotnet test --solution bifrost.slnx
 failed=0
 for tfm in net10.0 net11.0; do
   export BIFROST_PROBE_EVIDENCE="$PWD/artifacts/comparison/$tfm"
-  for suite in Architecture.Tests Generators.Tests Services.Tests Tests Durable.Tests; do
+  for suite in Architecture.Tests Generators.Tests Imperative.Tests Services.Tests Tests Durable.Tests; do
     dotnet run --project "tests/Bifrost.$suite" -c Release -p:BifrostMultiTarget=true -f "$tfm" || failed=1
   done
 done
@@ -138,14 +138,17 @@ fi
 exit "$failed"
 ```
 
+The solution includes a separate Bifrost.Imperative.Tests project. Durable validation runs that suite explicitly on .NET 10 and, with SDK 11, on .NET 11. This keeps the second copy of the generator out of the shipping test process. The product coverage inventory and 80% threshold stay unchanged.
+
 The experimental analyzer is compiled only by the separate probe project. Shipping selection still calls BuildOutput. The isolation tests scan registrations, public API baselines, package inputs and opt-in conditions. The packed consumer matrix passed, including the isolated Basileus application, PR template, role consumers and analyzer cases. The guard script installed clean consumers outside the repository. Comparing the same-version core package before and after adding the lowering code yielded identical type names, method signatures and IL bytes for the generator and both core targets (5,696 / 9,372 / 9,552 type and method entries). This comparison does not assert identical ZIP timestamps or debug metadata. The docs build produced 92 pages.
 
 ### Release regression runs
 
 | Suite | .NET 10 passed / failed / skipped | .NET 11 passed / failed / skipped |
 | --- | ---: | ---: |
-| Architecture | 96 / 0 / 0 | 96 / 0 / 0 |
-| Generators | 511 / 0 / 0 | 510 / 1 / 0 |
+| Architecture | 97 / 0 / 0 | 97 / 0 / 0 |
+| Shipping generator | 400 / 0 / 0 | 399 / 1 / 0 |
+| Experimental compiler | 111 / 0 / 0 | 111 / 0 / 0 |
 | Services | 223 / 0 / 0 | 223 / 1 / 0 |
 | Core | 415 / 0 / 0 | 415 / 0 / 0 |
 | Durable | 713 / 0 / 11 | 715 / 0 / 11 |

@@ -4,12 +4,12 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Bifrost.Execution.Continuation;
-using Bifrost.Generators.Services;
+using DeclarationInterpreter = probe::Bifrost.Generators.Services.DeclarationInterpreter;
 using Bifrost.ImperativeProbe;
 using Bifrost.Services.Compilation;
 using Reader = probe::Bifrost.Generators.Services.DeclarationReader;
 
-namespace Bifrost.Generators.Tests.Services;
+namespace Bifrost.Imperative.Tests;
 
 internal static class Edits
 {
@@ -52,7 +52,7 @@ internal static class Edits
         var type = input.GetTypeByMetadataName("Bifrost.ImperativeProbe.Billing")!;
         var interpreter = new DeclarationInterpreter(input, null, CancellationToken.None);
         _ = interpreter.CompileRoutes(type, [.. type.GetAttributes().Where(a => a.AttributeClass!.Name == "IncludesWorkflowAttribute")],
-            new Dictionary<ServiceModel.VersionedKey, ServiceModel.ServiceDefinition>());
+            new Dictionary<probe::Bifrost.Generators.ServiceModel.VersionedKey, probe::Bifrost.Generators.ServiceModel.ServiceDefinition>());
         return interpreter.WorkflowNodeLocations.Single().Value.ToDictionary(p => p.Key, p => p.Value.ToLocation());
     }
 

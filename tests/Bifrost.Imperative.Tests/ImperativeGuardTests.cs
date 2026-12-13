@@ -5,7 +5,7 @@ using System.Text;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
-namespace Bifrost.Generators.Tests.Services;
+namespace Bifrost.Imperative.Tests;
 
 /// <summary>Compares declaration safety and emitted artifacts independently of the service lowerer.</summary>
 public sealed class ImperativeGuardTests

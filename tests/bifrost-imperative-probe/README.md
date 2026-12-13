@@ -9,7 +9,7 @@ Run from the repository root with SDKs 10 and 11, their bundled dotnet-format Ro
 ```bash
 bash scripts/verify-imperative-probe.sh
 for major in 10 11; do
-    dotnet run --project tests/Bifrost.Generators.Tests -c Release \
+    dotnet run --project tests/Bifrost.Imperative.Tests -c Release \
         -p:BifrostMultiTarget=true -f net$major.0 -- --treenode-filter '/*/*/ImperativeGuardTests/*'
 done
 ```

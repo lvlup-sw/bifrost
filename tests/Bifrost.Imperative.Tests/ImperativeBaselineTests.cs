@@ -1,10 +1,12 @@
+extern alias probe;
+
 using System.Text.Json;
-using Bifrost.Generators.Services;
+using DeclarationInterpreter = probe::Bifrost.Generators.Services.DeclarationInterpreter;
 using Bifrost.ImperativeProbe;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
-namespace Bifrost.Generators.Tests.Services;
+namespace Bifrost.Imperative.Tests;
 
 public sealed class ImperativeBaselineTests
 {
@@ -39,7 +41,7 @@ public sealed class ImperativeBaselineTests
         var binder = new DeclarationInterpreter(compilation, null, CancellationToken.None);
         var routes = binder.CompileRoutes(symbol, [.. symbol.GetAttributes()
             .Where(a => a.AttributeClass!.Name == "IncludesWorkflowAttribute")],
-            new Dictionary<ServiceModel.VersionedKey, ServiceModel.ServiceDefinition>());
+            new Dictionary<probe::Bifrost.Generators.ServiceModel.VersionedKey, probe::Bifrost.Generators.ServiceModel.ServiceDefinition>());
         await Assert.That(routes.Service?.PortableJson).IsEqualTo(generated.PortableJson);
         var map = binder.WorkflowNodeLocations.SelectMany(workflow => workflow.Value.Select(node =>
         {

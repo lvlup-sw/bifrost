@@ -12,7 +12,7 @@ using Microsoft.CodeAnalysis.Diagnostics;
 using ExperimentalGenerator = probe::Bifrost.Generators.WorkflowIncrementalGenerator;
 using Reader = probe::Bifrost.Generators.Services.DeclarationReader;
 
-namespace Bifrost.Generators.Tests.Services;
+namespace Bifrost.Imperative.Tests;
 
 /// <summary>Runs the two compiler assemblies independently against the same original catalog.</summary>
 public sealed class ImperativeInvoiceTests

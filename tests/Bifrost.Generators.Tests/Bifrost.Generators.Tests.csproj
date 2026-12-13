@@ -36,18 +36,4 @@
              Link="Shared\ActionRefinementProofVectors.cs" />
   </ItemGroup>
 
-  <ItemGroup>
-    <Compile Include="../bifrost-imperative-probe/Evolution/Edits.cs" Link="Probe/Evolution/Edits.cs"
-             Condition="Exists('../bifrost-imperative-probe/Evolution/Edits.cs')" />
-    <Compile Include="../bifrost-imperative-probe/Controls/*.cs" Link="Probe/Controls/%(Filename)%(Extension)" />
-    <Compile Include="../bifrost-imperative-probe/Fixtures/*.cs" Link="Probe/Fixtures/%(Filename)%(Extension)" />
-    <Content Include="../bifrost-imperative-probe/**/*.cs;../bifrost-imperative-probe/**/*.cs.txt"
-             Exclude="../bifrost-imperative-probe/**/obj/**;../bifrost-imperative-probe/**/bin/**"
-             Link="Probe/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <ProjectReference Include="../bifrost-imperative-probe/Packaging/ExperimentalGenerator.csproj"
-                      Condition="Exists('../bifrost-imperative-probe/Packaging/ExperimentalGenerator.csproj')"
-                      Aliases="probe" ReferenceOutputAssembly="true" />
-    <ProjectReference Include="../bifrost-imperative-probe/Authoring/ExperimentalAuthoring.csproj"
-                      Condition="Exists('../bifrost-imperative-probe/Authoring/ExperimentalAuthoring.csproj')" />
-  </ItemGroup>
 </Project>
