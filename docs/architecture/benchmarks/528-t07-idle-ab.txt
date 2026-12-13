@@ -1,0 +1,3 @@
+fdatasync 43.0 -> 42.0 us (drift 2%)
+emb:2048               quiet          median     3147.9  [3040.7..3189.3]  x1.000  cv 0.033  baseline   worker_cpu_ms=0.37  store_cpu_ms=0.334  wal_b=4509.9  stmts=0.234  commits=0.208
+emb:2048               idle           median     3185.2  [2977.1..3204.9]  x1.012  cv 0.033  no-signal  worker_cpu_ms=0.409  store_cpu_ms=0.326  wal_b=4514.5  stmts=0.202  commits=0.185
