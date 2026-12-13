@@ -67,6 +67,15 @@ public sealed partial class WorkflowCoordinatorTests
             static () => new SequentialCatalogContinuationBindings(JsonSerializerOptions.Web),
             static input => input + 1, count);
 
+    /// <remarks>
+    /// Characterize the known defect separately. No local terminal state exists here.
+    /// A root approval ending directly at Finish has a null stored outcome.
+    /// The public snapshot contract treats the exhausted cursor as success.
+    /// Durable active delivery first validates its payload against the reducer.
+    /// Unlike the local runner, durable timeout advances through rejection.
+    /// The two independent hosts mint distinct invocation GUIDs. Match them by
+    /// dispatch occurrence after checking uniqueness and ordered input values.
+    /// </remarks>
     private static async Task CompareControlAsync<TState, TResult>(
         CompiledService graph, string workflow, string scenario, TState initial, TState expected,
         TypedJob<int, TResult> job, Func<IContinuationBindings> bindings,
@@ -139,7 +148,6 @@ public sealed partial class WorkflowCoordinatorTests
         }
         catch (InvalidOperationException error) when (scenario == "timed-out" && error.Message == mismatch)
         {
-            // Characterize the known defect separately. No local terminal state exists here.
         }
 
         await Assert.That(localTerminal is null).IsEqualTo(scenario == "timed-out");
@@ -228,8 +236,6 @@ public sealed partial class WorkflowCoordinatorTests
 
         var terminal = (await fixture.ReadRunAsync(run))!;
         await Assert.That(terminal.State.Deserialize(Probe.Metadata<TState>())).IsEqualTo(expected);
-        // A root approval ending directly at Finish has a null stored outcome.
-        // The public snapshot contract treats the exhausted cursor as success.
         var snapshot = new RunPosition(terminal, false).Snapshot<TState>(JsonSerializerOptions.Web);
         await Assert.That(snapshot.Completion is WorkflowCompletion<TState>.Succeeded).IsTrue();
         await Assert.That(terminal.NextNode).IsNull();
@@ -240,9 +246,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(history.Entries.Select(e => e.Sequence)
             .SequenceEqual(Enumerable.Range(1, history.Entries.Count).Select(i => (long)i))).IsTrue();
         var expectedCalls = local.Calls.Select(c => c.Id).ToList();
-        // Durable active delivery first validates its payload against the reducer.
         if (scenario == "paid") expectedCalls.Add("invoice.paid");
-        // Unlike the local runner, durable timeout advances through rejection.
         if (scenario == "timed-out") expectedCalls.Add("order.rejected");
         await Assert.That(durable.Calls.Select(c => c.Id).SequenceEqual(expectedCalls)).IsTrue();
         await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo((long)count);
@@ -273,8 +277,6 @@ public sealed partial class WorkflowCoordinatorTests
                 History = history.Entries.Select(e => new { e.Sequence, e.Kind, e.Node, e.Attempt, e.Detail }),
             },
         });
-        // The two independent hosts mint distinct invocation GUIDs. Match them by
-        // dispatch occurrence after checking uniqueness and ordered input values.
         var normalized = raw;
         for (var i = 0; i < count; i++)
         {

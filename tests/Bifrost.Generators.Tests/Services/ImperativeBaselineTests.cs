@@ -8,6 +8,10 @@ namespace Bifrost.Generators.Tests.Services;
 
 public sealed class ImperativeBaselineTests
 {
+    /// <remarks>
+    /// The pinned Roslyn harness reads the compatibility representation. The SDK
+    /// compiles the linked source above with the native union on .NET 11.
+    /// </remarks>
     [Test]
     [Arguments("Invoice", "Billing", "3a92f0f80b38aad22219eb2887acd9c0e594df53a0e140cb135d6ffb7b0551e4")]
     [Arguments("Order", "OrderCatalog", "91b8cee3e5400fdb19b89321d88904317c2918931c8ed7c6759c81864f95d1e1")]
@@ -25,8 +29,6 @@ public sealed class ImperativeBaselineTests
         TraceComparison.Save(name, raw, TraceComparison.Artifacts(recompiled));
         await Assert.That(TraceComparison.Artifacts(recompiled)).IsEqualTo(raw);
         var path = Path.Combine(AppContext.BaseDirectory, "Probe", "Controls", name + ".cs");
-        // The pinned Roslyn harness reads the compatibility representation. The SDK
-        // compiles the linked source above with the native union on .NET 11.
         var tree = CSharpSyntaxTree.ParseText(File.ReadAllText(path), CSharpParseOptions.Default, path);
         var files = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
             .Where(file => file != typeof(ImperativeBaselineTests).Assembly.Location);
