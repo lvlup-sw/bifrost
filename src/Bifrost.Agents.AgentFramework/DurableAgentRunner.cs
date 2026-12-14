@@ -56,6 +56,8 @@ public sealed class DurableAgentRunner
 {
     private const string CommittedTurnSchemaId = "bifrost.agent-framework.committed-turn.v1";
 
+    internal static readonly TimeSpan MinimumRenewableLeaseDuration = TimeSpan.FromMilliseconds(30);
+
     private readonly AIAgent agent;
     private readonly DurableAgentRunnerOptions options;
     private readonly FrozenDictionary<string, AgentTool> toolsByName;
@@ -337,13 +339,17 @@ public sealed class DurableAgentRunner
     /// </summary>
     private sealed class SessionLeaseRenewal
     {
+        private static readonly TimeSpan MinInterval = TimeSpan.FromMilliseconds(10);
         private static readonly TimeSpan MaxDelay = TimeSpan.FromMilliseconds(int.MaxValue - 1);
         private readonly CancellationTokenSource stop = new();
         private readonly TimeSpan interval;
         private Exception? lost;
 
-        public SessionLeaseRenewal(TimeSpan leaseDuration) =>
-            this.interval = TimeSpan.FromTicks(Math.Clamp(leaseDuration.Ticks / 3, TimeSpan.FromMilliseconds(10).Ticks, MaxDelay.Ticks));
+        public SessionLeaseRenewal(TimeSpan leaseDuration)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(leaseDuration, MinimumRenewableLeaseDuration);
+            this.interval = TimeSpan.FromTicks(Math.Clamp(leaseDuration.Ticks / 3, MinInterval.Ticks, MaxDelay.Ticks));
+        }
 
         public Exception? Lost => Volatile.Read(ref this.lost);
 

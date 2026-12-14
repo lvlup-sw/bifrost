@@ -19,10 +19,12 @@ public sealed class SessionLeaseRenewalTests
     public async Task RunTurnAsync_TurnOutlivesLease_RenewsUntilCommit()
     {
         var store = new RenewableStore(TimeSpan.FromMilliseconds(30), failRenewal: false);
-        var agent = new SlowChatClient(TimeSpan.FromMilliseconds(250)).CreateDurableAIAgent(name: "renewing-agent");
+        var agent = new SlowChatClient(store.RenewedTwice).CreateDurableAIAgent(name: "renewing-agent");
         var runner = new DurableAgentRunner(agent, new DurableAgentRunnerOptions { SessionStore = store });
 
-        var outcome = await runner.RunTurnAsync(CreateContext(), new AgentTurnEnvelope("long-session", "Hello"));
+        var outcome = await runner.RunTurnAsync(CreateContext(), new AgentTurnEnvelope("long-session", "Hello"))
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10));
 
         await Assert.That(outcome.ResponseText).IsEqualTo("Echo: Hello");
         await Assert.That(store.Renewals).IsGreaterThanOrEqualTo(2);
@@ -34,13 +36,27 @@ public sealed class SessionLeaseRenewalTests
     public async Task RunTurnAsync_RenewalFails_CancelsTurnAndReportsLostLease()
     {
         var store = new RenewableStore(TimeSpan.FromMilliseconds(30), failRenewal: true);
-        var agent = new SlowChatClient(Timeout.InfiniteTimeSpan).CreateDurableAIAgent(name: "losing-agent");
+        var neverCompletes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var agent = new SlowChatClient(neverCompletes.Task).CreateDurableAIAgent(name: "losing-agent");
         var runner = new DurableAgentRunner(agent, new DurableAgentRunnerOptions { SessionStore = store });
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(
             async () => await runner.RunTurnAsync(CreateContext(), new AgentTurnEnvelope("lost-session", "Hello")).AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
 
         await Assert.That(error!.Message).Contains("expired while the turn ran");
+        await Assert.That(store.Commits).IsEqualTo(0);
+        await Assert.That(store.Releases).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task RunTurnAsync_LeaseDurationBelowMinimum_ThrowsArgumentOutOfRangeException()
+    {
+        var store = new RenewableStore(TimeSpan.FromMilliseconds(29), failRenewal: false);
+        var agent = new SlowChatClient(Task.CompletedTask).CreateDurableAIAgent(name: "short-lease-agent");
+        var runner = new DurableAgentRunner(agent, new DurableAgentRunnerOptions { SessionStore = store });
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            async () => await runner.RunTurnAsync(CreateContext(), new AgentTurnEnvelope("short-session", "Hello")));
         await Assert.That(store.Commits).IsEqualTo(0);
         await Assert.That(store.Releases).IsEqualTo(1);
     }
@@ -55,12 +71,15 @@ public sealed class SessionLeaseRenewalTests
     private sealed class RenewableStore(TimeSpan leaseDuration, bool failRenewal) : IRenewableAgentSessionStore
     {
         private readonly InMemoryDurableAgentSessionStore inner = new();
+        private readonly TaskCompletionSource renewedTwice = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int renewals;
         private int commits;
         private int releases;
         private volatile bool committed;
 
         public TimeSpan LeaseDuration => leaseDuration;
+
+        public Task RenewedTwice => this.renewedTwice.Task;
 
         public int Renewals => Volatile.Read(ref this.renewals);
 
@@ -93,22 +112,26 @@ public sealed class SessionLeaseRenewalTests
                 this.RenewedAfterCommit = true;
             }
 
-            Interlocked.Increment(ref this.renewals);
+            if (Interlocked.Increment(ref this.renewals) >= 2)
+            {
+                this.renewedTwice.TrySetResult();
+            }
+
             return failRenewal
                 ? ValueTask.FromException(new InvalidOperationException("The session lease is stale."))
                 : ValueTask.CompletedTask;
         }
     }
 
-    /// <summary>Answers each prompt after a fixed delay, so the turn outlives the store's lease.</summary>
-    private sealed class SlowChatClient(TimeSpan delay) : IChatClient
+    /// <summary>Answers each prompt once <paramref name="unblock"/> completes, so the turn deterministically outlives lease renewals.</summary>
+    private sealed class SlowChatClient(Task unblock) : IChatClient
     {
         public async Task<ChatResponse> GetResponseAsync(
             IEnumerable<ChatMessage> messages,
             ChatOptions? options = null,
             CancellationToken cancellationToken = default)
         {
-            await Task.Delay(delay, cancellationToken);
+            await unblock.WaitAsync(cancellationToken);
             string latest = messages.Last(m => m.Role == ChatRole.User).Text;
             return new ChatResponse(new ChatMessage(ChatRole.Assistant, $"Echo: {latest}"));
         }

@@ -110,6 +110,10 @@ public sealed partial class PostgresAllocatorTests
         }
     }
 
+    /// <remarks>
+    /// Consume the LISTEN startup pulse before dispatch so an empty probe cannot reserve
+    /// the two slots during admission.
+    /// </remarks>
     [Test]
     public async Task StartAndClaimCommitsNewWorkAlreadyLeasedAndSpillsOverflowToPending()
     {
@@ -134,6 +138,11 @@ public sealed partial class PostgresAllocatorTests
         using var holdFirstWave = new SemaphoreSlim(0, 8);
         int enteredCount = 0;
 
+        await using var wake = new PostgresWakeNotifier(dataSource);
+        long epoch = wake.ReadEpoch(pool);
+        await using var listener = wake.AcquireScope();
+        await Assert.That(await wake.WaitForWakeAsync(pool, epoch, TimeSpan.FromSeconds(10))).IsTrue();
+
         await using var dispatcher = new PostgresWorkDispatcher(
             dataSource,
             pool,
@@ -153,6 +162,7 @@ public sealed partial class PostgresAllocatorTests
                 WorkerCount = 2,
                 PrefetchPerWorker = 0,
                 PollDelay = TimeSpan.FromSeconds(10),
+                WakeNotifier = wake,
             });
         await dispatcher.WarmAsync();
 

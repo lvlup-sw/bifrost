@@ -24,12 +24,49 @@ using TUnit.Core;
 
 namespace Bifrost.Agents.AgentFramework.Npgsql.Tests;
 
-[SkipIfNoPostgres]
 public sealed class PostgresDurableAgentSessionStoreTests
 {
     private const string DatabaseVariable = "BIFROST_ALLOCATION_TEST_CONN";
 
     [Test]
+    public async Task LeaseDurationBelowMinimumThrowsAndRegistrationInvokesConfigureOnce()
+    {
+        const string unusedConnectionString = "Host=127.0.0.1;Database=bifrost_unused;Pooling=false";
+        await using var dataSource = NpgsqlDataSource.Create(unusedConnectionString);
+
+        await Assert.That(() => new PostgresDurableAgentSessionStore(
+                dataSource,
+                options => options.LeaseDuration = TimeSpan.FromMilliseconds(29)))
+            .Throws<ArgumentOutOfRangeException>();
+
+        await Assert.That(() => new ServiceCollection().AddPostgresDurableAgentSessionStore(
+                unusedConnectionString,
+                options => options.LeaseDuration = TimeSpan.FromMilliseconds(29)))
+            .Throws<ArgumentOutOfRangeException>();
+
+        int configureCalls = 0;
+        var services = new ServiceCollection()
+            .AddSingleton<IDurableAgentSessionStore>(new InMemoryDurableAgentSessionStore())
+            .AddSingleton<IDurableAgentSessionStore>(new InMemoryDurableAgentSessionStore())
+            .AddPostgresDurableAgentSessionStore(
+                unusedConnectionString,
+                options =>
+                {
+                    configureCalls++;
+                    options.LeaseDuration = TimeSpan.FromMilliseconds(30);
+                });
+
+        await using var provider = services.BuildServiceProvider();
+        var resolved = provider.GetRequiredService<IDurableAgentSessionStore>();
+        var allStores = provider.GetServices<IDurableAgentSessionStore>().ToArray();
+
+        await Assert.That(configureCalls).IsEqualTo(1);
+        await Assert.That(resolved).IsTypeOf<PostgresDurableAgentSessionStore>();
+        await Assert.That(allStores.Length).IsEqualTo(1);
+    }
+
+    [Test]
+    [SkipIfNoPostgres]
     public async Task AgentSessionsSurviveHostRestartAcrossDistinctServiceProvidersAndDataSources()
     {
         await using var testDb = await DisposableDatabase.CreateAsync();
@@ -72,13 +109,19 @@ public sealed class PostgresDurableAgentSessionStoreTests
     }
 
     [Test]
+    [SkipIfNoPostgres]
     public async Task StaleWriterFailsRevisionCheckAndLeavesNewerCommittedSessionIntact()
     {
         await using var testDb = await DisposableDatabase.CreateAsync();
         await using var dataSource = NpgsqlDataSource.Create(testDb.ConnectionString);
+        await Assert.That(() => new PostgresDurableAgentSessionStore(
+                dataSource,
+                options => options.LeaseDuration = TimeSpan.FromMilliseconds(29)))
+            .Throws<ArgumentOutOfRangeException>();
+
         await using var fastExpiryStore = new PostgresDurableAgentSessionStore(
             dataSource,
-            options => options.LeaseDuration = TimeSpan.FromMilliseconds(60));
+            options => options.LeaseDuration = TimeSpan.FromSeconds(30));
         await using var takeoverStore = new PostgresDurableAgentSessionStore(
             dataSource,
             options => options.LeaseDuration = TimeSpan.FromSeconds(30));
@@ -95,7 +138,16 @@ public sealed class PostgresDurableAgentSessionStoreTests
             await takeoverStore.CheckOutAsync(session);
         });
 
-        await Task.Delay(TimeSpan.FromMilliseconds(120));
+        await using (var connection = await dataSource.OpenConnectionAsync())
+        await using (var expire = new NpgsqlCommand(
+            "UPDATE bifrost_effects.agent_session SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = $1 AND session_id = $2",
+            connection))
+        {
+            expire.Parameters.AddWithValue(session.Tenant);
+            expire.Parameters.AddWithValue(session.SessionId);
+            int expiredRows = await expire.ExecuteNonQueryAsync();
+            await Assert.That(expiredRows).IsEqualTo(1);
+        }
 
         var leaseB = await takeoverStore.CheckOutAsync(session);
         await Assert.That(leaseB.Version).IsEqualTo(0L);
@@ -127,6 +179,7 @@ public sealed class PostgresDurableAgentSessionStoreTests
     }
 
     [Test]
+    [SkipIfNoPostgres]
     public async Task BifrostSchemaCliMigratesEffectsStoreWithAgentSessionTable()
     {
         await using var testDb = await DisposableDatabase.CreateAsync();

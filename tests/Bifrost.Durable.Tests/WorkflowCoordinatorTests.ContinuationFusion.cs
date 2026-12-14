@@ -187,7 +187,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(outcomes[1].Status).IsEqualTo(OutcomeStatus.Applied);
 
         bool sameTransaction = (bool)(await fixture.ExecuteEffectFixtureSqlAsync(
-            "SELECT count(DISTINCT xmin::text) = 1 FROM bifrost_allocation.intent WHERE work_id = ANY($1)",
+            "SELECT count(*) = 2 AND count(DISTINCT xmin::text) = 1 FROM bifrost_allocation.intent WHERE work_id = ANY($1)",
             new[] { receiptA.WorkId, receiptB.WorkId }))!;
         await Assert.That(sameTransaction).IsTrue();
     }
@@ -200,14 +200,56 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task PendingDeadlineSweeperSettlesOverdueBatchPendingVisitsIntoReconciliation()
     {
         await using var fixture = await StartBatchFixtureAsync(new() { Pool = 1, PerTenant = 1 });
-        var shortDeadline = DateTimeOffset.UtcNow.AddMilliseconds(80);
-        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(shortDeadline)))!;
-
-        await Task.Delay(TimeSpan.FromMilliseconds(160));
-
         var sweeper = fixture.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>()
             .OfType<WorkflowPendingDeadlineSweeper>()
             .Single();
+        await sweeper.StopAsync(CancellationToken.None);
+
+        var longDeadline = DateTimeOffset.UtcNow.AddMinutes(5);
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(longDeadline)))!;
+
+        object? expiredRaw = await fixture.ExecuteEffectFixtureSqlAsync(
+            """
+            WITH overdue AS MATERIALIZED (
+                SELECT clock_timestamp() - interval '1 second' AS deadline
+            ),
+            updated_pending AS (
+                UPDATE bifrost_allocation.workflow_pending
+                SET dispatch_deadline = (SELECT deadline FROM overdue)
+                WHERE tenant = $1 AND invocation_id = $2
+                RETURNING dispatch_deadline
+            ),
+            updated_intent AS (
+                UPDATE bifrost_allocation.intent
+                SET deadline = (SELECT deadline FROM overdue)
+                WHERE tenant = $1 AND invocation_id = $2
+                RETURNING deadline
+            )
+            SELECT (SELECT dispatch_deadline FROM updated_pending)
+            """,
+            intent.Run.Tenant,
+            intent.InvocationId);
+        await Assert.That(expiredRaw).IsNotNull();
+        DateTimeOffset expiredDeadline = expiredRaw switch
+        {
+            DateTimeOffset dto => dto,
+            DateTime dt => new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
+            _ => throw new InvalidOperationException("Unexpected timestamp representation."),
+        };
+        await using (var session = fixture.Documents.LightweightSession())
+        {
+            var pendingVisit = (await session.LoadAsync<WorkflowVisitDocument>(intent.InvocationId))!;
+            session.Store(pendingVisit with
+            {
+                Visit = pendingVisit.Visit with
+                {
+                    Intent = pendingVisit.Visit.Intent with { AdmissionDeadline = expiredDeadline },
+                },
+                WakeAt = expiredDeadline,
+            });
+            await session.SaveChangesAsync();
+        }
+
         int settled = await sweeper.SweepOverdueAsync(fixture.Database, fixture.Documents, CancellationToken.None);
         await Assert.That(settled).IsGreaterThanOrEqualTo(1);
 

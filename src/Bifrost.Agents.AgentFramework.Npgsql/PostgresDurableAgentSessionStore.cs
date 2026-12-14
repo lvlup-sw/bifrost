@@ -47,10 +47,11 @@ public static class PostgresDurableAgentSessionStoreRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(dataSource);
-        ValidateOptions(configure);
+        var options = ValidateOptions(configure);
         services.RemoveAll<PostgresDurableAgentSessionStore>();
-        services.AddSingleton(_ => new PostgresDurableAgentSessionStore(dataSource, configure));
-        services.Replace(ServiceDescriptor.Singleton<IDurableAgentSessionStore>(provider => provider.GetRequiredService<PostgresDurableAgentSessionStore>()));
+        services.AddSingleton(_ => new PostgresDurableAgentSessionStore(dataSource, options, ownsDataSource: false));
+        services.RemoveAll<IDurableAgentSessionStore>();
+        services.AddSingleton<IDurableAgentSessionStore>(provider => provider.GetRequiredService<PostgresDurableAgentSessionStore>());
         return services;
     }
 
@@ -69,11 +70,12 @@ public static class PostgresDurableAgentSessionStoreRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        ValidateOptions(configure);
+        var options = ValidateOptions(configure);
         string normalized = ApplyDefaultDataSourceSettings(connectionString);
         services.RemoveAll<PostgresDurableAgentSessionStore>();
-        services.AddSingleton(_ => new PostgresDurableAgentSessionStore(NpgsqlDataSource.Create(normalized), configure, ownsDataSource: true));
-        services.Replace(ServiceDescriptor.Singleton<IDurableAgentSessionStore>(provider => provider.GetRequiredService<PostgresDurableAgentSessionStore>()));
+        services.AddSingleton(_ => new PostgresDurableAgentSessionStore(NpgsqlDataSource.Create(normalized), options, ownsDataSource: true));
+        services.RemoveAll<IDurableAgentSessionStore>();
+        services.AddSingleton<IDurableAgentSessionStore>(provider => provider.GetRequiredService<PostgresDurableAgentSessionStore>());
         return services;
     }
 
@@ -92,23 +94,28 @@ public static class PostgresDurableAgentSessionStoreRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(dataSourceFactory);
-        ValidateOptions(configure);
+        var options = ValidateOptions(configure);
         services.RemoveAll<PostgresDurableAgentSessionStore>();
         services.AddSingleton(provider =>
         {
             var dataSource = dataSourceFactory(provider)
                 ?? throw new InvalidOperationException("The durable agent session data source factory returned null.");
-            return new PostgresDurableAgentSessionStore(dataSource, configure);
+            return new PostgresDurableAgentSessionStore(dataSource, options, ownsDataSource: false);
         });
-        services.Replace(ServiceDescriptor.Singleton<IDurableAgentSessionStore>(provider => provider.GetRequiredService<PostgresDurableAgentSessionStore>()));
+        services.RemoveAll<IDurableAgentSessionStore>();
+        services.AddSingleton<IDurableAgentSessionStore>(provider => provider.GetRequiredService<PostgresDurableAgentSessionStore>());
         return services;
     }
 
-    private static void ValidateOptions(Action<PostgresDurableAgentSessionStoreOptions>? configure)
+    internal static PostgresDurableAgentSessionStoreOptions ValidateOptions(Action<PostgresDurableAgentSessionStoreOptions>? configure)
     {
-        var probe = new PostgresDurableAgentSessionStoreOptions();
-        configure?.Invoke(probe);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(probe.LeaseDuration, TimeSpan.Zero, nameof(configure));
+        var options = new PostgresDurableAgentSessionStoreOptions();
+        configure?.Invoke(options);
+        ArgumentOutOfRangeException.ThrowIfLessThan(
+            options.LeaseDuration,
+            PostgresDurableAgentSessionStore.MinimumLeaseDuration,
+            nameof(configure));
+        return options;
     }
 
     private static string ApplyDefaultDataSourceSettings(string connectionString)
@@ -141,19 +148,15 @@ public static class PostgresDurableAgentSessionStoreRegistration
 public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionStore, IAsyncDisposable
 {
     private const string CheckOutSql = """
-        WITH timing AS MATERIALIZED (
-            SELECT clock_timestamp() AS now
-        ),
-        claimed AS (
+        WITH claimed AS (
             INSERT INTO bifrost_effects.agent_session AS s
                 (tenant, session_id, revision, payload, lease_token, lease_expires_at, updated_at)
-            SELECT $1, $2, 0, NULL, $3, t.now + $4, t.now
-            FROM timing AS t
+            VALUES ($1, $2, 0, NULL, $3, clock_timestamp() + $4, clock_timestamp())
             ON CONFLICT (tenant, session_id) DO UPDATE
             SET lease_token = EXCLUDED.lease_token,
-                lease_expires_at = EXCLUDED.lease_expires_at,
-                updated_at = EXCLUDED.updated_at
-            WHERE s.lease_token IS NULL OR s.lease_expires_at <= (SELECT now FROM timing)
+                lease_expires_at = clock_timestamp() + $4,
+                updated_at = clock_timestamp()
+            WHERE s.lease_token IS NULL OR s.lease_expires_at <= clock_timestamp()
             RETURNING s.revision, s.payload::text
         )
         SELECT
@@ -203,6 +206,8 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
         WHERE tenant = $1 AND session_id = $2
         """;
 
+    internal static readonly TimeSpan MinimumLeaseDuration = TimeSpan.FromMilliseconds(30);
+
     private static readonly JsonDocumentOptions SnapshotOptions = new() { MaxDepth = 64 };
 
     private readonly NpgsqlDataSource dataSource;
@@ -217,19 +222,21 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
     public PostgresDurableAgentSessionStore(
         NpgsqlDataSource dataSource,
         Action<PostgresDurableAgentSessionStoreOptions>? configure = null)
-        : this(dataSource, configure, ownsDataSource: false)
+        : this(
+            dataSource ?? throw new ArgumentNullException(nameof(dataSource)),
+            PostgresDurableAgentSessionStoreRegistration.ValidateOptions(configure),
+            ownsDataSource: false)
     {
     }
 
     internal PostgresDurableAgentSessionStore(
         NpgsqlDataSource dataSource,
-        Action<PostgresDurableAgentSessionStoreOptions>? configure,
+        PostgresDurableAgentSessionStoreOptions options,
         bool ownsDataSource)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
-        var options = new PostgresDurableAgentSessionStoreOptions();
-        configure?.Invoke(options);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.LeaseDuration, TimeSpan.Zero, nameof(configure));
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.LeaseDuration, MinimumLeaseDuration, nameof(options));
         this.dataSource = dataSource;
         this.leaseDuration = options.LeaseDuration;
         this.ownsDataSource = ownsDataSource;

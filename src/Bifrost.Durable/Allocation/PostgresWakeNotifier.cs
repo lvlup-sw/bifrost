@@ -502,7 +502,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
                     connection.Notification -= this.OnNotification;
                     if (!hasDedicatedSource)
                     {
-                        await RetirePooledListenerConnectionAsync(connection);
+                        await RetirePooledListenerConnectionAsync(connection, listenerSource);
                     }
                 }
             }
@@ -525,7 +525,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         }
     }
 
-    private static async Task RetirePooledListenerConnectionAsync(NpgsqlConnection connection)
+    private static async Task RetirePooledListenerConnectionAsync(NpgsqlConnection connection, NpgsqlDataSource listenerSource)
     {
         if ((connection.FullState & ConnectionState.Open) == 0 || connection.FullState.HasFlag(ConnectionState.Broken))
         {
@@ -548,6 +548,11 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             }
             catch
             {
+            }
+
+            if (connection.State == ConnectionState.Open && !connection.FullState.HasFlag(ConnectionState.Broken))
+            {
+                listenerSource.Clear();
             }
         }
     }
