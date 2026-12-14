@@ -170,6 +170,14 @@ public static class BifrostAspireExtensions
         var rpcEndpoint = project.GetEndpoint(BifrostServerResource.PrimaryEndpointName);
         var uiEndpoint = project.GetEndpoint(BifrostServerResource.ManagementEndpointName);
 
+        if (builder.ExecutionContext.IsRunMode && !string.IsNullOrWhiteSpace(builder.Environment.EnvironmentName))
+        {
+            project.WithEnvironment(context =>
+            {
+                context.EnvironmentVariables.TryAdd("ASPNETCORE_ENVIRONMENT", builder.Environment.EnvironmentName);
+            });
+        }
+
         return project
             .WithEnvironment("Kestrel__Endpoints__Http2__Url", ReferenceExpression.Create($"http://{bindHost}:{rpcEndpoint.Property(EndpointProperty.TargetPort)}"))
             .WithEnvironment("Kestrel__Endpoints__Http2__Protocols", "Http2")

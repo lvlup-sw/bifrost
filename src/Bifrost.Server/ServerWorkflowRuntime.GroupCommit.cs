@@ -66,7 +66,7 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken)
     {
         long nowTicks = Stopwatch.GetTimestamp();
-        TaskCompletionSource<(IntentStatus Status, Action? DeferredDispatch)>? followerTcs = null;
+        PendingJobAdmission? followerEntry = null;
         bool leader = false;
         bool sparseDirect = false;
         lock (this.jobAdmissionGate)
@@ -107,8 +107,9 @@ public sealed partial class ServerWorkflowRuntime
             }
             else
             {
-                followerTcs = new TaskCompletionSource<(IntentStatus Status, Action? DeferredDispatch)>(TaskCreationOptions.RunContinuationsAsynchronously);
-                this.jobAdmissionQueue.Enqueue(new PendingJobAdmission(tenant, scope, allocation, deferLocalWorkerDispatch, followerTcs));
+                var followerTcs = new TaskCompletionSource<(IntentStatus Status, Action? DeferredDispatch)>(TaskCreationOptions.RunContinuationsAsynchronously);
+                followerEntry = new PendingJobAdmission(tenant, scope, allocation, deferLocalWorkerDispatch, followerTcs);
+                this.jobAdmissionQueue.Enqueue(followerEntry);
             }
         }
 
@@ -198,7 +199,23 @@ public sealed partial class ServerWorkflowRuntime
 
         if (!leader)
         {
-            return await followerTcs!.Task.WaitAsync(cancellationToken);
+            try
+            {
+                return await followerEntry!.Tcs.Task.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                int prior = Interlocked.CompareExchange(
+                    ref followerEntry!.DeliveryState,
+                    PendingJobAdmission.AbandonedByFollower,
+                    PendingJobAdmission.Waiting);
+                if (prior == PendingJobAdmission.CompletedByLeader)
+                {
+                    Volatile.Read(ref followerEntry.CommittedDeferredDispatch)?.Invoke();
+                }
+
+                throw;
+            }
         }
 
         try
@@ -283,7 +300,7 @@ public sealed partial class ServerWorkflowRuntime
                         Action? followerDeferred = groupDeferred is not null && (1 + i) < groupDeferred.Length
                             ? groupDeferred[1 + i]
                             : null;
-                        followers[i].Tcs.TrySetResult((status, followerDeferred));
+                        CompleteFollower(followers[i], status, followerDeferred);
                     }
 
                     return (
@@ -294,7 +311,7 @@ public sealed partial class ServerWorkflowRuntime
                 {
                     for (int i = 0; i < followers.Count; i++)
                     {
-                        followers[i].Tcs.TrySetException(error);
+                        FailFollower(followers[i], error);
                     }
 
                     throw;
@@ -387,25 +404,68 @@ public sealed partial class ServerWorkflowRuntime
                 {
                     IntentStatus status = i < outcomes.Count ? outcomes[i] : IntentStatus.Recorded;
                     Action? deferredAction = deferred is not null && i < deferred.Length ? deferred[i] : null;
-                    batch[i].Tcs.TrySetResult((status, deferredAction));
+                    CompleteFollower(batch[i], status, deferredAction);
                 }
             }
             catch (Exception error)
             {
                 for (int i = 0; i < batch.Count; i++)
                 {
-                    batch[i].Tcs.TrySetException(error);
+                    FailFollower(batch[i], error);
                 }
             }
         }
     }
 
-    private sealed record PendingJobAdmission(
-        string Tenant,
-        string Scope,
-        AllocationRequest Allocation,
-        bool DeferLocalWorkerDispatch,
-        TaskCompletionSource<(IntentStatus Status, Action? DeferredDispatch)> Tcs);
+    private static void CompleteFollower(PendingJobAdmission follower, IntentStatus status, Action? followerDeferred)
+    {
+        Volatile.Write(ref follower.CommittedDeferredDispatch, followerDeferred);
+        follower.Tcs.TrySetResult((status, followerDeferred));
+        if (Interlocked.CompareExchange(
+                ref follower.DeliveryState,
+                PendingJobAdmission.CompletedByLeader,
+                PendingJobAdmission.Waiting) == PendingJobAdmission.AbandonedByFollower)
+        {
+            followerDeferred?.Invoke();
+        }
+    }
+
+    private static void FailFollower(PendingJobAdmission follower, Exception error)
+    {
+        if (Interlocked.CompareExchange(
+                ref follower.DeliveryState,
+                PendingJobAdmission.CompletedByLeader,
+                PendingJobAdmission.Waiting) == PendingJobAdmission.Waiting)
+        {
+            follower.Tcs.TrySetException(error);
+        }
+    }
+
+    private sealed class PendingJobAdmission(
+        string tenant,
+        string scope,
+        AllocationRequest allocation,
+        bool deferLocalWorkerDispatch,
+        TaskCompletionSource<(IntentStatus Status, Action? DeferredDispatch)> tcs)
+    {
+        public const int Waiting = 0;
+        public const int CompletedByLeader = 1;
+        public const int AbandonedByFollower = 2;
+
+        public int DeliveryState;
+
+        public Action? CommittedDeferredDispatch;
+
+        public string Tenant { get; } = tenant;
+
+        public string Scope { get; } = scope;
+
+        public AllocationRequest Allocation { get; } = allocation;
+
+        public bool DeferLocalWorkerDispatch { get; } = deferLocalWorkerDispatch;
+
+        public TaskCompletionSource<(IntentStatus Status, Action? DeferredDispatch)> Tcs { get; } = tcs;
+    }
 }
 
 internal sealed class ServerDirectClaimSession : IAsyncDisposable
@@ -485,6 +545,7 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
         """;
 
     private readonly ConcurrentBag<NpgsqlConnection> workflowBatchConnections = [];
+    private int retainedBatchConnections;
     private int disposed;
     private readonly NpgsqlDataSource dataSource;
     private readonly ClaimLane[] claimLanes;
@@ -608,8 +669,14 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
 
     public async ValueTask<NpgsqlConnection> RentWorkflowBatchConnectionAsync()
     {
+        if (this.claimLanes.Length == 0)
+        {
+            return await this.dataSource.OpenConnectionAsync(CancellationToken.None);
+        }
+
         while (this.workflowBatchConnections.TryTake(out var cached))
         {
+            Interlocked.Decrement(ref this.retainedBatchConnections);
             if (cached.State == ConnectionState.Open && Volatile.Read(ref this.disposed) == 0)
             {
                 return cached;
@@ -618,19 +685,44 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
             await cached.DisposeAsync();
         }
 
-        return await dataSource.OpenConnectionAsync(CancellationToken.None);
+        return await this.dataSource.OpenConnectionAsync(CancellationToken.None);
     }
 
-    /// <summary>Reuse only idle connections. FullState also reports any reader or command still in flight.</summary>
+    /// <summary>Reuse only idle connections up to the retained lane ceiling, and drain any late return that races disposal.</summary>
     public async ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool faulted)
     {
-        if (faulted || connection.FullState != ConnectionState.Open || Volatile.Read(ref this.disposed) != 0)
+        int maxRetained = this.claimLanes.Length;
+        if (maxRetained == 0 || faulted || connection.FullState != ConnectionState.Open || Volatile.Read(ref this.disposed) != 0)
         {
             await connection.DisposeAsync();
             return;
         }
 
+        while (true)
+        {
+            int current = Volatile.Read(ref this.retainedBatchConnections);
+            if (current >= maxRetained)
+            {
+                await connection.DisposeAsync();
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref this.retainedBatchConnections, current + 1, current) == current)
+            {
+                break;
+            }
+        }
+
         this.workflowBatchConnections.Add(connection);
+        Thread.MemoryBarrier();
+        if (Volatile.Read(ref this.disposed) != 0)
+        {
+            while (this.workflowBatchConnections.TryTake(out var conn))
+            {
+                Interlocked.Decrement(ref this.retainedBatchConnections);
+                await conn.DisposeAsync();
+            }
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -638,6 +730,7 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
         Interlocked.Exchange(ref this.disposed, 1);
         while (this.workflowBatchConnections.TryTake(out var conn))
         {
+            Interlocked.Decrement(ref this.retainedBatchConnections);
             await conn.DisposeAsync();
         }
 
@@ -901,7 +994,7 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
             {
                 await cmd.PrepareAsync(cancellationToken);
             }
-            catch
+            catch (Exception)
             {
                 await cmd.DisposeAsync();
                 await conn.DisposeAsync();
@@ -1031,7 +1124,7 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
             {
                 await cmd.PrepareAsync(cancellationToken);
             }
-            catch
+            catch (Exception)
             {
                 await cmd.DisposeAsync();
                 await conn.DisposeAsync();

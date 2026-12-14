@@ -511,6 +511,17 @@ public sealed partial class PostgresAllocator
                 SELECT pta.tenant, ''::text AS lane_key, pta.active_count::bigint AS cnt
                 FROM bifrost_allocation.pool_tenant_active AS pta
                 WHERE pta.pool = $1 AND pta.active_count > 0
+                UNION ALL
+                SELECT psk.tenant, coalesce(NULLIF(psk.key, ''), '') AS lane_key, psk.active_count::bigint AS cnt
+                FROM bifrost_allocation.pool_shard_key AS psk
+                WHERE psk.pool = $1 AND psk.active_count > 0
+                UNION ALL
+                SELECT i.tenant, coalesce(i.fairness_key, '') AS lane_key, count(*) AS cnt
+                FROM bifrost_allocation.shard_held_work AS sw
+                JOIN bifrost_allocation.intent AS i ON i.tenant = sw.tenant AND i.invocation_id = sw.invocation_id
+                WHERE sw.pool = $1 AND i.outcome_kind IS NULL AND i.dispatch_shard IS NOT NULL
+                    AND i.supervisor_retry_at IS NOT NULL AND i.supervisor_retry_at <= clock_timestamp()
+                GROUP BY i.tenant, coalesce(i.fairness_key, '')
             ) AS act
             GROUP BY tenant, lane_key
         ), turn_fast AS MATERIALIZED (

@@ -260,15 +260,25 @@ public sealed partial class DurableCoordinator
         {
             int lastIdx = collector.Count - 1;
             var pending = collector[lastIdx];
-            if (pending.Visit.Id == nextIntent.InvocationId)
+            var stagedAdvanced = TryPeekStagedRunDocument(context, run.Id, checked(run.Revision + 1));
+            if (pending.Visit.Id == nextIntent.InvocationId &&
+                (stagedAdvanced is null || (stagedAdvanced.Rollback is null && stagedAdvanced.CompletedVisits.IsEmpty)))
             {
-                var nextRunDoc = run with
+                var nextIterations = stagedAdvanced is not null
+                    ? stagedAdvanced.LoopIterations
+                    : mutation.NextNode is { } rawNext &&
+                      execution.Table.Nodes.TryGetValue(rawNext, out var rawDef) &&
+                      rawDef.Kind == NodeKind.Dispatch
+                        ? run.LoopIterations
+                        : ResolveCursor(execution, mutation.NextNode, mutation.State, run.LoopIterations).Iterations;
+                var nextRunDoc = stagedAdvanced ?? run with
                 {
                     State = applied.State,
                     Revision = checked(run.Revision + 1),
                     CurrentInvocation = nextIntent.InvocationId,
                     NextNode = nextNode,
                     CursorId = applied.NextCursorId,
+                    LoopIterations = nextIterations,
                     TerminalOutcome = null,
                     LastTerminalInvocation = null,
                 };
@@ -283,6 +293,47 @@ public sealed partial class DurableCoordinator
 
         FlushDeferredVisitsToSession(context, priorDeferredVisits);
         return decision with { Mutation = applied };
+    }
+
+    private static WorkflowRunDocument? TryPeekStagedRunDocument(
+        WorkflowTransactionContext context,
+        Guid runId,
+        long expectedRevision)
+    {
+        var cursors = context.TakeStagedRunCursors();
+        if (cursors is not null)
+        {
+            WorkflowRunDocument? found = null;
+            foreach (var (id, doc) in cursors)
+            {
+                context.StageRunCursorUpdate(doc);
+                if (id == runId && doc.Revision == expectedRevision)
+                {
+                    found = doc;
+                }
+            }
+
+            if (found is not null)
+            {
+                return found;
+            }
+        }
+
+        if (context.Documents.PendingChanges is { } pendingChanges)
+        {
+            WorkflowRunDocument? updated = null;
+            foreach (var doc in pendingChanges.UpdatesFor<WorkflowRunDocument>())
+            {
+                if (doc.Id == runId && doc.Revision == expectedRevision)
+                {
+                    updated = doc;
+                }
+            }
+
+            return updated;
+        }
+
+        return null;
     }
 
     private static void FlushDeferredVisitsToSession(
@@ -370,7 +421,8 @@ public sealed partial class DurableCoordinator
                         candidates[i].LeaseId,
                         admittedAt,
                         poolItems[i].NextResidentRun,
-                        poolItems[i].PriorDeferredVisits);
+                        poolItems[i].PriorDeferredVisits,
+                        leaseExpiresAt: admittedAt + poolItems[0].LeaseDuration);
                 }
                 else
                 {
@@ -415,7 +467,8 @@ public sealed partial class DurableCoordinator
         DateTimeOffset admittedAt,
         WorkflowRunDocument? nextResidentRun = null,
         ImmutableArray<WorkflowVisitDocument> priorDeferredVisits = default,
-        AllocatorCarrier? carrier = null)
+        AllocatorCarrier? carrier = null,
+        DateTimeOffset? leaseExpiresAt = null)
     {
         var address = visit.Visit.Intent.Address;
         var receipt = new AllocationReceipt(address.InvocationId, workId, admittedAt);
@@ -426,6 +479,7 @@ public sealed partial class DurableCoordinator
             CapacityRetry = false,
         };
         bool elideVisitWrite = transactions.FastPathEnabled &&
+            WorkflowActivationStore.IsCursorTableReady(transactions.DocumentStore) &&
             visit.Origin is null &&
             visit.ForkArm is null &&
             visit.CompensationOf is null;
@@ -456,12 +510,16 @@ public sealed partial class DurableCoordinator
         }
         else
         {
+            FlushDeferredVisitsToSession(context, priorDeferredVisits);
             WorkflowActivationStore.MarkDirectStartVisitElided(transactions.DocumentStore, linked.Id);
         }
 
         context.StageCommittedAdmission(new AdmissionResult(AdmissionStatus.Accepted, receipt));
         context.StageDirectStepClaim(
             visit.Route.Pool,
-            new ClaimedStepVisit(new SupervisedClaim(address, workId, leaseId), linked, carrier));
+            new ClaimedStepVisit(new SupervisedClaim(address, workId, leaseId), linked, carrier)
+            {
+                LeaseExpiresAt = leaseExpiresAt,
+            });
     }
 }

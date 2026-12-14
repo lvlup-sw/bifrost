@@ -96,6 +96,9 @@ public sealed partial class WorkflowCoordinatorTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var ct = timeout.Token;
 
+        var step2Entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStep2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
         await using var fixture = await Fixture.StartAsync(
             supervisedLimits: NewSupervisorLimits(),
             polling: new SupervisorPollingPolicy
@@ -106,39 +109,75 @@ public sealed partial class WorkflowCoordinatorTests
             },
             effects: true,
             effectPlan: new FixtureRerunEffectPlan(),
-            inProcessWorker: (input, _, _) => ValueTask.FromResult(input + 10),
+            inProcessWorker: async (input, _, token) =>
+            {
+                if (input == 15)
+                {
+                    step2Entered.TrySetResult(true);
+                    await releaseStep2.Task.WaitAsync(token);
+                }
+
+                return input + 10;
+            },
             productionFastPath: true);
 
-        var run = fixture.NewRun();
-        var started = await fixture.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
-        await Assert.That(started).IsNotNull();
-
-        await fixture.WaitForAsync("two-step direct workflow completion", async () =>
+        try
         {
-            await using var query = fixture.Documents.QuerySession();
-            var doc = await query.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
-            return doc?.TerminalOutcome == EdgeKind.Success ? doc.LastTerminalInvocation : null;
-        });
+            var run = fixture.NewRun();
+            Guid runDocId = WorkflowRunDocument.Key(run);
+            var started = await fixture.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+            await Assert.That(started).IsNotNull();
 
-        string docSchema = fixture.Documents.Options.DatabaseSchemaName;
-        var visitCount = await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument");
-        var updatedVisitCount = await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument WHERE xmax <> 0");
-        var cursorCount = await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(*) FROM {docSchema}.workflow_run_cursor");
+            await step2Entered.Task.WaitAsync(ct);
 
-        await Assert.That((long)visitCount!).IsLessThanOrEqualTo(2L);
-        await Assert.That(updatedVisitCount).IsEqualTo(0L);
-        await Assert.That(cursorCount).IsEqualTo(1L);
+            await using (var midRunQuery = fixture.Documents.QuerySession())
+            {
+                var rawOpenDoc = await midRunQuery.LoadAsync<WorkflowRunDocument>(runDocId, ct);
+                await Assert.That(rawOpenDoc).IsNotNull();
+                await Assert.That(rawOpenDoc!.NextNode).IsEqualTo("first");
+                await Assert.That(rawOpenDoc.TerminalOutcome).IsNull();
+            }
 
-        var inspection = fixture.Services.GetRequiredService<IWorkflowInspectionSource>();
-        var inspectedRuns = await inspection.ReadWorkflowRunsAsync(run.Workflow, 10, ct);
-        await Assert.That(inspectedRuns.Count).IsEqualTo(1);
-        await Assert.That(inspectedRuns[0].TerminalOutcome).IsEqualTo(EdgeKind.Success);
+            var inspection = fixture.Services.GetRequiredService<IWorkflowInspectionSource>();
+            var inFlightRuns = await inspection.ReadWorkflowRunsAsync(run.Workflow, 10, ct);
+            await Assert.That(inFlightRuns.Count).IsEqualTo(1);
+            await Assert.That(inFlightRuns[0].NextNode).IsEqualTo("second");
+            await Assert.That(inFlightRuns[0].TerminalOutcome).IsNull();
+
+            releaseStep2.TrySetResult(true);
+
+            await fixture.WaitForAsync("two-step direct workflow completion", async () =>
+            {
+                await using var query = fixture.Documents.QuerySession();
+                var doc = await query.LoadAsync<WorkflowRunDocument>(runDocId, ct);
+                return doc?.TerminalOutcome == EdgeKind.Success ? doc.LastTerminalInvocation : null;
+            });
+
+            string docSchema = fixture.Documents.Options.DatabaseSchemaName;
+            var visitCount = await fixture.ExecuteEffectFixtureSqlAsync(
+                $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument");
+            var updatedVisitCount = await fixture.ExecuteEffectFixtureSqlAsync(
+                $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument WHERE xmax <> 0");
+            var cursorCount = await fixture.ExecuteEffectFixtureSqlAsync(
+                $"SELECT count(*) FROM {docSchema}.workflow_run_cursor");
+
+            await Assert.That((long)visitCount!).IsLessThanOrEqualTo(2L);
+            await Assert.That(updatedVisitCount).IsEqualTo(0L);
+            await Assert.That(cursorCount).IsEqualTo(1L);
+
+            var inspectedRuns = await inspection.ReadWorkflowRunsAsync(run.Workflow, 10, ct);
+            await Assert.That(inspectedRuns.Count).IsEqualTo(1);
+            await Assert.That(inspectedRuns[0].TerminalOutcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That(inspectedRuns[0].NextNode).IsNull();
+        }
+        finally
+        {
+            releaseStep2.TrySetResult(true);
+        }
     }
 
     [Test]
+    [NotInParallel("ActivationStoreCounters")]
     public async Task ThreeStepInProcessWorkflowExecutesZeroIntermediateVisitOrRunSelectsAndMaterializesTerminalDocuments()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
@@ -212,6 +251,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    [NotInParallel("ActivationStoreCounters")]
     public async Task ConcurrentCursorRevisionAdvanceMidStepInvalidatesResidentSnapshotViaCasAndFallsBackToAuthoritativeReload()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));

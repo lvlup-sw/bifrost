@@ -78,7 +78,17 @@ public sealed partial class InlineAllocatorSqlParityTests
         _ => formatted,
     };
 
-    private static string Normalize(string sql) => Whitespace().Replace(sql, " ").Trim().TrimEnd(';').Trim();
+    /// <summary>Strips SQL line comments outside single-quoted literals before collapsing whitespace.</summary>
+    private static string Normalize(string sql)
+    {
+        string stripped = SqlLiteralOrLineComment().Replace(
+            sql,
+            static match => match.Groups[1].Success ? "\n" : match.Value);
+        return Whitespace().Replace(stripped, " ").Trim().TrimEnd(';').Trim();
+    }
+
+    [GeneratedRegex(@"'(?:''|[^'])*'|(--[^\r\n]*)", RegexOptions.CultureInvariant)]
+    private static partial Regex SqlLiteralOrLineComment();
 
     [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant)]
     private static partial Regex Whitespace();

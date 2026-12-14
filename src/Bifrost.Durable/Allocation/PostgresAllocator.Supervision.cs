@@ -71,7 +71,8 @@ public sealed partial class PostgresAllocator
                         SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.pool,
                                i.first_grant_after, i.ever_leased, i.external_recheck_at, i.lease_expires_at,
                                (i.pool = active_pta.pool AND i.pruned_at IS NULL AND i.outcome_kind IS NULL
-                                AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL) AS live
+                                AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL
+                                AND i.supervisor_retry_at IS NULL) AS live
                         FROM bifrost_allocation.intent AS i
                         WHERE i.tenant = active_pta.tenant AND i.work_id > $2
                         ORDER BY i.work_id DESC
@@ -90,6 +91,7 @@ public sealed partial class PostgresAllocator
                         AND i.work_id > $2 AND i.work_id < (SELECT work_id FROM recent ORDER BY work_id LIMIT 1)
                         AND i.pruned_at IS NULL AND i.outcome_kind IS NULL
                         AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL
+                        AND i.supervisor_retry_at IS NULL
                 ) AS i
                 WHERE (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= clock_timestamp())
                     AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())

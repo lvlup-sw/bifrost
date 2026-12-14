@@ -291,7 +291,7 @@ public sealed partial class PostgresAllocatorTests
         for (int i = 0; i < trickle; i += 2)
         {
             await this.RecordCollapseJobsAsync(connection, pool, scope, i, 2);
-            await Task.Delay(5);
+            await dispatcher.WaitForCompletedCountAsync(i + 2, timeout.Token);
         }
 
         await this.RecordCollapseJobsAsync(connection, pool, scope, trickle, backlog);

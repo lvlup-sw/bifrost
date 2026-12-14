@@ -53,7 +53,8 @@ internal static class MartenBatchDocumentWriter
 
                     if (startedRun.CurrentInvocation is { } firstInvId)
                     {
-                        bool firstVisitElided = WorkflowActivationStore.TryConsumeDirectStartVisitElided(store, firstInvId);
+                        bool firstVisitElided = WorkflowActivationStore.TryConsumeDirectStartVisitElided(store, firstInvId) ||
+                            WorkflowActivationStore.IsResidentContinuationVisitElided(store, firstInvId);
                         WorkflowActivationStore.StageResidentContinuation(
                             store,
                             firstInvId,

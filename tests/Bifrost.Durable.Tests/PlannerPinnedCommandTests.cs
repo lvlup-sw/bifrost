@@ -34,6 +34,11 @@ public sealed class PlannerPinnedCommandTests
         await using (var connection = await dataSource.OpenConnectionAsync())
         {
             backend = connection.ProcessID;
+            await using (var baseline = new NpgsqlCommand("SET enable_seqscan = on; SET jit = on;", connection))
+            {
+                await baseline.ExecuteNonQueryAsync();
+            }
+
             await using var pinned = new PlannerPinnedCommand(
                 "SELECT current_setting('enable_seqscan'), current_setting('jit'), $1::int",
                 connection);

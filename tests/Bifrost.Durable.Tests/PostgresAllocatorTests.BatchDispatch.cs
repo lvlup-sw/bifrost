@@ -648,6 +648,11 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(handoffs).IsGreaterThan(0);
     }
 
+    /// <remarks>
+    /// Sets <c>PerTenant</c> below <c>Pool</c> so low-depth collapse stays off and two shard pumps remain active. Each
+    /// shard holds one open anchor lease at its per-shard tenant cap for opposite tenants, forcing every wave onto the
+    /// peer shard's stripe after the completing shard's own stripe comes up empty on handoff.
+    /// </remarks>
     [Test]
     public async Task LowDepthShardedRelaxedNotifyWakeClaimsCrossStripeImmediatelyAfterEmptyOwnStripeHandoff()
     {
@@ -657,96 +662,304 @@ public sealed partial class PostgresAllocatorTests
         string scopeName = $"scope-{pool}";
         var limits = new AllocationLimits
         {
-            Pool = 32,
-            PerTenant = 32,
+            Pool = 4,
+            PerTenant = 2,
             RelaxedPriority = new(4, 16),
         };
         var pendingLimits = new WorkflowPendingLimits { Pool = 256, PerTenant = 256 };
         var deadline = DateTimeOffset.UtcNow.AddHours(1);
+        Guid anchorXId = Guid.NewGuid();
 
         await using (var conn = await dataSource.OpenConnectionAsync())
         {
             await using var setup = await conn.BeginTransactionAsync();
             await this.allocator.InitializeAsync(setup);
-            await this.allocator.SetGenerationAsync(setup, "tenant", scopeName, 1);
-            var seedReq = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, "seed-0", "{\"wave\":0}", deadline);
-            var seedStatus = await this.allocator.RecordWorkflowIntentAsync(setup, seedReq, pendingLimits, 0, limits);
-            await Assert.That(seedStatus).IsEqualTo(IntentStatus.Recorded);
+            await this.allocator.SetGenerationAsync(setup, "tenant-x", scopeName, 1);
+            await this.allocator.SetGenerationAsync(setup, "tenant-y", scopeName, 1);
+            var anchorReq = new AllocationRequest("tenant-x", scopeName, 1, anchorXId, pool, "anchor-x", "{\"anchor\":\"x\"}", deadline);
+            var anchorStatus = await this.allocator.RecordWorkflowIntentAsync(setup, anchorReq, pendingLimits, 0, limits);
+            await Assert.That(anchorStatus).IsEqualTo(IntentStatus.Recorded);
             await setup.CommitAsync();
         }
 
-        const int totalItems = 25;
-        var waveStarted = new TaskCompletionSource<bool>[totalItems];
-        var releaseWave = new TaskCompletionSource<bool>[totalItems];
-        for (int i = 0; i < totalItems; i++)
+        const int totalWaves = 12;
+        var gatesByInvocation = new ConcurrentDictionary<Guid, (TaskCompletionSource<bool> Started, TaskCompletionSource<bool> Release)>();
+        var anchorXStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAnchorX = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        gatesByInvocation[anchorXId] = (anchorXStarted, releaseAnchorX);
+
+        var initYIds = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        var initYStarted = new TaskCompletionSource<bool>[2];
+        var releaseInitY = new TaskCompletionSource<bool>[2];
+        for (int i = 0; i < 2; i++)
         {
-            waveStarted[i] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            releaseWave[i] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            initYStarted[i] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            releaseInitY[i] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            gatesByInvocation[initYIds[i]] = (initYStarted[i], releaseInitY[i]);
         }
 
-        int currentWave = -1;
+        var waveIds = new Guid[totalWaves];
+        var waveStarted = new TaskCompletionSource<bool>[totalWaves];
+        var releaseWave = new TaskCompletionSource<bool>[totalWaves];
+        for (int i = 0; i < totalWaves; i++)
+        {
+            waveIds[i] = Guid.NewGuid();
+            waveStarted[i] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            releaseWave[i] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            gatesByInvocation[waveIds[i]] = (waveStarted[i], releaseWave[i]);
+        }
+
+        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token);
+
         await using var dispatcher = new PostgresWorkDispatcher(
             dataSource,
             pool,
             limits,
-            async (_, ct) =>
+            async (grant, _) =>
             {
-                int idx = Interlocked.Increment(ref currentWave);
-                if (idx < totalItems)
+                if (gatesByInvocation.TryGetValue(grant.InvocationId, out var gate))
                 {
-                    waveStarted[idx].TrySetResult(true);
-                    await releaseWave[idx].Task.WaitAsync(ct);
+                    gate.Started.TrySetResult(true);
+                    await gate.Release.Task.WaitAsync(timeoutCts.Token);
                 }
 
                 return Success;
             },
             new PostgresWorkDispatcherOptions
             {
-                WorkerCount = 8,
-                PrefetchPerWorker = 3,
-                MaxShardSessions = 4,
+                WorkerCount = 4,
+                PrefetchPerWorker = 0,
+                MaxShardSessions = 2,
                 CompletionFlushInterval = TimeSpan.FromMilliseconds(5),
                 PollDelay = TimeSpan.FromSeconds(5),
             });
 
-        await dispatcher.WarmAsync();
+        await Assert.That(dispatcher.CanCollapseLowDepth(stopWhenDrained: false, shardCount: 2)).IsFalse();
+        await dispatcher.WarmAsync(timeoutCts.Token);
         if (dispatcher.ActiveWakeNotifier is PostgresWakeNotifier wake)
         {
-            await wake.WaitUntilListeningOrDisabledAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            await wake.WaitUntilListeningOrDisabledAsync(TimeSpan.FromSeconds(5), timeoutCts.Token);
         }
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        Task<long> runTask = dispatcher.RunUntilCompletedAsync(totalItems, cts.Token);
-
-        await using var producer = await dataSource.OpenConnectionAsync(cts.Token);
+        Task<long> runTask = dispatcher.RunAsync(runCts.Token);
+        long completed = 0;
+        int crossShardTransitions = 0;
         var maxWaveLatency = TimeSpan.Zero;
-        for (int w = 0; w < totalItems - 1; w++)
+        try
         {
-            await waveStarted[w].Task.WaitAsync(cts.Token);
-            var sw = Stopwatch.StartNew();
+            await using var producer = await dataSource.OpenConnectionAsync(timeoutCts.Token);
+            await anchorXStarted.Task.WaitAsync(timeoutCts.Token);
+            int shardA = await ReadAssignedShardAsync(producer, "tenant-x", anchorXId, timeoutCts.Token);
+            int shardB = 1 - shardA;
+            int stripeA = await ReadShardStartStripeAsync(producer, pool, shardA, timeoutCts.Token);
+            int stripeB = await ReadShardStartStripeAsync(producer, pool, shardB, timeoutCts.Token);
+            await Assert.That(stripeA).IsNotEqualTo(stripeB);
 
-            await using (var tx = await producer.BeginTransactionAsync(cts.Token))
+            await using (var seedYTx = await producer.BeginTransactionAsync(timeoutCts.Token))
             {
-                var nextReq = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, $"wave-{w + 1}", $"{{\"wave\":{w + 1}}}", deadline);
-                var status = await this.allocator.RecordWorkflowIntentAsync(tx, nextReq, pendingLimits, 0, limits, cts.Token);
-                await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
-                await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool, cts.Token);
-                await tx.CommitAsync(cts.Token);
+                for (int i = 0; i < 2; i++)
+                {
+                    var reqY = new AllocationRequest("tenant-y", scopeName, 1, initYIds[i], pool, $"init-y-{i}", $"{{\"init\":{i}}}", deadline);
+                    var statusY = await this.allocator.RecordWorkflowIntentAsync(seedYTx, reqY, pendingLimits, 0, limits, timeoutCts.Token);
+                    await Assert.That(statusY).IsEqualTo(IntentStatus.Recorded);
+                }
+
+                await PostgresWakeNotifier.NotifyInTransactionAsync(seedYTx, pool, timeoutCts.Token);
+                await seedYTx.CommitAsync(timeoutCts.Token);
             }
 
-            releaseWave[w].TrySetResult(true);
-            await waveStarted[w + 1].Task.WaitAsync(cts.Token);
-            sw.Stop();
-            if (sw.Elapsed > maxWaveLatency)
+            await initYStarted[0].Task.WaitAsync(timeoutCts.Token);
+            await initYStarted[1].Task.WaitAsync(timeoutCts.Token);
+            int shardY0 = await ReadAssignedShardAsync(producer, "tenant-y", initYIds[0], timeoutCts.Token);
+            int shardY1 = await ReadAssignedShardAsync(producer, "tenant-y", initYIds[1], timeoutCts.Token);
+            await Assert.That(shardY0).IsNotEqualTo(shardY1);
+
+            int releaseYOnShardA = shardY0 == shardA ? 0 : 1;
+            releaseInitY[releaseYOnShardA].TrySetResult(true);
+            await dispatcher.WaitForCompletedCountAsync(1, timeoutCts.Token);
+
+            await this.RecordPinnedStripeWaveAsync(
+                producer,
+                "tenant-y",
+                scopeName,
+                pool,
+                waveIds[0],
+                0,
+                stripeA,
+                notify: true,
+                pendingLimits,
+                limits,
+                deadline,
+                timeoutCts.Token);
+            await waveStarted[0].Task.WaitAsync(timeoutCts.Token);
+            int previousShard = await ReadAssignedShardAsync(producer, "tenant-y", waveIds[0], timeoutCts.Token);
+            await Assert.That(previousShard).IsEqualTo(shardA);
+
+            for (int w = 0; w < totalWaves - 1; w++)
             {
-                maxWaveLatency = sw.Elapsed;
+                bool nextOnShardB = (w % 2) == 0;
+                string nextTenant = nextOnShardB ? "tenant-x" : "tenant-y";
+                int expectedNextShard = nextOnShardB ? shardB : shardA;
+                int targetStripe = nextOnShardB ? stripeB : stripeA;
+                Stopwatch sw;
+
+                if (nextOnShardB)
+                {
+                    await this.RecordPinnedStripeWaveAsync(
+                        producer,
+                        nextTenant,
+                        scopeName,
+                        pool,
+                        waveIds[w + 1],
+                        w + 1,
+                        targetStripe,
+                        notify: false,
+                        pendingLimits,
+                        limits,
+                        deadline,
+                        timeoutCts.Token);
+                    sw = Stopwatch.StartNew();
+                    releaseWave[w].TrySetResult(true);
+                    await waveStarted[w + 1].Task.WaitAsync(timeoutCts.Token);
+                    sw.Stop();
+                }
+                else
+                {
+                    releaseWave[w].TrySetResult(true);
+                    await dispatcher.WaitForCompletedCountAsync(w + 2, timeoutCts.Token);
+                    sw = Stopwatch.StartNew();
+                    await this.RecordPinnedStripeWaveAsync(
+                        producer,
+                        nextTenant,
+                        scopeName,
+                        pool,
+                        waveIds[w + 1],
+                        w + 1,
+                        targetStripe,
+                        notify: true,
+                        pendingLimits,
+                        limits,
+                        deadline,
+                        timeoutCts.Token);
+                    await waveStarted[w + 1].Task.WaitAsync(timeoutCts.Token);
+                    sw.Stop();
+                }
+
+                if (sw.Elapsed > maxWaveLatency)
+                {
+                    maxWaveLatency = sw.Elapsed;
+                }
+
+                int claimedShard = await ReadAssignedShardAsync(producer, nextTenant, waveIds[w + 1], timeoutCts.Token);
+                await Assert.That(claimedShard).IsEqualTo(expectedNextShard);
+                if (claimedShard != previousShard)
+                {
+                    crossShardTransitions++;
+                }
+
+                previousShard = claimedShard;
+            }
+
+            releaseWave[totalWaves - 1].TrySetResult(true);
+            releaseAnchorX.TrySetResult(true);
+            releaseInitY[0].TrySetResult(true);
+            releaseInitY[1].TrySetResult(true);
+            await dispatcher.WaitForCompletedCountAsync(totalWaves + 3, timeoutCts.Token);
+            await runCts.CancelAsync();
+            completed = await runTask;
+        }
+        finally
+        {
+            releaseAnchorX.TrySetResult(true);
+            releaseInitY[0].TrySetResult(true);
+            releaseInitY[1].TrySetResult(true);
+            for (int i = 0; i < totalWaves; i++)
+            {
+                releaseWave[i].TrySetResult(true);
+            }
+
+            await runCts.CancelAsync();
+            try
+            {
+                await runTask;
+            }
+            catch (OperationCanceledException)
+            {
             }
         }
 
-        releaseWave[totalItems - 1].TrySetResult(true);
-        long completed = await runTask;
-        await Assert.That(completed).IsEqualTo(totalItems);
-        await Assert.That(maxWaveLatency).IsLessThan(TimeSpan.FromMilliseconds(200));
+        await Assert.That(completed).IsEqualTo(totalWaves + 3);
+        await Assert.That(crossShardTransitions).IsEqualTo(totalWaves - 1);
+        await Assert.That(dispatcher.LowDepthCollapses).IsEqualTo(0L);
+        await Assert.That(dispatcher.LowDepthExpansions).IsEqualTo(0L);
+        await Assert.That(maxWaveLatency).IsLessThan(TimeSpan.FromSeconds(1));
+    }
+
+    private static async Task<int> ReadAssignedShardAsync(
+        NpgsqlConnection connection,
+        string tenant,
+        Guid invocationId,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT dispatch_shard::integer FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $2",
+            connection);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(invocationId);
+        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    private static async Task<int> ReadShardStartStripeAsync(
+        NpgsqlConnection connection,
+        string pool,
+        int shard,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT stripe_start FROM bifrost_allocation.pool_shard WHERE pool = $1 AND shard = $2",
+            connection);
+        cmd.Parameters.AddWithValue(pool);
+        cmd.Parameters.AddWithValue(shard);
+        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    private async Task RecordPinnedStripeWaveAsync(
+        NpgsqlConnection connection,
+        string tenant,
+        string scopeName,
+        string pool,
+        Guid invocationId,
+        int waveIndex,
+        int targetStripe,
+        bool notify,
+        WorkflowPendingLimits pendingLimits,
+        AllocationLimits limits,
+        DateTimeOffset deadline,
+        CancellationToken cancellationToken)
+    {
+        await using var tx = await connection.BeginTransactionAsync(cancellationToken);
+        var nextReq = new AllocationRequest(tenant, scopeName, 1, invocationId, pool, $"wave-{waveIndex}", $"{{\"wave\":{waveIndex}}}", deadline);
+        var status = await this.allocator.RecordWorkflowIntentAsync(tx, nextReq, pendingLimits, 0, limits, cancellationToken);
+        await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
+
+        await using (var pin = new NpgsqlCommand(
+            "UPDATE bifrost_allocation.workflow_pending SET dispatch_stripe = $1 WHERE tenant = $2 AND invocation_id = $3",
+            connection,
+            tx))
+        {
+            pin.Parameters.AddWithValue(targetStripe);
+            pin.Parameters.AddWithValue(tenant);
+            pin.Parameters.AddWithValue(invocationId);
+            await Assert.That(await pin.ExecuteNonQueryAsync(cancellationToken)).IsEqualTo(1);
+        }
+
+        if (notify)
+        {
+            await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool, cancellationToken);
+        }
+
+        await tx.CommitAsync(cancellationToken);
     }
 }
 

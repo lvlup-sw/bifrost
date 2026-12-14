@@ -161,22 +161,11 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs);
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), inputs);
         var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(
-            fixture.PhysicalPool, [DispatcherRole()], TimeSpan.FromMinutes(1), 4, default))!;
+            fixture.PhysicalPool, [DispatcherRole()], TimeSpan.FromSeconds(30), 4, default))!;
         await Assert.That(claims.Count).IsEqualTo(2);
         var free = claims[0];
         var busy = claims[1];
         await using var blocker = await fixture.Database.OpenConnectionAsync();
-        if (state == "expired")
-        {
-            await using var shorten = new NpgsqlCommand(
-                """
-                UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() + interval '3 seconds'
-                WHERE tenant = $1 AND work_id = $2
-                """, blocker);
-            shorten.Parameters.AddWithValue(busy.Address.Tenant);
-            shorten.Parameters.AddWithValue(busy.WorkId);
-            await shorten.ExecuteNonQueryAsync();
-        }
 
         await using var transaction = await blocker.BeginTransactionAsync();
         await using var hold = new NpgsqlCommand(
@@ -208,15 +197,12 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await peer.ExecuteScalarAsync(timeout.Token) is true).IsTrue();
             if (state == "expired")
             {
-                await using var expired = new NpgsqlCommand(
-                    "SELECT lease_expires_at <= clock_timestamp() FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id = $2",
+                await using var expire = new NpgsqlCommand(
+                    "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = $1 AND work_id = $2",
                     blocker, transaction);
-                expired.Parameters.AddWithValue(busy.Address.Tenant);
-                expired.Parameters.AddWithValue(busy.WorkId);
-                while (await expired.ExecuteScalarAsync(timeout.Token) is not true)
-                {
-                    await Task.Delay(25, timeout.Token);
-                }
+                expire.Parameters.AddWithValue(busy.Address.Tenant);
+                expire.Parameters.AddWithValue(busy.WorkId);
+                await expire.ExecuteNonQueryAsync(timeout.Token);
             }
             else if (state == "superseded")
             {

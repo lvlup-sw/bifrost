@@ -208,9 +208,16 @@ public sealed partial class PostgresAllocatorTests
 
         var longOpen = await InTransactionAsync(
             connection,
-            tx => this.allocator.GrantBatchAsync(tx, pool, 1, limits, TimeSpan.FromMilliseconds(20)));
+            tx => this.allocator.GrantBatchAsync(tx, pool, 1, limits, TimeSpan.FromMinutes(1)));
         await Assert.That(longOpen.Count).IsEqualTo(1);
-        await Task.Delay(40);
+        await using (var expire = new NpgsqlCommand(
+            "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = $1 AND work_id = $2",
+            connection))
+        {
+            expire.Parameters.AddWithValue(longOpen[0].Tenant);
+            expire.Parameters.AddWithValue(longOpen[0].WorkId);
+            await Assert.That(await expire.ExecuteNonQueryAsync()).IsEqualTo(1);
+        }
 
         await using (var analyze = new NpgsqlCommand("ANALYZE bifrost_allocation.intent; ANALYZE bifrost_allocation.open_work;", connection))
         {
@@ -554,7 +561,7 @@ public sealed partial class PostgresAllocatorTests
     [Test]
     public async Task SchemaMigratorUpgradesFreshV400AndV410FixturesToMigration0040WithZeroShapeDrift()
     {
-        const string target = "20261204000040_ReuseHandoffScopes";
+        string target = SchemaMigrator.CurrentTarget("allocator");
 
         await using (var freshDb = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None))
         await using (var freshConn = new NpgsqlConnection(freshDb.ConnectionString))

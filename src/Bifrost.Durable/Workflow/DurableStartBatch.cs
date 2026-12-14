@@ -12,6 +12,7 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
@@ -37,12 +38,13 @@ internal sealed record ProducerStartBatchRequest(
 /// <summary>A settled run's carrier allocator row and the pool its slot returns to.</summary>
 internal readonly record struct CarrierRelease(CompleteLeaseBatchEntry Entry, string Pool);
 
-internal sealed class DurableStartBatch
+internal sealed partial class DurableStartBatch(ILogger<DurableStartBatch>? logger = null)
 {
     private const int DefaultMaxBatchSize = 32;
 
     // Two lanes: one prepares its batch (generations, planning) while the other holds the pool row through its commit.
     private const int StartLanes = 2;
+    private static readonly TimeSpan ReleaseRetryBackoff = TimeSpan.FromMilliseconds(25);
     private readonly Lock gate = new();
     private readonly SemaphoreSlim flushConcurrency = new(StartLanes, StartLanes);
     private List<Entry>? collecting;
@@ -58,15 +60,24 @@ internal sealed class DurableStartBatch
     /// </summary>
     internal void SubmitCarrierReleases(WorkflowTransactions transactions, List<CarrierRelease> releases)
     {
-        bool kick;
         lock (this.gate)
         {
             (this.pendingReleases ??= new List<CarrierRelease>(releases.Count)).AddRange(releases);
             this.releaseTransactions = transactions;
-            kick = !this.releaseFlushQueued && this.collecting is null;
-            if (kick)
+        }
+
+        this.KickReleaseFlushIfIdle();
+    }
+
+    private void KickReleaseFlushIfIdle()
+    {
+        bool kick = false;
+        lock (this.gate)
+        {
+            if (this.pendingReleases is { Count: > 0 } && !this.releaseFlushQueued && this.collecting is null)
             {
                 this.releaseFlushQueued = true;
+                kick = true;
             }
         }
 
@@ -137,6 +148,8 @@ internal sealed class DurableStartBatch
     {
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         await this.flushConcurrency.WaitAsync();
+        bool ownsPermit = true;
+        bool retryDelay = false;
         List<CarrierRelease>? releases = null;
         try
         {
@@ -168,13 +181,37 @@ internal sealed class DurableStartBatch
                 CancellationToken.None);
             releases = null;
         }
-        catch (Exception) when (releases is not null)
+        catch (ObjectDisposedException error)
         {
+            if (logger is not null)
+            {
+                LogCarrierReleaseDisposed(logger, error);
+            }
+        }
+        catch (Exception error) when (releases is not null)
+        {
+            if (logger is not null)
+            {
+                LogCarrierReleaseFlushFailure(logger, releases.Count, error);
+            }
+
             this.RequeueReleases(releases);
+            retryDelay = true;
         }
         finally
         {
-            this.flushConcurrency.Release();
+            if (ownsPermit)
+            {
+                ownsPermit = false;
+                this.flushConcurrency.Release();
+            }
+
+            if (retryDelay)
+            {
+                await Task.Delay(ReleaseRetryBackoff);
+            }
+
+            this.KickReleaseFlushIfIdle();
         }
     }
 
@@ -372,6 +409,8 @@ internal sealed class DurableStartBatch
             {
                 this.flushConcurrency.Release();
             }
+
+            this.KickReleaseFlushIfIdle();
         }
     }
 
@@ -396,6 +435,12 @@ internal sealed class DurableStartBatch
             }
         }
     }
+
+    [LoggerMessage(EventId = 1216, Level = LogLevel.Warning, Message = "Carrier release flush failed for {Count} settled workflow carriers; requeued for retry.")]
+    private static partial void LogCarrierReleaseFlushFailure(ILogger logger, int count, Exception error);
+
+    [LoggerMessage(EventId = 1217, Level = LogLevel.Debug, Message = "Carrier release flush stopped because the workflow data source was disposed.")]
+    private static partial void LogCarrierReleaseDisposed(ILogger logger, Exception error);
 
     private sealed class BatchCallerCanceledException() : Exception("A caller canceled before the shared start batch committed.");
 
@@ -589,7 +634,8 @@ public sealed partial class DurableCoordinator
                             directCandidates[p].WorkId,
                             directCandidates[p].LeaseId,
                             admittedAt,
-                            transactions.FastPathEnabled ? startedRun : null);
+                            transactions.FastPathEnabled ? startedRun : null,
+                            leaseExpiresAt: admittedAt + directLeaseDuration);
                         context.Documents.Insert(startedRun);
                         context.Documents.Insert(new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service)
                         {

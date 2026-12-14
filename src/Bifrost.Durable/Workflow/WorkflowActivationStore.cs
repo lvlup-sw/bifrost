@@ -58,7 +58,6 @@ internal static class WorkflowActivationStore
     private static readonly string ActivationDotNetType = typeof(WorkflowActivationDocument).FullName!;
     private static readonly ConditionalWeakTable<NpgsqlDataSource, ConcurrentDictionary<(string Schema, string ActivationId), byte>> Confirmed = new();
     private static readonly ConditionalWeakTable<NpgsqlDataSource, ConcurrentDictionary<string, byte>> CursorTablesReady = new();
-    private static readonly ConditionalWeakTable<NpgsqlDataSource, ConcurrentDictionary<string, bool>> ProbedCursorSchemas = new();
     private static readonly ConditionalWeakTable<NpgsqlDataSource, ConcurrentDictionary<string, bool>> CarrierCursorSchemas = new();
     private static readonly ConditionalWeakTable<IDocumentStore, object> ReadyDocumentStores = new();
     private static readonly ConditionalWeakTable<IDocumentStore, ConcurrentDictionary<Guid, ResidentContinuationSnapshot>> ResidentContinuations = new();
@@ -97,6 +96,13 @@ internal static class WorkflowActivationStore
 
         map[invocationId] = snapshot;
     }
+
+    internal static bool IsResidentContinuationVisitElided(IDocumentStore? store, Guid invocationId) =>
+        store is not null &&
+        invocationId != Guid.Empty &&
+        ResidentContinuations.TryGetValue(store, out var map) &&
+        map.TryGetValue(invocationId, out var existing) &&
+        existing.CurrentVisitElided;
 
     internal static bool TryTakeResidentContinuation(
         IDocumentStore? store,
@@ -170,8 +176,6 @@ internal static class WorkflowActivationStore
         CursorTablesReady
             .GetValue(dataSource, static _ => new ConcurrentDictionary<string, byte>(StringComparer.Ordinal))
             .TryAdd(schema, 1);
-        ProbedCursorSchemas
-            .GetValue(dataSource, static _ => new ConcurrentDictionary<string, bool>(StringComparer.Ordinal))[schema] = true;
         if (store is not null)
         {
             ReadyDocumentStores.GetValue(store, static _ => new object());
@@ -193,14 +197,12 @@ internal static class WorkflowActivationStore
 
         if ((dataSource is not null && IsCursorTableReady(dataSource, schema)) || IsCursorTableReady(store))
         {
-            return ValueTask.FromResult(true);
-        }
+            if (store?.Options is { } storeOptions && string.Equals(storeOptions.DatabaseSchemaName, schema, StringComparison.Ordinal))
+            {
+                ReadyDocumentStores.GetValue(store, static _ => new object());
+            }
 
-        if (dataSource is not null &&
-            ProbedCursorSchemas.TryGetValue(dataSource, out var probed) &&
-            probed.TryGetValue(schema, out bool exists))
-        {
-            return ValueTask.FromResult(exists);
+            return ValueTask.FromResult(true);
         }
 
         return ProbeCursorTableCoreAsync(dataSource, store, connection, transaction, schema, cancellationToken);
@@ -217,18 +219,16 @@ internal static class WorkflowActivationStore
         await using var cmd = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection, transaction);
         cmd.Parameters.AddWithValue($"{schema}.workflow_run_cursor");
         bool exists = await cmd.ExecuteScalarAsync(cancellationToken) is true;
-        if (dataSource is not null)
+        if (exists)
         {
-            ProbedCursorSchemas
-                .GetValue(dataSource, static _ => new ConcurrentDictionary<string, bool>(StringComparer.Ordinal))[schema] = exists;
-            if (exists)
+            if (dataSource is not null)
             {
                 MarkCursorTableReady(dataSource, store, schema);
             }
-        }
-        else if (exists && store is not null)
-        {
-            ReadyDocumentStores.GetValue(store, static _ => new object());
+            else if (store is not null)
+            {
+                ReadyDocumentStores.GetValue(store, static _ => new object());
+            }
         }
 
         return exists;
@@ -327,9 +327,9 @@ internal static class WorkflowActivationStore
             return ValueTask.FromResult(false);
         }
 
-        if (CarrierCursorSchemas.TryGetValue(dataSource, out var known) && known.TryGetValue(schema, out bool ready))
+        if (CarrierCursorSchemas.TryGetValue(dataSource, out var known) && known.TryGetValue(schema, out bool ready) && ready)
         {
-            return ValueTask.FromResult(ready);
+            return ValueTask.FromResult(true);
         }
 
         return ProbeCarrierCursorAsync(dataSource, transaction, schema, cancellationToken);
@@ -353,14 +353,18 @@ internal static class WorkflowActivationStore
             transaction);
         cmd.Parameters.AddWithValue($"{schema}.workflow_run_cursor");
         bool ready = await cmd.ExecuteScalarAsync(cancellationToken) is true;
-        CarrierCursorSchemas.GetValue(dataSource, static _ => new ConcurrentDictionary<string, bool>(StringComparer.Ordinal))[schema] = ready;
+        if (ready)
+        {
+            CarrierCursorSchemas.GetValue(dataSource, static _ => new ConcurrentDictionary<string, bool>(StringComparer.Ordinal))[schema] = true;
+        }
+
         return ready;
     }
 
     /// <summary>
     /// Advances each carried run's cursor in one statement and returns the runs it moved. A run moves only when its cursor
-    /// is still at the expected generation and revision, its scope generation is still current, and the carrier row is
-    /// still open under the caller's unexpired lease, so a superseded run or a reclaimed lease refuses the hand-off.
+    /// is still at the expected generation and revision, its scope generation is locked and still current, and the carrier
+    /// row is locked and still open under the caller's unexpired lease, so a superseded run or a reclaimed lease refuses the hand-off.
     /// </summary>
     internal static async Task<HashSet<Guid>> TryApplyCarriedCursorBatchAsync(
         NpgsqlTransaction transaction,
@@ -420,6 +424,38 @@ internal static class WorkflowActivationStore
         batch.BatchCommands.Add(new NpgsqlBatchCommand("SELECT set_config('enable_seqscan', 'off', true), set_config('jit', 'off', true)"));
         var cmd = new NpgsqlBatchCommand(
             $"""
+             WITH input AS (
+                 SELECT u.id, u.tenant, u.scope, u.gen, u.expected_rev, u.next_rev, u.state, u.cur_inv, u.next_node,
+                        u.cur_id, u.loops, u.carrier_work, u.lease_id, u.step_work, u.step_payload, u.step_op, u.step_deadline
+                 FROM unnest($1::uuid[], $2::text[], $3::text[], $4::bigint[], $5::bigint[], $6::bigint[], $7::text[], $8::uuid[],
+                             $9::text[], $10::uuid[], $11::text[], $12::uuid[], $13::uuid[], $14::uuid[], $15::text[], $16::text[],
+                             $17::timestamptz[])
+                     AS u(id, tenant, scope, gen, expected_rev, next_rev, state, cur_inv, next_node, cur_id, loops, carrier_work,
+                          lease_id, step_work, step_payload, step_op, step_deadline)
+             ),
+             locked_gen AS MATERIALIZED (
+                 SELECT g.tenant, g.scope, g.generation
+                 FROM bifrost_allocation.generation AS g
+                 JOIN (SELECT DISTINCT inp.tenant, inp.scope FROM input AS inp) AS dg
+                   ON g.tenant = dg.tenant AND g.scope = dg.scope
+                 ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
+                 FOR SHARE OF g
+             ),
+             locked_intent AS MATERIALIZED (
+                 SELECT i.tenant, i.work_id, i.outcome_kind, i.lease_id, i.lease_expires_at
+                 FROM bifrost_allocation.intent AS i
+                 JOIN (
+                     SELECT DISTINCT inp.tenant, inp.carrier_work
+                     FROM input AS inp
+                     JOIN locked_gen AS lg
+                       ON lg.tenant = inp.tenant
+                      AND lg.scope = inp.scope
+                      AND lg.generation = inp.gen
+                 ) AS di
+                   ON i.tenant = di.tenant AND i.work_id = di.carrier_work
+                 ORDER BY i.tenant COLLATE "C", i.work_id
+                 FOR SHARE OF i
+             )
              UPDATE {schema}.workflow_run_cursor AS c
              SET revision = u.next_rev,
                  state = u.state::jsonb,
@@ -432,23 +468,20 @@ internal static class WorkflowActivationStore
                  step_payload = u.step_payload,
                  step_operation_key = u.step_op,
                  step_deadline = u.step_deadline
-             FROM unnest($1::uuid[], $2::text[], $3::text[], $4::bigint[], $5::bigint[], $6::bigint[], $7::text[], $8::uuid[],
-                         $9::text[], $10::uuid[], $11::text[], $12::uuid[], $13::uuid[], $14::uuid[], $15::text[], $16::text[],
-                         $17::timestamptz[])
-                 AS u(id, tenant, scope, gen, expected_rev, next_rev, state, cur_inv, next_node, cur_id, loops, carrier_work,
-                      lease_id, step_work, step_payload, step_op, step_deadline)
+             FROM input AS u
+             JOIN locked_gen AS lg
+               ON lg.tenant = u.tenant
+              AND lg.scope = u.scope
+              AND lg.generation = u.gen
+             JOIN locked_intent AS li
+               ON li.tenant = u.tenant
+              AND li.work_id = u.carrier_work
+              AND li.outcome_kind IS NULL
+              AND li.lease_id = u.lease_id
+              AND li.lease_expires_at > clock_timestamp()
              WHERE c.id = u.id
                AND c.generation = u.gen
                AND c.revision = u.expected_rev
-               AND (SELECT g.generation
-                    FROM bifrost_allocation.generation AS g
-                    WHERE g.tenant = u.tenant AND g.scope = u.scope) = u.gen
-               AND (SELECT i.lease_id
-                    FROM bifrost_allocation.intent AS i
-                    WHERE i.tenant = u.tenant
-                      AND i.work_id = u.carrier_work
-                      AND i.outcome_kind IS NULL
-                      AND i.lease_expires_at > clock_timestamp()) = u.lease_id
              RETURNING c.id
              """);
         cmd.Parameters.AddWithValue(ids);
@@ -932,13 +965,25 @@ internal static class WorkflowActivationStore
                 }
 
                 long cursorRev = cursorReader.GetInt64(0);
+                Guid? cursorActiveInvocation = await cursorReader.IsDBNullAsync(2, cancellationToken)
+                    ? null
+                    : cursorReader.GetGuid(2);
                 if (cursorRev > matchedRun.Revision)
                 {
                     scopedRuns[index] = matchedRun = ApplyCursorRow(matchedRun, cursorRev, cursorReader, 1);
                 }
 
                 if (carriedByThisRow &&
+                    matchedRun.CurrentInvocation is null &&
+                    matchedRun.NextNode is null)
+                {
+                    return (null, null, true);
+                }
+
+                if (carriedByThisRow &&
+                    cursorRev >= matchedRun.Revision &&
                     matchedRun.CurrentInvocation is { } current &&
+                    cursorActiveInvocation == current &&
                     current != address.InvocationId &&
                     !await cursorReader.IsDBNullAsync(7, cancellationToken) &&
                     !await cursorReader.IsDBNullAsync(8, cancellationToken) &&

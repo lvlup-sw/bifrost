@@ -63,8 +63,11 @@ cmd_create() {
   [[ $ip =~ ^[0-9.]+$ ]] || die "could not read this workstation's public IP"
   pub="$(key).pub"
   for loc in "${regions[@]}"; do
-    az group create --subscription "$sub" -n "$RG" -l "$loc" \
-      --tags purpose=$TAG_PURPOSE delete-after="$(date -u -d tomorrow +%F)" -o none
+    if ! az group create --subscription "$sub" -n "$RG" -l "$loc" \
+        --tags purpose=$TAG_PURPOSE delete-after="$(date -u -d tomorrow +%F)" -o none 2> "$STATE/group.err"; then
+      echo "azure-gate: group create failed in $loc: $(tr '\n' ' ' < "$STATE/group.err")" >&2
+      continue
+    fi
     if az vm create --subscription "$sub" -g "$RG" -n "$VM" -l "$loc" --size "$sku" \
         --image Canonical:ubuntu-24_04-lts:server:latest --admin-username bench --ssh-key-values "$pub" \
         --public-ip-sku Standard --nsg-rule NONE --os-disk-size-gb 64 --tags purpose=$TAG_PURPOSE \
@@ -73,7 +76,7 @@ cmd_create() {
       break
     fi
     echo "azure-gate: $sku unavailable in $loc: $(grep -o -E '\([A-Za-z]+\)' "$STATE/create.err" | sort -u | tr '\n' ' ')" >&2
-    az group delete --subscription "$sub" -n "$RG" --yes -o none
+    az group delete --subscription "$sub" -n "$RG" --yes -o none || true
   done
   [[ -n $created ]] || die "no region could create $sku"
   echo "$created" > "$STATE/location"
