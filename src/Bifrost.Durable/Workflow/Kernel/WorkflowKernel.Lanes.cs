@@ -171,6 +171,24 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
     private int pendingQueuedStarts;
 
+    internal void RecordQueuedStartsClaimed(int count)
+    {
+        if (count <= 0)
+        {
+            return;
+        }
+
+        while (true)
+        {
+            int current = Volatile.Read(ref this.pendingQueuedStarts);
+            int next = count >= current ? 0 : current - count;
+            if (Interlocked.CompareExchange(ref this.pendingQueuedStarts, next, current) == current)
+            {
+                return;
+            }
+        }
+    }
+
     private const string BatchUpdateContinuationsUnnestSql = """
         WITH input AS (
             SELECT ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev, next_rev,

@@ -300,7 +300,7 @@ internal static class EmbeddedWorkflowKernelStore
           AND ($5::text IS NULL OR s.scope = $5)
           AND ($6::bigint IS NULL OR wr.generation = $6)
           AND ($7::text IS NULL OR s.pool = $7)
-        ORDER BY s.taken_at ASC, s.work_id ASC
+        ORDER BY s.taken_at DESC, s.work_id DESC
         LIMIT $8
         """;
 

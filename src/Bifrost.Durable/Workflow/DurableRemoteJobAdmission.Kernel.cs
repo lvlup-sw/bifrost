@@ -330,11 +330,6 @@ internal sealed partial class DurableRemoteJobAdmission
         Dictionary<long, bool> granted,
         CancellationToken cancellationToken)
     {
-        if (existingVisible.Count >= selection.Limit)
-        {
-            return new(existingVisible, existingVisible[^1].Receipt.WorkId is var lw && Guid.TryParseExact(lw, "N", out var g) ? g : null);
-        }
-
         var kernelCandidates = await EmbeddedWorkflowKernelStore.SearchKernelWorkAsync(
             database,
             documents.Options.DatabaseSchemaName,
@@ -361,7 +356,7 @@ internal sealed partial class DurableRemoteJobAdmission
         foreach (var kWork in kernelCandidates)
         {
             if (afterCursor is { } cur &&
-                (kWork.AdmittedAt < cur.AdmittedAt || (kWork.AdmittedAt == cur.AdmittedAt && kWork.WorkId.CompareTo(cur.WorkId) <= 0)))
+                (kWork.AdmittedAt > cur.AdmittedAt || (kWork.AdmittedAt == cur.AdmittedAt && kWork.WorkId.CompareTo(cur.WorkId) >= 0)))
             {
                 continue;
             }
@@ -400,8 +395,8 @@ internal sealed partial class DurableRemoteJobAdmission
 
         combined.Sort(static (a, b) =>
         {
-            int c = a.AdmittedAt.CompareTo(b.AdmittedAt);
-            return c != 0 ? c : a.WorkId.CompareTo(b.WorkId);
+            int c = b.AdmittedAt.CompareTo(a.AdmittedAt);
+            return c != 0 ? c : b.WorkId.CompareTo(a.WorkId);
         });
 
         bool hasMore = combined.Count > selection.Limit;

@@ -863,7 +863,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         if (resultKind == SlotResultQueueFull)
                         {
                             rejectedFull[ord] = true;
-                            this.pendingQueuedStarts++;
                             continue;
                         }
 
@@ -876,6 +875,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         {
                             leasedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(3, CancellationToken.None);
                             directAdmittedStarts++;
+                        }
+                        else if (this.QueueDeniedStarts && canDirect[ord] && startedTimes[ord].HasValue)
+                        {
+                            Interlocked.Increment(ref this.pendingQueuedStarts);
                         }
                     }
                 }
@@ -913,7 +916,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     }
                 }
 
-                if (this.QueueDeniedStarts && !this.AdmitThroughAllocatorOnly && this.WorkerPool.AvailableDirectSlots >= 0)
+                if (this.QueueDeniedStarts &&
+                    !this.AdmitThroughAllocatorOnly &&
+                    Volatile.Read(ref this.pendingQueuedStarts) > 0 &&
+                    this.WorkerPool.AvailableDirectSlots >= 0)
                 {
                     int appliedTransferable = 0;
                     for (int j = 0; j < termCount; j++)
@@ -932,7 +938,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     }
 
                     int claimBudget = unusedHeld + extraQueuedReserved;
-                    if (claimBudget > 0 && this.pendingQueuedStarts > 0)
+                    if (claimBudget > 0)
                     {
                         try
                         {
@@ -944,7 +950,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                                 claimBudget,
                                 CancellationToken.None);
                             int claimed = claimedFromQueue?.Count ?? 0;
-                            this.pendingQueuedStarts = claimed >= this.pendingQueuedStarts ? 0 : this.pendingQueuedStarts - claimed;
+                            this.RecordQueuedStartsClaimed(claimed);
                         }
                         catch
                         {

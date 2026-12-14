@@ -534,7 +534,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return;
         }
 
-        int reserved = poolKernel.SlotTracker.TryReserve(Math.Min(available, 64));
+        int reserved = poolKernel.SlotTracker.TryReserve(Math.Min(available, 128));
         if (reserved <= 0)
         {
             return;
@@ -548,6 +548,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 poolKernel.ConfiguredAllocationLimits,
                 reserved,
                 cancellationToken);
+            poolKernel.RecordQueuedStartsClaimed(queued.Count);
             for (int i = 0; i < queued.Count; i++)
             {
                 var qStep = queued[i];
