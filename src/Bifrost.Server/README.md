@@ -9,6 +9,7 @@ Stateless ASP.NET Core server host for Bifrost durable workflows and dispatched 
 builder.Services.AddBifrostServer(connectionString, options =>
 {
     options.DefaultHandlerBaseUri = new Uri("https://orders-worker:8443");
+    options.LeaseSigningKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
 });
 var app = builder.Build();
 app.MapBifrostServer();
