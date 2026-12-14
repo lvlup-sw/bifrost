@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Buffers;
+using System.Buffers.Text;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
@@ -289,17 +290,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             ExpiresAtUtc = request.ExecutionDeadline,
         });
 
-        JsonElement inputJson;
-        if (preParsedInput is { } existingInput)
-        {
-            inputJson = existingInput;
-        }
-        else
-        {
-            using var doc = JsonDocument.Parse(request.InputUtf8);
-            inputJson = doc.RootElement.Clone();
-        }
-
         using var activity = BifrostServerTelemetry.StartOutboundActivity("bifrost.server.step.execute");
         activity?.SetTag("bifrost.invocation.id", request.Address.InvocationId);
         activity?.SetTag("bifrost.work.id", request.WorkId);
@@ -314,29 +304,53 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         httpRequest.Headers.Accept.Add(NdjsonAcceptHeader);
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out string? traceparent, out string? tracestate);
 
-        var payload = new StepExecuteRequestV1
-        {
-            ProtocolVersion = "1.0",
-            Tenant = request.Address.Tenant,
-            InvocationId = request.Address.InvocationId.ToString("N"),
-            WorkId = request.WorkId.ToString("D"),
-            EffectScope = effectScope,
-            LeaseToken = leaseToken,
-            Generation = (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue),
-            Attempt = attemptNumber,
-            JobName = request.Executable.Job.Name,
-            JobVersion = request.Executable.Job.Version,
-            OperationKey = request.OperationKey,
-            DeadlineUtc = request.ExecutionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
-            Traceparent = traceparent,
-            Tracestate = tracestate,
-            Input = inputJson,
-            MemoSnapshot = memoSnapshot,
-            ContinuationContext = continuationContext,
-        };
-
         using var pooledBody = new PooledUtf8BufferWriter(4096, returnToPoolOnDispose: false);
-        SerializeToBuffer(pooledBody, payload, ServerWireJson.StepExecuteRequestV1);
+        if (!TryWriteFastStepExecuteRequest(
+            pooledBody,
+            request,
+            effectScope,
+            leaseToken,
+            attemptNumber,
+            traceparent,
+            tracestate,
+            preParsedInput,
+            memoSnapshot,
+            continuationContext))
+        {
+            JsonElement inputJson;
+            if (preParsedInput is { } existingInput)
+            {
+                inputJson = existingInput;
+            }
+            else
+            {
+                using var doc = JsonDocument.Parse(request.InputUtf8);
+                inputJson = doc.RootElement.Clone();
+            }
+
+            var payload = new StepExecuteRequestV1
+            {
+                ProtocolVersion = "1.0",
+                Tenant = request.Address.Tenant,
+                InvocationId = request.Address.InvocationId.ToString("N"),
+                WorkId = request.WorkId.ToString("D"),
+                EffectScope = effectScope,
+                LeaseToken = leaseToken,
+                Generation = (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue),
+                Attempt = attemptNumber,
+                JobName = request.Executable.Job.Name,
+                JobVersion = request.Executable.Job.Version,
+                OperationKey = request.OperationKey,
+                DeadlineUtc = request.ExecutionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                Traceparent = traceparent,
+                Tracestate = tracestate,
+                Input = inputJson,
+                MemoSnapshot = memoSnapshot,
+                ContinuationContext = continuationContext,
+            };
+            SerializeToBuffer(pooledBody, payload, ServerWireJson.StepExecuteRequestV1);
+        }
+
         httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
         httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
 
@@ -741,6 +755,153 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         }
     }
 
+    internal static string SerializeToString<T>(T value, JsonTypeInfo<T> typeInfo)
+    {
+        using var pooled = new PooledUtf8BufferWriter(512, returnToPoolOnDispose: true);
+        SerializeToBuffer(pooled, value, typeInfo);
+        return Encoding.UTF8.GetString(pooled.WrittenSpan);
+    }
+
+    private static bool TryWriteFastStepExecuteRequest(
+        IBufferWriter<byte> bufferWriter,
+        StepExecutionRequest request,
+        string effectScope,
+        string leaseToken,
+        int attemptNumber,
+        string? traceparent,
+        string? tracestate,
+        JsonElement? preParsedInput,
+        IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot,
+        StepContinuationContextV1? continuationContext)
+    {
+        if (memoSnapshot is not null ||
+            (traceparent is { Length: 0 }) ||
+            string.IsNullOrWhiteSpace(request.Address.Tenant) ||
+            string.IsNullOrWhiteSpace(effectScope) ||
+            string.IsNullOrWhiteSpace(leaseToken) ||
+            string.IsNullOrWhiteSpace(request.Executable.Job.Name) ||
+            string.IsNullOrWhiteSpace(request.OperationKey))
+        {
+            return false;
+        }
+
+        JsonElement contStatePayload = default;
+        if (continuationContext is not null)
+        {
+            if (continuationContext.ActivationInputs is not null ||
+                string.IsNullOrWhiteSpace(continuationContext.WorkflowName) ||
+                string.IsNullOrWhiteSpace(continuationContext.Scope) ||
+                string.IsNullOrWhiteSpace(continuationContext.DeploymentId) ||
+                continuationContext.GraphDigest is not { Length: >= 64 } ||
+                string.IsNullOrWhiteSpace(continuationContext.CurrentNode) ||
+                continuationContext.LoopIterations is null ||
+                continuationContext.CurrentState is not { Encoding: "inline", Digest.Length: >= 71, Payload: JsonElement stateEl } ||
+                string.IsNullOrWhiteSpace(continuationContext.CurrentState.SchemaId))
+            {
+                return false;
+            }
+
+            contStatePayload = stateEl;
+        }
+
+        Utf8JsonWriter? writer = reusableJsonWriter;
+        reusableJsonWriter = null;
+        if (writer is null)
+        {
+            writer = new Utf8JsonWriter(bufferWriter);
+        }
+        else
+        {
+            writer.Reset(bufferWriter);
+        }
+
+        try
+        {
+            Span<byte> scratch = stackalloc byte[36];
+            writer.WriteStartObject();
+            writer.WriteString("protocolVersion"u8, "1.0"u8);
+            writer.WriteString("tenant"u8, request.Address.Tenant);
+            _ = Utf8Formatter.TryFormat(request.Address.InvocationId, scratch, out _, 'N');
+            writer.WriteString("invocationId"u8, scratch[..32]);
+            _ = Utf8Formatter.TryFormat(request.WorkId, scratch, out _, 'D');
+            writer.WriteString("workId"u8, scratch[..36]);
+            writer.WriteString("effectScope"u8, effectScope);
+            writer.WriteString("leaseToken"u8, leaseToken);
+            writer.WriteNumber("generation"u8, (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue));
+            writer.WriteNumber("attempt"u8, attemptNumber);
+            writer.WriteString("jobName"u8, request.Executable.Job.Name);
+            writer.WriteNumber("jobVersion"u8, request.Executable.Job.Version);
+            writer.WriteString("operationKey"u8, request.OperationKey);
+            _ = Utf8Formatter.TryFormat(request.ExecutionDeadline.UtcDateTime, scratch, out int dtBytes, 'O');
+            writer.WriteString("deadlineUtc"u8, scratch[..dtBytes]);
+
+            if (traceparent is not null)
+            {
+                writer.WriteString("traceparent"u8, traceparent);
+            }
+
+            if (tracestate is not null)
+            {
+                writer.WriteString("tracestate"u8, tracestate);
+            }
+
+            writer.WritePropertyName("input"u8);
+            if (preParsedInput is { } existingInput)
+            {
+                existingInput.WriteTo(writer);
+            }
+            else
+            {
+                using var doc = JsonDocument.Parse(request.InputUtf8);
+                doc.RootElement.WriteTo(writer);
+            }
+
+            if (continuationContext is not null)
+            {
+                var st = continuationContext.CurrentState;
+                writer.WritePropertyName("continuationContext"u8);
+                writer.WriteStartObject();
+                writer.WriteString("workflowName"u8, continuationContext.WorkflowName);
+                writer.WriteNumber("workflowVersion"u8, continuationContext.WorkflowVersion);
+                writer.WriteString("scope"u8, continuationContext.Scope);
+                writer.WriteString("deploymentId"u8, continuationContext.DeploymentId);
+                writer.WriteString("graphDigest"u8, continuationContext.GraphDigest);
+                writer.WriteString("currentNode"u8, continuationContext.CurrentNode);
+                writer.WriteNumber("expectedRunRevision"u8, continuationContext.ExpectedRunRevision);
+
+                writer.WritePropertyName("currentState"u8);
+                writer.WriteStartObject();
+                writer.WriteString("schemaId"u8, st.SchemaId);
+                writer.WriteNumber("schemaVersion"u8, st.SchemaVersion);
+                writer.WriteString("digest"u8, st.Digest);
+                writer.WriteString("encoding"u8, "inline"u8);
+                writer.WriteNumber("maxInlineBytes"u8, st.MaxInlineBytes);
+                writer.WritePropertyName("payload"u8);
+                contStatePayload.WriteTo(writer);
+                writer.WriteEndObject();
+
+                writer.WritePropertyName("loopIterations"u8);
+                writer.WriteStartObject();
+                foreach (var kv in continuationContext.LoopIterations)
+                {
+                    writer.WriteNumber(kv.Key, kv.Value);
+                }
+
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndObject();
+            writer.Flush();
+            return true;
+        }
+        finally
+        {
+            writer.Reset();
+            reusableJsonWriter = writer;
+        }
+    }
+
     private static bool IsAsciiWhitespace(ReadOnlySpan<byte> span)
     {
         for (int i = 0; i < span.Length; i++)
@@ -865,6 +1026,9 @@ internal static class ServerWireJson
     internal static readonly JsonTypeInfo<ServerJobStartRequest> ServerJobStartRequest =
         (JsonTypeInfo<ServerJobStartRequest>)Options.GetTypeInfo(typeof(ServerJobStartRequest));
 
+    internal static JsonTypeInfo<ServerJobStatusReceipt> ServerJobStatusReceipt =>
+        ServerFastStorageJsonContext.Default.ServerJobStatusReceipt;
+
     internal static readonly JsonTypeInfo<ServerWorkflowStartRequest> ServerWorkflowStartRequest =
         (JsonTypeInfo<ServerWorkflowStartRequest>)Options.GetTypeInfo(typeof(ServerWorkflowStartRequest));
 
@@ -883,6 +1047,27 @@ internal static class ServerWireJson
     internal static readonly JsonTypeInfo<BindingEvaluateBatchResponseV1> BindingEvaluateBatchResponseV1 =
         (JsonTypeInfo<BindingEvaluateBatchResponseV1>)Options.GetTypeInfo(typeof(BindingEvaluateBatchResponseV1));
 
+    internal static JsonTypeInfo<CompactStoredStateEnvelope> CompactStoredStateEnvelope =>
+        ServerFastStorageJsonContext.Default.CompactStoredStateEnvelope;
+
+    internal static JsonTypeInfo<CompactStoredStagedDispatch> CompactStoredStagedDispatch =>
+        ServerFastStorageJsonContext.Default.CompactStoredStagedDispatch;
+
+    internal static readonly JsonTypeInfo<CompactStoredCheckpointEntry> CompactStoredCheckpointEntry =
+        (JsonTypeInfo<CompactStoredCheckpointEntry>)Options.GetTypeInfo(typeof(CompactStoredCheckpointEntry));
+
+    internal static readonly JsonTypeInfo<StateEnvelopeV1> StateEnvelopeV1 =
+        (JsonTypeInfo<StateEnvelopeV1>)Options.GetTypeInfo(typeof(StateEnvelopeV1));
+
+    internal static readonly JsonTypeInfo<StagedDispatchIntentV1> StagedDispatchIntentV1 =
+        (JsonTypeInfo<StagedDispatchIntentV1>)Options.GetTypeInfo(typeof(StagedDispatchIntentV1));
+
+    internal static JsonTypeInfo<Dictionary<string, int>> DictionaryStringInt32 =>
+        ServerFastStorageJsonContext.Default.DictionaryStringInt32;
+
+    internal static JsonTypeInfo<string[]> StringArray =>
+        ServerFastStorageJsonContext.Default.StringArray;
+
     private static JsonSerializerOptions CreateOptions()
     {
         var options = new JsonSerializerOptions(ContractsJson.Options)
@@ -895,6 +1080,19 @@ internal static class ServerWireJson
         return options;
     }
 }
+
+[JsonSourceGenerationOptions(
+    GenerationMode = JsonSourceGenerationMode.Default,
+    WriteIndented = false,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    RespectNullableAnnotations = true)]
+[JsonSerializable(typeof(ServerJobStatusReceipt))]
+[JsonSerializable(typeof(CompactStoredStateEnvelope))]
+[JsonSerializable(typeof(CompactStoredStagedDispatch))]
+[JsonSerializable(typeof(Dictionary<string, int>))]
+[JsonSerializable(typeof(string[]))]
+[JsonSerializable(typeof(JsonElement))]
+internal sealed partial class ServerFastStorageJsonContext : JsonSerializerContext;
 
 [JsonSourceGenerationOptions(
     GenerationMode = JsonSourceGenerationMode.Metadata,

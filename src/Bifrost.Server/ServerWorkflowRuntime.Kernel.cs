@@ -127,6 +127,11 @@ public sealed partial class ServerWorkflowRuntime
         SpeculativeContinuationV1 continuation,
         ValidatedStateEnvelope validatedState) : ServerKernel.Transition
     {
+        private readonly ServerWorkflowRunStatus resolvedStatus = DetermineStatusFromContinuation(continuation);
+        private string? cachedStateJson;
+        private string? cachedLoopsJson;
+        private string? cachedStagedJson;
+
         internal override int ExpectedRunRevision => continuation.ExpectedRunRevision;
 
         internal override string? NextNode => continuation.NextNode;
@@ -137,24 +142,35 @@ public sealed partial class ServerWorkflowRuntime
 
         internal override string? DeadlineUtc => continuation.NextDispatch?.DeadlineUtc;
 
-        internal override string Status => DetermineStatusFromContinuation(continuation).ToString();
+        internal override string Status => this.resolvedStatus switch
+        {
+            ServerWorkflowRunStatus.Running => "Running",
+            ServerWorkflowRunStatus.Succeeded => "Succeeded",
+            ServerWorkflowRunStatus.Failed => "Failed",
+            ServerWorkflowRunStatus.Cancelled => "Cancelled",
+            ServerWorkflowRunStatus.Paused => "Paused",
+            ServerWorkflowRunStatus.ReviewRequired => "ReviewRequired",
+            _ => this.resolvedStatus.ToString(),
+        };
 
-        internal override bool IsSettled => IsSettledForAttach(DetermineStatusFromContinuation(continuation));
+        internal override bool IsSettled => IsSettledForAttach(this.resolvedStatus);
 
-        internal override string StateJson => SerializeStoredStateEnvelope(
+        internal override string StateJson => this.cachedStateJson ??= SerializeStoredStateEnvelope(
             continuation.NextState,
             validatedState.Payload,
             validatedState.IsCompactInline);
 
-        internal override string LoopsJson => continuation.LoopIterations is { Count: > 0 }
-            ? JsonSerializer.Serialize(continuation.LoopIterations, WireOptions)
+        internal override string LoopsJson => this.cachedLoopsJson ??= continuation.LoopIterations is { Count: > 0 } loops
+            ? (loops is Dictionary<string, int> dict
+                ? HttpStepExecutor.SerializeToString(dict, ServerWireJson.DictionaryStringInt32)
+                : JsonSerializer.Serialize(loops, WireOptions))
             : "{}";
 
         internal override string VisitedJson => this.NextNode is { } node
-            ? JsonSerializer.Serialize<string[]>([node], WireOptions)
+            ? HttpStepExecutor.SerializeToString([node], ServerWireJson.StringArray)
             : "[]";
 
-        internal override string StagedJson => SerializeStoredStagedDispatch(continuation.NextDispatch!);
+        internal override string StagedJson => this.cachedStagedJson ??= SerializeStoredStagedDispatch(continuation.NextDispatch!);
 
         internal override string CheckpointJson(int revision, long generation, string effectScope, DateTimeOffset recordedAtUtc) =>
             SerializeCompactCheckpointEntry(
@@ -173,7 +189,7 @@ public sealed partial class ServerWorkflowRuntime
                 GraphDigest = run.GraphDigest,
                 Generation = run.Generation,
                 Revision = 1,
-                Status = DetermineStatusFromContinuation(continuation),
+                Status = this.resolvedStatus,
                 CurrentNode = this.NextNode,
                 State = continuation.NextState,
                 StartedAtUtc = startedAt,

@@ -496,28 +496,33 @@ public static class BifrostHandlerSdkRegistration
 
         string normalizedPrefix = "/" + prefix.Trim('/');
         var group = endpoints.MapGroup(normalizedPrefix);
-        var cachedSdkOptions = endpoints.ServiceProvider.GetService<BifrostHandlerSdkOptions>();
         var cachedClock = endpoints.ServiceProvider.GetService<TimeProvider>();
-        group.AddEndpointFilter((invocationContext, next) =>
-        {
-            var http = invocationContext.HttpContext;
-            var sdkOptions = cachedSdkOptions ?? http.RequestServices.GetRequiredService<BifrostHandlerSdkOptions>();
-            if (!sdkOptions.RequireClientCertificate && sdkOptions.TransportSigningKey.IsEmpty)
-            {
-                return next(invocationContext);
-            }
 
-            return VerifyInboundTransportFilterAsync(invocationContext, next, http, sdkOptions, cachedClock);
-        });
-
-        group.MapGet("/discovery", (
+        group.MapGet("/discovery", async (
+            HttpContext http,
             BifrostHandlerSdkOptions options,
             BifrostHandlerRegistry registry,
             IEnumerable<IWorkflowStateUpcaster> diUpcasters) =>
         {
+            if (options.RequireClientCertificate || !options.TransportSigningKey.IsEmpty)
+            {
+                var authFailure = await VerifyInboundTransportAsync(
+                    http,
+                    options,
+                    cachedClock ?? http.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System);
+                if (authFailure is not null)
+                {
+                    await authFailure.ExecuteAsync(http);
+                    return;
+                }
+            }
+
             var chain = registry.BuildUpcasterChain(diUpcasters);
             var manifest = registry.BuildDiscoveryManifest(options.DeploymentName, chain);
-            return Results.Json(manifest, WireOptions);
+            http.Response.StatusCode = StatusCodes.Status200OK;
+            http.Response.ContentType = "application/json; charset=utf-8";
+            WriteJsonToPipe(http.Response.BodyWriter, manifest, SdkWireJson.HandlerDiscoveryManifestV1);
+            _ = await http.Response.BodyWriter.FlushAsync(http.RequestAborted);
         });
 
         group.MapPost("/steps:execute", async (
@@ -526,6 +531,19 @@ public static class BifrostHandlerSdkRegistration
             BifrostHandlerRegistry registry,
             ServerCallbackHttpClientHolder clientHolder) =>
         {
+            if (options.RequireClientCertificate || !options.TransportSigningKey.IsEmpty)
+            {
+                var authFailure = await VerifyInboundTransportAsync(
+                    http,
+                    options,
+                    cachedClock ?? http.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System);
+                if (authFailure is not null)
+                {
+                    await authFailure.ExecuteAsync(http);
+                    return;
+                }
+            }
+
             var request = await ReadJsonBodyAsync(http, SdkWireJson.StepExecuteRequestV1, http.RequestAborted);
             if (request is null)
             {
@@ -645,9 +663,23 @@ public static class BifrostHandlerSdkRegistration
 
         group.MapPost("/bindings:evaluate", async (
             HttpContext http,
+            BifrostHandlerSdkOptions options,
             BifrostHandlerRegistry registry,
             IEnumerable<IWorkflowStateUpcaster> diUpcasters) =>
         {
+            if (options.RequireClientCertificate || !options.TransportSigningKey.IsEmpty)
+            {
+                var authFailure = await VerifyInboundTransportAsync(
+                    http,
+                    options,
+                    cachedClock ?? http.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System);
+                if (authFailure is not null)
+                {
+                    await authFailure.ExecuteAsync(http);
+                    return;
+                }
+            }
+
             using var activity = BifrostHandlerSdkTelemetry.StartInboundActivity(
                 http,
                 wireTraceParent: null,
@@ -785,23 +817,6 @@ public static class BifrostHandlerSdkRegistration
             ErrorCode = "UnregisteredBindingTarget",
             ErrorMessage = $"No evaluator is registered for item '{item.ItemId}' ({item.EvaluateKind}).",
         };
-    }
-
-    private static async ValueTask<object?> VerifyInboundTransportFilterAsync(
-        EndpointFilterInvocationContext invocationContext,
-        EndpointFilterDelegate next,
-        HttpContext http,
-        BifrostHandlerSdkOptions sdkOptions,
-        TimeProvider? cachedClock)
-    {
-        var clock = cachedClock ?? http.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
-        var authFailure = await VerifyInboundTransportAsync(http, sdkOptions, clock);
-        if (authFailure is not null)
-        {
-            return authFailure;
-        }
-
-        return await next(invocationContext);
     }
 
     private static async Task RunPeriodicHeartbeatsAsync(
@@ -1044,10 +1059,172 @@ public static class BifrostHandlerSdkRegistration
 
     internal static void WriteNdjsonFrameToPipe(PipeWriter writer, StepStreamFrameV1 frame)
     {
-        WriteJsonToPipe(writer, frame, SdkWireJson.StepStreamFrameV1);
+        if (!TryWriteFastCompletedFrameToPipe(writer, frame))
+        {
+            WriteJsonToPipe(writer, frame, SdkWireJson.StepStreamFrameV1);
+        }
+
         Span<byte> nl = writer.GetSpan(1);
         nl[0] = (byte)'\n';
         writer.Advance(1);
+    }
+
+    private static bool TryWriteFastCompletedFrameToPipe(PipeWriter pipeWriter, StepStreamFrameV1 frame)
+    {
+        if (frame is not StepCompletedFrameV1 completed ||
+            completed.InferenceEvidence is not null ||
+            completed.ResultDigest is not null ||
+            completed.Outcome is not (StepAttemptOutcomeKindV1.Succeeded or StepAttemptOutcomeKindV1.Failed) ||
+            (completed.Result is not null and not JsonElement) ||
+            (completed.ResultSchemaId is not null && string.IsNullOrWhiteSpace(completed.ResultSchemaId)) ||
+            (completed.FailureCode is not null && string.IsNullOrWhiteSpace(completed.FailureCode)))
+        {
+            return false;
+        }
+
+        JsonElement nextStatePayload = default;
+        JsonElement nextDispatchRequest = default;
+        if (completed.SpeculativeContinuation is { } cont)
+        {
+            if (cont.SleepDurationMs is not null ||
+                cont.ChildStart is not null ||
+                cont.TerminalEmission is not null ||
+                (cont.NextNode is not null && string.IsNullOrWhiteSpace(cont.NextNode)) ||
+                cont.LoopIterations is null ||
+                cont.NextState is not { Encoding: "inline", Digest.Length: >= 71, Payload: JsonElement stEl } ||
+                string.IsNullOrWhiteSpace(cont.NextState.SchemaId))
+            {
+                return false;
+            }
+
+            nextStatePayload = stEl;
+            if (cont.NextDispatch is { } disp)
+            {
+                if (disp.Request is not JsonElement reqEl ||
+                    string.IsNullOrWhiteSpace(disp.JobName) ||
+                    string.IsNullOrWhiteSpace(disp.RequestSchemaId) ||
+                    string.IsNullOrWhiteSpace(disp.OperationKey) ||
+                    string.IsNullOrWhiteSpace(disp.DeadlineUtc) ||
+                    (disp.FairnessKey is not null && string.IsNullOrWhiteSpace(disp.FairnessKey)) ||
+                    (disp.Pool is not null && string.IsNullOrWhiteSpace(disp.Pool)))
+                {
+                    return false;
+                }
+
+                nextDispatchRequest = reqEl;
+            }
+        }
+
+        Utf8JsonWriter? writer = reusableJsonWriter;
+        reusableJsonWriter = null;
+        if (writer is null)
+        {
+            writer = new Utf8JsonWriter(pipeWriter);
+        }
+        else
+        {
+            writer.Reset(pipeWriter);
+        }
+
+        try
+        {
+            writer.WriteStartObject();
+            writer.WriteString("kind"u8, "completed"u8);
+            writer.WriteString("outcome"u8, completed.Outcome == StepAttemptOutcomeKindV1.Succeeded ? "succeeded"u8 : "failed"u8);
+            if (completed.Result is JsonElement resEl)
+            {
+                writer.WritePropertyName("result"u8);
+                resEl.WriteTo(writer);
+            }
+
+            if (completed.ResultSchemaId is not null)
+            {
+                writer.WriteString("resultSchemaId"u8, completed.ResultSchemaId);
+            }
+
+            if (completed.FailureCode is not null)
+            {
+                writer.WriteString("failureCode"u8, completed.FailureCode);
+            }
+
+            if (completed.FailureMessage is not null)
+            {
+                writer.WriteString("failureMessage"u8, completed.FailureMessage);
+            }
+
+            if (completed.Retryable is { } retryable)
+            {
+                writer.WriteBoolean("retryable"u8, retryable);
+            }
+
+            if (completed.SpeculativeContinuation is { } spec)
+            {
+                var st = spec.NextState;
+                writer.WritePropertyName("speculativeContinuation"u8);
+                writer.WriteStartObject();
+                writer.WriteNumber("expectedRunRevision"u8, spec.ExpectedRunRevision);
+
+                writer.WritePropertyName("nextState"u8);
+                writer.WriteStartObject();
+                writer.WriteString("schemaId"u8, st.SchemaId);
+                writer.WriteNumber("schemaVersion"u8, st.SchemaVersion);
+                writer.WriteString("digest"u8, st.Digest);
+                writer.WriteString("encoding"u8, "inline"u8);
+                writer.WriteNumber("maxInlineBytes"u8, st.MaxInlineBytes);
+                writer.WritePropertyName("payload"u8);
+                nextStatePayload.WriteTo(writer);
+                writer.WriteEndObject();
+
+                if (spec.NextNode is not null)
+                {
+                    writer.WriteString("nextNode"u8, spec.NextNode);
+                }
+
+                writer.WritePropertyName("loopIterations"u8);
+                writer.WriteStartObject();
+                foreach (var kv in spec.LoopIterations)
+                {
+                    writer.WriteNumber(kv.Key, kv.Value);
+                }
+
+                writer.WriteEndObject();
+
+                if (spec.NextDispatch is { } staged)
+                {
+                    writer.WritePropertyName("nextDispatch"u8);
+                    writer.WriteStartObject();
+                    writer.WriteString("jobName"u8, staged.JobName);
+                    writer.WriteNumber("jobVersion"u8, staged.JobVersion);
+                    writer.WritePropertyName("request"u8);
+                    nextDispatchRequest.WriteTo(writer);
+                    writer.WriteString("requestSchemaId"u8, staged.RequestSchemaId);
+                    writer.WriteString("operationKey"u8, staged.OperationKey);
+                    writer.WriteString("deadlineUtc"u8, staged.DeadlineUtc);
+                    if (staged.FairnessKey is not null)
+                    {
+                        writer.WriteString("fairnessKey"u8, staged.FairnessKey);
+                    }
+
+                    if (staged.Pool is not null)
+                    {
+                        writer.WriteString("pool"u8, staged.Pool);
+                    }
+
+                    writer.WriteEndObject();
+                }
+
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndObject();
+            writer.Flush();
+            return true;
+        }
+        finally
+        {
+            writer.Reset();
+            reusableJsonWriter = writer;
+        }
     }
 
     private static void WriteJsonToPipe<T>(PipeWriter writer, T value, JsonTypeInfo<T> typeInfo)
@@ -1225,6 +1402,9 @@ internal static class SdkWireJson
 
     internal static readonly JsonTypeInfo<BindingEvaluateBatchResponseV1> BindingEvaluateBatchResponseV1 =
         (JsonTypeInfo<BindingEvaluateBatchResponseV1>)Options.GetTypeInfo(typeof(BindingEvaluateBatchResponseV1));
+
+    internal static readonly JsonTypeInfo<HandlerDiscoveryManifestV1> HandlerDiscoveryManifestV1 =
+        (JsonTypeInfo<HandlerDiscoveryManifestV1>)Options.GetTypeInfo(typeof(HandlerDiscoveryManifestV1));
 
     private static JsonSerializerOptions CreateOptions()
     {

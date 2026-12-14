@@ -2843,17 +2843,17 @@ public sealed partial class ServerWorkflowRuntime
     {
         if (isCompactInline)
         {
-            return JsonSerializer.Serialize(
+            return HttpStepExecutor.SerializeToString(
                 new CompactStoredStateEnvelope
                 {
                     SchemaId = state.SchemaId,
                     SchemaVersion = state.SchemaVersion,
                     Payload = payloadEl,
                 },
-                WireOptions);
+                ServerWireJson.CompactStoredStateEnvelope);
         }
 
-        return JsonSerializer.Serialize(state, WireOptions);
+        return HttpStepExecutor.SerializeToString(state, ServerWireJson.StateEnvelopeV1);
     }
 
     internal static StateEnvelopeV1? DeserializeStoredStateEnvelope(string json)
@@ -2867,7 +2867,7 @@ public sealed partial class ServerWorkflowRuntime
         var root = doc.RootElement;
         if (root.TryGetProperty("digest", out _))
         {
-            return JsonSerializer.Deserialize<StateEnvelopeV1>(json, WireOptions);
+            return JsonSerializer.Deserialize(json, ServerWireJson.StateEnvelopeV1);
         }
 
         string schemaId = root.GetProperty("schemaId").GetString()!;
@@ -2885,7 +2885,7 @@ public sealed partial class ServerWorkflowRuntime
     }
 
     internal static string SerializeStoredStagedDispatch(StagedDispatchIntentV1 staged) =>
-        JsonSerializer.Serialize(
+        HttpStepExecutor.SerializeToString(
             new CompactStoredStagedDispatch
             {
                 JobName = staged.JobName,
@@ -2897,7 +2897,7 @@ public sealed partial class ServerWorkflowRuntime
                 FairnessKey = string.IsNullOrEmpty(staged.FairnessKey) ? null : staged.FairnessKey,
                 Pool = string.IsNullOrEmpty(staged.Pool) ? null : staged.Pool,
             },
-            WireOptions);
+            ServerWireJson.CompactStoredStagedDispatch);
 
     internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(string json)
     {
@@ -2910,7 +2910,7 @@ public sealed partial class ServerWorkflowRuntime
         var root = doc.RootElement;
         if (root.TryGetProperty("jobName", out _))
         {
-            return JsonSerializer.Deserialize<StagedDispatchIntentV1>(json, WireOptions);
+            return JsonSerializer.Deserialize(json, ServerWireJson.StagedDispatchIntentV1);
         }
 
         return HydrateCompactStagedDispatchElement(root);
@@ -2960,7 +2960,7 @@ public sealed partial class ServerWorkflowRuntime
             CompactDispatch = compactStaged,
             RecordedEpochMs = recordedAtUtc.ToUnixTimeMilliseconds(),
         };
-        return JsonSerializer.Serialize(entry, WireOptions);
+        return HttpStepExecutor.SerializeToString(entry, ServerWireJson.CompactStoredCheckpointEntry);
     }
 
     private static StagedDispatchIntentV1 HydrateCompactStagedDispatchElement(JsonElement el) =>

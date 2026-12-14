@@ -155,10 +155,19 @@ public static class BifrostServerRegistration
             try
             {
                 var (receipt, postDispatch) = await runtime.StartJobDeferredDispatchAsync(tenant, request, cancellationToken);
-                IResult jsonResult = Results.Json(receipt, WireOptions, statusCode: StatusCodes.Status202Accepted);
-                return postDispatch is not null
-                    ? new PostExecuteResult(jsonResult, postDispatch)
-                    : jsonResult;
+                http.Response.StatusCode = StatusCodes.Status202Accepted;
+                http.Response.ContentType = "application/json; charset=utf-8";
+                HttpStepExecutor.SerializeToBuffer(http.Response.BodyWriter, receipt, ServerWireJson.ServerJobStatusReceipt);
+                try
+                {
+                    _ = await http.Response.BodyWriter.FlushAsync(cancellationToken);
+                }
+                finally
+                {
+                    postDispatch?.Invoke();
+                }
+
+                return Results.Empty;
             }
             catch (DeploymentConflictException conflict)
             {

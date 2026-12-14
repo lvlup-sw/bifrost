@@ -80,7 +80,7 @@ internal sealed partial class InProcessStepExecutor(
                     deadlineCts.CancelAfter(cancelDelay);
                 }
 
-                output = (await vt).Clone();
+                output = await vt;
             }
             else
             {
@@ -96,7 +96,7 @@ internal sealed partial class InProcessStepExecutor(
                             deadlineCts.CancelAfter(cancelDelay);
                         }
 
-                        output = (await vt).Clone();
+                        output = await vt;
                     });
             }
 
