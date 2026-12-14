@@ -55,6 +55,8 @@ public sealed partial class ServerWorkflowRuntime
         }
     }
 
+    private static readonly bool[] SingleDeferredMask = [true];
+
     private async Task<(IntentStatus Status, Action? DeferredDispatch)> EnqueueStandaloneJobAdmissionAsync(
         string tenant,
         string scope,
@@ -64,7 +66,7 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken)
     {
         long nowTicks = Stopwatch.GetTimestamp();
-        TaskCompletionSource<IntentStatus>? followerTcs = null;
+        TaskCompletionSource<(IntentStatus Status, Action? DeferredDispatch)>? followerTcs = null;
         bool leader = false;
         bool sparseDirect = false;
         lock (this.jobAdmissionGate)
@@ -89,7 +91,7 @@ public sealed partial class ServerWorkflowRuntime
                 this.jobWindowCount++;
             }
 
-            if ((deferLocalWorkerDispatch || this.previousJobWindowCount + this.jobWindowCount <= 6) &&
+            if ((this.previousJobWindowCount + this.jobWindowCount) <= 6 &&
                 !this.jobAdmissionActive &&
                 this.jobAdmissionQueue.Count == 0 &&
                 this.directClaimSession is not null &&
@@ -105,8 +107,8 @@ public sealed partial class ServerWorkflowRuntime
             }
             else
             {
-                followerTcs = new TaskCompletionSource<IntentStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
-                this.jobAdmissionQueue.Enqueue(new PendingJobAdmission(tenant, scope, allocation, followerTcs));
+                followerTcs = new TaskCompletionSource<(IntentStatus Status, Action? DeferredDispatch)>(TaskCreationOptions.RunContinuationsAsynchronously);
+                this.jobAdmissionQueue.Enqueue(new PendingJobAdmission(tenant, scope, allocation, deferLocalWorkerDispatch, followerTcs));
             }
         }
 
@@ -184,14 +186,19 @@ public sealed partial class ServerWorkflowRuntime
                 return (IntentStatus.Duplicate, null);
             }
 
-            var (_, sparseOutcomes) = await this.dispatcher.StartAndClaimWithOutcomesAsync([allocation], this.pendingLimits, cancellationToken);
-            return (sparseOutcomes.Count > 0 ? sparseOutcomes[0] : IntentStatus.Recorded, null);
+            var (_, sparseOutcomes, sparseDeferred) = await this.dispatcher.StartAndClaimWithDeferredOutcomesAsync(
+                [allocation],
+                this.pendingLimits,
+                deferLocalWorkerDispatch ? SingleDeferredMask : null,
+                cancellationToken);
+            return (
+                sparseOutcomes.Count > 0 ? sparseOutcomes[0] : IntentStatus.Recorded,
+                sparseDeferred is { Length: > 0 } ? sparseDeferred[0] : null);
         }
 
         if (!leader)
         {
-            var followerStatus = await followerTcs!.Task.WaitAsync(cancellationToken);
-            return (followerStatus, null);
+            return await followerTcs!.Task.WaitAsync(cancellationToken);
         }
 
         try
@@ -226,13 +233,27 @@ public sealed partial class ServerWorkflowRuntime
 
             if (followers is null)
             {
-                var (_, singleOutcomes) = await this.dispatcher.StartAndClaimWithOutcomesAsync([allocation], this.pendingLimits, cancellationToken);
-                return (singleOutcomes.Count > 0 ? singleOutcomes[0] : IntentStatus.Recorded, null);
+                var (_, singleOutcomes, singleDeferred) = await this.dispatcher.StartAndClaimWithDeferredOutcomesAsync(
+                    [allocation],
+                    this.pendingLimits,
+                    deferLocalWorkerDispatch ? SingleDeferredMask : null,
+                    cancellationToken);
+                return (
+                    singleOutcomes.Count > 0 ? singleOutcomes[0] : IntentStatus.Recorded,
+                    singleDeferred is { Length: > 0 } ? singleDeferred[0] : null);
             }
             else
             {
-                var allocations = new AllocationRequest[1 + followers.Count];
+                int batchLen = 1 + followers.Count;
+                var allocations = new AllocationRequest[batchLen];
                 allocations[0] = allocation;
+                bool[]? deferMask = null;
+                if (deferLocalWorkerDispatch)
+                {
+                    deferMask = new bool[batchLen];
+                    deferMask[0] = true;
+                }
+
                 try
                 {
                     for (int i = 0; i < followers.Count; i++)
@@ -244,16 +265,30 @@ public sealed partial class ServerWorkflowRuntime
                         }
 
                         allocations[1 + i] = entry.Allocation;
+                        if (entry.DeferLocalWorkerDispatch)
+                        {
+                            deferMask ??= new bool[batchLen];
+                            deferMask[1 + i] = true;
+                        }
                     }
 
-                    var (_, groupOutcomes) = await this.dispatcher.StartAndClaimWithOutcomesAsync(allocations, this.pendingLimits, CancellationToken.None);
+                    var (_, groupOutcomes, groupDeferred) = await this.dispatcher.StartAndClaimWithDeferredOutcomesAsync(
+                        allocations,
+                        this.pendingLimits,
+                        deferMask,
+                        CancellationToken.None);
                     for (int i = 0; i < followers.Count; i++)
                     {
                         IntentStatus status = (1 + i) < groupOutcomes.Count ? groupOutcomes[1 + i] : IntentStatus.Recorded;
-                        followers[i].Tcs.TrySetResult(status);
+                        Action? followerDeferred = groupDeferred is not null && (1 + i) < groupDeferred.Length
+                            ? groupDeferred[1 + i]
+                            : null;
+                        followers[i].Tcs.TrySetResult((status, followerDeferred));
                     }
 
-                    return (groupOutcomes.Count > 0 ? groupOutcomes[0] : IntentStatus.Recorded, null);
+                    return (
+                        groupOutcomes.Count > 0 ? groupOutcomes[0] : IntentStatus.Recorded,
+                        groupDeferred is { Length: > 0 } ? groupDeferred[0] : null);
                 }
                 catch (Exception error)
                 {
@@ -332,15 +367,27 @@ public sealed partial class ServerWorkflowRuntime
                 }
 
                 var allocations = new AllocationRequest[batch.Count];
+                bool[]? deferMask = null;
                 for (int i = 0; i < batch.Count; i++)
                 {
                     allocations[i] = batch[i].Allocation;
+                    if (batch[i].DeferLocalWorkerDispatch)
+                    {
+                        deferMask ??= new bool[batch.Count];
+                        deferMask[i] = true;
+                    }
                 }
 
-                var (_, outcomes) = await this.dispatcher.StartAndClaimWithOutcomesAsync(allocations, this.pendingLimits, CancellationToken.None);
+                var (_, outcomes, deferred) = await this.dispatcher.StartAndClaimWithDeferredOutcomesAsync(
+                    allocations,
+                    this.pendingLimits,
+                    deferMask,
+                    CancellationToken.None);
                 for (int i = 0; i < batch.Count; i++)
                 {
-                    batch[i].Tcs.TrySetResult(i < outcomes.Count ? outcomes[i] : IntentStatus.Recorded);
+                    IntentStatus status = i < outcomes.Count ? outcomes[i] : IntentStatus.Recorded;
+                    Action? deferredAction = deferred is not null && i < deferred.Length ? deferred[i] : null;
+                    batch[i].Tcs.TrySetResult((status, deferredAction));
                 }
             }
             catch (Exception error)
@@ -357,7 +404,8 @@ public sealed partial class ServerWorkflowRuntime
         string Tenant,
         string Scope,
         AllocationRequest Allocation,
-        TaskCompletionSource<IntentStatus> Tcs);
+        bool DeferLocalWorkerDispatch,
+        TaskCompletionSource<(IntentStatus Status, Action? DeferredDispatch)> Tcs);
 }
 
 internal sealed class ServerDirectClaimSession : IAsyncDisposable
