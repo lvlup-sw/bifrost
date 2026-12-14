@@ -1,0 +1,51 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "InferenceSourceEvidenceV1.json",
+    "type": "object",
+    "properties": {
+        "source": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Logical source or corpus identifier."
+        },
+        "revision": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Source revision identifier."
+        },
+        "sha256": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Lowercase hexadecimal SHA-256 content digest."
+        },
+        "indexVersion": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Optional index version for retrieved chunks."
+        },
+        "retrievalProfile": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Optional retrieval profile name."
+        },
+        "retrievalModel": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Optional retrieval model identifier."
+        }
+    },
+    "required": [
+        "source",
+        "revision",
+        "sha256"
+    ],
+    "description": "Citation / retrieval source digest recorded inside `WorkflowInferenceEvidenceV1`.",
+    "additionalProperties": true
+}

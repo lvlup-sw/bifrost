@@ -1,0 +1,44 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "StagedTerminalEmissionV1.json",
+    "type": "object",
+    "properties": {
+        "terminalKey": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Named `End` node key in the workflow graph."
+        },
+        "schemaId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Portable message schema identifier."
+        },
+        "messageVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Application message schema version (`>= 1`)."
+        },
+        "digest": {
+            "type": "string",
+            "minLength": 71,
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "Canonical SHA-256 digest of `payload` (`sha256:<64 lowercase hex>`)."
+        },
+        "payload": {
+            "description": "Projected terminal message JSON payload."
+        }
+    },
+    "required": [
+        "terminalKey",
+        "schemaId",
+        "messageVersion",
+        "digest",
+        "payload"
+    ],
+    "description": "Named `End` terminal message emission pre-staged when a continuation reaches an emitting terminal node.",
+    "additionalProperties": true
+}

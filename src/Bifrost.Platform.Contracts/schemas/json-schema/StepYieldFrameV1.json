@@ -1,0 +1,28 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "StepYieldFrameV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "yield",
+            "description": "Frame discriminator (`yield`)."
+        },
+        "recheckAtUtc": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "ISO-8601 UTC instant at which the server should re-dispatch the visit."
+        },
+        "reason": {
+            "type": "string",
+            "description": "Optional diagnostic reason describing the external wait condition."
+        }
+    },
+    "required": [
+        "kind",
+        "recheckAtUtc"
+    ],
+    "description": "`kind: \"yield\"` NDJSON terminal frame mapping `DurableHandlerYield` so the worker\nreleases its execution slot and allocator lease until `recheckAtUtc` (`R6`).",
+    "additionalProperties": true
+}

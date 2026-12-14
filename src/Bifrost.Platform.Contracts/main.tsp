@@ -31,6 +31,7 @@ import "./Design/DesignUnit.tsp";
 import "./Design/DesignUnitLink.tsp";
 import "./Design/DesignUnitState.tsp";
 import "./Design/DesignUnitResult.tsp";
+import "./Server/HandlerProtocolV1.tsp";
 
 using JsonSchema;
 

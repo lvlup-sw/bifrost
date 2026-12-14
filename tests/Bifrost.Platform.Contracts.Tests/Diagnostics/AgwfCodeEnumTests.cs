@@ -67,6 +67,7 @@ public sealed class AgwfCodeEnumTests
         ("ForkFrameConflict", "AGWF050"),
         ("InvalidStepIdentifier", "AGWF051"),
         ("RetryMaxAttemptsAboveLimit", "AGWF052"),
+        ("DuplicateAttemptStepKey", "AGWF053"),
     ];
 
     // Serialize → wire string.

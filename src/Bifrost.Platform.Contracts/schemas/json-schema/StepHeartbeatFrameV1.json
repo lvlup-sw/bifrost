@@ -1,0 +1,28 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "StepHeartbeatFrameV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "heartbeat",
+            "description": "Frame discriminator (`heartbeat`)."
+        },
+        "observedAtUtc": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "ISO-8601 UTC timestamp when the worker emitted the heartbeat."
+        },
+        "progressDetail": {
+            "type": "string",
+            "description": "Optional human-readable progress note for live inspection."
+        }
+    },
+    "required": [
+        "kind",
+        "observedAtUtc"
+    ],
+    "description": "`kind: \"heartbeat\"` NDJSON frame streamed on `POST /bifrost/v1/steps:execute`\nto keep L7 proxies alive and feed batched server lease renewal.",
+    "additionalProperties": true
+}
