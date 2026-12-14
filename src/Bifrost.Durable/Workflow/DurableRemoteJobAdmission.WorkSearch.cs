@@ -85,7 +85,8 @@ internal sealed partial class DurableRemoteJobAdmission
 
         AllocationReceipt? initialCursor = cursor;
         var visible = new List<JobStatusV1>(selection.Limit);
-        Guid? lastVisible = null;
+        bool hasMoreDocuments = false;
+        bool exhaustedDocuments = false;
         for (int scanned = 0; scanned < SearchScanBudget; scanned += SearchBatchSize)
         {
             var receipts = await this.ReadSearchBatchAsync(principal.TenantId, selection, cursor, cancellationToken);
@@ -119,23 +120,45 @@ internal sealed partial class DurableRemoteJobAdmission
 
                 if (visible.Count == selection.Limit)
                 {
-                    return new(visible, lastVisible);
+                    hasMoreDocuments = true;
+                    break;
                 }
 
                 visible.Add(item);
-                lastVisible = status.Receipt.WorkId;
+            }
+
+            if (hasMoreDocuments)
+            {
+                break;
             }
 
             if (receipts.Count < SearchBatchSize)
             {
-                return await this.MergeKernelSearchItemsAsync(principal, selection, initialCursor, visible, allows, granted, cancellationToken);
+                exhaustedDocuments = true;
+                break;
             }
 
             cursor = receipts[^1];
         }
 
-        var overflow = await this.ReadSearchBatchAsync(principal.TenantId, selection, cursor, cancellationToken, limit: 1);
-        return overflow.Count == 0 ? new(visible, null) : new([], null, WindowTooBroad: true);
+        if (!hasMoreDocuments && !exhaustedDocuments)
+        {
+            var overflow = await this.ReadSearchBatchAsync(principal.TenantId, selection, cursor, cancellationToken, limit: 1);
+            if (overflow.Count > 0)
+            {
+                return new([], null, WindowTooBroad: true);
+            }
+        }
+
+        return await this.MergeKernelSearchItemsAsync(
+            principal,
+            selection,
+            initialCursor,
+            visible,
+            hasMoreDocuments,
+            allows,
+            granted,
+            cancellationToken);
     }
 
     private async Task<IReadOnlyList<AllocationReceipt>> ReadSearchBatchAsync(

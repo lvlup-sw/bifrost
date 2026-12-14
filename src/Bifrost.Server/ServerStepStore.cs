@@ -55,31 +55,39 @@ public sealed class ServerStepStore
     // (a kernel lease). Each fence below accepts either; a run never has both.
     private const string FencedWriteMemoSql = """
         WITH active_lease AS (
-            SELECT 1
-            FROM bifrost_allocation.intent
-            WHERE tenant = $1
-              AND invocation_id = $2
-              AND generation = $3
-              AND work_id = $4
-              AND lease_id = $5
-              AND outcome_kind IS NULL
-              AND lease_expires_at > clock_timestamp()
+            SELECT ok
+            FROM (
+                SELECT 1 AS ok
+                FROM bifrost_allocation.intent
+                WHERE tenant = $1
+                  AND invocation_id = $2
+                  AND generation = $3
+                  AND work_id = $4
+                  AND lease_id = $5
+                  AND outcome_kind IS NULL
+                  AND lease_expires_at > clock_timestamp()
+                FOR SHARE
+            ) AS carrier_lease
             UNION ALL
-            SELECT 1
-            FROM bifrost_server.workflow_slot AS s
-            JOIN bifrost_server.workflow_run AS wr
-              ON wr.tenant = s.tenant
-             AND wr.workflow_name = s.workflow_name
-             AND wr.workflow_version = s.workflow_version
-             AND wr.scope = s.scope
-            WHERE s.tenant = $1
-              AND s.work_id = $4
-              AND s.invocation_id = $2
-              AND wr.active_work_id = s.work_id
-              AND wr.generation = $3
-              AND wr.status = 'Running'
-              AND wr.lease_id = $5
-              AND wr.lease_expires_at > clock_timestamp()
+            SELECT ok
+            FROM (
+                SELECT 1 AS ok
+                FROM bifrost_server.workflow_slot AS s
+                JOIN bifrost_server.workflow_run AS wr
+                  ON wr.tenant = s.tenant
+                 AND wr.workflow_name = s.workflow_name
+                 AND wr.workflow_version = s.workflow_version
+                 AND wr.scope = s.scope
+                WHERE s.tenant = $1
+                  AND s.work_id = $4
+                  AND s.invocation_id = $2
+                  AND wr.active_work_id = s.work_id
+                  AND wr.generation = $3
+                  AND wr.status = 'Running'
+                  AND wr.lease_id = $5
+                  AND wr.lease_expires_at > clock_timestamp()
+                FOR SHARE OF wr
+            ) AS kernel_lease
         ),
         inserted AS (
             INSERT INTO bifrost_effects.attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
@@ -241,32 +249,32 @@ public sealed class ServerStepStore
     /// <summary>
     /// Persists a sub-step memo under the active lease token fence, rejecting expired, evicted, or cross-effect-scope writes.
     /// </summary>
-    /// <param name="leaseToken">The signed lease token.</param>
-    /// <param name="tenant">The expected tenant.</param>
-    /// <param name="effectScope">The invariant visit effect scope.</param>
-    /// <param name="stepKey">The sub-step key.</param>
-    /// <param name="schemaId">Optional portable schema identifier.</param>
-    /// <param name="value">The JSON payload to memoize.</param>
+    /// <param name="request">The fenced memo write request.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <param name="expectedInvocationId">Optional expected invocation identifier verified against the lease token.</param>
-    /// <param name="expectedWorkId">Optional expected work identifier verified against the lease token.</param>
     /// <returns>The fence status, stored JSON payload, and stored schema identifier when applied.</returns>
     public async ValueTask<(LeaseFenceStatus Status, JsonElement? StoredValue, string? StoredSchemaId)> WriteFencedMemoAsync(
-        string leaseToken,
-        string tenant,
-        string effectScope,
-        string stepKey,
-        string? schemaId,
-        JsonElement value,
-        CancellationToken cancellationToken = default,
-        Guid? expectedInvocationId = null,
-        Guid? expectedWorkId = null)
+        ServerMemoWriteRequest request,
+        CancellationToken cancellationToken = default)
     {
-        var check = this.VerifyTokenClaims(leaseToken, tenant, effectScope, expectedInvocationId, expectedWorkId, out var claims);
+        ArgumentNullException.ThrowIfNull(request);
+        var check = this.VerifyTokenClaims(
+            request.LeaseToken,
+            request.Tenant,
+            request.EffectScope,
+            request.InvocationId,
+            request.WorkId,
+            out var claims);
         if (check != LeaseFenceStatus.Applied || claims is null)
         {
             return (check, null, null);
         }
+
+        string rawValueJson = request.Value switch
+        {
+            null => "null",
+            JsonElement element => element.GetRawText(),
+            _ => JsonSerializer.Serialize(request.Value, ServerWireJson.Options),
+        };
 
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand(FencedWriteMemoSql, connection);
@@ -276,9 +284,9 @@ public sealed class ServerStepStore
         command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = claims.WorkId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = claims.LeaseId });
         command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = claims.EffectScope });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = stepKey });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)schemaId ?? DBNull.Value });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = value.GetRawText() });
+        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = request.StepKey });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)request.SchemaId ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = rawValueJson });
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken) || !reader.GetBoolean(0))
@@ -324,7 +332,8 @@ public sealed class ServerStepStore
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         if (!await LockActiveLeaseAsync(tx, claims, cancellationToken) &&
-            !await IsLeaseActiveAsync(tx, claims, cancellationToken, MaterializeCarrierSql))
+            !await IsLeaseActiveAsync(tx, claims, cancellationToken, MaterializeCarrierSql) &&
+            !await LockActiveLeaseAsync(tx, claims, cancellationToken))
         {
             return (LeaseFenceStatus.StaleLease, null);
         }

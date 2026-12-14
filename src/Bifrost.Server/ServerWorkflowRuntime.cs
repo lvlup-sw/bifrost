@@ -37,6 +37,8 @@ public sealed partial class ServerWorkflowRuntime
 {
     internal const string EmptyGraphDigest = "0000000000000000000000000000000000000000000000000000000000000000";
 
+    private const int ResidentPayloadRingMask = 0xFFFF;
+
     private static readonly IReadOnlyDictionary<string, int> EmptyLoopIterations = new Dictionary<string, int>(StringComparer.Ordinal);
 
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
@@ -54,7 +56,10 @@ public sealed partial class ServerWorkflowRuntime
     private readonly ConcurrentDictionary<string, RegisteredWorkflowBinding> workflowsByKey = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string Tenant, Guid InvocationId), int> attemptCounts = new(concurrencyLevel: 64, capacity: 256);
     private readonly ConcurrentDictionary<Guid, DispatchedGrantPayload> residentPayloadsByInvocation = new(concurrencyLevel: 64, capacity: 256);
+    private readonly Guid[] residentPayloadRing = new Guid[ResidentPayloadRingMask + 1];
+    private readonly Lock[] residentRingLocks;
     private readonly ConcurrentDictionary<(string Tenant, string WorkflowName, int WorkflowVersion, string Scope), TaskCompletionSource<bool>> attachWaiters = new(concurrencyLevel: 64, capacity: 256);
+    private int residentPayloadCursor = -1;
     private int residentPayloadCount;
 
     /// <summary>Initializes a new instance of the <see cref="ServerWorkflowRuntime"/> class.</summary>
@@ -101,6 +106,13 @@ public sealed partial class ServerWorkflowRuntime
         this.allocationLimits = new AllocationLimits { Pool = cap, PerTenant = cap, FirstInFirstOut = true };
         int pendingCap = Math.Max(131_072, cap * 1024);
         this.pendingLimits = new WorkflowPendingLimits { Pool = pendingCap, PerTenant = pendingCap };
+        var ringLocks = new Lock[64];
+        for (int i = 0; i < ringLocks.Length; i++)
+        {
+            ringLocks[i] = new Lock();
+        }
+
+        this.residentRingLocks = ringLocks;
         this.kernel = new ServerKernel(this);
     }
 
@@ -232,13 +244,21 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken = default)
     {
         Action? deferred = null;
-        var receipt = await this.StartJobCoreAsync(
-            tenant,
-            request,
-            deferLocalWorkerDispatch: true,
-            cancellationToken,
-            onDeferredDispatch: action => deferred = action);
-        return (receipt, deferred);
+        try
+        {
+            var receipt = await this.StartJobCoreAsync(
+                tenant,
+                request,
+                deferLocalWorkerDispatch: true,
+                cancellationToken,
+                onDeferredDispatch: action => deferred = action);
+            return (receipt, deferred);
+        }
+        catch (Exception)
+        {
+            deferred?.Invoke();
+            throw;
+        }
     }
 
     private async ValueTask<ServerJobStatusReceipt> StartJobCoreAsync(
@@ -508,7 +528,10 @@ public sealed partial class ServerWorkflowRuntime
                    i.lease_id,
                    i.lease_expires_at > clock_timestamp()
             FROM bifrost_allocation.intent AS i
-            WHERE i.tenant = $1 AND (i.invocation_id = $2 OR i.work_id = $2)
+            WHERE i.tenant = $1
+              AND (i.invocation_id = $2 OR i.work_id = $2)
+              AND (i.scope LIKE 'job:%' OR i.scope LIKE 'jobs:%')
+              AND i.payload <> ''
             LIMIT 1
             """,
             connection);
@@ -529,7 +552,14 @@ public sealed partial class ServerWorkflowRuntime
         string? reason = await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetString(5);
         bool hasLease = !await reader.IsDBNullAsync(6, cancellationToken) && !await reader.IsDBNullAsync(7, cancellationToken) && reader.GetBoolean(7);
 
-        var payload = JsonSerializer.Deserialize<DispatchedGrantPayload>(payloadText, WireOptions);
+        var payload = string.IsNullOrWhiteSpace(payloadText)
+            ? null
+            : JsonSerializer.Deserialize<DispatchedGrantPayload>(payloadText, WireOptions);
+        if (payload is not null && !string.IsNullOrEmpty(payload.Kind) && !string.Equals(payload.Kind, "job", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
         string status = outcomeKind switch
         {
             1 => "Succeeded",
@@ -587,7 +617,10 @@ public sealed partial class ServerWorkflowRuntime
         SpeculativeContinuationV1 continuation;
         if (request.PrecomputedStart is not null && request.PrecomputedStart.ExpectedRunRevision == 0)
         {
-            continuation = request.PrecomputedStart;
+            var snappedLoops = SnapshotLoopIterations(request.PrecomputedStart.LoopIterations);
+            continuation = ReferenceEquals(snappedLoops, request.PrecomputedStart.LoopIterations)
+                ? request.PrecomputedStart
+                : request.PrecomputedStart with { LoopIterations = snappedLoops };
         }
         else
         {
@@ -1372,13 +1405,17 @@ public sealed partial class ServerWorkflowRuntime
                     resultText = null;
                 }
 
-                await this.ApplyWorkflowStepOutcomeAsync(
+                stepOutcome = await this.ApplyWorkflowStepOutcomeAsync(
                     currentGrant,
                     currentLease,
                     currentPayload,
                     stepOutcome,
                     speculative,
                     cancellationToken);
+                if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.ReviewRequired)
+                {
+                    resultText = null;
+                }
             }
             else if (grant.DirectSingleSlotRunToken is { } directRunToken &&
                      stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
@@ -1877,7 +1914,7 @@ public sealed partial class ServerWorkflowRuntime
         return (await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken))!;
     }
 
-    private async Task ApplyWorkflowStepOutcomeAsync(
+    private async ValueTask<StepExecutionOutcome> ApplyWorkflowStepOutcomeAsync(
         AllocatedWorkGrant grant,
         AllocationLease lease,
         DispatchedGrantPayload payload,
@@ -1892,42 +1929,16 @@ public sealed partial class ServerWorkflowRuntime
 
         if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.ReviewRequired)
         {
-            await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-            await using var quarantineCmd = new NpgsqlCommand(
-                """
-                UPDATE bifrost_server.workflow_run
-                SET status = $5,
-                    revision = revision + 1,
-                    lease_id = NULL,
-                    lease_expires_at = NULL,
-                    updated_at = clock_timestamp()
-                WHERE tenant = $1
-                  AND workflow_name = $2
-                  AND workflow_version = $3
-                  AND scope = $4
-                  AND generation = $6
-                  AND ((active_work_id = $7 AND lease_id = $8 AND lease_expires_at > clock_timestamp())
-                       OR EXISTS (
-                           SELECT 1 FROM bifrost_allocation.intent AS ai
-                           WHERE ai.tenant = $1 AND ai.work_id = $7 AND ai.lease_id = $8
-                             AND ai.outcome_kind IS NULL AND ai.lease_expires_at > clock_timestamp()))
-                """,
-                conn);
-            quarantineCmd.Parameters.AddWithValue(tenant);
-            quarantineCmd.Parameters.AddWithValue(workflowName);
-            quarantineCmd.Parameters.AddWithValue(workflowVersion);
-            quarantineCmd.Parameters.AddWithValue(scope);
-            quarantineCmd.Parameters.AddWithValue(ServerWorkflowRunStatus.ReviewRequired.ToString());
-            quarantineCmd.Parameters.AddWithValue(payload.EffectiveGeneration);
-            quarantineCmd.Parameters.AddWithValue(grant.WorkId);
-            quarantineCmd.Parameters.AddWithValue(lease.LeaseId);
-            int rows = await quarantineCmd.ExecuteNonQueryAsync(cancellationToken);
-            if (rows > 0)
-            {
-                this.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
-            }
-
-            return;
+            await this.QuarantineWorkflowStepLeaseAsync(
+                tenant,
+                workflowName,
+                workflowVersion,
+                scope,
+                payload.EffectiveGeneration,
+                grant.WorkId,
+                lease.LeaseId,
+                cancellationToken);
+            return stepOutcome;
         }
 
         if (speculative is not null && stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded)
@@ -1947,7 +1958,7 @@ public sealed partial class ServerWorkflowRuntime
                 requiredLeaseId: lease.LeaseId);
             if (casApplied)
             {
-                return;
+                return stepOutcome;
             }
         }
 
@@ -1955,13 +1966,34 @@ public sealed partial class ServerWorkflowRuntime
         {
             if (!await this.IsStepLeaseStillActiveAsync(tenant, grant.WorkId, lease.LeaseId, cancellationToken))
             {
-                return;
+                return stepOutcome;
+            }
+
+            if (await this.stepExecutor.StepStore.HasUnconfirmedExternalEffectsAsync(
+                tenant,
+                grant.InvocationId,
+                grant.WorkId,
+                cancellationToken))
+            {
+                await this.QuarantineWorkflowStepLeaseAsync(
+                    tenant,
+                    workflowName,
+                    workflowVersion,
+                    scope,
+                    payload.EffectiveGeneration,
+                    grant.WorkId,
+                    lease.LeaseId,
+                    cancellationToken);
+                return new StepExecutionOutcome
+                {
+                    Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
+                };
             }
 
             var current = await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
             if (current is null || current.Generation != payload.EffectiveGeneration || IsTerminal(current.Status) || current.Status == ServerWorkflowRunStatus.Paused)
             {
-                return;
+                return stepOutcome;
             }
 
             object? stepArg = stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded && stepOutcome.Result is { } res
@@ -2001,7 +2033,7 @@ public sealed partial class ServerWorkflowRuntime
                     grant.WorkId,
                     lease.LeaseId,
                     cancellationToken);
-                return;
+                return stepOutcome;
             }
 
             if (await this.TryCommitContinuationCasAsync(
@@ -2018,8 +2050,56 @@ public sealed partial class ServerWorkflowRuntime
                 requiredWorkId: grant.WorkId,
                 requiredLeaseId: lease.LeaseId))
             {
-                return;
+                return stepOutcome;
             }
+        }
+
+        return stepOutcome;
+    }
+
+    private async Task QuarantineWorkflowStepLeaseAsync(
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        long expectedGeneration,
+        Guid requiredWorkId,
+        Guid requiredLeaseId,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var quarantineCmd = new NpgsqlCommand(
+            """
+            UPDATE bifrost_server.workflow_run
+            SET status = $5,
+                revision = revision + 1,
+                lease_id = NULL,
+                lease_expires_at = NULL,
+                updated_at = clock_timestamp()
+            WHERE tenant = $1
+              AND workflow_name = $2
+              AND workflow_version = $3
+              AND scope = $4
+              AND generation = $6
+              AND ((active_work_id = $7 AND lease_id = $8 AND lease_expires_at > clock_timestamp())
+                   OR EXISTS (
+                       SELECT 1 FROM bifrost_allocation.intent AS ai
+                       WHERE ai.tenant = $1 AND ai.work_id = $7 AND ai.lease_id = $8
+                         AND ai.outcome_kind IS NULL AND ai.lease_expires_at > clock_timestamp()))
+            """,
+            conn);
+        quarantineCmd.Parameters.AddWithValue(tenant);
+        quarantineCmd.Parameters.AddWithValue(workflowName);
+        quarantineCmd.Parameters.AddWithValue(workflowVersion);
+        quarantineCmd.Parameters.AddWithValue(scope);
+        quarantineCmd.Parameters.AddWithValue(ServerWorkflowRunStatus.ReviewRequired.ToString());
+        quarantineCmd.Parameters.AddWithValue(expectedGeneration);
+        quarantineCmd.Parameters.AddWithValue(requiredWorkId);
+        quarantineCmd.Parameters.AddWithValue(requiredLeaseId);
+        int rows = await quarantineCmd.ExecuteNonQueryAsync(cancellationToken);
+        if (rows > 0)
+        {
+            this.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
         }
     }
 
@@ -2507,7 +2587,7 @@ public sealed partial class ServerWorkflowRuntime
             CurrentNode = currentNode,
             ExpectedRunRevision = expectedRunRevision,
             CurrentState = currentState,
-            LoopIterations = loopIterations,
+            LoopIterations = SnapshotLoopIterations(loopIterations),
         };
 
         var grantPayload = CreateCompactGrantPayload(
@@ -2559,25 +2639,45 @@ public sealed partial class ServerWorkflowRuntime
                 Generation = generation,
             });
 
-        await this.dispatcher.StartAndClaimAsync([allocation], this.pendingLimits, cancellationToken);
+        try
+        {
+            await this.dispatcher.StartAndClaimAsync([allocation], this.pendingLimits, cancellationToken);
+        }
+        catch (Exception)
+        {
+            this.TryTakeResidentGrantPayload(invocationId, out _);
+            throw;
+        }
     }
+
+    internal static IReadOnlyDictionary<string, int> SnapshotLoopIterations(IReadOnlyDictionary<string, int>? loops) =>
+        loops is null || loops.Count == 0
+            ? HttpStepExecutor.SharedEmptyLoops
+            : new Dictionary<string, int>(loops, StringComparer.Ordinal);
 
     internal int ResidentPayloadCount => Volatile.Read(ref this.residentPayloadCount);
 
     internal void CacheResidentGrantPayload(Guid invocationId, DispatchedGrantPayload hydratedPayload)
     {
-        if (Volatile.Read(ref this.residentPayloadCount) >= 65_536)
+        if (!this.residentPayloadsByInvocation.TryAdd(invocationId, hydratedPayload))
         {
+            this.residentPayloadsByInvocation[invocationId] = hydratedPayload;
             return;
         }
 
-        if (this.residentPayloadsByInvocation.TryAdd(invocationId, hydratedPayload))
+        Interlocked.Increment(ref this.residentPayloadCount);
+        int slot = Interlocked.Increment(ref this.residentPayloadCursor) & ResidentPayloadRingMask;
+        Guid displaced;
+        lock (this.residentRingLocks[slot & 63])
         {
-            Interlocked.Increment(ref this.residentPayloadCount);
-            return;
+            displaced = this.residentPayloadRing[slot];
+            this.residentPayloadRing[slot] = invocationId;
         }
 
-        this.residentPayloadsByInvocation[invocationId] = hydratedPayload;
+        if (displaced != Guid.Empty && displaced != invocationId)
+        {
+            this.TryTakeResidentGrantPayload(displaced, out _);
+        }
     }
 
     private bool TryTakeResidentGrantPayload(Guid invocationId, out DispatchedGrantPayload? hydratedPayload)
@@ -2935,53 +3035,6 @@ public sealed partial class ServerWorkflowRuntime
         return HydrateCompactStagedDispatchElement(root);
     }
 
-    internal static string SerializeCompactCheckpointEntry(
-        int revision,
-        long generation,
-        string nodeKey,
-        string effectScope,
-        StateEnvelopeV1 state,
-        IReadOnlyDictionary<string, int>? loops,
-        StagedDispatchIntentV1? staged,
-        DateTimeOffset recordedAtUtc)
-    {
-        JsonElement payloadEl = UnwrapOrSerializeJsonElement(state.Payload);
-        bool canInlineCompactState =
-            state.SchemaVersion == 1 &&
-            string.Equals(state.Encoding, "inline", StringComparison.Ordinal) &&
-            state.MaxInlineBytes == 262_144 &&
-            MatchesPrefixedSha256(JsonMarshal.GetRawUtf8Value(payloadEl), state.Digest);
-
-        CompactStoredStagedDispatch? compactStaged = staged is null
-            ? null
-            : new CompactStoredStagedDispatch
-            {
-                JobName = staged.JobName,
-                JobVersion = staged.JobVersion != 1 ? staged.JobVersion : null,
-                OperationKey = staged.OperationKey,
-                RequestSchemaId = staged.RequestSchemaId,
-                DeadlineUtc = staged.DeadlineUtc,
-                Request = UnwrapOrSerializeJsonElement(staged.Request),
-                FairnessKey = string.IsNullOrEmpty(staged.FairnessKey) ? null : staged.FairnessKey,
-                Pool = string.IsNullOrEmpty(staged.Pool) ? null : staged.Pool,
-            };
-
-        var entry = new CompactStoredCheckpointEntry
-        {
-            Revision = revision,
-            Generation = generation != 1L ? generation : null,
-            NodeKey = nodeKey,
-            EffectScope = effectScope,
-            StateSchemaId = canInlineCompactState ? state.SchemaId : null,
-            StatePayload = canInlineCompactState ? payloadEl : null,
-            FullState = canInlineCompactState ? null : state,
-            Loops = loops is { Count: > 0 } ? loops : null,
-            CompactDispatch = compactStaged,
-            RecordedEpochMs = recordedAtUtc.ToUnixTimeMilliseconds(),
-        };
-        return HttpStepExecutor.SerializeToString(entry, ServerWireJson.CompactStoredCheckpointEntry);
-    }
-
     private static StagedDispatchIntentV1 HydrateCompactStagedDispatchElement(JsonElement el) =>
         new()
         {
@@ -3241,43 +3294,4 @@ internal sealed record CompactStoredStagedDispatch
     [JsonPropertyName("o")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Pool { get; init; }
-}
-
-internal sealed record CompactStoredCheckpointEntry
-{
-    [JsonPropertyName("r")]
-    public required int Revision { get; init; }
-
-    [JsonPropertyName("g")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public long? Generation { get; init; }
-
-    [JsonPropertyName("n")]
-    public required string NodeKey { get; init; }
-
-    [JsonPropertyName("e")]
-    public required string EffectScope { get; init; }
-
-    [JsonPropertyName("i")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? StateSchemaId { get; init; }
-
-    [JsonPropertyName("p")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public JsonElement? StatePayload { get; init; }
-
-    [JsonPropertyName("s")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public StateEnvelopeV1? FullState { get; init; }
-
-    [JsonPropertyName("l")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyDictionary<string, int>? Loops { get; init; }
-
-    [JsonPropertyName("c")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public CompactStoredStagedDispatch? CompactDispatch { get; init; }
-
-    [JsonPropertyName("m")]
-    public required long RecordedEpochMs { get; init; }
 }

@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+using System.Data;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -156,7 +157,8 @@ internal static class EmbeddedWorkflowKernelStore
             SELECT 1
             FROM bifrost_server.workflow_run AS wr
             WHERE wr.tenant = $1
-              AND wr.scope = $2)
+              AND wr.scope = $2
+              AND wr.generation >= $3)
         """;
 
     private const string HasKernelRunForServiceScopeSql = """
@@ -223,7 +225,7 @@ internal static class EmbeddedWorkflowKernelStore
                wr.current_node
         FROM bifrost_server.workflow_run AS wr
         WHERE wr.service_schema = $1
-          AND wr.status IN ('Running', 'Waiting')
+          AND wr.status IN ('Running', 'Waiting', 'Paused')
           AND wr.current_node IS NOT NULL
           AND ($2::text IS NULL OR wr.tenant = $2)
           AND ($3::text IS NULL OR wr.deployment_id = $3)
@@ -260,7 +262,54 @@ internal static class EmbeddedWorkflowKernelStore
           AND wr.service_schema = $2
           AND wr.status = 'Running'
           AND wr.active_work_id = s.work_id
-          AND (s.invocation_id = $3 OR wr.staged_dispatch->>'i' = $4)
+          AND ((wr.staged_dispatch IS NOT NULL AND wr.staged_dispatch->>'i' = $4)
+               OR (wr.staged_dispatch IS NULL AND s.invocation_id = $3))
+        LIMIT 1
+        """;
+
+    private const string ReadQueuedKernelWorkByInvocationIdSql =
+        "SELECT wq.pool, wq.invocation_id, wq.queued_at, " +
+        KernelRunProjectionColumns + """
+         FROM bifrost_server.workflow_queue AS wq
+        JOIN bifrost_server.workflow_run AS wr
+          ON wr.tenant = wq.tenant
+         AND wr.workflow_name = wq.workflow_name
+         AND wr.workflow_version = wq.workflow_version
+         AND wr.scope = wq.scope
+        WHERE wq.tenant = $1
+          AND wr.service_schema = $2
+          AND wr.status = 'Running'
+          AND wr.active_work_id IS NULL
+          AND wr.lease_id IS NULL
+          AND (wq.invocation_id = $3 OR wr.staged_dispatch->>'i' = $4)
+        LIMIT 1
+        """;
+
+    private const string ReadCheckpointKernelWorkByInvocationIdSql =
+        "SELECT wc.revision, wc.node_key, wc.state_envelope::text, wc.staged_dispatch::text, wc.recorded_at, " +
+        "EXISTS (SELECT 1 FROM bifrost_server.workflow_checkpoint AS later_cp WHERE later_cp.run_id = wr.run_id AND later_cp.revision > wc.revision AND later_cp.node_key IS NOT NULL) AS has_later_step, " +
+        "stop_ev.actor, stop_ev.reason, stop_ev.recorded_at, stop_ev.target_deployment_id, " +
+        KernelRunProjectionColumns + """
+         FROM bifrost_server.workflow_checkpoint AS wc
+        JOIN bifrost_server.workflow_run AS wr
+          ON wr.run_id = wc.run_id
+        LEFT JOIN LATERAL (
+            SELECT oe.actor, oe.reason, oe.recorded_at, oe.target_deployment_id
+            FROM bifrost_server.workflow_operator_event AS oe
+            WHERE wr.stop_decision_id IS NOT NULL
+              AND oe.tenant = wr.tenant
+              AND oe.workflow_name = wr.workflow_name
+              AND oe.workflow_version = wr.workflow_version
+              AND oe.scope = wr.scope
+              AND oe.action = 'WorkStop'
+              AND oe.prior_generation = wr.generation
+            ORDER BY oe.event_id DESC
+            LIMIT 1
+        ) AS stop_ev ON true
+        WHERE wr.tenant = $1
+          AND wr.service_schema = $2
+          AND wc.node_key IS NOT NULL
+          AND wc.staged_dispatch->>'i' = $3
         LIMIT 1
         """;
 
@@ -273,11 +322,31 @@ internal static class EmbeddedWorkflowKernelStore
          AND wr.workflow_name = oe.workflow_name
          AND wr.workflow_version = oe.workflow_version
          AND wr.scope = oe.scope
+         AND wr.generation = oe.prior_generation
         WHERE oe.tenant = $1
           AND oe.action = 'WorkStop'
           AND oe.target_node = $2
           AND wr.service_schema = $3
         ORDER BY oe.event_id DESC
+        LIMIT 1
+        """;
+
+    private const string ReadSettledKernelWorkByWorkIdSql =
+        "SELECT cp.revision, cp.node_key, cp.state_envelope::text, cp.staged_dispatch::text, " +
+        KernelRunProjectionColumns + """
+         FROM bifrost_server.workflow_run AS wr
+        JOIN LATERAL (
+            SELECT wc.revision, wc.node_key, wc.state_envelope, wc.staged_dispatch
+            FROM bifrost_server.workflow_checkpoint AS wc
+            WHERE wc.run_id = wr.run_id
+              AND wc.node_key IS NOT NULL
+            ORDER BY wc.revision DESC
+            LIMIT 1
+        ) AS cp ON true
+        WHERE wr.tenant = $1
+          AND wr.service_schema = $2
+          AND wr.active_work_id = $3
+          AND wr.status NOT IN ('Running', 'Waiting', 'Paused')
         LIMIT 1
         """;
 
@@ -300,14 +369,47 @@ internal static class EmbeddedWorkflowKernelStore
           AND ($5::text IS NULL OR s.scope = $5)
           AND ($6::bigint IS NULL OR wr.generation = $6)
           AND ($7::text IS NULL OR s.pool = $7)
+          AND ($9::timestamptz IS NULL OR (s.taken_at, s.work_id) < ($9::timestamptz, $10::uuid))
         ORDER BY s.taken_at DESC, s.work_id DESC
         LIMIT $8
+        """;
+
+    private const string CheckWorkflowSchemaSql = """
+        SELECT EXISTS (
+            SELECT 1
+            FROM pg_attribute
+            WHERE attrelid = to_regclass('bifrost_server.workflow_checkpoint')
+              AND attname = 'run_id'
+              AND NOT attisdropped)
         """;
 
     internal static void MarkWorkflowSchemaReady(NpgsqlDataSource dataSource)
     {
         var state = SchemaPresenceCache.GetOrCreateValue(dataSource);
         Volatile.Write(ref state.Value, 1);
+    }
+
+    internal static async ValueTask<bool> IsWorkflowSchemaPresentAsync(
+        NpgsqlDataSource dataSource,
+        CancellationToken cancellationToken)
+    {
+        var state = SchemaPresenceCache.GetOrCreateValue(dataSource);
+        if (Volatile.Read(ref state.Value) == 1)
+        {
+            return true;
+        }
+
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        return await IsWorkflowSchemaPresentAsync(dataSource, conn, null, cancellationToken);
+    }
+
+    internal static async ValueTask<bool> IsWorkflowSchemaPresentAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction? transaction,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(CheckWorkflowSchemaSql, connection, transaction);
+        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     internal static async ValueTask<bool> IsWorkflowSchemaPresentAsync(
@@ -322,8 +424,7 @@ internal static class EmbeddedWorkflowKernelStore
             return true;
         }
 
-        await using var cmd = new NpgsqlCommand("SELECT to_regclass('bifrost_server.workflow_run') IS NOT NULL", connection, transaction);
-        bool exists = await cmd.ExecuteScalarAsync(cancellationToken) is true;
+        bool exists = await IsWorkflowSchemaPresentAsync(connection, transaction, cancellationToken);
         if (exists)
         {
             Volatile.Write(ref state.Value, 1);
@@ -383,8 +484,7 @@ internal static class EmbeddedWorkflowKernelStore
         Guid runId,
         CancellationToken cancellationToken)
     {
-        await using var existsCmd = new NpgsqlCommand("SELECT to_regclass('bifrost_server.workflow_run') IS NOT NULL", connection, transaction);
-        if (await existsCmd.ExecuteScalarAsync(cancellationToken) is not true)
+        if (!await IsWorkflowSchemaPresentAsync(connection, transaction, cancellationToken))
         {
             return null;
         }
@@ -410,6 +510,7 @@ internal static class EmbeddedWorkflowKernelStore
         NpgsqlTransaction? transaction,
         string tenant,
         string scope,
+        long minGeneration,
         CancellationToken cancellationToken)
     {
         if (!await IsWorkflowSchemaPresentAsync(dataSource, connection, transaction, cancellationToken))
@@ -420,6 +521,7 @@ internal static class EmbeddedWorkflowKernelStore
         await using var cmd = new NpgsqlCommand(HasAnyKernelRunInScopeSql, connection, transaction);
         cmd.Parameters.AddWithValue(tenant);
         cmd.Parameters.AddWithValue(scope);
+        cmd.Parameters.AddWithValue(minGeneration);
         return await cmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -517,8 +619,9 @@ internal static class EmbeddedWorkflowKernelStore
             return ([], []);
         }
 
+        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         var open = new List<WorkflowInspectedRun>();
-        await using (var openCmd = new NpgsqlCommand(ReadOpenInspectedKernelRunsSql, conn))
+        await using (var openCmd = new NpgsqlCommand(ReadOpenInspectedKernelRunsSql, conn, tx))
         {
             openCmd.Parameters.AddWithValue(serviceSchema);
             openCmd.Parameters.AddWithValue(workflow.Name);
@@ -536,7 +639,7 @@ internal static class EmbeddedWorkflowKernelStore
         var closed = new List<WorkflowInspectedRun>();
         if (open.Count < maxRuns)
         {
-            await using var closedCmd = new NpgsqlCommand(ReadClosedInspectedKernelRunsSql, conn);
+            await using var closedCmd = new NpgsqlCommand(ReadClosedInspectedKernelRunsSql, conn, tx);
             closedCmd.Parameters.AddWithValue(serviceSchema);
             closedCmd.Parameters.AddWithValue(workflow.Name);
             closedCmd.Parameters.AddWithValue(workflow.Version);
@@ -550,6 +653,7 @@ internal static class EmbeddedWorkflowKernelStore
             }
         }
 
+        await tx.CommitAsync(cancellationToken);
         return (open, closed);
     }
 
@@ -631,65 +735,105 @@ internal static class EmbeddedWorkflowKernelStore
             }
         }
 
-        await using var stopCmd = new NpgsqlCommand(ReadStoppedKernelWorkByWorkIdSql, conn);
-        stopCmd.Parameters.AddWithValue(tenant);
-        stopCmd.Parameters.AddWithValue(workId.ToString("N"));
-        stopCmd.Parameters.AddWithValue(serviceSchema);
-
-        await using (var stopReader = await stopCmd.ExecuteReaderAsync(cancellationToken))
+        await using (var stopCmd = new NpgsqlCommand(ReadStoppedKernelWorkByWorkIdSql, conn))
         {
-            if (!await stopReader.ReadAsync(cancellationToken))
+            stopCmd.Parameters.AddWithValue(tenant);
+            stopCmd.Parameters.AddWithValue(workId.ToString("N"));
+            stopCmd.Parameters.AddWithValue(serviceSchema);
+
+            await using var stopReader = await stopCmd.ExecuteReaderAsync(cancellationToken);
+            if (await stopReader.ReadAsync(cancellationToken))
             {
-                return null;
+                string? stopActor = await stopReader.IsDBNullAsync(0, cancellationToken) ? null : stopReader.GetString(0);
+                string? stopReason = await stopReader.IsDBNullAsync(1, cancellationToken) ? null : stopReader.GetString(1);
+                DateTimeOffset stopRecordedAt = await stopReader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
+                int stoppedRevision = stopReader.GetInt32(3);
+                string? metaText = await stopReader.IsDBNullAsync(4, cancellationToken) ? null : stopReader.GetString(4);
+                var runRow = await ReadStoredKernelRunColumnsAsync(stopReader, 5, cancellationToken);
+
+                (string pool, DateTimeOffset admittedAt) = ReadStopMeta(metaText, runRow.StartedAt);
+
+                await stopReader.CloseAsync();
+                var checkpoints = await ReadKernelCheckpointsAsync(
+                    conn,
+                    null,
+                    runRow.Tenant,
+                    runRow.WorkflowName,
+                    runRow.WorkflowVersion,
+                    runRow.Scope,
+                    stoppedRevision - 1,
+                    1,
+                    cancellationToken);
+                var cp = checkpoints.FirstOrDefault();
+                if (cp is null)
+                {
+                    return null;
+                }
+
+                Guid stepInvId = cp.StagedDispatch?.InvocationId ?? runRow.Origin?.FirstInvocationId ?? workId;
+                return new ResolvedKernelWork(
+                    tenant,
+                    pool,
+                    workId,
+                    stepInvId,
+                    admittedAt,
+                    LeaseId: null,
+                    LeaseExpiresAt: null,
+                    HasLiveLease: false,
+                    Attempt: 0,
+                    runRow,
+                    stoppedRevision,
+                    cp.NodeKey,
+                    cp.StateJson,
+                    cp.StagedDispatch,
+                    TerminalOutcome: AllocationOutcomeKind.Cancelled,
+                    StopActor: stopActor,
+                    StopReason: stopReason,
+                    StopRecordedAt: stopRecordedAt);
             }
-
-            string? stopActor = await stopReader.IsDBNullAsync(0, cancellationToken) ? null : stopReader.GetString(0);
-            string? stopReason = await stopReader.IsDBNullAsync(1, cancellationToken) ? null : stopReader.GetString(1);
-            DateTimeOffset stopRecordedAt = await stopReader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
-            int stoppedRevision = stopReader.GetInt32(3);
-            string? metaText = await stopReader.IsDBNullAsync(4, cancellationToken) ? null : stopReader.GetString(4);
-            var runRow = await ReadStoredKernelRunColumnsAsync(stopReader, 5, cancellationToken);
-
-            (string pool, DateTimeOffset admittedAt) = ReadStopMeta(metaText, runRow.StartedAt);
-
-            await stopReader.CloseAsync();
-            var checkpoints = await ReadKernelCheckpointsAsync(
-                conn,
-                null,
-                runRow.Tenant,
-                runRow.WorkflowName,
-                runRow.WorkflowVersion,
-                runRow.Scope,
-                stoppedRevision - 1,
-                1,
-                cancellationToken);
-            var cp = checkpoints.FirstOrDefault();
-            if (cp is null)
-            {
-                return null;
-            }
-
-            Guid stepInvId = cp.StagedDispatch?.InvocationId ?? runRow.Origin?.FirstInvocationId ?? workId;
-            return new ResolvedKernelWork(
-                tenant,
-                pool,
-                workId,
-                stepInvId,
-                admittedAt,
-                LeaseId: null,
-                LeaseExpiresAt: null,
-                HasLiveLease: false,
-                Attempt: 0,
-                runRow,
-                stoppedRevision,
-                cp.NodeKey,
-                cp.StateJson,
-                cp.StagedDispatch,
-                TerminalOutcome: AllocationOutcomeKind.Cancelled,
-                StopActor: stopActor,
-                StopReason: stopReason,
-                StopRecordedAt: stopRecordedAt);
         }
+
+        await using var settledCmd = new NpgsqlCommand(ReadSettledKernelWorkByWorkIdSql, conn);
+        settledCmd.Parameters.AddWithValue(tenant);
+        settledCmd.Parameters.AddWithValue(serviceSchema);
+        settledCmd.Parameters.AddWithValue(workId);
+
+        await using var settledReader = await settledCmd.ExecuteReaderAsync(cancellationToken);
+        if (!await settledReader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        int settledRev = settledReader.GetInt32(0);
+        string settledNode = settledReader.GetString(1);
+        string settledStateJson = settledReader.GetString(2);
+        string? settledStagedJson = await settledReader.IsDBNullAsync(3, cancellationToken) ? null : settledReader.GetString(3);
+        var settledRun = await ReadStoredKernelRunColumnsAsync(settledReader, 4, cancellationToken);
+        if (MapTerminalOutcomeKind(settledRun.Status) is not { } terminalOutcome)
+        {
+            return null;
+        }
+
+        var settledStaged = string.IsNullOrWhiteSpace(settledStagedJson)
+            ? null
+            : JsonSerializer.Deserialize(settledStagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
+        Guid settledInvId = settledStaged?.InvocationId ?? settledRun.Origin?.FirstInvocationId ?? workId;
+        return new ResolvedKernelWork(
+            tenant,
+            string.Empty,
+            workId,
+            settledInvId,
+            settledRun.StartedAt,
+            LeaseId: null,
+            LeaseExpiresAt: null,
+            HasLiveLease: false,
+            Attempt: 0,
+            settledRun,
+            settledRev,
+            settledNode,
+            settledStateJson,
+            settledStaged,
+            TerminalOutcome: terminalOutcome);
     }
 
     internal static async ValueTask<ResolvedKernelWork?> TryResolveKernelWorkByInvocationIdAsync(
@@ -705,19 +849,112 @@ internal static class EmbeddedWorkflowKernelStore
             return null;
         }
 
-        await using var cmd = new NpgsqlCommand(ReadActiveKernelSlotByInvocationIdSql, conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(invocationId);
-        cmd.Parameters.AddWithValue(invocationId.ToString("D"));
+        string invocationText = invocationId.ToString("D");
+        await using (var cmd = new NpgsqlCommand(ReadActiveKernelSlotByInvocationIdSql, conn))
+        {
+            cmd.Parameters.AddWithValue(tenant);
+            cmd.Parameters.AddWithValue(serviceSchema);
+            cmd.Parameters.AddWithValue(invocationId);
+            cmd.Parameters.AddWithValue(invocationText);
 
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                return await ReadActiveSlotWorkAsync(reader, cancellationToken);
+            }
+        }
+
+        await using (var qCmd = new NpgsqlCommand(ReadQueuedKernelWorkByInvocationIdSql, conn))
+        {
+            qCmd.Parameters.AddWithValue(tenant);
+            qCmd.Parameters.AddWithValue(serviceSchema);
+            qCmd.Parameters.AddWithValue(invocationId);
+            qCmd.Parameters.AddWithValue(invocationText);
+
+            await using var qReader = await qCmd.ExecuteReaderAsync(cancellationToken);
+            if (await qReader.ReadAsync(cancellationToken))
+            {
+                string qPool = qReader.GetString(0);
+                Guid qInvId = qReader.GetGuid(1);
+                DateTimeOffset queuedAt = await qReader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
+                var qRun = await ReadStoredKernelRunColumnsAsync(qReader, 3, cancellationToken);
+                var qStaged = string.IsNullOrWhiteSpace(qRun.StagedDispatchJson)
+                    ? null
+                    : JsonSerializer.Deserialize(qRun.StagedDispatchJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
+                Guid stepInvId = qStaged?.InvocationId ?? qInvId;
+                return new ResolvedKernelWork(
+                    qRun.Tenant,
+                    qPool,
+                    stepInvId,
+                    stepInvId,
+                    queuedAt,
+                    LeaseId: null,
+                    LeaseExpiresAt: null,
+                    HasLiveLease: false,
+                    Attempt: 0,
+                    qRun,
+                    qRun.Revision,
+                    qRun.CurrentNode ?? string.Empty,
+                    qRun.StateJson,
+                    qStaged,
+                    TerminalOutcome: null);
+            }
+        }
+
+        await using var cpCmd = new NpgsqlCommand(ReadCheckpointKernelWorkByInvocationIdSql, conn);
+        cpCmd.Parameters.AddWithValue(tenant);
+        cpCmd.Parameters.AddWithValue(serviceSchema);
+        cpCmd.Parameters.AddWithValue(invocationText);
+
+        await using var cpReader = await cpCmd.ExecuteReaderAsync(cancellationToken);
+        if (!await cpReader.ReadAsync(cancellationToken))
         {
             return null;
         }
 
-        return await ReadActiveSlotWorkAsync(reader, cancellationToken);
+        int cpRev = cpReader.GetInt32(0);
+        string cpNode = cpReader.GetString(1);
+        string cpStateJson = cpReader.GetString(2);
+        string? cpStagedJson = await cpReader.IsDBNullAsync(3, cancellationToken) ? null : cpReader.GetString(3);
+        DateTimeOffset cpRecordedAt = await cpReader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken);
+        bool hasLaterStep = cpReader.GetBoolean(5);
+        string? stopActor = await cpReader.IsDBNullAsync(6, cancellationToken) ? null : cpReader.GetString(6);
+        string? stopReason = await cpReader.IsDBNullAsync(7, cancellationToken) ? null : cpReader.GetString(7);
+        DateTimeOffset? stopRecordedAt = await cpReader.IsDBNullAsync(8, cancellationToken)
+            ? null
+            : await cpReader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken);
+        string? stopMeta = await cpReader.IsDBNullAsync(9, cancellationToken) ? null : cpReader.GetString(9);
+        var runRow2 = await ReadStoredKernelRunColumnsAsync(cpReader, 10, cancellationToken);
+
+        var cpStaged = string.IsNullOrWhiteSpace(cpStagedJson)
+            ? null
+            : JsonSerializer.Deserialize(cpStagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
+        Guid resolvedWorkId = runRow2.ActiveWorkId ?? invocationId;
+        AllocationOutcomeKind? cpTerminal = hasLaterStep
+            ? AllocationOutcomeKind.Succeeded
+            : MapTerminalOutcomeKind(runRow2.Status);
+        (string resolvedPool, DateTimeOffset admittedAt2) = !hasLaterStep && stopMeta is not null
+            ? ReadStopMeta(stopMeta, cpRecordedAt)
+            : (string.Empty, cpRecordedAt);
+        return new ResolvedKernelWork(
+            tenant,
+            resolvedPool,
+            resolvedWorkId,
+            invocationId,
+            admittedAt2,
+            LeaseId: null,
+            LeaseExpiresAt: null,
+            HasLiveLease: false,
+            Attempt: 0,
+            runRow2,
+            cpRev,
+            cpNode,
+            cpStateJson,
+            cpStaged,
+            TerminalOutcome: cpTerminal,
+            StopActor: !hasLaterStep ? stopActor : null,
+            StopReason: !hasLaterStep ? stopReason : null,
+            StopRecordedAt: !hasLaterStep ? stopRecordedAt : null);
     }
 
     internal static async Task<List<ResolvedKernelWork>> SearchKernelWorkAsync(
@@ -730,6 +967,8 @@ internal static class EmbeddedWorkflowKernelStore
         long? generation,
         string? physicalPool,
         int limit,
+        DateTimeOffset? afterAdmittedAt,
+        Guid? afterWorkId,
         CancellationToken cancellationToken)
     {
         await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
@@ -748,6 +987,16 @@ internal static class EmbeddedWorkflowKernelStore
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = generation is { } g ? g : DBNull.Value });
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)physicalPool ?? DBNull.Value });
         cmd.Parameters.AddWithValue(limit);
+        cmd.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.TimestampTz,
+            Value = afterAdmittedAt is { } cursorAt ? cursorAt : DBNull.Value,
+        });
+        cmd.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.Uuid,
+            Value = afterWorkId is { } cursorWork ? cursorWork : DBNull.Value,
+        });
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -917,7 +1166,6 @@ internal static class EmbeddedWorkflowKernelStore
                     stop_decision_id = $5,
                     current_node = NULL,
                     current_effect_scope = NULL,
-                    active_work_id = NULL,
                     lease_id = NULL,
                     lease_expires_at = NULL,
                     attempt = 0,
@@ -1055,7 +1303,6 @@ internal static class EmbeddedWorkflowKernelStore
                 current_node = NULL,
                 current_effect_scope = NULL,
                 staged_dispatch = NULL,
-                active_work_id = NULL,
                 lease_id = NULL,
                 lease_expires_at = NULL,
                 attempt = 0,
@@ -1074,6 +1321,16 @@ internal static class EmbeddedWorkflowKernelStore
         closeRuns.Parameters.AddWithValue(newGeneration);
         await closeRuns.ExecuteNonQueryAsync(cancellationToken);
     }
+
+    internal static AllocationOutcomeKind? MapTerminalOutcomeKind(string status) => status switch
+    {
+        "Succeeded" => AllocationOutcomeKind.Succeeded,
+        "Failed" => AllocationOutcomeKind.Failed,
+        "Cancelled" or "Stopped" => AllocationOutcomeKind.Cancelled,
+        "Superseded" => AllocationOutcomeKind.Superseded,
+        "ReviewRequired" => AllocationOutcomeKind.ReviewRequired,
+        _ => null,
+    };
 
     internal static EdgeKind? MapTerminalStatus(string status) => status switch
     {

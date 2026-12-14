@@ -36,7 +36,7 @@ Five interleaved rounds per batch. `fdatasync` was `49 -> 44 us` (`10%` drift) i
 | Guard: `srv:20000` (warmup 64) | No `> 3%` drop | `1,632.8/s` | `3,098.9/s` | **`4,296.7/s`** | `2.631x` | `1.387x` | Pass (`4,321.9/s` warm) |
 | Guard: `Fifo:20000` | No `> 3%` drop | `19,844.3/s` | `28,133.6/s` | **`28,115.7/s`** (`634.8 B`) | `1.417x` | `0.999x` | Pass |
 | Guard: `Relaxed:20000` | No `> 3%` drop | `16,597.8/s` | `16,254.3/s` | **`16,129.5/s`** (`1,220.4 B`) | `0.972x` | `0.992x` | Pass (within `3%` of both) |
-| Guard: `KeyedRelaxed:20000` | No `> 3%` drop | `13,694.3/s` | `11,452.2/s` | **`11,409.7/s`** (`1,297.5 B`) | `0.833x` | `0.996x` | Unchanged vs stack base (`0.836x` inherited from `#525` migrations `0038-0040`) |
+| Guard: `KeyedRelaxed:20000` | No `> 3%` drop | `13,694.3/s` | `11,452.2/s` | **`11,409.7/s`** (`1,297.5 B`) | `0.833x` | `0.996x` | Fail vs `v4.2.0` (`0.8332x`, inherited from `#525` migrations `0038-0040`; `0.9963x` vs stack base `1ee75fa3`) |
 | Guard: `srvdrain:20000` rate | No `> 3%` drop | `9,550.1/s` | `11,585.6/s` | **`11,840.7/s`** | `1.240x` | `1.022x` | Pass |
 | Guard: `srv` open loop `100/s` | `0/5` sat | `3.463 / 6.499 ms` (`0/5`) | — | **`3.759 / 6.926 ms`** (`0/5`) | `1.085x` `p50` | — | Pass (`+0.30 ms` `p50` from `#531` sync and permit checks) |
 | Guard: `srv` open loop `4,000/s` | `0/5` sat | `7.395 / 33.763 ms` (`0/5`) | `5/5` HTTP `500` (`40P01`) | **`10.127 / 52.347 ms`** (`0/5`) | `1.369x` `p50` | Fixed `500` | Zero saturation; `+2.73 ms` `p50` over `v4.2.0` from `#531` deployment and permit checks (`Restate 1.8.1`: `44.163 / 129.698 ms`) |

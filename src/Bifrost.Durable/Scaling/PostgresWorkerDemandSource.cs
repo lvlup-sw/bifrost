@@ -11,7 +11,12 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tenantConcurrency);
-        await using var command = source.CreateCommand($"""
+        var tenantCounts = new Dictionary<string, (long Active, long Due, long Unkeyed)>(StringComparer.Ordinal);
+        var keyedWaiting = new List<(string Tenant, string Key, long KeySlots, long Due)>();
+
+        await using var conn = await source.OpenConnectionAsync(cancellationToken);
+        await using (var command = new NpgsqlCommand(
+            $"""
             WITH launched AS MATERIALIZED (
                 SELECT (data->>'WorkId')::uuid AS work_id, data->>'Budget' AS budget,
                     data->>'DependencyKey' AS key, coalesce((data->>'DependencyHeld')::boolean, false) AS held,
@@ -55,8 +60,10 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                         (i.external_recheck_at IS NULL OR i.external_recheck_at <= statement_timestamp()) AND
                         (i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= statement_timestamp())))
             ), tenants AS (
-                SELECT tenant, greatest(0, $2 - count(*) FILTER (WHERE active)) AS free,
-                    count(*) FILTER (WHERE NOT active AND key IS NULL) AS unkeyed
+                SELECT tenant,
+                    count(*) FILTER (WHERE active) AS active_cnt,
+                    count(*) FILTER (WHERE NOT active) AS due_cnt,
+                    count(*) FILTER (WHERE NOT active AND key IS NULL) AS unkeyed_cnt
                 FROM eligible GROUP BY tenant
             ), waiting AS (
                 SELECT tenant, key, count(*) AS due FROM eligible WHERE NOT active AND key IS NOT NULL GROUP BY tenant, key
@@ -70,48 +77,45 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                 SELECT c.key, least(
                     coalesce(floor(least((quota->>'Burst')::numeric,
                         coalesce(tokens, (quota->>'Burst')::numeric) + (quota->>'StartsPerSecond')::numeric *
-                            greatest(0, extract(epoch from statement_timestamp()-refilled))))::bigint, $3),
-                    greatest(0, coalesce((quota->>'MaximumConcurrent')::bigint, $3) - (
+                            greatest(0, extract(epoch from statement_timestamp()-refilled))))::bigint, $2),
+                    greatest(0, coalesce((quota->>'MaximumConcurrent')::bigint, $2) - (
                         SELECT count(*) FROM launched l WHERE (l.key=c.key AND l.held AND
                             (l.wake_until IS NULL OR l.wake_until > statement_timestamp())) OR (l.key IS NULL AND l.budget=c.key)
                     ))) AS slots
                 FROM configured c
             )
-            SELECT NULL::text, NULL::text, count(*) FILTER (WHERE active), count(*) FILTER (WHERE NOT active),
-                (SELECT coalesce(sum(least(free, unkeyed)),0)::bigint FROM tenants)
-            FROM eligible
+            SELECT t.tenant, NULL::text, t.active_cnt, t.due_cnt, t.unkeyed_cnt
+            FROM tenants t
             UNION ALL
-            SELECT w.tenant, w.key, t.free-t.unkeyed, r.slots, w.due
-            FROM waiting w JOIN tenants t USING (tenant) JOIN resources r USING (key)
-            WHERE t.free > t.unkeyed AND r.slots > 0
-            """);
-        command.Parameters.AddWithValue(pool);
-        command.Parameters.AddWithValue(tenantConcurrency);
-        command.Parameters.AddWithValue((long)limits.ProviderPermits);
-        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
-        var allocation = new DependencyDemand();
-        long active = 0, due = 0, unkeyed = 0;
-        while (await rows.ReadAsync(cancellationToken))
+            SELECT w.tenant, w.key, r.slots, w.due, 0::bigint
+            FROM waiting w JOIN resources r USING (key)
+            WHERE r.slots > 0
+            """,
+            conn))
         {
-            if (await rows.IsDBNullAsync(0, cancellationToken))
+            command.Parameters.AddWithValue(pool);
+            command.Parameters.AddWithValue((long)limits.ProviderPermits);
+            await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+            while (await rows.ReadAsync(cancellationToken))
             {
-                active = rows.GetInt64(2);
-                due = rows.GetInt64(3);
-                unkeyed = rows.GetInt64(4);
-            }
-            else
-            {
-                allocation.Add(rows.GetString(0), rows.GetString(1), rows.GetInt64(2), rows.GetInt64(3), rows.GetInt64(4));
+                string tenant = rows.GetString(0);
+                if (await rows.IsDBNullAsync(1, cancellationToken))
+                {
+                    tenantCounts[tenant] = (rows.GetInt64(2), rows.GetInt64(3), rows.GetInt64(4));
+                }
+                else
+                {
+                    keyedWaiting.Add((tenant, rows.GetString(1), rows.GetInt64(2), rows.GetInt64(3)));
+                }
             }
         }
 
-        var runnable = unkeyed + allocation.MaximumStarts(cancellationToken);
-        long kernelActive = 0, kernelQueued = 0;
-        await using (var checkKernel = source.CreateCommand("SELECT to_regclass('bifrost_server.workflow_slot') IS NOT NULL"))
+        await using (var checkKernel = new NpgsqlCommand("SELECT to_regclass('bifrost_server.workflow_slot') IS NOT NULL", conn))
         {
             if (await checkKernel.ExecuteScalarAsync(cancellationToken) is true)
             {
-                await using var kernelCmd = source.CreateCommand("""
+                await using var kernelCmd = new NpgsqlCommand(
+                    """
                     WITH kernel_eligible AS (
                         SELECT s.tenant,
                                (wr.lease_id IS NOT NULL AND wr.lease_expires_at > statement_timestamp()) AS active
@@ -139,36 +143,67 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                           AND wr.status = 'Running'
                           AND wr.active_work_id IS NULL
                           AND wr.lease_id IS NULL
-                    ),
-                    kernel_tenants AS (
-                        SELECT tenant,
-                               greatest(0, $3 - count(*) FILTER (WHERE active)) AS free,
-                               count(*) FILTER (WHERE NOT active) AS waiting_cnt
-                        FROM kernel_eligible
-                        GROUP BY tenant
                     )
-                    SELECT count(*) FILTER (WHERE active),
-                           count(*) FILTER (WHERE NOT active),
-                           coalesce((SELECT sum(least(free, waiting_cnt))::bigint FROM kernel_tenants), 0)
+                    SELECT tenant,
+                           count(*) FILTER (WHERE active),
+                           count(*) FILTER (WHERE NOT active)
                     FROM kernel_eligible
-                    """);
+                    GROUP BY tenant
+                    """,
+                    conn);
                 kernelCmd.Parameters.AddWithValue(pool);
                 kernelCmd.Parameters.AddWithValue(documentSchema);
-                kernelCmd.Parameters.AddWithValue(tenantConcurrency);
                 await using var kReader = await kernelCmd.ExecuteReaderAsync(cancellationToken);
-                if (await kReader.ReadAsync(cancellationToken))
+                while (await kReader.ReadAsync(cancellationToken))
                 {
-                    kernelActive = kReader.GetInt64(0);
-                    long kernelDue = kReader.GetInt64(1);
-                    long kernelRunnable = kReader.GetInt64(2);
-                    active += kernelActive;
-                    due += kernelDue;
-                    runnable += kernelRunnable;
-                    _ = kernelQueued;
+                    string kTenant = kReader.GetString(0);
+                    long kActive = kReader.GetInt64(1);
+                    long kWaiting = kReader.GetInt64(2);
+                    tenantCounts.TryGetValue(kTenant, out var existing);
+                    tenantCounts[kTenant] = (
+                        existing.Active + kActive,
+                        existing.Due + kWaiting,
+                        existing.Unkeyed + kWaiting);
                 }
             }
         }
 
+        long active = 0;
+        long due = 0;
+        long unkeyedRunnable = 0;
+        Dictionary<string, long>? remainingTenantFree = keyedWaiting.Count > 0
+            ? new Dictionary<string, long>(tenantCounts.Count, StringComparer.Ordinal)
+            : null;
+        foreach (var (tenant, counts) in tenantCounts)
+        {
+            active += counts.Active;
+            due += counts.Due;
+            long free = Math.Max(0L, tenantConcurrency - counts.Active);
+            long tenantUnkeyed = Math.Min(free, counts.Unkeyed);
+            unkeyedRunnable += tenantUnkeyed;
+            long leftForKeyed = free - tenantUnkeyed;
+            if (remainingTenantFree is not null && leftForKeyed > 0)
+            {
+                remainingTenantFree[tenant] = leftForKeyed;
+            }
+        }
+
+        long keyedRunnable = 0;
+        if (remainingTenantFree is { Count: > 0 })
+        {
+            var allocation = new DependencyDemand();
+            foreach (var item in keyedWaiting)
+            {
+                if (remainingTenantFree.TryGetValue(item.Tenant, out long tenantFree) && tenantFree > 0)
+                {
+                    allocation.Add(item.Tenant, item.Key, tenantFree, item.KeySlots, item.Due);
+                }
+            }
+
+            keyedRunnable = allocation.MaximumStarts(cancellationToken);
+        }
+
+        long runnable = unkeyedRunnable + keyedRunnable;
         return new WorkerDemand(active, runnable, due - runnable);
     }
 }

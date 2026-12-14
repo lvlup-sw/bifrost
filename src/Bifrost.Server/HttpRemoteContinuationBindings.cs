@@ -205,7 +205,9 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentNullException.ThrowIfNull(request);
-        Uri baseUri = this.endpointResolver.ResolveEndpoint(tenant, request.DeploymentId);
+        Uri baseUri = this.endpointResolver is IAsyncServerHandlerEndpointResolver asyncResolver
+            ? await asyncResolver.ResolveEndpointAsync(tenant, request.DeploymentId, jobKey: null, cancellationToken)
+            : this.endpointResolver.ResolveEndpoint(tenant, request.DeploymentId);
         Uri targetUri = this.bindingUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/bindings:evaluate"));
 
         using var activity = BifrostServerTelemetry.StartOutboundActivity("bifrost.server.bindings.evaluate");

@@ -819,56 +819,11 @@ public sealed partial class ServerWorkflowRuntime
             return null;
         }
 
-        if (checkpoint.InlineJson is { } inline)
-        {
-            return ParseInlineCheckpointElement(checkpoint.Revision, checkpoint.EffectScope, inline);
-        }
-
         var state = DeserializeStoredStateEnvelope(checkpoint.StateJson!)!;
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(checkpoint.LoopsJson!, WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
         var staged = checkpoint.StagedJson is { } json ? DeserializeStoredStagedDispatch(json) : null;
         return new StoredCheckpoint(checkpoint.Revision, checkpoint.EffectScope, state, loops, staged);
-    }
-
-    private static StoredCheckpoint ParseInlineCheckpointElement(int revision, string effectScope, string elemJson)
-    {
-        using var doc = JsonDocument.Parse(elemJson);
-        var root = doc.RootElement;
-        StateEnvelopeV1 state;
-        if (root.TryGetProperty("i", out var schemaIdProp) && schemaIdProp.ValueKind == JsonValueKind.String)
-        {
-            JsonElement payload = root.TryGetProperty("p", out var pProp) ? pProp.Clone() : default;
-            state = new StateEnvelopeV1
-            {
-                SchemaId = schemaIdProp.GetString()!,
-                SchemaVersion = 1,
-                Digest = ServerStepStore.ComputePrefixedSha256(payload),
-                Encoding = "inline",
-                MaxInlineBytes = 262_144,
-                Payload = payload,
-            };
-        }
-        else
-        {
-            state = DeserializeStoredStateEnvelope(root.GetProperty("s").GetRawText())!;
-        }
-
-        Dictionary<string, int> loops = root.TryGetProperty("l", out var lProp) && lProp.ValueKind == JsonValueKind.Object
-            ? JsonSerializer.Deserialize<Dictionary<string, int>>(lProp.GetRawText(), WireOptions) ?? new Dictionary<string, int>(StringComparer.Ordinal)
-            : new Dictionary<string, int>(StringComparer.Ordinal);
-
-        StagedDispatchIntentV1? staged = null;
-        if (root.TryGetProperty("c", out var cProp) && cProp.ValueKind == JsonValueKind.Object)
-        {
-            staged = HydrateCompactStagedDispatchElement(cProp);
-        }
-        else if (root.TryGetProperty("d", out var dProp) && dProp.ValueKind == JsonValueKind.Object)
-        {
-            staged = DeserializeStoredStagedDispatch(dProp.GetRawText());
-        }
-
-        return new StoredCheckpoint(revision, effectScope, state, loops, staged);
     }
 
     private async ValueTask<(LeaseFenceStatus Status, ServerWorkflowSnapshot? Snapshot)> CompleteAwakeableCoreAsync(

@@ -155,11 +155,11 @@ public static class BifrostServerRegistration
             try
             {
                 var (receipt, postDispatch) = await runtime.StartJobDeferredDispatchAsync(tenant, request, cancellationToken);
-                http.Response.StatusCode = StatusCodes.Status202Accepted;
-                http.Response.ContentType = "application/json; charset=utf-8";
-                HttpStepExecutor.SerializeToBuffer(http.Response.BodyWriter, receipt, ServerWireJson.ServerJobStatusReceipt);
                 try
                 {
+                    http.Response.StatusCode = StatusCodes.Status202Accepted;
+                    http.Response.ContentType = "application/json; charset=utf-8";
+                    HttpStepExecutor.SerializeToBuffer(http.Response.BodyWriter, receipt, ServerWireJson.ServerJobStatusReceipt);
                     _ = await http.Response.BodyWriter.FlushAsync(cancellationToken);
                 }
                 finally
@@ -250,11 +250,7 @@ public static class BifrostServerRegistration
             try
             {
                 var snapshot = await runtime.StartWorkflowAsync(tenant, request, cancellationToken);
-                http.Response.StatusCode = StatusCodes.Status201Created;
-                http.Response.ContentType = "application/json; charset=utf-8";
-                HttpStepExecutor.WriteWorkflowSnapshotToBuffer(http.Response.BodyWriter, snapshot);
-                _ = await http.Response.BodyWriter.FlushAsync(cancellationToken);
-                return Results.Empty;
+                return new WorkflowSnapshotCreatedResult(snapshot);
             }
             catch (DeploymentConflictException conflict)
             {
@@ -665,19 +661,7 @@ public static class BifrostServerRegistration
                 return Results.BadRequest();
             }
 
-            JsonElement value = request.Value is JsonElement element
-                ? element.Clone()
-                : JsonSerializer.SerializeToElement(request.Value, WireOptions);
-            var (status, stored, storedSchemaId) = await stepStore.WriteFencedMemoAsync(
-                request.LeaseToken,
-                request.Tenant,
-                request.EffectScope,
-                request.StepKey,
-                request.SchemaId,
-                value,
-                cancellationToken,
-                request.InvocationId,
-                request.WorkId);
+            var (status, stored, storedSchemaId) = await stepStore.WriteFencedMemoAsync(request, cancellationToken);
             return status switch
             {
                 LeaseFenceStatus.Applied => Results.Json(new { value = stored, schemaId = storedSchemaId }, WireOptions),
@@ -908,8 +892,7 @@ public static class BifrostServerRegistration
                 provider.GetRequiredService<HttpRemoteContinuationBindings>(),
                 client,
                 ownsClient: true,
-                options.HandlerUnaryTimeout,
-                hasStaticDefaultEndpoint: options.DefaultHandlerBaseUri is not null);
+                options.HandlerUnaryTimeout);
         });
 
         services.AddSingleton<IHostedService>(provider => new ServerSchemaInitializerHostedService(
@@ -1177,11 +1160,16 @@ public static class BifrostServerRegistration
                     ReadOnlySpan<byte> span = buffer.FirstSpan;
                     if (!span.StartsWith(Utf8Bom))
                     {
-                        ServerWorkflowStartRequest? parsed = HttpStepExecutor.TryReadFastWorkflowStartRequest(span, out var fast)
-                            ? fast
-                            : JsonSerializer.Deserialize(span, ServerWireJson.ServerWorkflowStartRequest);
-                        reader.AdvanceTo(buffer.End);
-                        return parsed;
+                        try
+                        {
+                            return HttpStepExecutor.TryReadFastWorkflowStartRequest(span, out var fast)
+                                ? fast
+                                : JsonSerializer.Deserialize(span, ServerWireJson.ServerWorkflowStartRequest);
+                        }
+                        finally
+                        {
+                            reader.AdvanceTo(buffer.End);
+                        }
                     }
                 }
 
@@ -1222,9 +1210,14 @@ public static class BifrostServerRegistration
                     ReadOnlySpan<byte> span = buffer.FirstSpan;
                     if (!span.StartsWith(Utf8Bom))
                     {
-                        T? parsed = JsonSerializer.Deserialize(span, typeInfo);
-                        reader.AdvanceTo(buffer.End);
-                        return parsed;
+                        try
+                        {
+                            return JsonSerializer.Deserialize(span, typeInfo);
+                        }
+                        finally
+                        {
+                            reader.AdvanceTo(buffer.End);
+                        }
                     }
                 }
 
@@ -1564,6 +1557,17 @@ public static class BifrostServerRegistration
         {
             await base.StopAsync(cancellationToken);
             await runtime.WaitForRecoveredTasksAsync(cancellationToken);
+        }
+    }
+
+    private sealed class WorkflowSnapshotCreatedResult(ServerWorkflowSnapshot snapshot) : IResult
+    {
+        public async Task ExecuteAsync(HttpContext httpContext)
+        {
+            httpContext.Response.StatusCode = StatusCodes.Status201Created;
+            httpContext.Response.ContentType = "application/json; charset=utf-8";
+            HttpStepExecutor.WriteWorkflowSnapshotToBuffer(httpContext.Response.BodyWriter, snapshot);
+            _ = await httpContext.Response.BodyWriter.FlushAsync(httpContext.RequestAborted);
         }
     }
 }

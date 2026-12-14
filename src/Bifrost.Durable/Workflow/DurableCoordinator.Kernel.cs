@@ -305,6 +305,7 @@ public sealed partial class DurableCoordinator
             context.Transaction,
             principal.TenantId,
             scope,
+            grant.Generation,
             cancellationToken))
         {
             return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
@@ -388,14 +389,14 @@ public sealed partial class DurableCoordinator
             return (true, reconstructed);
         }
 
-        if (requested.Generation == 1 &&
-            await EmbeddedWorkflowKernelStore.HasAnyKernelRunInScopeAsync(
-                transactions.DataSource,
-                context.Transaction.Connection!,
-                context.Transaction,
-                requested.Tenant,
-                requested.Scope,
-                cancellationToken))
+        if (await EmbeddedWorkflowKernelStore.HasAnyKernelRunInScopeAsync(
+            transactions.DataSource,
+            context.Transaction.Connection!,
+            context.Transaction,
+            requested.Tenant,
+            requested.Scope,
+            requested.Generation,
+            cancellationToken))
         {
             throw new WorkflowStartConflictException();
         }
@@ -700,9 +701,6 @@ public sealed partial class DurableCoordinator
         internal override Guid? PreparedInvocationId => this.nextIntent?.InvocationId;
 
         internal override string? RunOriginJson => this.originJson;
-
-        internal override string CheckpointJson(int revision, long generation, string effectScope, DateTimeOffset recordedAtUtc) =>
-            "1";
 
         internal override EmbeddedKernelStepPayload CreatePayload(
             WorkflowKernel.Run run,

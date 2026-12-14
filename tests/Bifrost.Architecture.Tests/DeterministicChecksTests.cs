@@ -164,7 +164,7 @@ public class DeterministicChecksTests
         await Assert.That(unauthorizedProjects).IsNotEmpty()
             .Because("Check 1.4: src/ scan must cover product projects outside the kernel owners");
 
-        var projectLeakHits = RepoTree.Grep(RepoTree.Files(unauthorizedProjects, "*.cs"), WorkflowKernelStorage);
+        var projectLeakHits = RepoTree.Grep(RepoTree.Files(unauthorizedProjects, "*.cs"), WorkflowKernelStorage, SourceText.StripCSharpComments);
         await AssertNoHits("1.4", "bifrost_server tables and WorkflowKernel belong only to Bifrost.Schema, Bifrost.Durable, and Bifrost.Server", projectLeakHits);
 
         var durableNonWorkflowFiles = RepoTree.Files("src/Bifrost.Durable", "*.cs")

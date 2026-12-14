@@ -50,8 +50,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     private readonly ServerLeaseTokenCodec tokenCodec;
     private readonly ConcurrentDictionary<Uri, Uri> executeUris = new();
     private readonly ConcurrentDictionary<(string Name, int Version), string> jobKeys = new();
-    private readonly ConcurrentDictionary<Guid, SpeculativeContinuationV1> speculativeContinuations = new();
-    private readonly ConcurrentDictionary<Guid, WorkflowInferenceEvidenceV1> inferenceEvidence = new();
     private readonly Lock heartbeatGate = new();
     private readonly Dictionary<Guid, Dictionary<CancellationTokenSource, DateTimeOffset>> latestHeartbeats = new();
     private readonly ConcurrentDictionary<CancellationTokenSource, ActiveStreamEntry> activeStreams = new(concurrencyLevel: 64, capacity: 256);
@@ -88,20 +86,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         this.tokenCodec = tokenCodec;
     }
 
-    /// <summary>Attempts to consume a speculative <c>B1</c> continuation returned by the worker for <paramref name="workId"/>.</summary>
-    /// <param name="workId">The completed allocator work identifier.</param>
-    /// <param name="continuation">The speculative continuation when available.</param>
-    /// <returns><see langword="true"/> if a speculative continuation was captured for <paramref name="workId"/>.</returns>
-    public bool TryTakeSpeculativeContinuation(Guid workId, out SpeculativeContinuationV1? continuation) =>
-        this.speculativeContinuations.TryRemove(workId, out continuation);
-
-    /// <summary>Attempts to consume <see cref="WorkflowInferenceEvidenceV1"/> returned by the worker for <paramref name="workId"/>.</summary>
-    /// <param name="workId">The completed allocator work identifier.</param>
-    /// <param name="evidence">The inference evidence when available.</param>
-    /// <returns><see langword="true"/> if inference evidence was captured for <paramref name="workId"/>.</returns>
-    public bool TryTakeInferenceEvidence(Guid workId, out WorkflowInferenceEvidenceV1? evidence) =>
-        this.inferenceEvidence.TryRemove(workId, out evidence);
-
     internal ServerStepStore StepStore => this.stepStore;
 
     /// <summary>
@@ -113,17 +97,19 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     /// <summary>
     /// A recovered lease may reuse the work ID while the previous HTTP response is still in flight.
     /// Keep the runtime's continuation and retry decision with the attempt that received them.
-    /// Only public executor calls publish results through the work-ID lookup API.
     /// </summary>
     internal sealed class AttemptArtifacts
     {
         internal SpeculativeContinuationV1? Continuation { get; set; }
+
+        internal WorkflowInferenceEvidenceV1? Evidence { get; set; }
 
         internal bool Retryable { get; set; }
 
         internal void Reset()
         {
             this.Continuation = null;
+            this.Evidence = null;
             this.Retryable = false;
         }
     }
@@ -191,8 +177,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             attemptNumber: 1,
             deploymentId: null,
             continuationContext: null,
-            cancellationToken,
-            hydratePriorMemos: false);
+            hydratePriorMemos: false,
+            cancellationToken);
 
     /// <summary>
     /// Executes <paramref name="request"/> with explicit attempt ordinal, deployment pinning, and optional
@@ -202,16 +188,16 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     /// <param name="attemptNumber">The 1-based attempt ordinal; attempts greater than 1 hydrate <c>MemoSnapshot</c> inline.</param>
     /// <param name="deploymentId">Optional pinned deployment identifier.</param>
     /// <param name="continuationContext">Optional workflow cursor context for <c>B1</c> speculative continuation evaluation.</param>
-    /// <param name="cancellationToken">Lease-bounded cancellation token; cancellation aborts the HTTP/2 stream.</param>
     /// <param name="hydratePriorMemos">When <see langword="true"/>, loads committed sub-step memos even on the first attempt of a resumed or restarted generation.</param>
+    /// <param name="cancellationToken">Lease-bounded cancellation token; cancellation aborts the HTTP/2 stream.</param>
     /// <returns>The terminal, yielded, or quarantined step execution outcome.</returns>
     public ValueTask<StepExecutionOutcome> ExecuteCoreAsync(
         StepExecutionRequest request,
         int attemptNumber,
         string? deploymentId,
         StepContinuationContextV1? continuationContext,
-        CancellationToken cancellationToken = default,
-        bool hydratePriorMemos = false)
+        bool hydratePriorMemos = false,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         return this.ExecuteCoreInternalAsync(
@@ -252,10 +238,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             {
                 attempt.Continuation = inProcessContinuation;
             }
-            else if (inProcessContinuation is not null)
-            {
-                this.speculativeContinuations[request.WorkId] = inProcessContinuation;
-            }
 
             return new StepExecutionOutcome
             {
@@ -267,7 +249,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         string jobKey = this.jobKeys.GetOrAdd(
             (request.Executable.Job.Name, request.Executable.Job.Version),
             static k => string.Create(CultureInfo.InvariantCulture, $"{k.Name}@{k.Version}"));
-        Uri baseUri = this.endpointResolver.ResolveEndpoint(request.Address.Tenant, deploymentId, jobKey);
+        Uri baseUri = this.endpointResolver is IAsyncServerHandlerEndpointResolver asyncResolver
+            ? await asyncResolver.ResolveEndpointAsync(request.Address.Tenant, deploymentId, jobKey, cancellationToken)
+            : this.endpointResolver.ResolveEndpoint(request.Address.Tenant, deploymentId, jobKey);
         Uri executeUri = this.executeUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/steps:execute"));
 
         string effectScope = preFormattedEffectScope ?? request.EffectId.ToString("N");
@@ -536,12 +520,15 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                         case StepMemoFrameV1 memo:
                             JsonElement memoElement = ToJsonElement(memo.Value);
                             var (fenceStatus, _, _) = await this.stepStore.WriteFencedMemoAsync(
-                                leaseToken,
-                                request.Address.Tenant,
-                                effectScope,
-                                memo.StepKey,
-                                memo.SchemaId,
-                                memoElement,
+                                new ServerMemoWriteRequest
+                                {
+                                    LeaseToken = leaseToken,
+                                    Tenant = request.Address.Tenant,
+                                    EffectScope = effectScope,
+                                    StepKey = memo.StepKey,
+                                    SchemaId = memo.SchemaId,
+                                    Value = memoElement,
+                                },
                                 cancellationToken);
                             if (fenceStatus != LeaseFenceStatus.Applied)
                             {
@@ -591,19 +578,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                             if (attempt is not null)
                             {
                                 attempt.Continuation = completed.SpeculativeContinuation;
+                                attempt.Evidence = completed.InferenceEvidence;
                                 attempt.Retryable = completed.Outcome != StepAttemptOutcomeKindV1.Succeeded && completed.Retryable == true;
-                            }
-                            else
-                            {
-                                if (completed.InferenceEvidence is not null)
-                                {
-                                    this.inferenceEvidence[request.WorkId] = completed.InferenceEvidence;
-                                }
-
-                                if (completed.SpeculativeContinuation is not null)
-                                {
-                                    this.speculativeContinuations[request.WorkId] = completed.SpeculativeContinuation;
-                                }
                             }
 
                             if (completed.Outcome == StepAttemptOutcomeKindV1.Succeeded)
@@ -2241,9 +2217,6 @@ internal static class ServerWireJson
     internal static JsonTypeInfo<CompactStoredStagedDispatch> CompactStoredStagedDispatch =>
         ServerFastStorageJsonContext.Default.CompactStoredStagedDispatch;
 
-    internal static readonly JsonTypeInfo<CompactStoredCheckpointEntry> CompactStoredCheckpointEntry =
-        (JsonTypeInfo<CompactStoredCheckpointEntry>)Options.GetTypeInfo(typeof(CompactStoredCheckpointEntry));
-
     internal static readonly JsonTypeInfo<StateEnvelopeV1> StateEnvelopeV1 =
         (JsonTypeInfo<StateEnvelopeV1>)Options.GetTypeInfo(typeof(StateEnvelopeV1));
 
@@ -2332,7 +2305,6 @@ internal sealed partial class ServerFastStorageJsonContext : JsonSerializerConte
 [JsonSerializable(typeof(ServerWorkflowRuntime.DispatchedGrantPayload))]
 [JsonSerializable(typeof(CompactStoredStateEnvelope))]
 [JsonSerializable(typeof(CompactStoredStagedDispatch))]
-[JsonSerializable(typeof(CompactStoredCheckpointEntry))]
 [JsonSerializable(typeof(Dictionary<string, int>))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(JsonElement))]

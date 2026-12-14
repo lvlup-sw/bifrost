@@ -51,6 +51,7 @@ internal static partial class RecoveryPostgresSnapshot
         {
             if (await kernelExists.ExecuteScalarAsync(cancellationToken) is true)
             {
+                bool serverSchemaEnrolled = witness.Enrollment.InventorySchemas.Contains("bifrost_server", StringComparer.Ordinal);
                 await using var kernelCmd = Command(
                     snapshot,
                     "SELECT DISTINCT tenant, deployment_id, graph_digest FROM bifrost_server.workflow_run WHERE service_schema = $1");
@@ -58,6 +59,11 @@ internal static partial class RecoveryPostgresSnapshot
                 await using var kRows = await kernelCmd.ExecuteReaderAsync(cancellationToken);
                 while (await kRows.ReadAsync(cancellationToken))
                 {
+                    if (!serverSchemaEnrolled)
+                    {
+                        throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
+                    }
+
                     string tenant = kRows.GetString(0);
                     string activationId = kRows.GetString(1);
                     string graphDigest = kRows.GetString(2);

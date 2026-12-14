@@ -75,6 +75,7 @@ public sealed partial class WorkflowTransactions
         (this.EagerBridge?.Options.BatchDispatch
             ?? (this.runtime.Services.GetService<Supervisor.SupervisorPollingPolicy>() is not null
                 || (this.runtime.Services.GetService<DirectStepExecutionActive>() is not null
+                    && this.runtime.Services.GetService<IStepExecutor>() is not null
                     && (this.runtime.Services.GetService<StepExecutionOptions>() is not null
                         || this.runtime.Services.GetService<ManualSupervisionMarker>() is null))));
 

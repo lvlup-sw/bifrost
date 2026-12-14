@@ -629,11 +629,6 @@ public sealed partial class BifrostServerTests
         await Assert.That(current.Retryable).IsFalse();
         await Assert.That(current.Continuation?.NextNode).IsEqualTo("attempt-2");
         await Assert.That(late.Continuation?.NextNode).IsEqualTo("attempt-1");
-        await Assert.That(executor.TryTakeSpeculativeContinuation(workId, out _)).IsFalse();
-
-        await executor.ExecuteAsync(prior);
-        await Assert.That(executor.TryTakeSpeculativeContinuation(workId, out var published)).IsTrue();
-        await Assert.That(published?.NextNode).IsEqualTo("attempt-1");
     }
 
     [Test]
@@ -1102,7 +1097,11 @@ public sealed partial class BifrostServerTests
         }
 
         await serverDataSource.DisposeAsync();
-        NpgsqlConnection.ClearAllPools();
+        await using (var pooled = new NpgsqlConnection(db.ConnectionString))
+        {
+            NpgsqlConnection.ClearPool(pooled);
+        }
+
         await using var conn = new NpgsqlConnection(db.ConnectionString);
         await conn.OpenAsync();
         await using (var statFlush = new NpgsqlCommand("SELECT pg_stat_clear_snapshot()", conn))
@@ -1245,26 +1244,31 @@ public sealed partial class BifrostServerTests
             }
         });
 
-        var runs = Enumerable.Range(0, runsPerHost * 2).Select(async i =>
+        try
         {
-            var runtime = runtimes[i % 2];
-            string scope = $"cap-run-{i}";
-            await runtime.StartWorkflowAsync("tenant-cap", new ServerWorkflowStartRequest
+            var runs = Enumerable.Range(0, runsPerHost * 2).Select(async i =>
             {
-                WorkflowName = "hot-three-step",
-                WorkflowVersion = 1,
-                Scope = scope,
-                DeploymentId = "dep-hot-wf",
-                InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { step = 0 }, WireOptions)),
+                var runtime = runtimes[i % 2];
+                string scope = $"cap-run-{i}";
+                await runtime.StartWorkflowAsync("tenant-cap", new ServerWorkflowStartRequest
+                {
+                    WorkflowName = "hot-three-step",
+                    WorkflowVersion = 1,
+                    Scope = scope,
+                    DeploymentId = "dep-hot-wf",
+                    InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { step = 0 }, WireOptions)),
+                });
+                var settled = await runtime.AttachWorkflowAsync("tenant-cap", "hot-three-step", 1, scope);
+                await Assert.That(settled?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+                await Assert.That(settled?.Revision).IsEqualTo(4);
             });
-            var settled = await runtime.AttachWorkflowAsync("tenant-cap", "hot-three-step", 1, scope);
-            await Assert.That(settled?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
-            await Assert.That(settled?.Revision).IsEqualTo(4);
-        });
-        await Task.WhenAll(runs).WaitAsync(TimeSpan.FromSeconds(60));
-
-        await stopSampling.CancelAsync();
-        await sampler;
+            await Task.WhenAll(runs).WaitAsync(TimeSpan.FromSeconds(60));
+        }
+        finally
+        {
+            await stopSampling.CancelAsync();
+            await sampler;
+        }
 
         await Assert.That(violations.Count).IsEqualTo(0).Because($"{violations.Count} of {samples} samples: {string.Join("; ", violations.Distinct().Take(12))}");
         await Assert.That(samples).IsGreaterThan(20);

@@ -33,6 +33,7 @@ public sealed class HandlerAttemptContext
     private readonly IReadOnlyList<HandlerMemoEntryV1>? initialMemoSnapshot;
     private readonly bool allowUnacknowledgedStreamMemos;
     private readonly string? rawDeadlineUtc;
+    private readonly long fallbackCreatedUtcTicks;
     private SemaphoreSlim? responseWriteGate;
     private object? boxedDeadlineUtc;
     private IRemoteAttemptStepMemoizer? memoizer;
@@ -69,6 +70,7 @@ public sealed class HandlerAttemptContext
         this.JobVersion = request.JobVersion;
         this.OperationKey = request.OperationKey;
         this.rawDeadlineUtc = request.DeadlineUtc;
+        this.fallbackCreatedUtcTicks = string.IsNullOrEmpty(request.DeadlineUtc) ? DateTimeOffset.UtcNow.UtcTicks : 0;
         this.ContinuationContext = request.ContinuationContext;
         this.memoizer = memoizer;
         this.serverClient = serverClient;
@@ -95,6 +97,7 @@ public sealed class HandlerAttemptContext
         this.JobVersion = request.JobVersion;
         this.OperationKey = request.OperationKey;
         this.rawDeadlineUtc = request.DeadlineUtc;
+        this.fallbackCreatedUtcTicks = string.IsNullOrEmpty(request.DeadlineUtc) ? DateTimeOffset.UtcNow.UtcTicks : 0;
         this.ContinuationContext = request.ContinuationContext;
         this.initialMemoSnapshot = request.MemoSnapshot;
         this.allowUnacknowledgedStreamMemos = options.AllowUnacknowledgedStreamMemos;
@@ -140,7 +143,9 @@ public sealed class HandlerAttemptContext
 
     /// <summary>Gets the UTC lease execution deadline.</summary>
     public DateTimeOffset DeadlineUtc =>
-        (DateTimeOffset)LazyInitializer.EnsureInitialized(ref this.boxedDeadlineUtc, () => (object)ParseDeadlineUtc(this.rawDeadlineUtc))!;
+        (DateTimeOffset)LazyInitializer.EnsureInitialized(
+            ref this.boxedDeadlineUtc,
+            () => (object)ParseDeadlineUtc(this.rawDeadlineUtc, this.fallbackCreatedUtcTicks))!;
 
     /// <summary>Gets the optional workflow cursor context for <c>B1</c> speculative continuation evaluation.</summary>
     public StepContinuationContextV1? ContinuationContext { get; }
@@ -570,10 +575,12 @@ public sealed class HandlerAttemptContext
             this.serverApiPrefix);
     }
 
-    private static DateTimeOffset ParseDeadlineUtc(string? rawDeadlineUtc) =>
+    private static DateTimeOffset ParseDeadlineUtc(string? rawDeadlineUtc, long fallbackCreatedUtcTicks) =>
         DateTimeOffset.TryParse(rawDeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dl)
             ? dl
-            : DateTimeOffset.UtcNow.AddMinutes(5);
+            : (fallbackCreatedUtcTicks != 0
+                ? new DateTimeOffset(fallbackCreatedUtcTicks, TimeSpan.Zero)
+                : DateTimeOffset.UtcNow).AddMinutes(5);
 
     private static T DeserializeValue<T>(JsonElement element)
     {

@@ -26,8 +26,8 @@ internal sealed class PostgresWorkflowInspectionSource(
                 ow.pool,
                 ow.tenant,
                 COALESCE(ow.fairness_key, '(unkeyed)') AS fairness_key,
-                CASE WHEN i.lease_id IS NOT NULL AND i.lease_expires_at > clock_timestamp() THEN 1 ELSE 0 END AS active_cnt,
-                CASE WHEN i.lease_id IS NULL OR i.lease_expires_at <= clock_timestamp() THEN 1 ELSE 0 END AS pending_cnt,
+                CASE WHEN i.lease_id IS NOT NULL AND i.lease_expires_at > statement_timestamp() THEN 1 ELSE 0 END AS active_cnt,
+                CASE WHEN i.lease_id IS NULL OR i.lease_expires_at <= statement_timestamp() THEN 1 ELSE 0 END AS pending_cnt,
                 0::bigint AS completed_cnt,
                 0::bigint AS failed_cnt
             FROM bifrost_allocation.open_work ow
@@ -38,8 +38,8 @@ internal sealed class PostgresWorkflowInspectionSource(
                 sw.pool,
                 sw.tenant,
                 COALESCE(i.fairness_key, '(unkeyed)') AS fairness_key,
-                CASE WHEN i.lease_id IS NOT NULL AND i.lease_expires_at > clock_timestamp() THEN 1 ELSE 0 END AS active_cnt,
-                CASE WHEN i.lease_id IS NULL OR i.lease_expires_at <= clock_timestamp() THEN 1 ELSE 0 END AS pending_cnt,
+                CASE WHEN i.lease_id IS NOT NULL AND i.lease_expires_at > statement_timestamp() THEN 1 ELSE 0 END AS active_cnt,
+                CASE WHEN i.lease_id IS NULL OR i.lease_expires_at <= statement_timestamp() THEN 1 ELSE 0 END AS pending_cnt,
                 0::bigint AS completed_cnt,
                 0::bigint AS failed_cnt
             FROM bifrost_allocation.shard_held_work sw
@@ -50,8 +50,8 @@ internal sealed class PostgresWorkflowInspectionSource(
                 active_pta.pool,
                 active_pta.tenant,
                 '(unkeyed)' AS fairness_key,
-                CASE WHEN i.lease_id IS NOT NULL AND i.lease_expires_at > clock_timestamp() THEN 1 ELSE 0 END AS active_cnt,
-                CASE WHEN i.lease_id IS NULL OR i.lease_expires_at <= clock_timestamp() THEN 1 ELSE 0 END AS pending_cnt,
+                CASE WHEN i.lease_id IS NOT NULL AND i.lease_expires_at > statement_timestamp() THEN 1 ELSE 0 END AS active_cnt,
+                CASE WHEN i.lease_id IS NULL OR i.lease_expires_at <= statement_timestamp() THEN 1 ELSE 0 END AS pending_cnt,
                 0::bigint AS completed_cnt,
                 0::bigint AS failed_cnt
             FROM (
@@ -115,8 +115,8 @@ internal sealed class PostgresWorkflowInspectionSource(
             SELECT
                 s.pool,
                 s.tenant,
-                CASE WHEN wr.lease_id IS NOT NULL AND wr.lease_expires_at > clock_timestamp() THEN 1 ELSE 0 END AS active_cnt,
-                CASE WHEN wr.lease_id IS NULL OR wr.lease_expires_at <= clock_timestamp() THEN 1 ELSE 0 END AS pending_cnt
+                CASE WHEN wr.lease_id IS NOT NULL AND wr.lease_expires_at > statement_timestamp() THEN 1 ELSE 0 END AS active_cnt,
+                CASE WHEN wr.lease_id IS NULL OR wr.lease_expires_at <= statement_timestamp() THEN 1 ELSE 0 END AS pending_cnt
             FROM bifrost_server.workflow_slot AS s
             JOIN bifrost_server.workflow_run AS wr
               ON wr.tenant = s.tenant

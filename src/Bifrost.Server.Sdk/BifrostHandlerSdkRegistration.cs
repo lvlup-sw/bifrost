@@ -192,14 +192,28 @@ public sealed class BifrostHandlerRegistry
             resultSchemaId,
             async (ctx, rawInput, ct) =>
             {
+                if (inputTypeInfo is not null && rawInput.ValueKind == JsonValueKind.Undefined)
+                {
+                    throw new InvalidOperationException($"Job '{key}' received an undefined JSON input.");
+                }
+
                 TInput typedInput = inputTypeInfo is null
                     ? (TInput)(object)rawInput
                     : rawInput.Deserialize(inputTypeInfo)
                         ?? throw new InvalidOperationException($"Job '{key}' input deserialized to null.");
                 TResult typedResult = await handler(ctx, typedInput, ct);
-                return resultTypeInfo is null
-                    ? (JsonElement)(object)typedResult!
-                    : JsonSerializer.SerializeToElement(typedResult, resultTypeInfo);
+                if (resultTypeInfo is null)
+                {
+                    JsonElement rawResult = (JsonElement)(object)typedResult!;
+                    if (rawResult.ValueKind == JsonValueKind.Undefined)
+                    {
+                        throw new InvalidOperationException($"Job '{key}' returned an undefined JsonElement.");
+                    }
+
+                    return rawResult;
+                }
+
+                return JsonSerializer.SerializeToElement(typedResult, resultTypeInfo);
             });
         return this;
     }
@@ -606,6 +620,11 @@ public static class BifrostHandlerSdkRegistration
                     }
 
                     JsonElement outputElement = await handlerVt;
+                    if (outputElement.ValueKind == JsonValueKind.Undefined)
+                    {
+                        throw new InvalidOperationException(
+                            $"Job '{request.JobName}@{request.JobVersion}' returned an undefined JsonElement.");
+                    }
 
                     if (attemptContext.SpeculativeContinuation is null &&
                         request.ContinuationContext is { } contCtx &&
@@ -1135,7 +1154,7 @@ public static class BifrostHandlerSdkRegistration
             writer.WriteStartObject();
             writer.WriteString("kind"u8, "completed"u8);
             writer.WriteString("outcome"u8, completed.Outcome == StepAttemptOutcomeKindV1.Succeeded ? "succeeded"u8 : "failed"u8);
-            if (completed.Result is JsonElement resEl)
+            if (completed.Result is JsonElement { ValueKind: not JsonValueKind.Undefined } resEl)
             {
                 writer.WritePropertyName("result"u8);
                 resEl.WriteTo(writer);
@@ -1448,11 +1467,16 @@ public static class BifrostHandlerSdkRegistration
                     ReadOnlySpan<byte> span = buffer.FirstSpan;
                     if (!span.StartsWith(Utf8Bom))
                     {
-                        StepExecuteRequestV1? parsed = TryReadFastStepExecuteRequest(span, out var fast)
-                            ? fast
-                            : JsonSerializer.Deserialize(span, SdkWireJson.StepExecuteRequestV1);
-                        reader.AdvanceTo(buffer.End);
-                        return parsed;
+                        try
+                        {
+                            return TryReadFastStepExecuteRequest(span, out var fast)
+                                ? fast
+                                : JsonSerializer.Deserialize(span, SdkWireJson.StepExecuteRequestV1);
+                        }
+                        finally
+                        {
+                            reader.AdvanceTo(buffer.End);
+                        }
                     }
                 }
 
@@ -1492,11 +1516,16 @@ public static class BifrostHandlerSdkRegistration
                     ReadOnlySpan<byte> span = buffer.FirstSpan;
                     if (!span.StartsWith(Utf8Bom))
                     {
-                        BindingEvaluateBatchRequestV1? parsed = TryReadFastBindingBatchRequest(span, out var fast)
-                            ? fast
-                            : JsonSerializer.Deserialize(span, SdkWireJson.BindingEvaluateBatchRequestV1);
-                        reader.AdvanceTo(buffer.End);
-                        return parsed;
+                        try
+                        {
+                            return TryReadFastBindingBatchRequest(span, out var fast)
+                                ? fast
+                                : JsonSerializer.Deserialize(span, SdkWireJson.BindingEvaluateBatchRequestV1);
+                        }
+                        finally
+                        {
+                            reader.AdvanceTo(buffer.End);
+                        }
                     }
                 }
 
@@ -2397,9 +2426,14 @@ public static class BifrostHandlerSdkRegistration
                     ReadOnlySpan<byte> span = buffer.FirstSpan;
                     if (!span.StartsWith(Utf8Bom))
                     {
-                        T? parsed = JsonSerializer.Deserialize(span, typeInfo);
-                        reader.AdvanceTo(buffer.End);
-                        return parsed;
+                        try
+                        {
+                            return JsonSerializer.Deserialize(span, typeInfo);
+                        }
+                        finally
+                        {
+                            reader.AdvanceTo(buffer.End);
+                        }
                     }
                 }
 

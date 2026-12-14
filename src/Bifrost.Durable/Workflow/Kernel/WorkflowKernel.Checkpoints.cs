@@ -138,7 +138,6 @@ internal abstract partial class WorkflowKernel
     internal sealed record Checkpoint(
         int Revision,
         string EffectScope,
-        string? InlineJson,
         string? StateJson,
         string? LoopsJson,
         string? StagedJson);
@@ -191,7 +190,6 @@ internal abstract partial class WorkflowKernel
         return new Checkpoint(
             reader.GetInt32(0),
             reader.GetString(1),
-            null,
             reader.GetString(2),
             reader.GetString(3),
             await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4));

@@ -254,19 +254,21 @@ public static class DurableWorkflowRegistration
         }
 
         if (roles.Any(role => role.Role == ServiceRole.Dispatcher)
-            && (configuredWorkflowOptions?.UseWorkflowKernel == true
-                || options.Services.Any(service => service.ServiceType == typeof(IStepExecutor) || service.ServiceType == typeof(InProcessWorkerHosting))))
+            && options.Services.Any(service => service.ServiceType == typeof(IStepExecutor) || service.ServiceType == typeof(InProcessWorkerHosting)))
         {
             options.Services.TryAddScoped<DurableOutcomeWriter>();
             options.Services.TryAddSingleton<DirectStepExecutionActive>();
             options.Services.TryAddSingleton<DirectStepExecutionHub>();
             options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
-            if (configuredWorkflowOptions?.UseWorkflowKernel == true && roles.Any(role => role.Role == ServiceRole.Coordinator))
-            {
-                options.Services.TryAddSingleton<EmbeddedWorkflowKernelService>();
-                options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EmbeddedWorkflowKernelService>(
-                    provider => provider.GetRequiredService<EmbeddedWorkflowKernelService>()));
-            }
+        }
+
+        if (configuredWorkflowOptions?.UseWorkflowKernel == true
+            && roles.Any(role => role.Role == ServiceRole.Dispatcher)
+            && roles.Any(role => role.Role == ServiceRole.Coordinator))
+        {
+            options.Services.TryAddSingleton<EmbeddedWorkflowKernelService>();
+            options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EmbeddedWorkflowKernelService>(
+                provider => provider.GetRequiredService<EmbeddedWorkflowKernelService>()));
         }
 
         return options;

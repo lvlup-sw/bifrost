@@ -272,12 +272,22 @@ public interface IServerHandlerEndpointResolver
     Uri ResolveEndpoint(string tenant, string? deploymentId, string? jobKey = null);
 }
 
+internal interface IAsyncServerHandlerEndpointResolver : IServerHandlerEndpointResolver
+{
+    ValueTask<Uri> ResolveEndpointAsync(
+        string tenant,
+        string? deploymentId,
+        string? jobKey = null,
+        CancellationToken cancellationToken = default);
+}
+
 /// <summary>Thread-safe registry mapping tenant-scoped deployment identifiers and <c>name@version</c> job keys to Handler SDK HTTP/2 base URIs.</summary>
-public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolver
+public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolver, IAsyncServerHandlerEndpointResolver
 {
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId), Uri> byDeployment = new();
     private readonly ConcurrentDictionary<(string Tenant, string JobKey), Uri> byJob = new();
     private Uri? defaultUri;
+    private Func<string, CancellationToken, Task>? tenantSyncCallback;
 
     /// <summary>Initializes a new instance of the <see cref="ServerHandlerEndpointRegistry"/> class.</summary>
     /// <param name="defaultUri">Optional default handler worker base URI.</param>
@@ -339,6 +349,70 @@ public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolv
 
         throw new InvalidOperationException(
             $"No Handler SDK endpoint is registered for tenant '{tenant}', deployment '{deploymentId ?? "(none)"}', or job '{jobKey ?? "(none)"}'.");
+    }
+
+    ValueTask<Uri> IAsyncServerHandlerEndpointResolver.ResolveEndpointAsync(
+        string tenant,
+        string? deploymentId,
+        string? jobKey,
+        CancellationToken cancellationToken) =>
+        this.ResolveEndpointAsync(tenant, deploymentId, jobKey, cancellationToken);
+
+    internal void SetTenantSyncCallback(Func<string, CancellationToken, Task> callback)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        Volatile.Write(ref this.tenantSyncCallback, callback);
+    }
+
+    internal ValueTask<Uri> ResolveEndpointAsync(
+        string tenant,
+        string? deploymentId,
+        string? jobKey = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        if (!string.IsNullOrWhiteSpace(deploymentId))
+        {
+            if (this.byDeployment.TryGetValue((tenant, deploymentId), out var depUri))
+            {
+                return new ValueTask<Uri>(depUri);
+            }
+
+            if (Volatile.Read(ref this.tenantSyncCallback) is { } syncDep)
+            {
+                return this.SyncAndResolveEndpointAsync(syncDep, tenant, deploymentId, jobKey, cancellationToken);
+            }
+        }
+        else
+        {
+            if (!string.IsNullOrWhiteSpace(jobKey) && this.byJob.TryGetValue((tenant, jobKey), out var jobUri))
+            {
+                return new ValueTask<Uri>(jobUri);
+            }
+
+            if (this.defaultUri is not null)
+            {
+                return new ValueTask<Uri>(this.defaultUri);
+            }
+
+            if (Volatile.Read(ref this.tenantSyncCallback) is { } syncJob)
+            {
+                return this.SyncAndResolveEndpointAsync(syncJob, tenant, deploymentId, jobKey, cancellationToken);
+            }
+        }
+
+        return new ValueTask<Uri>(this.ResolveEndpoint(tenant, deploymentId, jobKey));
+    }
+
+    private async ValueTask<Uri> SyncAndResolveEndpointAsync(
+        Func<string, CancellationToken, Task> sync,
+        string tenant,
+        string? deploymentId,
+        string? jobKey,
+        CancellationToken cancellationToken)
+    {
+        await sync(tenant, cancellationToken);
+        return this.ResolveEndpoint(tenant, deploymentId, jobKey);
     }
 }
 

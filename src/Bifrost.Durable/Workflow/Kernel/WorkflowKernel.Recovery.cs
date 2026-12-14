@@ -55,7 +55,8 @@ internal abstract partial class WorkflowKernel
     internal async Task<List<RecoveredStep>> ClaimExpiredLeasesAsync(
         CancellationToken cancellationToken,
         int pageSize = 64,
-        int? maxTotal = null)
+        int? maxTotal = null,
+        Action<RecoveredStep>? onClaimed = null)
     {
         int effectivePageSize = Math.Max(1, pageSize);
         int remaining = maxTotal ?? int.MaxValue;
@@ -84,7 +85,9 @@ internal abstract partial class WorkflowKernel
                 cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, Value = afterWfVer is { } v ? v : DBNull.Value });
                 cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)afterScope ?? DBNull.Value });
                 cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
+                cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = this.ServiceSchema });
 
+                int pageStart = taken.Count;
                 int pageCount = 0;
                 await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
                 {
@@ -97,6 +100,14 @@ internal abstract partial class WorkflowKernel
                         afterWfVer = step.Run.WorkflowVersion;
                         afterScope = step.Run.Scope;
                         pageCount++;
+                    }
+                }
+
+                if (onClaimed is not null)
+                {
+                    for (int i = pageStart; i < taken.Count; i++)
+                    {
+                        onClaimed(taken[i]);
                     }
                 }
 
@@ -135,6 +146,7 @@ internal abstract partial class WorkflowKernel
         cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = limit });
         cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = this.VirtualPolicy });
         cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = this.ServiceSchema });
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

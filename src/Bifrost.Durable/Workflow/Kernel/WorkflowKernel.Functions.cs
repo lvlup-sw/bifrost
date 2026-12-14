@@ -68,7 +68,7 @@ internal abstract partial class WorkflowKernel
             lane.Transaction = tx;
             return tx;
         }
-        catch
+        catch (Exception)
         {
             await tx.DisposeAsync();
             throw;
@@ -129,14 +129,14 @@ internal abstract partial class WorkflowKernel
         "SELECT o_tenant, o_workflow_name, o_workflow_version, o_scope, o_work_id, o_invocation_id, o_taken_at, " +
         "o_lease_id, o_lease_expires_at, o_attempt, o_deployment_id, o_graph_digest, o_generation, o_revision, " +
         "o_current_node, o_effect_scope, o_state, o_loops, o_staged, o_run_origin " +
-        "FROM bifrost_server.claim_expired_leases_v1($1, $2, $3, $4, $5, $6, $7, $8)";
+        "FROM bifrost_server.claim_expired_leases_v1($1, $2, $3, $4, $5, $6, $7, $8, $9)";
 
     /// <summary>Admits the oldest eligible queued kernel runs on a pool when no pending or fairness work waits ahead of them.</summary>
     internal const string ClaimQueuedLeasesCallSql =
         "SELECT o_tenant, o_workflow_name, o_workflow_version, o_scope, o_work_id, o_invocation_id, o_taken_at, " +
         "o_lease_id, o_lease_expires_at, o_attempt, o_deployment_id, o_graph_digest, o_generation, o_revision, " +
         "o_current_node, o_effect_scope, o_state, o_loops, o_staged, o_run_origin " +
-        "FROM bifrost_server.claim_queued_leases_v1($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+        "FROM bifrost_server.claim_queued_leases_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
 
     /// <summary>The result kind of a finished run in <see cref="AdvanceLeasesCallSql"/>.</summary>
     internal const short SlotResultFinish = 1;

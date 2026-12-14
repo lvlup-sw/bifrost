@@ -65,13 +65,46 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     ILogger<EmbeddedWorkflowKernelService> logger) : BackgroundService, IHostedLifecycleService
 {
     private const string SeedPoolSql = """
-        INSERT INTO bifrost_allocation.pool (pool, workflow_capacity, workflow_tenant_capacity, virtual_policy)
-        VALUES ($1, $2, $3, NULLIF($4, ''))
-        ON CONFLICT (pool) DO UPDATE
-        SET workflow_capacity = EXCLUDED.workflow_capacity,
-            workflow_tenant_capacity = EXCLUDED.workflow_tenant_capacity,
-            virtual_policy = EXCLUDED.virtual_policy
-        WHERE bifrost_allocation.pool.workflow_capacity IS NULL
+        WITH upserted AS (
+            INSERT INTO bifrost_allocation.pool (pool, workflow_capacity, workflow_tenant_capacity, virtual_policy)
+            VALUES ($1, $2, $3, NULLIF($4, ''))
+            ON CONFLICT (pool) DO UPDATE
+            SET workflow_capacity = EXCLUDED.workflow_capacity,
+                workflow_tenant_capacity = EXCLUDED.workflow_tenant_capacity,
+                virtual_policy = EXCLUDED.virtual_policy
+            WHERE bifrost_allocation.pool.workflow_capacity IS NULL
+               OR (bifrost_allocation.pool.active_count = 0
+                   AND bifrost_allocation.pool.relaxed_version = 0
+                   AND coalesce(bifrost_allocation.pool.fairness_pending, 0) = 0
+                   AND coalesce(bifrost_allocation.pool.fairness_concurrency, 0) = 0
+                   AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.open_work WHERE pool = $1)
+                   AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool = $1)
+                   AND NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_slot WHERE pool = $1)
+                   AND NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_queue WHERE pool = $1))
+            RETURNING workflow_capacity,
+                      workflow_tenant_capacity,
+                      COALESCE(virtual_policy, '') AS virtual_policy,
+                      relaxed_version::integer AS relaxed_version,
+                      coalesce(fairness_pending, 0)::integer AS fairness_pending,
+                      coalesce(fairness_concurrency, 0)::integer AS fairness_concurrency
+        )
+        SELECT u.workflow_capacity,
+               u.workflow_tenant_capacity,
+               u.virtual_policy,
+               u.relaxed_version,
+               u.fairness_pending,
+               u.fairness_concurrency
+        FROM upserted AS u
+        UNION ALL
+        SELECT p.workflow_capacity,
+               p.workflow_tenant_capacity,
+               COALESCE(p.virtual_policy, ''),
+               p.relaxed_version::integer,
+               coalesce(p.fairness_pending, 0)::integer,
+               coalesce(p.fairness_concurrency, 0)::integer
+        FROM bifrost_allocation.pool AS p
+        WHERE p.pool = $1
+          AND NOT EXISTS (SELECT 1 FROM upserted)
         """;
 
     private const string RenewKernelLeasesSql = """
@@ -218,13 +251,36 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 continue;
             }
 
+            string expectedPolicy = allocLimits.OrderingIdentity ?? string.Empty;
+            bool poolCompatible = false;
             await using (var seedCmd = new NpgsqlCommand(SeedPoolSql, conn))
             {
                 seedCmd.Parameters.AddWithValue(pool);
                 seedCmd.Parameters.AddWithValue(pendingLimits.Pool);
                 seedCmd.Parameters.AddWithValue(pendingLimits.PerTenant);
-                seedCmd.Parameters.AddWithValue(allocLimits.OrderingIdentity);
-                await seedCmd.ExecuteNonQueryAsync(cancellationToken);
+                seedCmd.Parameters.AddWithValue(expectedPolicy);
+                await using var seedReader = await seedCmd.ExecuteReaderAsync(cancellationToken);
+                if (await seedReader.ReadAsync(cancellationToken))
+                {
+                    int? actualCap = await seedReader.IsDBNullAsync(0, cancellationToken) ? null : seedReader.GetInt32(0);
+                    int? actualTenantCap = await seedReader.IsDBNullAsync(1, cancellationToken) ? null : seedReader.GetInt32(1);
+                    string actualPolicy = seedReader.GetString(2);
+                    int relaxedVersion = seedReader.GetInt32(3);
+                    int fairnessPending = seedReader.GetInt32(4);
+                    int fairnessConcurrency = seedReader.GetInt32(5);
+                    poolCompatible = actualCap == pendingLimits.Pool &&
+                        actualTenantCap == pendingLimits.PerTenant &&
+                        string.Equals(actualPolicy, expectedPolicy, StringComparison.Ordinal) &&
+                        relaxedVersion == 0 &&
+                        fairnessPending == 0 &&
+                        fairnessConcurrency == 0;
+                }
+            }
+
+            if (!poolCompatible)
+            {
+                LogIncompatiblePoolConfig(logger, pool);
+                continue;
             }
 
             int poolCeiling = resolvedRoutes.GetPoolCeiling(pool) ?? configuredMaxInFlight;
@@ -488,6 +544,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
     }
 
+    private enum PayloadReconstructionStatus
+    {
+        Success,
+        UnknownActivation,
+        InvalidState,
+        NoLocalSlot,
+    }
+
     private async Task SweepSinglePoolCoreAsync(EmbeddedPoolKernel poolKernel, bool reclaimExpired, CancellationToken cancellationToken)
     {
         if (reclaimExpired)
@@ -495,34 +559,52 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             int room = poolKernel.SlotTracker.AvailableSlots;
             if (room > 0)
             {
-                var expired = await poolKernel.ClaimExpiredLeasesAsync(cancellationToken, pageSize: room, maxTotal: room);
-                for (int i = 0; i < expired.Count; i++)
+                List<(WorkflowKernel.RecoveredStep Step, PayloadReconstructionStatus Status)>? deferredCleanup = null;
+                try
                 {
-                    var step = expired[i];
-                    Guid newLeaseId = step.Grant.Lease?.LeaseId ?? Guid.Empty;
-                    if (this.activeLeases.TryGetValue(step.Grant.WorkId, out var staleLease) && staleLease.LeaseId != newLeaseId)
-                    {
-                        staleLease.Cancel();
-                    }
-
-                    var hydrated = this.TryReconstructRecoveredStepPayload(step);
-                    if (hydrated is null)
-                    {
-                        if (step.Grant.Lease is { } lostLease)
+                    _ = await poolKernel.ClaimExpiredLeasesAsync(
+                        cancellationToken,
+                        Math.Min(room, 64),
+                        room,
+                        step =>
                         {
-                            _ = await poolKernel.ReleaseKernelSlotAsync(step.Grant.Tenant, step.Grant.WorkId, lostLease.LeaseId);
-                        }
+                            Guid newLeaseId = step.Grant.Lease?.LeaseId ?? Guid.Empty;
+                            if (this.activeLeases.TryGetValue(step.Grant.WorkId, out var staleLease) && staleLease.LeaseId != newLeaseId)
+                            {
+                                staleLease.Cancel();
+                            }
 
-                        continue;
-                    }
+                            var status = this.TryReconstructRecoveredStepPayload(step, out var hydrated);
+                            if (status != PayloadReconstructionStatus.Success || hydrated is null)
+                            {
+                                (deferredCleanup ??= []).Add((step, status));
+                                return;
+                            }
 
-                    step.Grant.ResidentPayload = hydrated;
-                    if (poolKernel.TryDispatchClaimedStep(step.Grant))
+                            step.Grant.ResidentPayload = hydrated;
+                            if (!poolKernel.TryDispatchClaimedStep(step.Grant))
+                            {
+                                (deferredCleanup ??= []).Add((step, PayloadReconstructionStatus.NoLocalSlot));
+                            }
+                        });
+                }
+                finally
+                {
+                    if (deferredCleanup is not null)
                     {
-                        continue;
+                        for (int i = 0; i < deferredCleanup.Count; i++)
+                        {
+                            var (step, status) = deferredCleanup[i];
+                            if (status is PayloadReconstructionStatus.UnknownActivation or PayloadReconstructionStatus.NoLocalSlot)
+                            {
+                                await this.ReexpireUndispatchedClaimAsync(step);
+                            }
+                            else if (step.Grant.Lease is { } lostLease)
+                            {
+                                _ = await poolKernel.ReleaseKernelSlotAsync(step.Grant.Tenant, step.Grant.WorkId, lostLease.LeaseId);
+                            }
+                        }
                     }
-
-                    await this.ReexpireUndispatchedClaimAsync(step);
                 }
             }
         }
@@ -551,10 +633,15 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             for (int i = 0; i < queued.Count; i++)
             {
                 var qStep = queued[i];
-                qStep.Grant.ResidentPayload = this.TryReconstructRecoveredStepPayload(qStep);
-                if (qStep.Grant.ResidentPayload is null)
+                var status = this.TryReconstructRecoveredStepPayload(qStep, out var hydrated);
+                qStep.Grant.ResidentPayload = hydrated;
+                if (status != PayloadReconstructionStatus.Success || hydrated is null)
                 {
-                    if (qStep.Grant.Lease is { } badLease)
+                    if (status == PayloadReconstructionStatus.UnknownActivation)
+                    {
+                        await this.ReexpireUndispatchedClaimAsync(qStep);
+                    }
+                    else if (qStep.Grant.Lease is { } badLease)
                     {
                         _ = await poolKernel.ReleaseKernelSlotAsync(qStep.Grant.Tenant, qStep.Grant.WorkId, badLease.LeaseId);
                     }
@@ -604,19 +691,28 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             ]);
     }
 
-    internal EmbeddedKernelStepPayload? TryReconstructRecoveredStepPayload(WorkflowKernel.RecoveredStep step)
+    internal EmbeddedKernelStepPayload? TryReconstructRecoveredStepPayload(WorkflowKernel.RecoveredStep step) =>
+        this.TryReconstructRecoveredStepPayload(step, out var payload) == PayloadReconstructionStatus.Success
+            ? payload
+            : null;
+
+    private PayloadReconstructionStatus TryReconstructRecoveredStepPayload(
+        WorkflowKernel.RecoveredStep step,
+        out EmbeddedKernelStepPayload? payload)
     {
         if (this.activations is null ||
             string.IsNullOrWhiteSpace(step.CurrentNode) ||
             string.IsNullOrWhiteSpace(step.EffectScope))
         {
-            return null;
+            payload = null;
+            return PayloadReconstructionStatus.InvalidState;
         }
 
         var activation = this.activations.Find(step.Run.DeploymentId);
         if (activation is null)
         {
-            return null;
+            payload = null;
+            return PayloadReconstructionStatus.UnknownActivation;
         }
 
         var runIdentity = new WorkflowRunIdentity(
@@ -656,6 +752,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             inputs,
             recordedAt: null,
             ingressActor: origin?.IngressActor);
+        if (plan.Table.Nodes.GetValueOrDefault(step.CurrentNode) is not { Kind: NodeKind.Dispatch })
+        {
+            payload = null;
+            return PayloadReconstructionStatus.InvalidState;
+        }
+
         var prepared = plan.Planner.Prepare(runIdentity, step.CurrentNode, cursorId, state);
         Guid invocationId = staged?.InvocationId ?? step.Grant.InvocationId;
         string operationKey = staged?.OperationKey ?? prepared.OperationKey;
@@ -666,7 +768,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         };
 
         Guid effectId = Guid.TryParseExact(step.EffectScope, "N", out var parsedEffect) ? parsedEffect : step.Grant.WorkId;
-        return new EmbeddedKernelStepPayload(
+        payload = new EmbeddedKernelStepPayload(
             runIdentity,
             inputs,
             origin?.IngressActor,
@@ -678,6 +780,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             effectId,
             step.EffectScope,
             Math.Max(1, step.Attempt + 1));
+        return PayloadReconstructionStatus.Success;
     }
 
     private void SpawnKernelGrant(EmbeddedPoolKernel poolKernel, AllocatedWorkGrant grant)
@@ -749,27 +852,40 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 }
 
                 var now = clock.GetUtcNow();
-                var deadline = now.Add(payload.Intent.ExecutionTimeout ?? this.executionTimeout);
-                ReadOnlyMemory<byte> inputBytes = ImmutableCollectionsMarshal.AsArray(payload.Intent.InputBytes);
-
-                var request = new StepExecutionRequest
+                StepExecutionOutcome stepOutcome;
+                if (currentGrant.RecoveredAttempt is null &&
+                    (currentGrant.AdmittedAt >= payload.Intent.AdmissionDeadline || now >= payload.Intent.AdmissionDeadline))
                 {
-                    Address = payload.Intent.Address,
-                    WorkId = currentGrant.WorkId,
-                    LeaseId = currentLease.LeaseId,
-                    AttemptId = Guid.CreateVersion7(),
-                    EffectId = payload.EffectId,
-                    ActivationId = payload.RunIdentity.ActivationId!,
-                    GraphDigest = payload.RunIdentity.GraphDigest,
-                    Executable = executable,
-                    OperationKey = payload.Intent.OperationKey,
-                    InputSchema = payload.Intent.InputSchema,
-                    InputUtf8 = inputBytes,
-                    ResultSchema = payload.Intent.ResultSchema,
-                    ExecutionDeadline = deadline,
-                };
+                    stepOutcome = new StepExecutionOutcome
+                    {
+                        Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"),
+                    };
+                }
+                else
+                {
+                    var deadline = now.Add(payload.Intent.ExecutionTimeout ?? this.executionTimeout);
+                    ReadOnlyMemory<byte> inputBytes = ImmutableCollectionsMarshal.AsArray(payload.Intent.InputBytes);
 
-                StepExecutionOutcome stepOutcome = await this.stepExecutor!.ExecuteAsync(request, leaseCts.Token);
+                    var request = new StepExecutionRequest
+                    {
+                        Address = payload.Intent.Address,
+                        WorkId = currentGrant.WorkId,
+                        LeaseId = currentLease.LeaseId,
+                        AttemptId = Guid.CreateVersion7(),
+                        EffectId = payload.EffectId,
+                        ActivationId = payload.RunIdentity.ActivationId!,
+                        GraphDigest = payload.RunIdentity.GraphDigest,
+                        Executable = executable,
+                        OperationKey = payload.Intent.OperationKey,
+                        InputSchema = payload.Intent.InputSchema,
+                        InputUtf8 = inputBytes,
+                        ResultSchema = payload.Intent.ResultSchema,
+                        ExecutionDeadline = deadline,
+                    };
+
+                    stepOutcome = await this.stepExecutor!.ExecuteAsync(request, leaseCts.Token);
+                }
+
                 if (stepOutcome.YieldRecheckAt is { } recheckAt)
                 {
                     trackedLease.InTransition = true;
@@ -782,12 +898,19 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 if (finalOutcome.Kind == AllocationOutcomeKind.Succeeded)
                 {
                     bool validResult = false;
-                    if (typedResult is { } res)
+                    if (typedResult is { } res &&
+                        res.Value.ValueKind != JsonValueKind.Undefined &&
+                        string.Equals(res.Schema, payload.Intent.ResultSchema, StringComparison.Ordinal))
                     {
                         try
                         {
                             DurableOutcomeWriter.EnsureUniqueElementProperties(res.Value);
                             validResult = this.resultReader!.Accepts(res.Schema, executable.ResultReaderDigest, res.Value);
+                            if (validResult && finalOutcome.ResultReference is { } resultRef)
+                            {
+                                validResult = string.Equals(resultRef, CanonicalJsonDigest.ComputeHex(res.Value), StringComparison.Ordinal) ||
+                                    string.Equals(resultRef, CanonicalJsonDigest.ComputeRawUtf8Hex(JsonMarshal.GetRawUtf8Value(res.Value)), StringComparison.Ordinal);
+                            }
                         }
                         catch (ArgumentException)
                         {
@@ -850,7 +973,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     previousResultReference: string.Empty,
                     transition,
                     fromDispatcherWorker: true,
-                    stoppingToken);
+                    CancellationToken.None);
                 if (applied)
                 {
                     localSlotOwned = false;
@@ -872,8 +995,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 {
                     await ExpireOwnedLeasesAsync(this.dataSource, [trackedLease]);
                 }
-                catch
+                catch (Exception error)
                 {
+                    LogKernelShutdownLeaseExpiryFailure(logger, trackedLease.WorkId, error);
                 }
             }
         }
@@ -1266,4 +1390,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     [LoggerMessage(EventId = 1222, Level = LogLevel.Warning, Message = "Embedded workflow kernel batched lease renewal failed.")]
     private static partial void LogKernelLeaseRenewalFailure(ILogger logger, Exception error);
+
+    [LoggerMessage(EventId = 1223, Level = LogLevel.Debug, Message = "Embedded workflow kernel lease expiry on shutdown failed for work {WorkId}.")]
+    private static partial void LogKernelShutdownLeaseExpiryFailure(ILogger logger, Guid workId, Exception error);
+
+    [LoggerMessage(EventId = 1224, Level = LogLevel.Warning, Message = "Skipping embedded workflow kernel on pool {Pool} because an active incompatible pool configuration is pinned in PostgreSQL.")]
+    private static partial void LogIncompatiblePoolConfig(ILogger logger, string pool);
 }

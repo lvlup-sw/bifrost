@@ -102,6 +102,20 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                          next_node, state_json, loops_json, next_effect_scope, staged_json,
                          next_lease_id, next_deadline)
             ),
+            locked_runs AS MATERIALIZED (
+                SELECT inp.ord
+                FROM bifrost_server.workflow_run AS wr
+                JOIN input AS inp
+                  ON wr.tenant = inp.tenant
+                 AND wr.workflow_name = inp.wf_name
+                 AND wr.workflow_version = inp.wf_ver
+                 AND wr.scope = inp.scope
+                WHERE wr.generation = inp.expected_gen
+                  AND wr.revision = inp.expected_rev
+                  AND wr.status IN ('Running', 'Waiting')
+                ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+                FOR NO KEY UPDATE OF wr
+            ),
             rotated_intent AS MATERIALIZED (
                 UPDATE bifrost_allocation.intent AS i
                 SET lease_id = inp.next_lease_id,
@@ -111,6 +125,7 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                     external_recheck_at = NULL,
                     first_grant_after = NULL
                 FROM input AS inp
+                JOIN locked_runs AS lr ON lr.ord = inp.ord
                 CROSS JOIN timing AS t
                 WHERE i.tenant = inp.tenant
                   AND i.work_id = inp.carrier_work_id
@@ -202,6 +217,20 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                              carrier_work_id, prev_lease_id, prev_result_ref,
                              status, state_json, loops_json)
                 ),
+                locked_runs AS MATERIALIZED (
+                    SELECT inp.ord
+                    FROM bifrost_server.workflow_run AS wr
+                    JOIN input AS inp
+                      ON wr.tenant = inp.tenant
+                     AND wr.workflow_name = inp.wf_name
+                     AND wr.workflow_version = inp.wf_ver
+                     AND wr.scope = inp.scope
+                    WHERE wr.generation = inp.expected_gen
+                      AND wr.revision = inp.expected_rev
+                      AND wr.status IN ('Running', 'Waiting')
+                    ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+                    FOR NO KEY UPDATE OF wr
+                ),
                 completed_intent AS MATERIALIZED (
                     UPDATE bifrost_allocation.intent AS i
                     SET external_recheck_at = NULL,
@@ -213,6 +242,7 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                         result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULLIF(inp.prev_result_ref, '') ELSE i.result_reference END,
                         outcome_reason = NULL
                     FROM input AS inp
+                    JOIN locked_runs AS lr ON lr.ord = inp.ord
                     CROSS JOIN timing AS t
                     WHERE i.tenant = inp.tenant
                       AND i.work_id = inp.carrier_work_id
@@ -270,8 +300,8 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                     CROSS JOIN timing AS t
                 )
                 SELECT array_agg(ur.ord) FILTER (WHERE ur.ord IS NOT NULL),
-                       array_agg(ci.pool) FILTER (WHERE ci.counted),
-                       array_agg(ci.tenant) FILTER (WHERE ci.counted)
+                       array_agg(ci.pool) FILTER (WHERE ci.counted AND ur.ord IS NOT NULL),
+                       array_agg(ci.tenant) FILTER (WHERE ci.counted AND ur.ord IS NOT NULL)
                 INTO v_fin_ords, v_fin_pools, v_fin_tenants
                 FROM completed_intent AS ci
                 LEFT JOIN updated_runs AS ur ON ur.ord = ci.ord;
@@ -341,7 +371,7 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                       AND wr.status = 'Running'
                       AND wr.active_work_id = inp.work_id
                       AND wr.lease_id = inp.prev_lease_id
-                      AND wr.lease_expires_at > t.now
+                      AND wr.lease_expires_at > clock_timestamp()
                     RETURNING inp.ord, wr.run_id, t.now AS rotated_at
                 ),
                 handoff_checkpoints AS (
@@ -401,7 +431,7 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                       AND wr.status = 'Running'
                       AND wr.active_work_id = inp.work_id
                       AND wr.lease_id = inp.prev_lease_id
-                      AND wr.lease_expires_at > t.now
+                      AND wr.lease_expires_at > clock_timestamp()
                       AND (
                           SELECT g.generation
                           FROM bifrost_allocation.generation AS g
@@ -478,7 +508,6 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                             current_node = NULL,
                             current_effect_scope = NULL,
                             staged_dispatch = NULL,
-                            active_work_id = NULL,
                             lease_id = NULL,
                             lease_expires_at = NULL,
                             attempt = 0,
@@ -494,7 +523,7 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                           AND wr.status = 'Running'
                           AND wr.active_work_id = inp.work_id
                           AND wr.lease_id = inp.prev_lease_id
-                          AND wr.lease_expires_at > t.now
+                          AND wr.lease_expires_at > clock_timestamp()
                         RETURNING inp.ord, wr.tenant, inp.work_id, wr.run_id, t.now AS finished_at
                     ),
                     finish_checkpoints AS (
@@ -558,7 +587,6 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                             current_node = NULL,
                             current_effect_scope = NULL,
                             staged_dispatch = NULL,
-                            active_work_id = NULL,
                             lease_id = NULL,
                             lease_expires_at = NULL,
                             attempt = 0,
@@ -574,7 +602,7 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                           AND wr.status = 'Running'
                           AND wr.active_work_id = inp.work_id
                           AND wr.lease_id = inp.prev_lease_id
-                          AND wr.lease_expires_at > t.now
+                          AND wr.lease_expires_at > clock_timestamp()
                           AND (
                               SELECT g.generation
                               FROM bifrost_allocation.generation AS g
@@ -861,7 +889,6 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                     ),
                     direct_candidates AS (
                         SELECT inp.ord, inp.tenant,
-                               row_number() OVER (ORDER BY inp.ord) AS pool_rank,
                                row_number() OVER (PARTITION BY inp.tenant ORDER BY inp.ord) AS tenant_rank
                         FROM input AS inp
                         WHERE inp.can_direct
@@ -878,13 +905,18 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                                ) END AS open_cnt
                         FROM (SELECT DISTINCT tenant FROM direct_candidates) AS dt
                     ),
-                    admitted AS MATERIALIZED (
-                        SELECT dc.ord
+                    direct_admitted AS (
+                        SELECT dc.ord,
+                               row_number() OVER (ORDER BY dc.ord) AS pool_rank
                         FROM direct_candidates AS dc
                         JOIN tenant_open AS to_cnt ON to_cnt.tenant = dc.tenant
                         WHERE v_pool_room > 0
-                          AND dc.pool_rank <= v_pool_room
                           AND (to_cnt.open_cnt + dc.tenant_rank) <= $37::integer
+                    ),
+                    admitted AS MATERIALIZED (
+                        SELECT da.ord
+                        FROM direct_admitted AS da
+                        WHERE da.pool_rank <= v_pool_room
                     ),
                     queue_candidates AS MATERIALIZED (
                         SELECT inp.ord, inp.tenant,
@@ -1068,7 +1100,9 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
         """;
 
     private const string ClaimExpiredLeases = """
-        CREATE OR REPLACE FUNCTION bifrost_server.claim_expired_leases_v1(text, interval, integer, text DEFAULT NULL, text DEFAULT NULL, integer DEFAULT NULL, text DEFAULT NULL, boolean DEFAULT false)
+        DROP FUNCTION IF EXISTS bifrost_server.claim_expired_leases_v1(text, interval, integer, text, text, integer, text, boolean);
+
+        CREATE OR REPLACE FUNCTION bifrost_server.claim_expired_leases_v1(text, interval, integer, text DEFAULT NULL, text DEFAULT NULL, integer DEFAULT NULL, text DEFAULT NULL, boolean DEFAULT false, p_service_schema text DEFAULT NULL)
         RETURNS TABLE (
             o_tenant text, o_workflow_name text, o_workflow_version integer, o_scope text,
             o_work_id uuid, o_invocation_id uuid, o_taken_at timestamptz,
@@ -1099,11 +1133,12 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                       AND wr.active_work_id = s.work_id
                       AND wr.status = 'Running'
                       AND wr.lease_expires_at <= clock_timestamp()
+                      AND ($9 IS NULL OR wr.service_schema = $9)
                       AND NOT EXISTS (
                           SELECT 1
                           FROM bifrost_allocation.generation AS g
                           WHERE g.tenant = wr.tenant
-                            AND g.scope = wr.scope
+                            AND g.scope = CASE WHEN wr.service_schema = '' THEN ('wf:' || wr.workflow_name || '@' || wr.workflow_version::text || ':' || wr.scope) COLLATE "C" ELSE wr.scope END
                             AND g.generation = wr.generation);
                 END IF;
 
@@ -1144,12 +1179,13 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                   AND wr.active_work_id = s.work_id
                   AND wr.status = 'Running'
                   AND wr.lease_expires_at <= clock_timestamp()
+                  AND ($9 IS NULL OR wr.service_schema = $9)
                   AND ($4 IS NULL OR (s.tenant COLLATE "C", s.workflow_name COLLATE "C", s.workflow_version, s.scope COLLATE "C") > ($4 COLLATE "C", $5 COLLATE "C", $6, $7 COLLATE "C"))
                   AND (NOT $8 OR EXISTS (
                       SELECT 1
                       FROM bifrost_allocation.generation AS g
                       WHERE g.tenant = wr.tenant
-                        AND g.scope = wr.scope
+                        AND g.scope = CASE WHEN wr.service_schema = '' THEN ('wf:' || wr.workflow_name || '@' || wr.workflow_version::text || ':' || wr.scope) COLLATE "C" ELSE wr.scope END
                         AND g.generation = wr.generation))
                 ORDER BY s.tenant COLLATE "C", s.workflow_name COLLATE "C", s.workflow_version, s.scope COLLATE "C"
                 LIMIT $3
@@ -1193,7 +1229,9 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
         """;
 
     private const string ClaimQueuedLeases = """
-        CREATE OR REPLACE FUNCTION bifrost_server.claim_queued_leases_v1(text, integer, integer, integer, integer, interval, integer, text DEFAULT 'fifo:1', boolean DEFAULT false)
+        DROP FUNCTION IF EXISTS bifrost_server.claim_queued_leases_v1(text, integer, integer, integer, integer, interval, integer, text, boolean);
+
+        CREATE OR REPLACE FUNCTION bifrost_server.claim_queued_leases_v1(text, integer, integer, integer, integer, interval, integer, text DEFAULT 'fifo:1', boolean DEFAULT false, p_service_schema text DEFAULT NULL)
         RETURNS TABLE (
             o_tenant text, o_workflow_name text, o_workflow_version integer, o_scope text,
             o_work_id uuid, o_invocation_id uuid, o_taken_at timestamptz,
@@ -1213,25 +1251,6 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
             END IF;
 
             PERFORM 1 FROM bifrost_allocation.pool AS p WHERE p.pool = $1 FOR NO KEY UPDATE;
-
-            DELETE FROM bifrost_server.workflow_queue AS q
-            WHERE q.pool = $1
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM bifrost_server.workflow_run AS wr
-                  WHERE wr.tenant = q.tenant
-                    AND wr.workflow_name = q.workflow_name
-                    AND wr.workflow_version = q.workflow_version
-                    AND wr.scope = q.scope
-                    AND wr.status = 'Running'
-                    AND wr.active_work_id IS NULL
-                    AND wr.lease_id IS NULL
-                    AND (NOT $9 OR EXISTS (
-                        SELECT 1
-                        FROM bifrost_allocation.generation AS g
-                        WHERE g.tenant = wr.tenant
-                          AND g.scope = wr.scope
-                          AND g.generation = wr.generation)));
 
             SELECT least($7::integer, greatest(0, $4::integer - (p.active_count + (
                 SELECT count(*)::int FROM (
@@ -1263,13 +1282,53 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                 SELECT q.queued_seq, q.tenant, q.workflow_name, q.workflow_version, q.scope, q.invocation_id
                 FROM bifrost_server.workflow_queue AS q
                 WHERE q.pool = $1::text
+                  AND ($10 IS NULL OR EXISTS (
+                      SELECT 1
+                      FROM bifrost_server.workflow_run AS wr0
+                      WHERE wr0.tenant = q.tenant
+                        AND wr0.workflow_name = q.workflow_name
+                        AND wr0.workflow_version = q.workflow_version
+                        AND wr0.scope = q.scope
+                        AND wr0.service_schema = $10))
                 ORDER BY q.queued_seq ASC
+                LIMIT CASE WHEN $5::integer >= $4::integer THEN greatest(v_room * 2, 64) ELSE greatest(v_room * 16, 512) END
                 FOR UPDATE OF q SKIP LOCKED
+            ),
+            valid_queue AS MATERIALIZED (
+                SELECT lq.queued_seq, lq.tenant, lq.workflow_name, lq.workflow_version, lq.scope, lq.invocation_id
+                FROM locked_queue AS lq
+                JOIN bifrost_server.workflow_run AS wr
+                  ON wr.tenant = lq.tenant
+                 AND wr.workflow_name = lq.workflow_name
+                 AND wr.workflow_version = lq.workflow_version
+                 AND wr.scope = lq.scope
+                WHERE ($10 IS NULL OR wr.service_schema = $10)
+                  AND wr.status = 'Running'
+                  AND wr.generation = 1
+                  AND wr.revision = 1
+                  AND wr.active_work_id IS NULL
+                  AND wr.lease_id IS NULL
+                  AND EXISTS (
+                      SELECT 1
+                      FROM bifrost_allocation.generation AS g
+                      WHERE g.tenant = wr.tenant
+                        AND g.scope = CASE WHEN wr.service_schema = '' THEN ('wf:' || wr.workflow_name || '@' || wr.workflow_version::text || ':' || wr.scope) COLLATE "C" ELSE wr.scope END
+                        AND g.generation = wr.generation)
+            ),
+            stale_deleted AS (
+                DELETE FROM bifrost_server.workflow_queue AS sq
+                USING locked_queue AS lq
+                WHERE sq.pool = $1::text
+                  AND sq.queued_seq = lq.queued_seq
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM valid_queue AS vq
+                      WHERE vq.queued_seq = lq.queued_seq)
             ),
             ranked_queue AS (
                 SELECT lq.queued_seq, lq.tenant, lq.workflow_name, lq.workflow_version, lq.scope, lq.invocation_id,
                        row_number() OVER (PARTITION BY lq.tenant ORDER BY lq.queued_seq ASC) AS tenant_rank
-                FROM locked_queue AS lq
+                FROM valid_queue AS lq
             ),
             tenant_open AS MATERIALIZED (
                 SELECT dt.tenant,
@@ -1281,7 +1340,7 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                                  AND (ti.supervisor_retry_at IS NULL OR ti.supervisor_retry_at <= clock_timestamp())
                                LIMIT $5::integer) AS trows)
                        ) END AS open_cnt
-                FROM (SELECT DISTINCT tenant FROM locked_queue) AS dt
+                FROM (SELECT DISTINCT tenant FROM valid_queue) AS dt
             ),
             tenant_eligible AS (
                 SELECT rq.queued_seq, rq.tenant, rq.workflow_name, rq.workflow_version, rq.scope, rq.invocation_id,
@@ -1304,15 +1363,18 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                  AND wr.workflow_name = c.workflow_name
                  AND wr.workflow_version = c.workflow_version
                  AND wr.scope = c.scope
-                WHERE wr.status = 'Running'
+                WHERE ($10 IS NULL OR wr.service_schema = $10)
+                  AND wr.status = 'Running'
+                  AND wr.generation = 1
+                  AND wr.revision = 1
                   AND wr.active_work_id IS NULL
                   AND wr.lease_id IS NULL
-                  AND (NOT $9 OR EXISTS (
+                  AND EXISTS (
                       SELECT 1
                       FROM bifrost_allocation.generation AS g
                       WHERE g.tenant = wr.tenant
-                        AND g.scope = wr.scope
-                        AND g.generation = wr.generation))
+                        AND g.scope = CASE WHEN wr.service_schema = '' THEN ('wf:' || wr.workflow_name || '@' || wr.workflow_version::text || ':' || wr.scope) COLLATE "C" ELSE wr.scope END
+                        AND g.generation = wr.generation)
                 ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
                 FOR NO KEY UPDATE OF wr SKIP LOCKED
             ),
@@ -1336,6 +1398,8 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                   AND wr.workflow_version = lr.workflow_version
                   AND wr.scope = lr.scope
                   AND wr.status = 'Running'
+                  AND wr.generation = 1
+                  AND wr.revision = 1
                   AND wr.active_work_id IS NULL
                   AND wr.lease_id IS NULL
                 RETURNING lr.queued_seq, lr.tenant, lr.workflow_name, lr.workflow_version, lr.scope,
@@ -1440,7 +1504,7 @@ internal sealed class CompactKernelRows : Microsoft.EntityFrameworkCore.Migratio
                 || CASE WHEN v_run.generation > 1 THEN ':g' || v_run.generation::text ELSE '' END;
             v_deadline_text := coalesce(v_run.staged_dispatch->>'u', v_run.staged_dispatch->>'deadlineUtc');
             v_deadline := CASE
-                WHEN v_deadline_text ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}' THEN v_deadline_text::timestamptz
+                WHEN v_deadline_text IS NOT NULL AND pg_input_is_valid(v_deadline_text, 'timestamptz') THEN v_deadline_text::timestamptz
                 ELSE clock_timestamp() + interval '1 hour' END;
 
             INSERT INTO bifrost_allocation.intent (

@@ -156,6 +156,7 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
+        bool workflowHistoryVerified = false;
         if (presentHistoryStores.Count > 0)
         {
             await using var historyBatch = new NpgsqlBatch(snapshot.Connection, snapshot);
@@ -173,11 +174,23 @@ internal static partial class RecoveryPostgresSnapshot
                     break;
                 }
 
+                bool anyRows = false;
                 while (await items.ReadAsync(cancellationToken))
                 {
+                    anyRows = true;
                     entries.Add(items.GetString(0));
                 }
+
+                if (anyRows && string.Equals(presentHistoryStores[i], "workflow", StringComparison.Ordinal))
+                {
+                    workflowHistoryVerified = true;
+                }
             }
+        }
+
+        if (seenSchemas.Contains("bifrost_server") && !workflowHistoryVerified)
+        {
+            throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
         }
 
         return $"[\"bifrost-recovery-schema-v1\",{string.Join(',', entries)}]";

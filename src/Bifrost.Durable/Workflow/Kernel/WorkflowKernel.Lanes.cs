@@ -98,6 +98,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
     protected abstract void CacheResidentGrantPayload(Guid invocationId, TPayload payload);
 
+    protected virtual void EvictResidentGrantPayload(Guid invocationId)
+    {
+    }
+
     protected abstract void RememberStart(string tenant, string workflowName, int workflowVersion, string scope, bool started);
 
     protected abstract void PulseAttachWaiters(string tenant, string workflowName, int workflowVersion, string scope);
@@ -142,8 +146,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         internal virtual Guid? PreparedInvocationId => null;
 
         internal virtual string? RunOriginJson => null;
-
-        internal abstract string CheckpointJson(int revision, long generation, string effectScope, DateTimeOffset recordedAtUtc);
 
         internal abstract TPayload CreatePayload(Run run, int revision, Guid invocationId, Guid effectId, string effectScope);
 
@@ -190,14 +192,33 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     }
 
     private const string BatchUpdateContinuationsUnnestSql = """
-        WITH input AS (
-            SELECT ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev, next_rev,
-                   status, next_node, state_json, loops_json, effect_scope, staged_json, ckpt_json, req_work_id, req_lease_id
+        WITH input AS MATERIALIZED (
+            SELECT ord,
+                   tenant COLLATE "C" AS tenant,
+                   wf_name COLLATE "C" AS wf_name,
+                   wf_ver,
+                   scope COLLATE "C" AS scope,
+                   expected_gen, expected_rev, next_rev,
+                   status, next_node, state_json, loops_json, effect_scope, staged_json, req_work_id, req_lease_id
             FROM unnest(
                 $1::int[], $2::text[], $3::text[], $4::int[], $5::text[], $6::bigint[], $7::int[], $8::int[],
-                $9::text[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[], $15::text[], $16::uuid[], $17::uuid[])
+                $9::text[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[], $15::uuid[], $16::uuid[])
                 AS u(ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev, next_rev,
-                     status, next_node, state_json, loops_json, effect_scope, staged_json, ckpt_json, req_work_id, req_lease_id)
+                     status, next_node, state_json, loops_json, effect_scope, staged_json, req_work_id, req_lease_id)
+        ),
+        locked_runs AS MATERIALIZED (
+            SELECT inp.ord
+            FROM bifrost_server.workflow_run AS wr
+            JOIN input AS inp
+              ON wr.tenant = inp.tenant
+             AND wr.workflow_name = inp.wf_name
+             AND wr.workflow_version = inp.wf_ver
+             AND wr.scope = inp.scope
+            WHERE wr.generation = inp.expected_gen
+              AND wr.revision = inp.expected_rev
+              AND wr.status IN ('Running', 'Waiting')
+            ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+            FOR NO KEY UPDATE OF wr
         ),
         updated AS MATERIALIZED (
             UPDATE bifrost_server.workflow_run AS wr
@@ -212,6 +233,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 attempt = 0,
                 updated_at = clock_timestamp()
             FROM input AS inp
+            JOIN locked_runs AS lr ON lr.ord = inp.ord
             WHERE wr.tenant = inp.tenant
               AND wr.workflow_name = inp.wf_name
               AND wr.workflow_version = inp.wf_ver
@@ -226,7 +248,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                        SELECT 1 FROM bifrost_allocation.intent AS ai
                        WHERE ai.tenant = inp.tenant AND ai.work_id = inp.req_work_id
                          AND ai.lease_id = inp.req_lease_id AND ai.outcome_kind IS NULL
-                         AND ai.lease_expires_at > clock_timestamp()))
+                         AND ai.lease_expires_at > clock_timestamp()
+                         AND NOT EXISTS (
+                             SELECT 1 FROM bifrost_effects.review_case AS rc
+                             WHERE rc.tenant = ai.tenant AND rc.invocation_id = ai.invocation_id AND rc.work_id = ai.work_id
+                               AND rc.kind = 1 AND (rc.observation IS NULL OR rc.observation = 1))
+                       FOR SHARE OF ai))
             RETURNING inp.ord, wr.run_id
         ),
         continuation_checkpoints AS (
@@ -269,7 +296,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         Run Run,
         string? OperationKey,
         Transition Continuation,
-        TaskCompletionSource<TSnapshot> Tcs);
+        TaskCompletionSource<TSnapshot> Tcs,
+        CancellationToken CancellationToken);
 
     private sealed record PendingFusedStepHandoff(
         AllocatedWorkGrant CurrentGrant,

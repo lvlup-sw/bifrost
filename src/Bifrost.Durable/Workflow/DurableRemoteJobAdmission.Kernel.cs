@@ -48,6 +48,12 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
+        if (string.IsNullOrEmpty(kernelWork.Pool))
+        {
+            string resolvedPool = dispatchRoutes?.Find(kernelWork.RunRow.GraphDigest, intent.Job)?.Pool ?? "default";
+            kernelWork = kernelWork with { Pool = resolvedPool };
+        }
+
         return (kernelWork, intent);
     }
 
@@ -84,6 +90,12 @@ internal sealed partial class DurableRemoteJobAdmission
             !await this.AllowsVisitAsync(principal, intent, submit: false, cancellationToken))
         {
             return null;
+        }
+
+        if (string.IsNullOrEmpty(kernelWork.Pool))
+        {
+            string resolvedPool = dispatchRoutes?.Find(kernelWork.RunRow.GraphDigest, intent.Job)?.Pool ?? "default";
+            kernelWork = kernelWork with { Pool = resolvedPool };
         }
 
         return BuildKernelJobStatus(request.Job, intent, kernelWork);
@@ -326,80 +338,134 @@ internal sealed partial class DurableRemoteJobAdmission
         RetainedWorkSelection selection,
         AllocationReceipt? afterCursor,
         List<JobStatusV1> existingVisible,
+        bool hasMoreDocuments,
         Func<JobKeyV1, ValueTask<bool>> allows,
         Dictionary<long, bool> granted,
         CancellationToken cancellationToken)
     {
-        var kernelCandidates = await EmbeddedWorkflowKernelStore.SearchKernelWorkAsync(
-            database,
-            documents.Options.DatabaseSchemaName,
-            principal.TenantId,
-            selection.AdmittedFrom,
-            selection.AdmittedBefore,
-            scope: selection.Generation is not null ? selection.Key : null,
-            generation: selection.Generation,
-            physicalPool: selection.Generation is null ? selection.Key : null,
-            limit: SearchBatchSize,
-            cancellationToken);
-        if (kernelCandidates.Count == 0)
+        string? scopeFilter = selection.Generation is not null ? selection.Key : null;
+        string? poolFilter = selection.Generation is null ? selection.Key : null;
+        DateTimeOffset? kernelCursorAt = afterCursor?.AdmittedAt;
+        Guid? kernelCursorWorkId = afterCursor?.WorkId;
+        var kernelVisible = new List<(DateTimeOffset AdmittedAt, Guid WorkId, JobStatusV1 Status)>(selection.Limit);
+        bool hasMoreKernel = false;
+        bool exhaustedKernel = false;
+
+        for (int scanned = 0; scanned < SearchScanBudget; scanned += SearchBatchSize)
         {
-            return new(existingVisible, null);
+            var kernelBatch = await EmbeddedWorkflowKernelStore.SearchKernelWorkAsync(
+                database,
+                documents.Options.DatabaseSchemaName,
+                principal.TenantId,
+                selection.AdmittedFrom,
+                selection.AdmittedBefore,
+                scope: scopeFilter,
+                generation: selection.Generation,
+                physicalPool: poolFilter,
+                limit: SearchBatchSize,
+                afterAdmittedAt: kernelCursorAt,
+                afterWorkId: kernelCursorWorkId,
+                cancellationToken);
+            foreach (var kWork in kernelBatch)
+            {
+                var intent = DurableCoordinator.ReconstructKernelIntentStatic(activations, kWork);
+                if (intent is null ||
+                    intent.Job.Name != selection.Job.Job ||
+                    (!selection.AllVersions && intent.Job.Version != selection.Job.Version) ||
+                    !this.SelectionContainsKernelWork(selection, kWork, intent) ||
+                    !await this.AllowsVisitAsync(principal, intent, submit: false, cancellationToken))
+                {
+                    continue;
+                }
+
+                long version = intent.Job.Version;
+                if (!granted.TryGetValue(version, out bool allowed))
+                {
+                    allowed = await allows(selection.Job with { Version = version });
+                    granted[version] = allowed;
+                }
+
+                if (!allowed)
+                {
+                    continue;
+                }
+
+                var job = selection.Job with { Version = intent.Job.Version };
+                var statusItem = BuildKernelJobStatus(job, intent, kWork);
+                if (selection.State is { } desiredState && statusItem.State != desiredState)
+                {
+                    continue;
+                }
+
+                if (kernelVisible.Count == selection.Limit)
+                {
+                    hasMoreKernel = true;
+                    break;
+                }
+
+                kernelVisible.Add((kWork.AdmittedAt, kWork.WorkId, statusItem));
+            }
+
+            if (hasMoreKernel)
+            {
+                break;
+            }
+
+            if (kernelBatch.Count < SearchBatchSize)
+            {
+                exhaustedKernel = true;
+                break;
+            }
+
+            var lastSlot = kernelBatch[^1];
+            kernelCursorAt = lastSlot.AdmittedAt;
+            kernelCursorWorkId = lastSlot.WorkId;
         }
 
-        var combined = new List<(DateTimeOffset AdmittedAt, Guid WorkId, JobStatusV1 Status)>(existingVisible.Count + kernelCandidates.Count);
+        if (!hasMoreKernel && !exhaustedKernel)
+        {
+            var kernelOverflow = await EmbeddedWorkflowKernelStore.SearchKernelWorkAsync(
+                database,
+                documents.Options.DatabaseSchemaName,
+                principal.TenantId,
+                selection.AdmittedFrom,
+                selection.AdmittedBefore,
+                scope: scopeFilter,
+                generation: selection.Generation,
+                physicalPool: poolFilter,
+                limit: 1,
+                afterAdmittedAt: kernelCursorAt,
+                afterWorkId: kernelCursorWorkId,
+                cancellationToken);
+            if (kernelOverflow.Count > 0)
+            {
+                return new([], null, WindowTooBroad: true);
+            }
+        }
+
+        if (kernelVisible.Count == 0)
+        {
+            Guid? docNextAfter = hasMoreDocuments && existingVisible.Count > 0
+                ? Guid.ParseExact(existingVisible[^1].Receipt.WorkId, "N")
+                : null;
+            return new(existingVisible, docNextAfter);
+        }
+
+        var combined = new List<(DateTimeOffset AdmittedAt, Guid WorkId, JobStatusV1 Status)>(existingVisible.Count + kernelVisible.Count);
         foreach (var docItem in existingVisible)
         {
             Guid docWorkId = Guid.ParseExact(docItem.Receipt.WorkId, "N");
             combined.Add((docItem.Receipt.AcceptedAt, docWorkId, docItem));
         }
 
-        foreach (var kWork in kernelCandidates)
-        {
-            if (afterCursor is { } cur &&
-                (kWork.AdmittedAt > cur.AdmittedAt || (kWork.AdmittedAt == cur.AdmittedAt && kWork.WorkId.CompareTo(cur.WorkId) >= 0)))
-            {
-                continue;
-            }
-
-            var intent = DurableCoordinator.ReconstructKernelIntentStatic(activations, kWork);
-            if (intent is null ||
-                intent.Job.Name != selection.Job.Job ||
-                (!selection.AllVersions && intent.Job.Version != selection.Job.Version) ||
-                !this.SelectionContainsKernelWork(selection, kWork, intent) ||
-                !await this.AllowsVisitAsync(principal, intent, submit: false, cancellationToken))
-            {
-                continue;
-            }
-
-            long version = intent.Job.Version;
-            if (!granted.TryGetValue(version, out bool allowed))
-            {
-                allowed = await allows(selection.Job with { Version = version });
-                granted[version] = allowed;
-            }
-
-            if (!allowed)
-            {
-                continue;
-            }
-
-            var job = selection.Job with { Version = intent.Job.Version };
-            var statusItem = BuildKernelJobStatus(job, intent, kWork);
-            if (selection.State is { } desiredState && statusItem.State != desiredState)
-            {
-                continue;
-            }
-
-            combined.Add((kWork.AdmittedAt, kWork.WorkId, statusItem));
-        }
-
+        combined.AddRange(kernelVisible);
         combined.Sort(static (a, b) =>
         {
             int c = b.AdmittedAt.CompareTo(a.AdmittedAt);
             return c != 0 ? c : b.WorkId.CompareTo(a.WorkId);
         });
 
-        bool hasMore = combined.Count > selection.Limit;
+        bool hasMore = hasMoreDocuments || hasMoreKernel || combined.Count > selection.Limit;
         int take = Math.Min(selection.Limit, combined.Count);
         var pageItems = new List<JobStatusV1>(take);
         for (int i = 0; i < take; i++)

@@ -151,6 +151,9 @@ public sealed record ServerDeploymentStatus
 /// </summary>
 public sealed class ServerDeploymentRegistry : IDisposable
 {
+    private const string TenantFingerprintSql =
+        "SELECT (count(*)::bigint << 48) # COALESCE(bit_xor(hashtextextended(deployment_id, CASE WHEN draining THEN 1 ELSE 0 END)), 0) FROM bifrost_server.deployment WHERE tenant = $1";
+
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
     private readonly NpgsqlDataSource dataSource;
@@ -159,12 +162,13 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private readonly HttpClient discoveryClient;
     private readonly bool ownsClient;
     private readonly TimeSpan unaryTimeout;
-    private readonly bool hasStaticDefaultEndpoint;
+    private readonly bool canRetainSyncConnection;
     private readonly object routingGate = new();
     private readonly Lock refreshGate = new();
     private readonly Dictionary<string, TenantRefreshState> tenantRefreshes = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Tenant, string DeploymentId), CachedDeployment> byId = new();
     private readonly HashSet<(string Tenant, string DeploymentId)> drainedIds = new();
+    private readonly HashSet<string> dirtyEndpointTenants = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Tenant, string WorkflowKey), List<string>> workflowDeployments = new();
     private readonly Dictionary<(string Tenant, string JobKey), List<string>> jobDeployments = new();
     private readonly Dictionary<string, long> tenantDbFingerprints = new(StringComparer.Ordinal);
@@ -188,7 +192,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         HttpRemoteContinuationBindings remoteBindings,
         HttpClient discoveryClient,
         TimeSpan? unaryTimeout = null)
-        : this(dataSource, endpointRegistry, remoteBindings, discoveryClient, ownsClient: false, unaryTimeout ?? TimeSpan.FromSeconds(30), hasStaticDefaultEndpoint: false)
+        : this(dataSource, endpointRegistry, remoteBindings, discoveryClient, ownsClient: false, unaryTimeout ?? TimeSpan.FromSeconds(30))
     {
     }
 
@@ -198,8 +202,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         HttpRemoteContinuationBindings remoteBindings,
         HttpClient discoveryClient,
         bool ownsClient,
-        TimeSpan unaryTimeout,
-        bool hasStaticDefaultEndpoint)
+        TimeSpan unaryTimeout)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(endpointRegistry);
@@ -213,7 +216,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
         this.discoveryClient = discoveryClient;
         this.ownsClient = ownsClient;
         this.unaryTimeout = unaryTimeout;
-        this.hasStaticDefaultEndpoint = hasStaticDefaultEndpoint;
+        this.canRetainSyncConnection = CanRetainSyncConnection(dataSource);
+        this.endpointRegistry.SetTenantSyncCallback(this.SyncTenantFromDatabaseAsync);
     }
 
     /// <summary>Hydrates all persisted deployments from <c>bifrost_server.deployment</c> on server startup.</summary>
@@ -230,6 +234,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
             """,
             conn);
 
+        HashSet<string>? hydratedTenants = null;
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -253,6 +258,15 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 ?? new Dictionary<string, int>(StringComparer.Ordinal);
             var compiled = CompileAllServices(manifest.ServiceDefinitionsJson, out _);
             this.ActivateInMemory(tenant, deploymentId, deploymentName, baseUri, graphDigest, manifest, compiled, schemaVersions, draining, registeredAt);
+            (hydratedTenants ??= new HashSet<string>(StringComparer.Ordinal)).Add(tenant);
+        }
+
+        if (hydratedTenants is not null)
+        {
+            foreach (string hydratedTenant in hydratedTenants)
+            {
+                this.RebuildTenantActiveJobEndpoints(hydratedTenant);
+            }
         }
     }
 
@@ -466,6 +480,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         {
             this.tenantDbFingerprints.Remove(tenant);
             this.drainedIds.Add((tenant, deploymentId));
+            this.dirtyEndpointTenants.Add(tenant);
             if (this.byId.TryGetValue((tenant, deploymentId), out var cached))
             {
                 this.byId[(tenant, deploymentId)] = cached with { Draining = true };
@@ -618,7 +633,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         string? deploymentOverride,
         CancellationToken cancellationToken)
     {
-        if (this.ShouldSyncTenantFromDatabase(deploymentOverride))
+        if (this.ShouldSyncTenantFromDatabase())
         {
             await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
         }
@@ -641,7 +656,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         string? deploymentOverride,
         CancellationToken cancellationToken)
     {
-        if (this.ShouldSyncTenantFromDatabase(deploymentOverride))
+        if (this.ShouldSyncTenantFromDatabase())
         {
             await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
         }
@@ -758,9 +773,11 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
         long expectedFingerprint = 0;
         bool hasExpectedFingerprint;
+        bool isDirty;
         lock (this.routingGate)
         {
-            hasExpectedFingerprint = this.tenantDbFingerprints.TryGetValue(tenant, out expectedFingerprint);
+            isDirty = this.dirtyEndpointTenants.Contains(tenant);
+            hasExpectedFingerprint = !isDirty && this.tenantDbFingerprints.TryGetValue(tenant, out expectedFingerprint);
         }
 
         if (hasExpectedFingerprint &&
@@ -802,6 +819,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                         {
                             this.drainedIds.Add((tenant, depId));
                             this.byId[(tenant, depId)] = cached with { Draining = true };
+                            this.dirtyEndpointTenants.Add(tenant);
                             stateChanged = true;
                         }
                     }
@@ -861,6 +879,17 @@ public sealed class ServerDeploymentRegistry : IDisposable
             loadedAllMissing = loadedCount == missingIds.Count;
         }
 
+        bool shouldRebuild;
+        lock (this.routingGate)
+        {
+            shouldRebuild = stateChanged || this.dirtyEndpointTenants.Contains(tenant);
+        }
+
+        if (shouldRebuild)
+        {
+            this.RebuildTenantActiveJobEndpoints(tenant);
+        }
+
         if (loadedAllMissing)
         {
             long snapshotFingerprint = (rowCount << 48) ^ xorHash;
@@ -869,25 +898,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 this.tenantDbFingerprints[tenant] = snapshotFingerprint;
             }
         }
-
-        if (stateChanged)
-        {
-            this.RebuildTenantActiveJobEndpoints(tenant);
-        }
     }
 
-    private bool ShouldSyncTenantFromDatabase(string? deploymentOverride)
-    {
-        if (!this.hasStaticDefaultEndpoint || !string.IsNullOrWhiteSpace(deploymentOverride))
-        {
-            return true;
-        }
-
-        lock (this.routingGate)
-        {
-            return this.byId.Count > 0;
-        }
-    }
+    private bool ShouldSyncTenantFromDatabase() => this.dataSource is not null;
 
     private void RebuildTenantActiveJobEndpoints(string tenant)
     {
@@ -910,6 +923,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     }
                 }
             }
+
+            this.dirtyEndpointTenants.Remove(tenant);
         }
     }
 
@@ -1421,6 +1436,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
         lock (this.routingGate)
         {
+            this.dirtyEndpointTenants.Add(tenant);
             draining |= this.drainedIds.Contains((tenant, deploymentId));
             if (draining)
             {
@@ -1476,10 +1492,44 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
     }
 
+    private static bool CanRetainSyncConnection(NpgsqlDataSource source)
+    {
+        try
+        {
+            var builder = new NpgsqlConnectionStringBuilder(source.ConnectionString);
+            return builder.Pooling && builder.MaxPoolSize >= 4;
+        }
+        catch (ArgumentException)
+        {
+            return true;
+        }
+    }
+
     private async ValueTask<bool> TryVerifyUnchangedTenantFingerprintAsync(
         string tenant,
         long expectedFingerprint)
     {
+        if (!this.canRetainSyncConnection)
+        {
+            if (Volatile.Read(ref this.disposed) != 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                await using var ephemeralConn = await this.dataSource.OpenConnectionAsync(CancellationToken.None);
+                await using var ephemeralCmd = new NpgsqlCommand(TenantFingerprintSql, ephemeralConn);
+                ephemeralCmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = tenant });
+                object? ephemeralScalar = await ephemeralCmd.ExecuteScalarAsync(CancellationToken.None);
+                return ephemeralScalar is long ephemeralPacked && ephemeralPacked == expectedFingerprint;
+            }
+            catch (NpgsqlException)
+            {
+                return false;
+            }
+        }
+
         await this.syncConnGate.WaitAsync(CancellationToken.None);
         try
         {
@@ -1505,15 +1555,22 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 }
 
                 var conn = await this.dataSource.OpenConnectionAsync(CancellationToken.None);
-                var cmd = new NpgsqlCommand(
-                    "SELECT (count(*)::bigint << 48) # COALESCE(bit_xor(hashtextextended(deployment_id, CASE WHEN draining THEN 1 ELSE 0 END)), 0) FROM bifrost_server.deployment WHERE tenant = $1",
-                    conn);
-                var param = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = string.Empty };
-                cmd.Parameters.Add(param);
-                await cmd.PrepareAsync(CancellationToken.None);
-                this.retainedSyncConn = conn;
-                this.retainedFingerprintCmd = cmd;
-                this.retainedTenantParam = param;
+                var cmd = new NpgsqlCommand(TenantFingerprintSql, conn);
+                try
+                {
+                    var param = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = string.Empty };
+                    cmd.Parameters.Add(param);
+                    await cmd.PrepareAsync(CancellationToken.None);
+                    this.retainedSyncConn = conn;
+                    this.retainedFingerprintCmd = cmd;
+                    this.retainedTenantParam = param;
+                }
+                catch (Exception)
+                {
+                    await cmd.DisposeAsync();
+                    await conn.DisposeAsync();
+                    throw;
+                }
             }
 
             this.retainedTenantParam!.TypedValue = tenant;
@@ -1538,6 +1595,21 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
         finally
         {
+            if (Volatile.Read(ref this.disposed) != 0)
+            {
+                if (this.retainedFingerprintCmd is not null)
+                {
+                    await this.retainedFingerprintCmd.DisposeAsync();
+                    this.retainedFingerprintCmd = null;
+                }
+
+                if (this.retainedSyncConn is not null)
+                {
+                    await this.retainedSyncConn.DisposeAsync();
+                    this.retainedSyncConn = null;
+                }
+            }
+
             this.syncConnGate.Release();
         }
     }

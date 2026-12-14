@@ -38,9 +38,11 @@ public sealed partial class WorkflowCoordinatorTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
         string schema = "p" + Guid.NewGuid().ToString("N");
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
         var compiled = CompileThreeStepWorkflow();
         var enteredStep2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseStep2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var step2Exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int step3Count = 0;
 
         try
@@ -53,7 +55,14 @@ public sealed partial class WorkflowCoordinatorTests
                     if (input == 15)
                     {
                         enteredStep2.TrySetResult(true);
-                        await releaseStep2.Task.WaitAsync(token);
+                        try
+                        {
+                            await releaseStep2.Task.WaitAsync(token);
+                        }
+                        finally
+                        {
+                            step2Exited.TrySetResult(true);
+                        }
                     }
                     else if (input == 25)
                     {
@@ -148,7 +157,15 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(stopReplay.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
 
             releaseStep2.TrySetResult(true);
-            await Task.Delay(300, ct);
+            await step2Exited.Task.WaitAsync(ct);
+            await host.WaitForAsync(
+                "open kernel slots drained after stop",
+                async () => await OpenKernelSlotCountAsync(baseConn, run) == 0 ? Guid.NewGuid() : (Guid?)null);
+
+            var fenceFlushRun = host.NewRun();
+            await Assert.That(await host.Coordinator.StartAsync(fenceFlushRun, Json(1000), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
+            var fenceFlushSettled = await WaitForSettledRunAsync(host, fenceFlushRun, useWorkflowKernel: true, ct);
+            await Assert.That(fenceFlushSettled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
 
             await Assert.That(Volatile.Read(ref step3Count)).IsEqualTo(0)
                 .Because("stopping step 2 ends the kernel run and fences step 2's hand-off");
@@ -237,8 +254,10 @@ public sealed partial class WorkflowCoordinatorTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
         string schema = "p" + Guid.NewGuid().ToString("N");
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
         var enteredGen1Step2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseGen1Step2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gen1Step2Exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var gen1Step3Ran = new ConcurrentQueue<int>();
 
         try
@@ -251,7 +270,14 @@ public sealed partial class WorkflowCoordinatorTests
                     if (input == 15)
                     {
                         enteredGen1Step2.TrySetResult(true);
-                        await releaseGen1Step2.Task.WaitAsync(token);
+                        try
+                        {
+                            await releaseGen1Step2.Task.WaitAsync(token);
+                        }
+                        finally
+                        {
+                            gen1Step2Exited.TrySetResult(true);
+                        }
                     }
                     else if (input == 25)
                     {
@@ -279,11 +305,20 @@ public sealed partial class WorkflowCoordinatorTests
                 .Because("generation-2 start closes the generation-1 kernel run row in the same transaction");
 
             releaseGen1Step2.TrySetResult(true);
+            await gen1Step2Exited.Task.WaitAsync(ct);
+            await host.WaitForAsync(
+                "superseded gen1 open kernel slots drained",
+                async () => await OpenKernelSlotCountAsync(baseConn, gen1Run) == 0 ? Guid.NewGuid() : (Guid?)null);
+
             var gen2Settled = await WaitForSettledRunAsync(host, gen2Run, useWorkflowKernel: false, ct);
             await Assert.That(gen2Settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(gen2Settled.State.GetInt32()).IsEqualTo(130);
 
-            await Task.Delay(250, ct);
+            var fenceFlushRun = host.NewRun();
+            await Assert.That(await host.Coordinator.StartAsync(fenceFlushRun, Json(1000), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
+            var fenceFlushSettled = await WaitForSettledRunAsync(host, fenceFlushRun, useWorkflowKernel: true, ct);
+            await Assert.That(fenceFlushSettled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+
             await Assert.That(gen1Step3Ran.IsEmpty).IsTrue()
                 .Because("superseded generation-1 kernel run must never execute step 3");
 
@@ -487,6 +522,20 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(await query.Query<WorkflowBufferedSignalDocument>().CountAsync(ct)).IsEqualTo(0);
             }
 
+            int overdueUpdated = await ExecuteAsync(
+                baseConn,
+                """
+                UPDATE bifrost_server.workflow_run
+                SET staged_dispatch = jsonb_set(
+                    staged_dispatch,
+                    '{u}',
+                    to_jsonb(to_char((clock_timestamp() - interval '1 minute') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')))
+                WHERE tenant = $1 AND scope = $2 AND lease_id IS NOT NULL
+                """,
+                run.Tenant,
+                run.Scope);
+            await Assert.That(overdueUpdated).IsEqualTo(1);
+
             var sweeper = host.Services.GetServices<IHostedService>().OfType<WorkflowPendingDeadlineSweeper>().Single();
             await using var dataSource = NpgsqlDataSource.Create(baseConn);
             int swept = await sweeper.SweepOverdueAsync(dataSource, host.Documents, ct);
@@ -549,6 +598,7 @@ public sealed partial class WorkflowCoordinatorTests
             releaseStep2.TrySetResult(true);
             var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
         }
         finally
         {
