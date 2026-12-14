@@ -102,7 +102,13 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
-        var presentHistoryStores = new List<string>(legacyStores.Count);
+        var efStores = new List<string>(legacyStores);
+        if (seenSchemas.Contains("bifrost_server"))
+        {
+            efStores.Add("workflow");
+        }
+
+        var presentHistoryStores = new List<string>(efStores.Count);
         await using (var details = new NpgsqlBatch(snapshot.Connection, snapshot))
         {
             foreach (string schema in installed)
@@ -111,7 +117,7 @@ internal static partial class RecoveryPostgresSnapshot
                     $"SELECT jsonb_build_array('migration', '{schema}', version)::text FROM {QuoteIdentifier(schema)}.migration ORDER BY version"));
             }
 
-            foreach (string store in legacyStores)
+            foreach (string store in efStores)
             {
                 var exists = new NpgsqlBatchCommand("SELECT to_regclass($1) IS NOT NULL");
                 exists.Parameters.AddWithValue($"bifrost_{store}_history.history");
@@ -139,7 +145,7 @@ internal static partial class RecoveryPostgresSnapshot
                 }
             }
 
-            foreach (string store in legacyStores)
+            foreach (string store in efStores)
             {
                 if (await reader.NextResultAsync(cancellationToken) &&
                     await reader.ReadAsync(cancellationToken) &&
@@ -150,6 +156,7 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
+        bool workflowHistoryVerified = false;
         if (presentHistoryStores.Count > 0)
         {
             await using var historyBatch = new NpgsqlBatch(snapshot.Connection, snapshot);
@@ -167,11 +174,23 @@ internal static partial class RecoveryPostgresSnapshot
                     break;
                 }
 
+                bool anyRows = false;
                 while (await items.ReadAsync(cancellationToken))
                 {
+                    anyRows = true;
                     entries.Add(items.GetString(0));
                 }
+
+                if (anyRows && string.Equals(presentHistoryStores[i], "workflow", StringComparison.Ordinal))
+                {
+                    workflowHistoryVerified = true;
+                }
             }
+        }
+
+        if (seenSchemas.Contains("bifrost_server") && !workflowHistoryVerified)
+        {
+            throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
         }
 
         return $"[\"bifrost-recovery-schema-v1\",{string.Join(',', entries)}]";

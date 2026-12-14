@@ -106,7 +106,8 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
             connection => new Workflow.WorkflowContext(new DbContextOptionsBuilder<Workflow.WorkflowContext>()
                 .UseNpgsql(connection, options => options.MigrationsHistoryTable("history", "bifrost_workflow_history")).Options),
             [
-                ("20261204000001_WorkflowKernel", "2fdd35f67a0cff0f51f45283711a42d5573a55ca5e52474d81d8caa807b91bbd"),
+                ("20261204000001_WorkflowKernel", "ecf0d01d8a219ad7edf3eaf2ac89569091cad57fc78e629de30da640ec34fc4d"),
+                ("20261204000002_CompactKernelRows", "de231be3617e4f810c635ae93d3bb1c0da41a2e9cd50cc5738d4a9f6141291ec"),
             ]),
         _ => throw new ArgumentException("Unknown schema store.", nameof(store)),
     };

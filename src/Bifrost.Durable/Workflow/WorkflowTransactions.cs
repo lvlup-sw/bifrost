@@ -43,6 +43,20 @@ public sealed partial class WorkflowTransactions
 
     internal DirectStepExecutionHub? DirectStepHub => this.runtime.Services.GetService<DirectStepExecutionHub>();
 
+    internal EmbeddedWorkflowKernelService? EmbeddedKernel
+    {
+        get
+        {
+            if (!this.embeddedKernelResolved)
+            {
+                this.embeddedKernel = this.runtime.Services.GetService<EmbeddedWorkflowKernelService>();
+                this.embeddedKernelResolved = true;
+            }
+
+            return this.embeddedKernel;
+        }
+    }
+
     internal IDurableCompensationEvidence? CompensationEvidence => this.runtime.Services.GetService<IDurableCompensationEvidence>();
 
     internal bool CanFuseWithObserver =>
@@ -61,6 +75,7 @@ public sealed partial class WorkflowTransactions
         (this.EagerBridge?.Options.BatchDispatch
             ?? (this.runtime.Services.GetService<Supervisor.SupervisorPollingPolicy>() is not null
                 || (this.runtime.Services.GetService<DirectStepExecutionActive>() is not null
+                    && this.runtime.Services.GetService<IStepExecutor>() is not null
                     && (this.runtime.Services.GetService<StepExecutionOptions>() is not null
                         || this.runtime.Services.GetService<ManualSupervisionMarker>() is null))));
 
@@ -81,6 +96,8 @@ public sealed partial class WorkflowTransactions
     private readonly TimeProvider clock;
     private readonly ITransactionObserver? observer;
     private readonly RecoveryRuntimeSession? recovery;
+    private EmbeddedWorkflowKernelService? embeddedKernel;
+    private volatile bool embeddedKernelResolved;
 
     /// <summary>Initializes the workflow transaction owner for a private PostgreSQL database.</summary>
     /// <param name="dataSource">The Bifrost data source for the same database as Marten and Wolverine.</param>

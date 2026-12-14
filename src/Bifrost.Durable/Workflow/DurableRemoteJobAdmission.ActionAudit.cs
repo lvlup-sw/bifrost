@@ -52,7 +52,12 @@ internal sealed partial class DurableRemoteJobAdmission
         }
 
         var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken);
-        if (visit is null || !await authority.AllowsAsync(principal, visit.Visit.Intent, decisionId, cancellationToken))
+        if (visit is null)
+        {
+            return await this.TryFindKernelActionAuditAsync(principal, job, workId, decisionId, authority, cancellationToken);
+        }
+
+        if (!await authority.AllowsAsync(principal, visit.Visit.Intent, decisionId, cancellationToken))
         {
             return null;
         }

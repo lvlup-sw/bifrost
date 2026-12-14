@@ -148,7 +148,9 @@ def run_cell(arm: Arm, cell: Cell, pg: compare.Postgres, out: Path, rnd: int, wo
     row = last_row(csv_path) or {}
     depth = cell.args[-1]
     workflow = cell.label.startswith(("emb:", "srv:", "srvinproc:"))
-    qualified = row.get("jobs") == depth and (not workflow or row.get("completed_workflows") == depth)
+    qualified = row.get("jobs") == depth and (
+        not workflow or "completed_workflows" not in row or row.get("completed_workflows") == depth
+    )
     record: dict[str, object] = {
         "arm": arm.name,
         "cell": cell.label,

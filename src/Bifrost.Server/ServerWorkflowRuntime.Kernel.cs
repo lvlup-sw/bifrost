@@ -58,13 +58,15 @@ public sealed partial class ServerWorkflowRuntime
     /// <summary>Keep wire formats, resident payloads and notifications on the server side of the store.</summary>
     private sealed class ServerKernel(ServerWorkflowRuntime runtime) : WorkflowKernel<DispatchedGrantPayload, ServerWorkflowSnapshot>
     {
+        private readonly DispatcherKernelWorkerPool workerPool = new(runtime.dispatcher);
+
         protected override NpgsqlDataSource DataSource => runtime.dataSource;
 
         protected override string DefaultPool => runtime.options.DefaultPool;
 
         protected override TimeSpan StepLeaseDuration => runtime.options.StepLeaseDuration;
 
-        protected override PostgresWorkDispatcher Dispatcher => runtime.dispatcher;
+        protected override IKernelWorkerPool WorkerPool => this.workerPool;
 
         protected override WorkflowPendingLimits PendingLimits =>
             this.TryGetRegisteredPoolLimits(this.DefaultPool, out var pending, out _) ? pending : runtime.pendingLimits;
@@ -77,6 +79,9 @@ public sealed partial class ServerWorkflowRuntime
 
         protected override void CacheResidentGrantPayload(Guid invocationId, DispatchedGrantPayload payload) =>
             runtime.CacheResidentGrantPayload(invocationId, payload);
+
+        protected override void EvictResidentGrantPayload(Guid invocationId) =>
+            runtime.TryTakeResidentGrantPayload(invocationId, out _);
 
         protected override void RememberStart(string tenant, string workflowName, int workflowVersion, string scope, bool started)
         {
@@ -125,6 +130,12 @@ public sealed partial class ServerWorkflowRuntime
         SpeculativeContinuationV1 continuation,
         ValidatedStateEnvelope validatedState) : ServerKernel.Transition
     {
+        private readonly ServerWorkflowRunStatus resolvedStatus = DetermineStatusFromContinuation(continuation);
+        private readonly IReadOnlyDictionary<string, int> snappedLoops = SnapshotLoopIterations(continuation.LoopIterations);
+        private string? cachedStateJson;
+        private string? cachedLoopsJson;
+        private string? cachedStagedJson;
+
         internal override int ExpectedRunRevision => continuation.ExpectedRunRevision;
 
         internal override string? NextNode => continuation.NextNode;
@@ -135,29 +146,35 @@ public sealed partial class ServerWorkflowRuntime
 
         internal override string? DeadlineUtc => continuation.NextDispatch?.DeadlineUtc;
 
-        internal override string Status => DetermineStatusFromContinuation(continuation).ToString();
+        internal override string Status => this.resolvedStatus switch
+        {
+            ServerWorkflowRunStatus.Running => "Running",
+            ServerWorkflowRunStatus.Succeeded => "Succeeded",
+            ServerWorkflowRunStatus.Failed => "Failed",
+            ServerWorkflowRunStatus.Cancelled => "Cancelled",
+            ServerWorkflowRunStatus.Paused => "Paused",
+            ServerWorkflowRunStatus.ReviewRequired => "ReviewRequired",
+            _ => this.resolvedStatus.ToString(),
+        };
 
-        internal override bool IsSettled => IsSettledForAttach(DetermineStatusFromContinuation(continuation));
+        internal override bool IsSettled => IsSettledForAttach(this.resolvedStatus);
 
-        internal override string StateJson => SerializeStoredStateEnvelope(
+        internal override string StateJson => this.cachedStateJson ??= SerializeStoredStateEnvelope(
             continuation.NextState,
             validatedState.Payload,
             validatedState.IsCompactInline);
 
-        internal override string LoopsJson => continuation.LoopIterations is { Count: > 0 }
-            ? JsonSerializer.Serialize(continuation.LoopIterations, WireOptions)
+        internal override string LoopsJson => this.cachedLoopsJson ??= this.snappedLoops.Count > 0
+            ? (this.snappedLoops is Dictionary<string, int> dict
+                ? HttpStepExecutor.SerializeToString(dict, ServerWireJson.DictionaryStringInt32)
+                : JsonSerializer.Serialize(this.snappedLoops, WireOptions))
             : "{}";
 
         internal override string VisitedJson => this.NextNode is { } node
-            ? JsonSerializer.Serialize<string[]>([node], WireOptions)
+            ? HttpStepExecutor.SerializeToString([node], ServerWireJson.StringArray)
             : "[]";
 
-        internal override string StagedJson => SerializeStoredStagedDispatch(continuation.NextDispatch!);
-
-        internal override string CheckpointJson(int revision, long generation, string effectScope, DateTimeOffset recordedAtUtc) =>
-            SerializeCompactCheckpointEntry(
-                revision, generation, this.NextNode!, effectScope, continuation.NextState, continuation.LoopIterations,
-                continuation.NextDispatch, recordedAtUtc);
+        internal override string StagedJson => this.cachedStagedJson ??= SerializeStoredStagedDispatch(continuation.NextDispatch!);
 
         internal override ServerWorkflowSnapshot Started(string tenant, WorkflowKernel.Run run, Guid runId, DateTimeOffset startedAt) =>
             new()
@@ -171,7 +188,7 @@ public sealed partial class ServerWorkflowRuntime
                 GraphDigest = run.GraphDigest,
                 Generation = run.Generation,
                 Revision = 1,
-                Status = DetermineStatusFromContinuation(continuation),
+                Status = this.resolvedStatus,
                 CurrentNode = this.NextNode,
                 State = continuation.NextState,
                 StartedAtUtc = startedAt,
@@ -205,7 +222,7 @@ public sealed partial class ServerWorkflowRuntime
             };
         }
 
-        internal override DispatchedGrantPayload CreatePayload(WorkflowKernel.Run run, int revision, Guid invocationId, string effectScope)
+        internal override DispatchedGrantPayload CreatePayload(WorkflowKernel.Run run, int revision, Guid invocationId, Guid effectId, string effectScope)
         {
             var (wfName, wfVer, scope, deploymentId, graphDigest, gen) = run;
             var staged = continuation.NextDispatch!;
@@ -223,6 +240,7 @@ public sealed partial class ServerWorkflowRuntime
                 OperationKey = staged.OperationKey,
                 RequestSchemaId = string.IsNullOrEmpty(staged.RequestSchemaId) ? null : staged.RequestSchemaId,
                 EffectScope = effectScope,
+                ParsedEffectId = effectId,
                 HydratePriorMemos = false,
                 Input = UnwrapOrSerializeJsonElement(staged.Request),
                 ContinuationContext = new StepContinuationContextV1
@@ -235,7 +253,7 @@ public sealed partial class ServerWorkflowRuntime
                     CurrentNode = this.NextNode!,
                     ExpectedRunRevision = revision,
                     CurrentState = continuation.NextState,
-                    LoopIterations = continuation.LoopIterations,
+                    LoopIterations = this.snappedLoops,
                 },
             };
         }
@@ -264,7 +282,7 @@ public sealed partial class ServerWorkflowRuntime
                 CurrentNode = this.NextNode!,
                 ExpectedRunRevision = revision,
                 CurrentState = continuation.NextState,
-                LoopIterations = continuation.LoopIterations,
+                LoopIterations = this.snappedLoops,
             };
 
             return CreateCompactGrantPayload(

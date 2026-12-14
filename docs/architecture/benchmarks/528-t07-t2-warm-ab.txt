@@ -1,0 +1,25 @@
+fdatasync 44.0 -> 44.0 us (drift 0%)
+emb:2048               v420           median     1306.9  [1266.0..1315.0]  x1.000  cv 0.014  baseline   worker_cpu_ms=0.749  store_cpu_ms=1.209  wal_b=12007.8  stmts=5.055  commits=0.321
+emb:2048               base           median     4944.1  [4917.1..5034.5]  x3.783  cv 0.014  keep       worker_cpu_ms=0.15  store_cpu_ms=0.236  wal_b=4504.3  stmts=0.169  commits=0.018
+emb:2048               cand           median     6552.1  [6481.2..6610.9]  x5.013  cv 0.014  keep       worker_cpu_ms=0.133  store_cpu_ms=0.157  wal_b=4287.3  stmts=0.155  commits=0.04
+srv:2048               v420           median     1493.4  [1379.6..1668.8]  x1.000  cv 0.074  baseline   worker_cpu_ms=0.645  store_cpu_ms=1.101  wal_b=12996.2  stmts=0.61  commits=0.501
+srv:2048               base           median     3358.7  [3340.7..3455.3]  x2.249  cv 0.074  keep       worker_cpu_ms=0.516  store_cpu_ms=0.3  wal_b=4299.5  stmts=0.464  commits=0.017
+srv:2048               cand           median     4046.5  [3955.0..4080.4]  x2.710  cv 0.074  keep       worker_cpu_ms=0.448  store_cpu_ms=0.209  wal_b=4100.3  stmts=0.515  commits=0.018
+emb:20000              v420           median     1020.8  [882.5..1294.5]  x1.000  cv 0.261  baseline   worker_cpu_ms=0.789  store_cpu_ms=1.686  wal_b=12471.0  stmts=5.159  commits=0.402
+emb:20000              base           median     1980.4  [1807.7..3362.5]  x1.940  cv 0.261  keep       worker_cpu_ms=0.186  store_cpu_ms=0.784  wal_b=4527.0  stmts=0.271  commits=0.248
+emb:20000              cand           median     7367.3  [7199.1..7515.4]  x7.217  cv 0.261  keep       worker_cpu_ms=0.114  store_cpu_ms=0.155  wal_b=4307.2  stmts=0.153  commits=0.14
+srv:20000              v420           median     1374.4  [780.4..1687.0]  x1.000  cv 0.299  baseline   worker_cpu_ms=0.673  store_cpu_ms=1.162  wal_b=13300.7  stmts=0.783  commits=0.633
+srv:20000              base           median     2358.1  [2347.7..3693.6]  x1.716  cv 0.299  keep       worker_cpu_ms=0.525  store_cpu_ms=0.621  wal_b=4341.5  stmts=0.395  commits=0.382
+srv:20000              cand           median     4321.9  [4321.0..4391.6]  x3.145  cv 0.299  keep       worker_cpu_ms=0.428  store_cpu_ms=0.205  wal_b=4124.0  stmts=0.5  commits=0.44
+drain:hosted:Fifo:20000 v420           median    20053.2  [19729.7..20325.3]  x1.000  cv 0.019  baseline   worker_cpu_ms=0.009  store_cpu_ms=0.045  wal_b=966.3  stmts=0.063  commits=0.016
+drain:hosted:Fifo:20000 base           median    28148.1  [28003.1..28218.2]  x1.404  cv 0.019  keep       worker_cpu_ms=0.009  store_cpu_ms=0.031  wal_b=637.4  stmts=0.095  commits=0.016
+drain:hosted:Fifo:20000 cand           median    27981.9  [26948.2..28465.4]  x1.395  cv 0.019  keep       worker_cpu_ms=0.009  store_cpu_ms=0.031  wal_b=636.6  stmts=0.095  commits=0.016
+drain:hosted:Relaxed:20000 v420           median    16604.6  [16564.8..16682.9]  x1.000  cv 0.013  baseline   worker_cpu_ms=0.007  store_cpu_ms=0.111  wal_b=1300.8  stmts=0.032  commits=0.033
+drain:hosted:Relaxed:20000 base           median    16200.6  [15711.9..16265.9]  x0.976  cv 0.013  no-signal  worker_cpu_ms=0.007  store_cpu_ms=0.115  wal_b=1224.9  stmts=0.032  commits=0.033
+drain:hosted:Relaxed:20000 cand           median    16186.6  [16108.1..16335.3]  x0.975  cv 0.013  no-signal  worker_cpu_ms=0.007  store_cpu_ms=0.115  wal_b=1224.5  stmts=0.032  commits=0.033
+drain:hosted:KeyedRelaxed:20000 v420           median    13758.8  [13655.1..13797.0]  x1.000  cv 0.042  baseline   worker_cpu_ms=0.007  store_cpu_ms=0.136  wal_b=1320.6  stmts=0.032  commits=0.032
+drain:hosted:KeyedRelaxed:20000 base           median    11473.7  [11394.9..11489.5]  x0.834  cv 0.042  regress    worker_cpu_ms=0.007  store_cpu_ms=0.166  wal_b=1298.0  stmts=0.032  commits=0.032
+drain:hosted:KeyedRelaxed:20000 cand           median    11420.3  [10259.6..11464.8]  x0.830  cv 0.042  regress    worker_cpu_ms=0.008  store_cpu_ms=0.167  wal_b=1296.9  stmts=0.032  commits=0.033
+srvdrain:20000         v420           median    10356.5  [10308.7..10426.0]  x1.000  cv 0.008  baseline   worker_cpu_ms=0.066  store_cpu_ms=0.07  wal_b=1524.5  stmts=0.012  commits=0.006
+srvdrain:20000         base           median    11805.9  [11694.6..11978.2]  x1.140  cv 0.008  keep       worker_cpu_ms=0.097  store_cpu_ms=0.085  wal_b=919.7  stmts=1.032  commits=0.631
+srvdrain:20000         cand           median    12106.5  [11994.4..12202.4]  x1.169  cv 0.008  keep       worker_cpu_ms=0.088  store_cpu_ms=0.083  wal_b=920.1  stmts=1.031  commits=0.639

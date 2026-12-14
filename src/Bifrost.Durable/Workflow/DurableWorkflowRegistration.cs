@@ -187,11 +187,12 @@ public static class DurableWorkflowRegistration
             throw new ArgumentException("Register at least one valid durable workflow role.", nameof(roles));
         }
 
+        DurableWorkflowOptions? configuredWorkflowOptions = null;
         if (configureWorkflow is not null)
         {
-            var workflowOptions = new DurableWorkflowOptions();
-            configureWorkflow(workflowOptions);
-            options.Services.AddSingleton(workflowOptions);
+            configuredWorkflowOptions = new DurableWorkflowOptions();
+            configureWorkflow(configuredWorkflowOptions);
+            options.Services.AddSingleton(configuredWorkflowOptions);
         }
         else
         {
@@ -199,6 +200,11 @@ public static class DurableWorkflowRegistration
         }
 
         useStorage(options);
+        if (configuredWorkflowOptions?.UseWorkflowKernel == true)
+        {
+            DurableSchemaPreflight.Register(options.Services, "workflow");
+        }
+
         options.Discovery.DisableConventionalDiscovery();
         options.Services.TryAddSingleton<DurableCapacityWakes>();
         AddDefaultPoolWakeNotifier(options.Services);
@@ -254,6 +260,15 @@ public static class DurableWorkflowRegistration
             options.Services.TryAddSingleton<DirectStepExecutionActive>();
             options.Services.TryAddSingleton<DirectStepExecutionHub>();
             options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
+        }
+
+        if (configuredWorkflowOptions?.UseWorkflowKernel == true
+            && roles.Any(role => role.Role == ServiceRole.Dispatcher)
+            && roles.Any(role => role.Role == ServiceRole.Coordinator))
+        {
+            options.Services.TryAddSingleton<EmbeddedWorkflowKernelService>();
+            options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EmbeddedWorkflowKernelService>(
+                provider => provider.GetRequiredService<EmbeddedWorkflowKernelService>()));
         }
 
         return options;

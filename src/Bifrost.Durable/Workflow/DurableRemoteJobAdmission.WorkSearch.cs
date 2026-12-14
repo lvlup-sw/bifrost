@@ -57,23 +57,36 @@ internal sealed partial class DurableRemoteJobAdmission
         if (afterWorkId is { } workId)
         {
             var visit = await this.ResolveWorkAsync(principal, selection.Job, workId, cancellationToken, selection.AllVersions);
-            long cursorVersion = visit?.Visit.Intent.Job.Version ?? selection.Job.Version;
-            if (!granted.ContainsKey(cursorVersion))
+            if (visit is null)
             {
-                granted[cursorVersion] = await allows(selection.Job with { Version = cursorVersion });
+                cursor = await this.TryResolveKernelSearchCursorAsync(principal, selection, workId, allows, granted, cancellationToken);
+                if (cursor is null)
+                {
+                    return null;
+                }
             }
-
-            var status = granted[cursorVersion] ? await this.ReadSearchStatusAsync(visit, selection, workId, cancellationToken) : null;
-            if (status is null)
+            else
             {
-                return null;
-            }
+                long cursorVersion = visit.Visit.Intent.Job.Version;
+                if (!granted.ContainsKey(cursorVersion))
+                {
+                    granted[cursorVersion] = await allows(selection.Job with { Version = cursorVersion });
+                }
 
-            cursor = status.Receipt;
+                var status = granted[cursorVersion] ? await this.ReadSearchStatusAsync(visit, selection, workId, cancellationToken) : null;
+                if (status is null)
+                {
+                    return null;
+                }
+
+                cursor = status.Receipt;
+            }
         }
 
+        AllocationReceipt? initialCursor = cursor;
         var visible = new List<JobStatusV1>(selection.Limit);
-        Guid? lastVisible = null;
+        bool hasMoreDocuments = false;
+        bool exhaustedDocuments = false;
         for (int scanned = 0; scanned < SearchScanBudget; scanned += SearchBatchSize)
         {
             var receipts = await this.ReadSearchBatchAsync(principal.TenantId, selection, cursor, cancellationToken);
@@ -107,23 +120,45 @@ internal sealed partial class DurableRemoteJobAdmission
 
                 if (visible.Count == selection.Limit)
                 {
-                    return new(visible, lastVisible);
+                    hasMoreDocuments = true;
+                    break;
                 }
 
                 visible.Add(item);
-                lastVisible = status.Receipt.WorkId;
+            }
+
+            if (hasMoreDocuments)
+            {
+                break;
             }
 
             if (receipts.Count < SearchBatchSize)
             {
-                return new(visible, null);
+                exhaustedDocuments = true;
+                break;
             }
 
             cursor = receipts[^1];
         }
 
-        var overflow = await this.ReadSearchBatchAsync(principal.TenantId, selection, cursor, cancellationToken, limit: 1);
-        return overflow.Count == 0 ? new(visible, null) : new([], null, WindowTooBroad: true);
+        if (!hasMoreDocuments && !exhaustedDocuments)
+        {
+            var overflow = await this.ReadSearchBatchAsync(principal.TenantId, selection, cursor, cancellationToken, limit: 1);
+            if (overflow.Count > 0)
+            {
+                return new([], null, WindowTooBroad: true);
+            }
+        }
+
+        return await this.MergeKernelSearchItemsAsync(
+            principal,
+            selection,
+            initialCursor,
+            visible,
+            hasMoreDocuments,
+            allows,
+            granted,
+            cancellationToken);
     }
 
     private async Task<IReadOnlyList<AllocationReceipt>> ReadSearchBatchAsync(

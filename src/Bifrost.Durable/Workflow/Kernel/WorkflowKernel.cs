@@ -22,6 +22,14 @@ internal abstract partial class WorkflowKernel
 
     protected abstract TimeSpan StepLeaseDuration { get; }
 
+    protected virtual string ServiceSchema => string.Empty;
+
+    protected virtual string VirtualPolicy => "fifo:1";
+
+    protected virtual bool PrefixGenerationScope => true;
+
+    protected virtual int InProcessStartTargetWaitMicroseconds => 0;
+
     protected abstract string SerializeCarrierStubPayload(string workflowName, int workflowVersion);
 
     internal sealed class QueueFullException(string pool, string tenant)

@@ -1,0 +1,3 @@
+fdatasync 58.0 -> 55.0 us (drift 5%)
+emb:2048               idle           median     3225.1  [3080.9..3273.5]  x1.000  cv 0.036  baseline   worker_cpu_ms=0.35  store_cpu_ms=0.327  wal_b=4511.7  stmts=0.200  commits=0.158
+emb:2048               retire         median     3084.3  [2915.1..3183.7]  x0.956  cv 0.036  regress    worker_cpu_ms=0.37  store_cpu_ms=0.329  wal_b=4509.2  stmts=0.179  commits=0.121

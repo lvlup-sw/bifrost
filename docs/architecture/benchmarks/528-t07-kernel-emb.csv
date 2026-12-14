@@ -1,0 +1,7 @@
+arm,cell,round,exit,qualified,wall_s,mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows
+document,emb:2048,1,0,True,10.44,bifrost-workflow,Bifrost-workflow,2048,1.6719,1224.9,1.6719,1224.9,1.6719,1224.9,0.8389,4.180,10504.1,1.038,0.4834,1.3102,1.3240,2048
+kernel,emb:2048,1,0,True,8.78,bifrost-workflow,Bifrost-workflow,2048,0.6917,2960.9,0.6917,2960.9,0.6917,2960.9,0.3354,0.400,4510.5,0.311,0.1084,0.3705,0.3211,2048
+kernel,emb:2048,2,0,True,8.83,bifrost-workflow,Bifrost-workflow,2048,0.7703,2658.6,0.7703,2658.6,0.7703,2658.6,0.3125,0.429,4512.2,0.331,0.1040,0.3930,0.4852,2048
+document,emb:2048,2,0,True,10.19,bifrost-workflow,Bifrost-workflow,2048,1.6273,1258.5,1.6273,1258.5,1.6273,1258.5,0.8262,4.184,10505.7,1.088,0.5137,1.2394,1.2303,2048
+document,emb:2048,3,0,True,10.24,bifrost-workflow,Bifrost-workflow,2048,1.6982,1206.0,1.6982,1206.0,1.6982,1206.0,0.8413,4.370,10489.0,1.111,0.4946,1.3284,1.2483,2048
+kernel,emb:2048,3,0,True,8.93,bifrost-workflow,Bifrost-workflow,2048,0.7129,2872.8,0.7129,2872.8,0.7129,2872.8,0.3032,0.426,4509.6,0.314,0.0938,0.3794,0.3181,2048

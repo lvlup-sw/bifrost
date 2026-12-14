@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Globalization;
+using System.IO.Pipelines;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -28,8 +29,12 @@ public sealed class HandlerAttemptContext
     private readonly Uri? serverBaseUri;
     private readonly string serverApiPrefix;
     private readonly Func<StepStreamFrameV1, CancellationToken, ValueTask>? streamWriter;
+    private readonly PipeWriter? responseWriter;
+    private readonly IReadOnlyList<HandlerMemoEntryV1>? initialMemoSnapshot;
+    private readonly bool allowUnacknowledgedStreamMemos;
     private readonly string? rawDeadlineUtc;
-    private readonly Func<IRemoteAttemptStepMemoizer>? memoizerFactory;
+    private readonly long fallbackCreatedUtcTicks;
+    private SemaphoreSlim? responseWriteGate;
     private object? boxedDeadlineUtc;
     private IRemoteAttemptStepMemoizer? memoizer;
     private WorkflowInferenceEvidenceV1? inferenceEvidence;
@@ -65,6 +70,7 @@ public sealed class HandlerAttemptContext
         this.JobVersion = request.JobVersion;
         this.OperationKey = request.OperationKey;
         this.rawDeadlineUtc = request.DeadlineUtc;
+        this.fallbackCreatedUtcTicks = string.IsNullOrEmpty(request.DeadlineUtc) ? DateTimeOffset.UtcNow.UtcTicks : 0;
         this.ContinuationContext = request.ContinuationContext;
         this.memoizer = memoizer;
         this.serverClient = serverClient;
@@ -75,11 +81,10 @@ public sealed class HandlerAttemptContext
 
     internal HandlerAttemptContext(
         StepExecuteRequestV1 request,
-        Func<IRemoteAttemptStepMemoizer> memoizerFactory,
+        BifrostHandlerSdkOptions options,
         HttpClient? serverClient,
         Uri? serverBaseUri,
-        Func<StepStreamFrameV1, CancellationToken, ValueTask>? streamWriter,
-        string serverApiPrefix)
+        PipeWriter responseWriter)
     {
         this.Tenant = request.Tenant;
         this.InvocationId = request.InvocationId;
@@ -92,12 +97,18 @@ public sealed class HandlerAttemptContext
         this.JobVersion = request.JobVersion;
         this.OperationKey = request.OperationKey;
         this.rawDeadlineUtc = request.DeadlineUtc;
+        this.fallbackCreatedUtcTicks = string.IsNullOrEmpty(request.DeadlineUtc) ? DateTimeOffset.UtcNow.UtcTicks : 0;
         this.ContinuationContext = request.ContinuationContext;
-        this.memoizerFactory = memoizerFactory;
+        this.initialMemoSnapshot = request.MemoSnapshot;
+        this.allowUnacknowledgedStreamMemos = options.AllowUnacknowledgedStreamMemos;
         this.serverClient = serverClient;
         this.serverBaseUri = serverBaseUri;
-        this.serverApiPrefix = serverApiPrefix;
-        this.streamWriter = streamWriter;
+        this.serverApiPrefix = options.ServerApiPrefix;
+        this.responseWriter = responseWriter;
+        if (options.AllowUnacknowledgedStreamMemos)
+        {
+            this.responseWriteGate = new SemaphoreSlim(1, 1);
+        }
     }
 
     /// <summary>Gets the authoritative tenant identifier.</summary>
@@ -132,14 +143,16 @@ public sealed class HandlerAttemptContext
 
     /// <summary>Gets the UTC lease execution deadline.</summary>
     public DateTimeOffset DeadlineUtc =>
-        (DateTimeOffset)LazyInitializer.EnsureInitialized(ref this.boxedDeadlineUtc, () => (object)ParseDeadlineUtc(this.rawDeadlineUtc))!;
+        (DateTimeOffset)LazyInitializer.EnsureInitialized(
+            ref this.boxedDeadlineUtc,
+            () => (object)ParseDeadlineUtc(this.rawDeadlineUtc, this.fallbackCreatedUtcTicks))!;
 
     /// <summary>Gets the optional workflow cursor context for <c>B1</c> speculative continuation evaluation.</summary>
     public StepContinuationContextV1? ContinuationContext { get; }
 
     /// <summary>Gets the attempt-scoped remote step memoizer.</summary>
     public IRemoteAttemptStepMemoizer StepMemoizer =>
-        LazyInitializer.EnsureInitialized(ref this.memoizer, this.memoizerFactory!)!;
+        this.memoizer ?? LazyInitializer.EnsureInitialized(ref this.memoizer, this.CreateMemoizer)!;
 
     /// <summary>Gets the inference evidence attached to this attempt, if reported.</summary>
     public WorkflowInferenceEvidenceV1? InferenceEvidence => this.inferenceEvidence;
@@ -383,18 +396,29 @@ public sealed class HandlerAttemptContext
     /// <returns>A task that completes when the frame is flushed.</returns>
     public ValueTask HeartbeatAsync(string? progressDetail = null, CancellationToken cancellationToken = default)
     {
-        if (this.streamWriter is null)
+        if (this.streamWriter is not null)
         {
-            return ValueTask.CompletedTask;
+            return this.streamWriter(
+                new StepHeartbeatFrameV1
+                {
+                    ObservedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    ProgressDetail = progressDetail,
+                },
+                cancellationToken);
         }
 
-        return this.streamWriter(
-            new StepHeartbeatFrameV1
-            {
-                ObservedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-                ProgressDetail = progressDetail,
-            },
-            cancellationToken);
+        if (this.responseWriter is not null)
+        {
+            return this.WriteStreamFrameAsync(
+                new StepHeartbeatFrameV1
+                {
+                    ObservedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    ProgressDetail = progressDetail,
+                },
+                cancellationToken);
+        }
+
+        return ValueTask.CompletedTask;
     }
 
     /// <summary>Releases the active step lease with a recheck timestamp without consuming retry budget.</summary>
@@ -480,10 +504,83 @@ public sealed class HandlerAttemptContext
             ?? throw new InvalidOperationException("Server returned an empty awakeables:create response.");
     }
 
-    private static DateTimeOffset ParseDeadlineUtc(string? rawDeadlineUtc) =>
+    internal ValueTask WriteStreamFrameAsync(StepStreamFrameV1 frame, CancellationToken cancellationToken)
+    {
+        SemaphoreSlim? gate = Volatile.Read(ref this.responseWriteGate);
+        if (gate is null)
+        {
+            var created = new SemaphoreSlim(1, 1);
+            gate = Interlocked.CompareExchange(ref this.responseWriteGate, created, null);
+            if (gate is null)
+            {
+                gate = created;
+            }
+            else
+            {
+                created.Dispose();
+            }
+        }
+
+        return this.WriteStreamFrameGatedAsync(gate, frame, cancellationToken);
+    }
+
+    internal ValueTask WriteTerminalFrameAsync(StepStreamFrameV1 terminalFrame, CancellationToken cancellationToken)
+    {
+        SemaphoreSlim? gate = Volatile.Read(ref this.responseWriteGate);
+        if (gate is not null)
+        {
+            return this.WriteStreamFrameGatedAsync(gate, terminalFrame, cancellationToken);
+        }
+
+        PipeWriter writer = this.responseWriter!;
+        BifrostHandlerSdkRegistration.WriteNdjsonFrameToPipe(writer, terminalFrame);
+        ValueTask<FlushResult> flushVt = writer.FlushAsync(cancellationToken);
+        return flushVt.IsCompletedSuccessfully ? ValueTask.CompletedTask : AwaitFlushAsync(flushVt);
+    }
+
+    internal void DisposeWriteGate() =>
+        Volatile.Read(ref this.responseWriteGate)?.Dispose();
+
+    private static async ValueTask AwaitFlushAsync(ValueTask<FlushResult> flushVt) =>
+        _ = await flushVt;
+
+    private async ValueTask WriteStreamFrameGatedAsync(SemaphoreSlim gate, StepStreamFrameV1 frame, CancellationToken cancellationToken)
+    {
+        PipeWriter writer = this.responseWriter!;
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            BifrostHandlerSdkRegistration.WriteNdjsonFrameToPipe(writer, frame);
+            _ = await writer.FlushAsync(cancellationToken);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private IRemoteAttemptStepMemoizer CreateMemoizer()
+    {
+        Func<StepMemoFrameV1, CancellationToken, ValueTask>? streamMemoSink = this.allowUnacknowledgedStreamMemos
+            ? (memoFrame, ct) => this.WriteStreamFrameAsync(memoFrame, ct)
+            : null;
+        return new RemoteAttemptStepMemoizer(
+            this.Tenant,
+            this.EffectScope,
+            this.LeaseToken,
+            this.initialMemoSnapshot,
+            this.serverClient,
+            this.serverBaseUri,
+            streamMemoSink,
+            this.serverApiPrefix);
+    }
+
+    private static DateTimeOffset ParseDeadlineUtc(string? rawDeadlineUtc, long fallbackCreatedUtcTicks) =>
         DateTimeOffset.TryParse(rawDeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dl)
             ? dl
-            : DateTimeOffset.UtcNow.AddMinutes(5);
+            : (fallbackCreatedUtcTicks != 0
+                ? new DateTimeOffset(fallbackCreatedUtcTicks, TimeSpan.Zero)
+                : DateTimeOffset.UtcNow).AddMinutes(5);
 
     private static T DeserializeValue<T>(JsonElement element)
     {

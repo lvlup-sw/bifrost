@@ -160,7 +160,8 @@ public sealed partial class BifrostServerTests
         await conn.OpenAsync(token);
         await using var verify = new NpgsqlCommand(
             """
-            SELECT (SELECT count(*) FROM bifrost_server.workflow_checkpoint),
+            SELECT (SELECT count(*) FROM bifrost_server.workflow_checkpoint WHERE node_key IS NOT NULL),
+                   (SELECT count(*) FROM bifrost_server.workflow_checkpoint WHERE node_key IS NULL),
                    (SELECT count(*) FROM bifrost_server.workflow_slot),
                    (SELECT count(*) FROM bifrost_server.workflow_run WHERE lease_id IS NOT NULL OR lease_expires_at IS NOT NULL),
                    (SELECT count(*) FROM bifrost_allocation.pool WHERE active_count <> 0),
@@ -170,7 +171,8 @@ public sealed partial class BifrostServerTests
         await using var reader = await verify.ExecuteReaderAsync(token);
         await Assert.That(await reader.ReadAsync(token)).IsTrue();
         await Assert.That(reader.GetInt64(0)).IsEqualTo(3L * scopes.Length);
-        for (int index = 1; index < reader.FieldCount; index++)
+        await Assert.That(reader.GetInt64(1)).IsEqualTo(scopes.Length);
+        for (int index = 2; index < reader.FieldCount; index++)
         {
             await Assert.That(reader.GetInt64(index)).IsEqualTo(0L);
         }
@@ -188,7 +190,9 @@ public sealed partial class BifrostServerTests
         var token = timeout.Token;
 
         string largePadding = new('z', 9000);
+        DateTimeOffset initialHeartbeat = new(2026, 12, 13, 4, 59, 0, TimeSpan.Zero);
         DateTimeOffset expectedHeartbeat = new(2026, 12, 13, 5, 0, 0, TimeSpan.Zero);
+        var releaseCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await using var worker = await StartLoopbackHttp2AppAsync(app =>
         {
@@ -198,10 +202,15 @@ public sealed partial class BifrostServerTests
                 http.Response.StatusCode = StatusCodes.Status200OK;
                 http.Response.ContentType = "application/x-ndjson";
 
-                var hb = new StepHeartbeatFrameV1
+                var hb1 = new StepHeartbeatFrameV1
+                {
+                    ObservedAtUtc = initialHeartbeat.ToString("O"),
+                    ProgressDetail = "tick-1",
+                };
+                var hb2 = new StepHeartbeatFrameV1
                 {
                     ObservedAtUtc = expectedHeartbeat.ToString("O"),
-                    ProgressDetail = "tick",
+                    ProgressDetail = "tick-2",
                 };
                 var completed = new StepCompletedFrameV1
                 {
@@ -218,12 +227,18 @@ public sealed partial class BifrostServerTests
                 }
                 else if (mode == "bom-crlf-multiframe")
                 {
-                    string coalesced =
-                        JsonSerializer.Serialize<StepStreamFrameV1>(hb, WireOptions) + "\r\n\r\n" +
-                        JsonSerializer.Serialize<StepStreamFrameV1>(completed, WireOptions) + "\r\n";
-                    byte[] bodyBytes = System.Text.Encoding.UTF8.GetBytes(coalesced);
-                    byte[] withBom = [0xEF, 0xBB, 0xBF, .. bodyBytes];
+                    string coalescedHeartbeats =
+                        JsonSerializer.Serialize<StepStreamFrameV1>(hb1, WireOptions) + "\r\n\r\n" +
+                        JsonSerializer.Serialize<StepStreamFrameV1>(hb2, WireOptions) + "\r\n";
+                    byte[] hbBytes = System.Text.Encoding.UTF8.GetBytes(coalescedHeartbeats);
+                    byte[] withBom = [0xEF, 0xBB, 0xBF, .. hbBytes];
                     await http.Response.Body.WriteAsync(withBom, http.RequestAborted);
+                    await http.Response.Body.FlushAsync(http.RequestAborted);
+
+                    await releaseCompletion.Task.WaitAsync(http.RequestAborted);
+
+                    string completedLine = JsonSerializer.Serialize<StepStreamFrameV1>(completed, WireOptions) + "\r\n";
+                    await http.Response.Body.WriteAsync(System.Text.Encoding.UTF8.GetBytes(completedLine), http.RequestAborted);
                     await http.Response.Body.FlushAsync(http.RequestAborted);
                 }
                 else
@@ -267,7 +282,30 @@ public sealed partial class BifrostServerTests
             ExecutionDeadline = DateTimeOffset.UtcNow.AddMinutes(5),
         };
 
-        var outcome = await executor.ExecuteAsync(execReq, token);
+        Bifrost.Durable.Workflow.StepExecutionOutcome outcome;
+        var execTask = executor.ExecuteAsync(execReq, token).AsTask();
+        try
+        {
+            if (mode == "bom-crlf-multiframe")
+            {
+                while (!executor.TryGetLatestHeartbeat(workId, out var observedHb) || observedHb != expectedHeartbeat)
+                {
+                    await Task.Delay(5, token);
+                }
+
+                await Assert.That(executor.TryGetLatestHeartbeat(workId, out var verifiedHb)).IsTrue();
+                await Assert.That(verifiedHb).IsEqualTo(expectedHeartbeat);
+                releaseCompletion.TrySetResult();
+            }
+
+            outcome = await execTask;
+        }
+        finally
+        {
+            releaseCompletion.TrySetResult();
+        }
+
+        await Assert.That(executor.TryGetLatestHeartbeat(workId, out _)).IsFalse();
         await Assert.That(outcome.Outcome.Kind).IsEqualTo(Bifrost.Durable.Allocation.AllocationOutcomeKind.Succeeded);
         await Assert.That(outcome.Result!.Value.GetProperty("echo").GetString()).IsEqualTo("op-" + mode);
         if (mode == "fragmented-multisegment")

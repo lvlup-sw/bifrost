@@ -26,8 +26,8 @@ internal sealed class PostgresWorkflowInspectionSource(
                 ow.pool,
                 ow.tenant,
                 COALESCE(ow.fairness_key, '(unkeyed)') AS fairness_key,
-                CASE WHEN i.lease_id IS NOT NULL AND i.lease_expires_at > clock_timestamp() THEN 1 ELSE 0 END AS active_cnt,
-                CASE WHEN i.lease_id IS NULL OR i.lease_expires_at <= clock_timestamp() THEN 1 ELSE 0 END AS pending_cnt,
+                CASE WHEN i.lease_id IS NOT NULL AND i.lease_expires_at > statement_timestamp() THEN 1 ELSE 0 END AS active_cnt,
+                CASE WHEN i.lease_id IS NULL OR i.lease_expires_at <= statement_timestamp() THEN 1 ELSE 0 END AS pending_cnt,
                 0::bigint AS completed_cnt,
                 0::bigint AS failed_cnt
             FROM bifrost_allocation.open_work ow
@@ -38,8 +38,8 @@ internal sealed class PostgresWorkflowInspectionSource(
                 sw.pool,
                 sw.tenant,
                 COALESCE(i.fairness_key, '(unkeyed)') AS fairness_key,
-                CASE WHEN i.lease_id IS NOT NULL AND i.lease_expires_at > clock_timestamp() THEN 1 ELSE 0 END AS active_cnt,
-                CASE WHEN i.lease_id IS NULL OR i.lease_expires_at <= clock_timestamp() THEN 1 ELSE 0 END AS pending_cnt,
+                CASE WHEN i.lease_id IS NOT NULL AND i.lease_expires_at > statement_timestamp() THEN 1 ELSE 0 END AS active_cnt,
+                CASE WHEN i.lease_id IS NULL OR i.lease_expires_at <= statement_timestamp() THEN 1 ELSE 0 END AS pending_cnt,
                 0::bigint AS completed_cnt,
                 0::bigint AS failed_cnt
             FROM bifrost_allocation.shard_held_work sw
@@ -50,8 +50,8 @@ internal sealed class PostgresWorkflowInspectionSource(
                 active_pta.pool,
                 active_pta.tenant,
                 '(unkeyed)' AS fairness_key,
-                CASE WHEN i.lease_id IS NOT NULL AND i.lease_expires_at > clock_timestamp() THEN 1 ELSE 0 END AS active_cnt,
-                CASE WHEN i.lease_id IS NULL OR i.lease_expires_at <= clock_timestamp() THEN 1 ELSE 0 END AS pending_cnt,
+                CASE WHEN i.lease_id IS NOT NULL AND i.lease_expires_at > statement_timestamp() THEN 1 ELSE 0 END AS active_cnt,
+                CASE WHEN i.lease_id IS NULL OR i.lease_expires_at <= statement_timestamp() THEN 1 ELSE 0 END AS pending_cnt,
                 0::bigint AS completed_cnt,
                 0::bigint AS failed_cnt
             FROM (
@@ -102,6 +102,47 @@ internal sealed class PostgresWorkflowInspectionSource(
         FROM slices s
         GROUP BY s.pool, s.tenant, s.fairness_key
         ORDER BY s.pool, s.tenant, s.fairness_key;
+        """;
+
+    private const string KernelPoolSlicesSql = """
+        SELECT
+            k.pool,
+            k.tenant,
+            '(unkeyed)' AS fairness_key,
+            SUM(k.active_cnt)::integer AS active_count,
+            SUM(k.pending_cnt)::integer AS pending_count
+        FROM (
+            SELECT
+                s.pool,
+                s.tenant,
+                CASE WHEN wr.lease_id IS NOT NULL AND wr.lease_expires_at > statement_timestamp() THEN 1 ELSE 0 END AS active_cnt,
+                CASE WHEN wr.lease_id IS NULL OR wr.lease_expires_at <= statement_timestamp() THEN 1 ELSE 0 END AS pending_cnt
+            FROM bifrost_server.workflow_slot AS s
+            JOIN bifrost_server.workflow_run AS wr
+              ON wr.tenant = s.tenant
+             AND wr.workflow_name = s.workflow_name
+             AND wr.workflow_version = s.workflow_version
+             AND wr.scope = s.scope
+            WHERE wr.active_work_id = s.work_id
+              AND wr.status = 'Running'
+            UNION ALL
+            SELECT
+                wq.pool,
+                wq.tenant,
+                0 AS active_cnt,
+                1 AS pending_cnt
+            FROM bifrost_server.workflow_queue AS wq
+            JOIN bifrost_server.workflow_run AS wr
+              ON wr.tenant = wq.tenant
+             AND wr.workflow_name = wq.workflow_name
+             AND wr.workflow_version = wq.workflow_version
+             AND wr.scope = wq.scope
+            WHERE wr.status = 'Running'
+              AND wr.active_work_id IS NULL
+              AND wr.lease_id IS NULL
+        ) AS k
+        GROUP BY k.pool, k.tenant
+        ORDER BY k.pool, k.tenant;
         """;
 
     private const string PoolConfigSql = """
@@ -207,7 +248,30 @@ internal sealed class PostgresWorkflowInspectionSource(
                 VisitedNodes: visited));
         }
 
-        return results;
+        var (kernelOpen, kernelClosed) = await EmbeddedWorkflowKernelStore.ReadInspectedKernelRunsAsync(
+            dataSource,
+            documents.Options.DatabaseSchemaName,
+            tenant,
+            workflow,
+            maxRuns,
+            cancellationToken);
+        if (kernelOpen.Count == 0 && kernelClosed.Count == 0)
+        {
+            return results;
+        }
+
+        var combinedOpen = results.Where(r => r.TerminalOutcome is null).Concat(kernelOpen).Take(maxRuns).ToList();
+        if (combinedOpen.Count >= maxRuns)
+        {
+            return combinedOpen;
+        }
+
+        var combinedClosed = results.Where(r => r.TerminalOutcome is not null)
+            .Concat(kernelClosed)
+            .OrderByDescending(r => r.StartedAt)
+            .Take(maxRuns - combinedOpen.Count);
+        combinedOpen.AddRange(combinedClosed);
+        return combinedOpen;
     }
 
     /// <inheritdoc/>
@@ -245,6 +309,60 @@ internal sealed class PostgresWorkflowInspectionSource(
                     Completed: reader.GetInt64(5),
                     Failed: reader.GetInt64(6)));
             }
+        }
+
+        if (await EmbeddedWorkflowKernelStore.IsWorkflowSchemaPresentAsync(dataSource, connection, null, cancellationToken))
+        {
+            var sliceIndex = new Dictionary<(string Pool, string Tenant, string Key), int>(slices.Count);
+            for (int i = 0; i < slices.Count; i++)
+            {
+                var s = slices[i];
+                sliceIndex[(s.PoolKey, s.Tenant, s.FairnessKey)] = i;
+            }
+
+            await using var kernelSliceCommand = new NpgsqlCommand(KernelPoolSlicesSql, connection);
+            await using var kReader = await kernelSliceCommand.ExecuteReaderAsync(cancellationToken);
+            while (await kReader.ReadAsync(cancellationToken))
+            {
+                string poolKey = kReader.GetString(0);
+                string tenantKey = kReader.GetString(1);
+                string fairnessKey = kReader.GetString(2);
+                int kActive = kReader.GetInt32(3);
+                int kPending = kReader.GetInt32(4);
+                if (sliceIndex.TryGetValue((poolKey, tenantKey, fairnessKey), out int idx))
+                {
+                    var existing = slices[idx];
+                    slices[idx] = existing with
+                    {
+                        Active = existing.Active + kActive,
+                        Pending = existing.Pending + kPending,
+                    };
+                }
+                else
+                {
+                    sliceIndex[(poolKey, tenantKey, fairnessKey)] = slices.Count;
+                    slices.Add(new WorkflowInspectedPoolSlice(
+                        PoolKey: poolKey,
+                        Tenant: tenantKey,
+                        FairnessKey: fairnessKey,
+                        Active: kActive,
+                        Pending: kPending,
+                        Completed: 0,
+                        Failed: 0));
+                }
+            }
+
+            slices.Sort(static (a, b) =>
+            {
+                int c = string.CompareOrdinal(a.PoolKey, b.PoolKey);
+                if (c != 0)
+                {
+                    return c;
+                }
+
+                c = string.CompareOrdinal(a.Tenant, b.Tenant);
+                return c != 0 ? c : string.CompareOrdinal(a.FairnessKey, b.FairnessKey);
+            });
         }
 
         return new WorkflowInspectedPoolStore(configs, slices);

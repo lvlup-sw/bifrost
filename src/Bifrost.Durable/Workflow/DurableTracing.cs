@@ -119,9 +119,13 @@ internal static class DurableTracing
 
         using (new QuietScope(activity))
         {
-            SafeTag(activity, WorkflowTag, $"{workflowName}@{workflowVersion}");
-            SafeTag(activity, GenerationTag, generation);
-            SafeTag(activity, InvocationIdTag, runOrDeliveryId);
+            if (activity is not null)
+            {
+                SafeTag(activity, WorkflowTag, $"{workflowName}@{workflowVersion}");
+                SafeTag(activity, GenerationTag, generation);
+                SafeTag(activity, InvocationIdTag, runOrDeliveryId);
+            }
+
             try
             {
                 return await work();

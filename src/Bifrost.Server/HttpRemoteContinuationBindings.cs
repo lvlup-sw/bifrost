@@ -205,7 +205,9 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentNullException.ThrowIfNull(request);
-        Uri baseUri = this.endpointResolver.ResolveEndpoint(tenant, request.DeploymentId);
+        Uri baseUri = this.endpointResolver is IAsyncServerHandlerEndpointResolver asyncResolver
+            ? await asyncResolver.ResolveEndpointAsync(tenant, request.DeploymentId, jobKey: null, cancellationToken)
+            : this.endpointResolver.ResolveEndpoint(tenant, request.DeploymentId);
         Uri targetUri = this.bindingUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/bindings:evaluate"));
 
         using var activity = BifrostServerTelemetry.StartOutboundActivity("bifrost.server.bindings.evaluate");
@@ -220,11 +222,17 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         };
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out _, out _);
         using var pooledBody = new HttpStepExecutor.PooledUtf8BufferWriter(4096, returnToPoolOnDispose: false);
-        HttpStepExecutor.SerializeToBuffer(pooledBody, request);
+        if (!HttpStepExecutor.TryWriteFastBindingBatchRequest(pooledBody, request))
+        {
+            HttpStepExecutor.SerializeToBuffer(pooledBody, request, ServerWireJson.BindingEvaluateBatchRequestV1);
+        }
+
         httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
         httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
 
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var timeoutCts = cancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+            : new CancellationTokenSource();
         timeoutCts.CancelAfter(this.unaryTimeout);
         var effectiveToken = timeoutCts.Token;
 
@@ -234,49 +242,51 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
             response.EnsureSuccessStatusCode();
             pooledBody.MarkConfirmedConsumed();
             await using var responseStream = await response.Content.ReadAsStreamAsync(effectiveToken);
-            PipeReader pipeReader = PipeReader.Create(responseStream, new StreamPipeReaderOptions(bufferSize: 4096, leaveOpen: true));
+            byte[] rented = ArrayPool<byte>.Shared.Rent(4096);
             try
             {
+                int total = 0;
                 while (true)
                 {
-                    ReadResult read = await pipeReader.ReadAsync(effectiveToken);
-                    ReadOnlySequence<byte> buffer = read.Buffer;
-                    if (read.IsCompleted)
+                    if (total == rented.Length)
                     {
-                        if (buffer.IsEmpty)
-                        {
-                            pipeReader.AdvanceTo(buffer.End);
-                            throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
-                        }
-
-                        if (buffer.IsSingleSegment)
-                        {
-                            var fastParsed = JsonSerializer.Deserialize<BindingEvaluateBatchResponseV1>(buffer.FirstSpan, WireOptions)
-                                ?? throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
-                            pipeReader.AdvanceTo(buffer.End);
-                            return fastParsed;
-                        }
-
-                        pipeReader.AdvanceTo(buffer.Start);
-                        var streamParsed = await JsonSerializer.DeserializeAsync<BindingEvaluateBatchResponseV1>(pipeReader.AsStream(), WireOptions, effectiveToken)
-                            ?? throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
-                        return streamParsed;
+                        byte[] grown = ArrayPool<byte>.Shared.Rent(rented.Length * 2);
+                        rented.AsSpan(0, total).CopyTo(grown);
+                        ArrayPool<byte>.Shared.Return(rented);
+                        rented = grown;
                     }
 
-                    if (!buffer.IsSingleSegment)
+                    int n = await responseStream.ReadAsync(rented.AsMemory(total, rented.Length - total), effectiveToken);
+                    if (n == 0)
                     {
-                        pipeReader.AdvanceTo(buffer.Start);
-                        var streamParsed = await JsonSerializer.DeserializeAsync<BindingEvaluateBatchResponseV1>(pipeReader.AsStream(), WireOptions, effectiveToken)
-                            ?? throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
-                        return streamParsed;
+                        break;
                     }
 
-                    pipeReader.AdvanceTo(buffer.Start, buffer.End);
+                    total += n;
                 }
+
+                if (total == 0)
+                {
+                    throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
+                }
+
+                ReadOnlySpan<byte> payload = rented.AsSpan(0, total);
+                if (payload.Length >= 3 && payload[0] == 0xEF && payload[1] == 0xBB && payload[2] == 0xBF)
+                {
+                    payload = payload[3..];
+                }
+
+                if (HttpStepExecutor.TryReadFastBindingBatchResponse(payload, out var fastResponse))
+                {
+                    return fastResponse!;
+                }
+
+                return JsonSerializer.Deserialize(payload, ServerWireJson.BindingEvaluateBatchResponseV1)
+                    ?? throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
             }
             finally
             {
-                await pipeReader.CompleteAsync();
+                ArrayPool<byte>.Shared.Return(rented);
             }
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && timeoutCts.IsCancellationRequested)

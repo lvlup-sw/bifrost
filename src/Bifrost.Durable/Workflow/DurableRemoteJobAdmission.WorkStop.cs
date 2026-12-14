@@ -68,7 +68,9 @@ internal sealed partial class DurableRemoteJobAdmission
         var target = await this.ResolveWorkAsync(principal, job, workId, cancellationToken);
         if (target is null)
         {
-            return new(RemoteJobWorkStopStatus.NotFound);
+            return handoff is null
+                ? await this.TryRequestKernelWorkStopAsync(transactions, stopAccess, principal, job, workId, decisionId, expectedRevision, reason, cancellationToken)
+                : new(RemoteJobWorkStopStatus.NotFound);
         }
 
         var address = target.Visit.Intent.Address;

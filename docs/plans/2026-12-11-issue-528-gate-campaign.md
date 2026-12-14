@@ -938,6 +938,30 @@ Every server throughput cell cleared the 97% floor against `713e688c` (`1.091x` 
 
 **Third VM (`rg-bifrost-bench-528-laneb`).** Provisioning began at 06:51:05 UTC on December 13 and we verified resource group deletion (`az group exists` returned `false`) at 09:16:57 UTC on December 13. The 2.43 hours round up to 3 hours at $0.452/hour ($1.356), bringing Lane B's compute total to $8.588 of its $30 cap ($9.492 including the shared sync).
 
+### T-07 shared-kernel T1 and T2 certification (2026-12-14 UTC)
+
+Commits `339a5d8b` through `25fe4c34` above `perf/534-compact-kernel-rows` (`1ee75fa3`) closed the store-CPU, cold tier-up, and deferred standalone job group-commit gaps on the shared workflow kernel while keeping `DurableWorkflowOptions.UseWorkflowKernel` `false` by default (DR-9, bench opt-in `BIFROST_BENCH_WORKFLOW_KERNEL=1`):
+
+- **Store CPU (`339a5d8b`):** Removed `plan_cache_mode = force_generic_plan` from the workflow lane PL/pgSQL functions (preventing generic full-index scans on `workflow_run` and `workflow_queue`), added `workflow_queue_by_pool_idx (pool, queued_at, ord)`, probed existing `generation` rows before insert, and dropped unused `advance_leases_v1` return columns. On T1 (`Xeon 8573C`), embedded kernel store CPU dropped from `0.336` to `0.229 ms/run` (`2,993.4 → 3,740.8 runs/s`) and in-process server kernel dropped from `0.389` to `0.249 ms/run` (`3,097.2 → 4,210.8 runs/s`).
+- **Worker CPU and cold tier-up (`e8dc473c`, `fce9c9a0`, `e7e8c17e`):** Cut embedded and HTTP/2 per-step allocations, cached compiled `SchemaMigrator` DDL scripts per process, wrote wire frames directly to `PipeWriter`, and parsed contiguous `/steps:execute` and `/bindings:evaluate` JSON payloads with `Utf8JsonReader`. On T1 (`--warmup 64`), `e8dc473c` cleared `G-WFE` (`4,526.2 runs/s`, `4.935x` `v4.2.0`), `G-WFE-STMT` (`0.176`), `G-WFS` (`2,515.7 runs/s`, `2.316x` `v4.2.0`), and `G-WFS-WAL` (`4,109.0 B/run`).
+- **Deferred standalone job group commit (`25fe4c34`):** Restored group-commit batching for `POST /jobs:start` (`deferLocalWorkerDispatch: true`) above the sparse window (`<= 6`) via `StartAndClaimWithDeferredOutcomesAsync`, removing an HTTP `500` (`40P01`) pool deadlock at `4,000` jobs/s that `1f525fe0` had introduced.
+
+We ran the full five-round T2 certification session at `25fe4c34` on a Central US `Standard_FX8mds_v2` (Xeon Platinum 8573C, local NVMe `/mnt/nvme`, Docker `29.1.3` with `cgroup-cpuset`), applying `DOTNET_TieredPGO=0` and `DOTNET_TC_CallCountingDelayMs=0` equally to `v4.2.0` (`e9d5dd90`), stack base `1ee75fa3`, and `25fe4c34`. Every block (`55/55` in `compare.py`, `120/120` in each 3-arm A/B) succeeded (`fdatasync` `49 → 44 µs` gate, `44 → 44 µs` warm and `compare.py`). Full multi-engine tables and `pg_walinspect` records are in [`2026-12-14-t2-kernel-certification.md`](../architecture/benchmarks/2026-12-14-t2-kernel-certification.md):
+
+| Gate / guard | Target | `v4.2.0` (`e9d5dd90`) | Stack base (`1ee75fa3`) | `25fe4c34` | Ratio vs `v4.2.0` | Status |
+|---|---|---:|---:|---:|---:|---|
+| `G-WFE` (`emb:2048`, warmup 64) | `>= 4,667/s`, `>= 4.65x`, `> G-WFS` | `1,270.8/s` | `4,724.9/s` | `6,138.5/s` (`1.05x`) | `4.830x` (`5.013x` warm) | Pass |
+| `G-WFE-STMT` (`emb:2048`) | `<= 0.20` statements/run | `5.085` | `0.174` | `0.160` (`0.155` warm) | `0.031x` | Pass |
+| `G-WFS` (`srv:2048`, warmup 64) | `>= 2.31x`, spread `<= 1.45x` | `1,472.7/s` | `2,937.8/s` | `3,388.4/s` (`1.03x`) | `2.301x` (`2.710x` warm) | Borderline (`-0.40%` on `44 µs` NVMe; `2.322x` on `23 µs` NVMe at `e7e8c17e`; `2.631x` at `20,000`) |
+| `G-WFS-WAL` (`srv:2048`) | `<= 5,400 B/run` | `12,984.0 B` | `4,302.4 B` | `4,098.8 B` | `0.316x` | Pass (`pg_walinspect`: `4,125.7 B` server, `4,315.7 B` embedded) |
+| `G-LAT` (`srv` `1,000/s`) | `p50 <= 7.5 ms`, `p99 <= 22 ms`, `0/5` sat | `6.371 / 11.838 ms` | `14.65 ms` `p50` | `5.924 / 10.166 ms` (`0/5`) | `0.930x` `p50` | Pass (`4,000/s`: `10.127 / 52.347 ms`, `0/5` sat vs Restate `44.163 / 129.698 ms`) |
+| `G-WAL` (`srvdrain:20000`) | `<= 900 B/job` | `1,524.6 B` | `918.3 B` | `920.1 B` (`11,840.7/s`) | `0.604x` (`1.240x` rate) | Open (`+20.1 B` above `900 B`) |
+| `Fifo` / `Relaxed` / `KeyedRelaxed` `20k` | No `> 3%` drop | `19,844 / 16,598 / 13,694` | `28,134 / 16,254 / 11,452` | `28,116 / 16,130 / 11,410` | `1.417x / 0.972x / 0.833x` | Pass / Pass / Fail vs `v4.2.0` (`0.999x / 0.992x / 0.9963x` vs `1ee75fa3`; `KeyedRelaxed` `0.8332x` inherited from `#525` `0038-0040`) |
+
+**Decision.** Keep T-07 open for maintainer sign-off and leave `DurableWorkflowOptions.UseWorkflowKernel` `false` by default (DR-9). `G-WFE`, `G-WFE-STMT`, `G-WFS-WAL`, and `G-LAT` pass cleanly, while `G-WFS` at `--warmup 64` spans the `2.31x` line across the two T2 NVMe allocations (`2.322x` at `23 µs` vs `2.301x` at `44 µs`, `-0.40%`, inside `1.6%` CV), `srvdrain:20000` WAL is `920.1 B/job` (`+20.1 B` over `G-WAL`), and `KeyedRelaxed:20000` misses the `v4.2.0` guard (`0.8332x`, inherited from `#525` migrations `0038-0040`; `0.9963x` vs `1ee75fa3`).
+
+**T-07 VM use (`rg-bifrost-bench-528-t07`).** Across all T-07 sessions (2026-12-13 through 2026-12-14 UTC), ten 1-hour `Standard_D8ds_v5` T1 runs (`$4.520` at `$0.452/h`) and five `Standard_FX8mds_v2` T2 runs totaling 9 billed hours (`1h + 1h + 1h + 3h + 3h = $11.124` at `$1.236/h`) used `$15.644` of Lane B's remaining `~$22.77` compute budget, leaving `~$7.13`. Every `rg-bifrost-bench-528-t07` deployment was deleted immediately after collection and verified absent (`az group exists` returned `false`).
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.

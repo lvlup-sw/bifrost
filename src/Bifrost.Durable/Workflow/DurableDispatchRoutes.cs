@@ -354,6 +354,36 @@ public sealed class DurableDispatchRoutes
     // no external work, whose cutoff the batch SQL cannot apply per row.
     internal AllocationLimits? GetBatchLimits(string physicalPool) => this.batchLimits.GetOrAdd(physicalPool, this.ResolveBatchLimits);
 
+    internal WorkflowPendingLimits? GetUniformPendingLimits(string physicalPool)
+    {
+        WorkflowPendingLimits? pending = null;
+        foreach (var (_, route) in this.routes)
+        {
+            if (!string.Equals(route.Pool, physicalPool, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (route.Pending.RoutePerTenant is not null ||
+                route.Pending.ClassWatermarks is not null ||
+                route.Pending.TenantClassWatermarks is not null ||
+                (pending is not null && pending != route.Pending))
+            {
+                return null;
+            }
+
+            pending = route.Pending;
+        }
+
+        return pending;
+    }
+
+    internal bool HasSpecialBindings(string graphDigest, VersionedKey job) =>
+        this.fairness.ContainsKey((graphDigest, job)) ||
+        this.externalWork.ContainsKey((graphDigest, job)) ||
+        this.dependencies.ContainsKey((graphDigest, job)) ||
+        this.submissions.ContainsKey((graphDigest, job));
+
     private AllocationLimits? ResolveBatchLimits(string physicalPool)
     {
         AllocationLimits? limits = null;

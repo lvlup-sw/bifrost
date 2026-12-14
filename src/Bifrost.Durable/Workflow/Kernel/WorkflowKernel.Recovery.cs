@@ -48,19 +48,23 @@ internal abstract partial class WorkflowKernel
         string? EffectScope,
         string StateJson,
         string LoopsJson,
-        string? StagedJson);
+        string? StagedJson,
+        string? RunOriginJson = null);
 
     /// <summary>Claims expired or due kernel leases across every registered kernel pool using keyset paging.</summary>
     internal async Task<List<RecoveredStep>> ClaimExpiredLeasesAsync(
         CancellationToken cancellationToken,
-        int pageSize = 64)
+        int pageSize = 64,
+        int? maxTotal = null,
+        Action<RecoveredStep>? onClaimed = null)
     {
         int effectivePageSize = Math.Max(1, pageSize);
+        int remaining = maxTotal ?? int.MaxValue;
         var taken = new List<RecoveredStep>();
         var pools = this.GetRegisteredPools();
 
         await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
-        for (int p = 0; p < pools.Count; p++)
+        for (int p = 0; p < pools.Count && remaining > 0; p++)
         {
             string pool = pools[p];
             string? afterTenant = null;
@@ -68,18 +72,22 @@ internal abstract partial class WorkflowKernel
             int? afterWfVer = null;
             string? afterScope = null;
 
-            while (true)
+            while (remaining > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                int limit = Math.Min(effectivePageSize, remaining);
                 await using var cmd = new NpgsqlCommand(ClaimExpiredLeasesCallSql, conn);
                 cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pool });
                 cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
-                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = effectivePageSize });
+                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = limit });
                 cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)afterTenant ?? DBNull.Value });
                 cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)afterWfName ?? DBNull.Value });
                 cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, Value = afterWfVer is { } v ? v : DBNull.Value });
                 cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)afterScope ?? DBNull.Value });
+                cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
+                cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = this.ServiceSchema });
 
+                int pageStart = taken.Count;
                 int pageCount = 0;
                 await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
                 {
@@ -95,7 +103,16 @@ internal abstract partial class WorkflowKernel
                     }
                 }
 
-                if (pageCount < effectivePageSize)
+                if (onClaimed is not null)
+                {
+                    for (int i = pageStart; i < taken.Count; i++)
+                    {
+                        onClaimed(taken[i]);
+                    }
+                }
+
+                remaining -= pageCount;
+                if (pageCount < limit)
                 {
                     break;
                 }
@@ -127,6 +144,9 @@ internal abstract partial class WorkflowKernel
         cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = allocationLimits.PerTenant });
         cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
         cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = limit });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = this.VirtualPolicy });
+        cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = this.ServiceSchema });
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -197,6 +217,7 @@ internal abstract partial class WorkflowKernel
         string state = reader.GetString(16);
         string loops = reader.GetString(17);
         string? staged = await reader.IsDBNullAsync(18, cancellationToken) ? null : reader.GetString(18);
+        string? runOrigin = await reader.IsDBNullAsync(19, cancellationToken) ? null : reader.GetString(19);
 
         var grant = new AllocatedWorkGrant(
             tenant,
@@ -217,7 +238,8 @@ internal abstract partial class WorkflowKernel
             effectScope,
             state,
             loops,
-            staged);
+            staged,
+            runOrigin);
     }
 
     /// <summary>Gives back the pool place of a kernel lease; false when the run has no slot row or another lease holds it.</summary>

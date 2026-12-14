@@ -26,17 +26,69 @@ public sealed class WorkflowHistoryReader(IDocumentStore documents)
         ArgumentOutOfRangeException.ThrowIfNegative(after);
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 256);
-        await using var session = documents.LightweightSession(IsolationLevel.RepeatableRead);
-        await session.BeginTransactionAsync(cancellationToken);
-        var run = await session.Query<WorkflowRunDocument>()
-            .Where(row => row.Id == runId && row.Run.Tenant == tenant && row.Run.Scope == scope)
-            .Select(row => new { row.Run, row.NextNode }).SingleOrDefaultAsync(cancellationToken);
-        if (run is null) return null;
-        var rows = await session.Query<WorkflowHistoryDocument>()
-            .Where(row => row.RunId == runId && row.Entry.Sequence > after)
-            .OrderBy(row => row.Entry.Sequence).Take(limit + 1)
-            .Select(row => row.Entry).ToListAsync(cancellationToken);
-        return new(run.Run, run.NextNode, rows.Take(limit).ToArray(), rows.Count > limit);
+        await using (var session = documents.LightweightSession(IsolationLevel.RepeatableRead))
+        {
+            await session.BeginTransactionAsync(cancellationToken);
+            var run = await session.Query<WorkflowRunDocument>()
+                .Where(row => row.Id == runId && row.Run.Tenant == tenant && row.Run.Scope == scope)
+                .Select(row => new { row.Run, row.NextNode }).SingleOrDefaultAsync(cancellationToken);
+            if (run is not null)
+            {
+                var rows = await session.Query<WorkflowHistoryDocument>()
+                    .Where(row => row.RunId == runId && row.Entry.Sequence > after)
+                    .OrderBy(row => row.Entry.Sequence).Take(limit + 1)
+                    .Select(row => row.Entry).ToListAsync(cancellationToken);
+                return new(run.Run, run.NextNode, rows.Take(limit).ToArray(), rows.Count > limit);
+            }
+        }
+
+        await using var conn = documents.Storage.Database.CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        var kernelRun = await EmbeddedWorkflowKernelStore.TryReadKernelRunByRunIdAsync(
+            conn,
+            tx,
+            documents.Options.DatabaseSchemaName,
+            tenant,
+            scope,
+            runId,
+            cancellationToken);
+        if (kernelRun is null)
+        {
+            return null;
+        }
+
+        var checkpoints = await EmbeddedWorkflowKernelStore.ReadKernelCheckpointsAsync(
+            conn,
+            tx,
+            kernelRun.Tenant,
+            kernelRun.WorkflowName,
+            kernelRun.WorkflowVersion,
+            kernelRun.Scope,
+            after,
+            limit + 1,
+            cancellationToken);
+        var runIdentity = new WorkflowRunIdentity(
+            kernelRun.Tenant,
+            kernelRun.Scope,
+            kernelRun.Generation,
+            new Services.VersionedKey(kernelRun.WorkflowName, kernelRun.WorkflowVersion),
+            kernelRun.GraphDigest)
+        {
+            ActivationId = kernelRun.ActivationId,
+        };
+        var entries = checkpoints
+            .Take(limit)
+            .Select(cp => new WorkflowHistoryEntry(
+                Sequence: cp.Revision,
+                Kind: "StepDispatched",
+                Node: cp.NodeKey,
+                OccurredAt: cp.RecordedAt,
+                OccurrenceId: Guid.TryParseExact(cp.EffectScope, "N", out var eid) ? eid : Guid.Empty,
+                Attempt: 1,
+                Detail: cp.EffectScope))
+            .ToArray();
+        return new(runIdentity, kernelRun.CurrentNode, entries, checkpoints.Count > limit);
     }
 }
 

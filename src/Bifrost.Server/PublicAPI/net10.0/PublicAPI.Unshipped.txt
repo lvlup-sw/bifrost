@@ -75,11 +75,9 @@ Bifrost.Server.HttpStepExecutor
 Bifrost.Server.HttpStepExecutor.CancelActiveStreams(string! tenant, string! scope, long maxSupersededGeneration) -> int
 Bifrost.Server.HttpStepExecutor.Dispose() -> void
 Bifrost.Server.HttpStepExecutor.ExecuteAsync(Bifrost.Durable.Workflow.StepExecutionRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.StepExecutionOutcome!>
-Bifrost.Server.HttpStepExecutor.ExecuteCoreAsync(Bifrost.Durable.Workflow.StepExecutionRequest! request, int attemptNumber, string? deploymentId, Bifrost.Contracts.Generated.StepContinuationContextV1? continuationContext, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken), bool hydratePriorMemos = false) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.StepExecutionOutcome!>
+Bifrost.Server.HttpStepExecutor.ExecuteCoreAsync(Bifrost.Durable.Workflow.StepExecutionRequest! request, int attemptNumber, string? deploymentId, Bifrost.Contracts.Generated.StepContinuationContextV1? continuationContext, bool hydratePriorMemos = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.StepExecutionOutcome!>
 Bifrost.Server.HttpStepExecutor.HttpStepExecutor(System.Net.Http.HttpClient! httpClient, Bifrost.Server.IServerHandlerEndpointResolver! endpointResolver, Bifrost.Server.ServerStepStore! stepStore, Bifrost.Server.ServerLeaseTokenCodec! tokenCodec) -> void
 Bifrost.Server.HttpStepExecutor.TryGetLatestHeartbeat(System.Guid workId, out System.DateTimeOffset observedAtUtc) -> bool
-Bifrost.Server.HttpStepExecutor.TryTakeInferenceEvidence(System.Guid workId, out Bifrost.Contracts.Generated.WorkflowInferenceEvidenceV1? evidence) -> bool
-Bifrost.Server.HttpStepExecutor.TryTakeSpeculativeContinuation(System.Guid workId, out Bifrost.Contracts.Generated.SpeculativeContinuationV1? continuation) -> bool
 Bifrost.Server.IBifrostTenantContextAccessor
 Bifrost.Server.IBifrostTenantContextAccessor.EvaluateAuthorization(out string? tenant) -> Bifrost.Server.TenantAuthorizationVerdict
 Bifrost.Server.IBifrostTenantContextAccessor.ResolveAuthorizedTenant() -> string?
@@ -250,7 +248,7 @@ Bifrost.Server.ServerStepStore.HasUnconfirmedExternalEffectsAsync(string! tenant
 Bifrost.Server.ServerStepStore.LoadMemoSnapshotAsync(string! tenant, string! effectScope, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Bifrost.Contracts.Generated.HandlerMemoEntryV1!>!>
 Bifrost.Server.ServerStepStore.ObserveEffectAsync(Bifrost.Contracts.Generated.EffectObserveRequestV1! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<(Bifrost.Server.LeaseFenceStatus Status, Bifrost.Contracts.Generated.EffectObserveResponseV1? Response)>
 Bifrost.Server.ServerStepStore.ServerStepStore(Npgsql.NpgsqlDataSource! dataSource, Bifrost.Server.ServerLeaseTokenCodec! tokenCodec, System.TimeProvider? clock = null) -> void
-Bifrost.Server.ServerStepStore.WriteFencedMemoAsync(string! leaseToken, string! tenant, string! effectScope, string! stepKey, string? schemaId, System.Text.Json.JsonElement value, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken), System.Guid? expectedInvocationId = null, System.Guid? expectedWorkId = null) -> System.Threading.Tasks.ValueTask<(Bifrost.Server.LeaseFenceStatus Status, System.Text.Json.JsonElement? StoredValue, string? StoredSchemaId)>
+Bifrost.Server.ServerStepStore.WriteFencedMemoAsync(Bifrost.Server.ServerMemoWriteRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<(Bifrost.Server.LeaseFenceStatus Status, System.Text.Json.JsonElement? StoredValue, string? StoredSchemaId)>
 Bifrost.Server.ServerWorkflowPauseRequest
 Bifrost.Server.ServerWorkflowPauseRequest.Actor.get -> string?
 Bifrost.Server.ServerWorkflowPauseRequest.Actor.init -> void

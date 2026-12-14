@@ -9,6 +9,75 @@ using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Kernel;
 
+internal interface IKernelWorkerPool
+{
+    int AvailableDirectSlots { get; }
+
+    bool HasOverflowPendingWork { get; }
+
+    long CompletedCount { get; }
+
+    Task WaitForDirectSlotReleaseAsync(TimeSpan timeout, CancellationToken cancellationToken);
+
+    int TryReserveDirectSlots(int requestedCount, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken);
+
+    void ReleaseReservedDirectSlots(object runToken, int count);
+
+    bool TryAcquireAlreadyLeasedDirectSlot([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken);
+
+    void RecordDirectCompletionTransferringSlot(object runToken);
+
+    void RecordInlineDispatcherCompletion(object? directRunToken, bool fromDispatcherWorker);
+
+    void RecordFusedCompletions(long count);
+
+    bool TryDispatchReservedDirectGrant(object runToken, AllocatedWorkGrant grant);
+
+    Task StartAndClaimOverflowAsync(
+        IReadOnlyList<AllocationRequest> dispatches,
+        WorkflowPendingLimits pendingLimits,
+        CancellationToken cancellationToken);
+}
+
+internal sealed class DispatcherKernelWorkerPool(PostgresWorkDispatcher dispatcher) : IKernelWorkerPool
+{
+    public int AvailableDirectSlots => dispatcher.AvailableDirectSlots;
+
+    public bool HasOverflowPendingWork => dispatcher.HasOverflowPendingWork;
+
+    public long CompletedCount => dispatcher.CompletedCount;
+
+    public Task WaitForDirectSlotReleaseAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
+        dispatcher.WaitForDirectSlotReleaseAsync(timeout, cancellationToken);
+
+    public int TryReserveDirectSlots(int requestedCount, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken) =>
+        dispatcher.TryReserveDirectSlots(requestedCount, out runToken);
+
+    public void ReleaseReservedDirectSlots(object runToken, int count) =>
+        dispatcher.ReleaseReservedDirectSlots(runToken, count);
+
+    public bool TryAcquireAlreadyLeasedDirectSlot([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken) =>
+        dispatcher.TryAcquireAlreadyLeasedDirectSlot(out runToken);
+
+    public void RecordDirectCompletionTransferringSlot(object runToken) =>
+        dispatcher.RecordDirectCompletionTransferringSlot(runToken);
+
+    public void RecordInlineDispatcherCompletion(object? directRunToken, bool fromDispatcherWorker) =>
+        dispatcher.RecordInlineDispatcherCompletion(directRunToken, fromDispatcherWorker);
+
+    public void RecordFusedCompletions(long count) =>
+        dispatcher.RecordFusedCompletions(count);
+
+    public bool TryDispatchReservedDirectGrant(object runToken, AllocatedWorkGrant grant) =>
+        dispatcher.TryDispatchReservedDirectGrant(runToken, grant);
+
+    public Task StartAndClaimOverflowAsync(
+        IReadOnlyList<AllocationRequest> dispatches,
+        WorkflowPendingLimits pendingLimits,
+        CancellationToken cancellationToken) =>
+        dispatcher.StartAndClaimAsync(dispatches, pendingLimits, cancellationToken);
+}
+
 /// <summary>
 /// Batch transitions by run key. The host supplies the state codec and keeps its payloads and snapshots typed
 /// across the commit. Only the serialized state, loop counts and dispatch data go to the store.
@@ -17,7 +86,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     where TPayload : class
     where TSnapshot : class
 {
-    protected abstract PostgresWorkDispatcher Dispatcher { get; }
+    protected abstract IKernelWorkerPool WorkerPool { get; }
 
     protected abstract WorkflowPendingLimits PendingLimits { get; }
 
@@ -28,6 +97,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     protected abstract ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool rented, bool faulted);
 
     protected abstract void CacheResidentGrantPayload(Guid invocationId, TPayload payload);
+
+    protected virtual void EvictResidentGrantPayload(Guid invocationId)
+    {
+    }
 
     protected abstract void RememberStart(string tenant, string workflowName, int workflowVersion, string scope, bool started);
 
@@ -68,9 +141,13 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         internal abstract string StagedJson { get; }
 
-        internal abstract string CheckpointJson(int revision, long generation, string effectScope, DateTimeOffset recordedAtUtc);
+        internal virtual Guid? DeterministicRunId => null;
 
-        internal abstract TPayload CreatePayload(Run run, int revision, Guid invocationId, string effectScope);
+        internal virtual Guid? PreparedInvocationId => null;
+
+        internal virtual string? RunOriginJson => null;
+
+        internal abstract TPayload CreatePayload(Run run, int revision, Guid invocationId, Guid effectId, string effectScope);
 
         internal abstract AllocationRequest BuildAllocation(string tenant, Run run, int revision, string effectScope);
 
@@ -80,6 +157,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     private const int MaxGroupCommitBatchSize = 128;
 
     private TaskCompletionSource<bool>? slotRound;
+    private int lastStartBatchCount;
 
     /// <summary>
     /// Gets or sets a value indicating whether a start takes no kernel lease, so that its first step enters through the
@@ -93,27 +171,60 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     /// </summary>
     internal bool QueueDeniedStarts { get; set; }
 
+    private int pendingQueuedStarts;
+
+    internal void RecordQueuedStartsClaimed(int count)
+    {
+        if (count <= 0)
+        {
+            return;
+        }
+
+        while (true)
+        {
+            int current = Volatile.Read(ref this.pendingQueuedStarts);
+            int next = count >= current ? 0 : current - count;
+            if (Interlocked.CompareExchange(ref this.pendingQueuedStarts, next, current) == current)
+            {
+                return;
+            }
+        }
+    }
+
     private const string BatchUpdateContinuationsUnnestSql = """
-        WITH input AS (
-            SELECT ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev, next_rev,
-                   status, next_node, state_json, loops_json, effect_scope, staged_json, ckpt_json, req_work_id, req_lease_id
+        WITH input AS MATERIALIZED (
+            SELECT ord,
+                   tenant COLLATE "C" AS tenant,
+                   wf_name COLLATE "C" AS wf_name,
+                   wf_ver,
+                   scope COLLATE "C" AS scope,
+                   expected_gen, expected_rev, next_rev,
+                   status, next_node, state_json, loops_json, effect_scope, staged_json, req_work_id, req_lease_id
             FROM unnest(
                 $1::int[], $2::text[], $3::text[], $4::int[], $5::text[], $6::bigint[], $7::int[], $8::int[],
-                $9::text[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[], $15::text[], $16::uuid[], $17::uuid[])
+                $9::text[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[], $15::uuid[], $16::uuid[])
                 AS u(ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev, next_rev,
-                     status, next_node, state_json, loops_json, effect_scope, staged_json, ckpt_json, req_work_id, req_lease_id)
+                     status, next_node, state_json, loops_json, effect_scope, staged_json, req_work_id, req_lease_id)
+        ),
+        locked_runs AS MATERIALIZED (
+            SELECT inp.ord
+            FROM bifrost_server.workflow_run AS wr
+            JOIN input AS inp
+              ON wr.tenant = inp.tenant
+             AND wr.workflow_name = inp.wf_name
+             AND wr.workflow_version = inp.wf_ver
+             AND wr.scope = inp.scope
+            WHERE wr.generation = inp.expected_gen
+              AND wr.revision = inp.expected_rev
+              AND wr.status IN ('Running', 'Waiting')
+            ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+            FOR NO KEY UPDATE OF wr
         ),
         updated AS MATERIALIZED (
             UPDATE bifrost_server.workflow_run AS wr
             SET revision = inp.next_rev,
                 status = inp.status,
                 current_node = NULLIF(inp.next_node, ''),
-                state_envelope = inp.state_json::jsonb,
-                loop_iterations = inp.loops_json::jsonb,
-                visited_nodes = CASE
-                    WHEN inp.next_node = '' THEN wr.visited_nodes
-                    ELSE wr.visited_nodes || to_jsonb(ARRAY[inp.next_node]::text[])
-                END,
                 current_effect_scope = CASE WHEN inp.next_node <> '' THEN inp.effect_scope END,
                 staged_dispatch = NULLIF(inp.staged_json, '')::jsonb,
                 active_work_id = CASE WHEN inp.next_node = '' THEN NULL ELSE wr.active_work_id END,
@@ -122,6 +233,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 attempt = 0,
                 updated_at = clock_timestamp()
             FROM input AS inp
+            JOIN locked_runs AS lr ON lr.ord = inp.ord
             WHERE wr.tenant = inp.tenant
               AND wr.workflow_name = inp.wf_name
               AND wr.workflow_version = inp.wf_ver
@@ -136,18 +248,24 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                        SELECT 1 FROM bifrost_allocation.intent AS ai
                        WHERE ai.tenant = inp.tenant AND ai.work_id = inp.req_work_id
                          AND ai.lease_id = inp.req_lease_id AND ai.outcome_kind IS NULL
-                         AND ai.lease_expires_at > clock_timestamp()))
-            RETURNING inp.ord
+                         AND ai.lease_expires_at > clock_timestamp()
+                         AND NOT EXISTS (
+                             SELECT 1 FROM bifrost_effects.review_case AS rc
+                             WHERE rc.tenant = ai.tenant AND rc.invocation_id = ai.invocation_id AND rc.work_id = ai.work_id
+                               AND rc.kind = 1 AND (rc.observation IS NULL OR rc.observation = 1))
+                       FOR SHARE OF ai))
+            RETURNING inp.ord, wr.run_id
         ),
         continuation_checkpoints AS (
             INSERT INTO bifrost_server.workflow_checkpoint
-                (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-            SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.expected_gen, inp.next_rev, inp.next_node, inp.effect_scope,
+                (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+            SELECT upd.run_id, inp.next_rev, inp.expected_gen,
+                   NULLIF(inp.next_node, ''),
+                   CASE WHEN inp.next_node <> '' THEN inp.effect_scope END,
                    inp.state_json::jsonb, inp.loops_json::jsonb, NULLIF(inp.staged_json, '')::jsonb, clock_timestamp()
             FROM input AS inp
             JOIN updated AS upd ON upd.ord = inp.ord
-            WHERE inp.ckpt_json <> '' AND inp.next_node <> ''
-            ON CONFLICT (tenant, workflow_name, workflow_version, scope, revision) DO UPDATE
+            ON CONFLICT (run_id, revision) DO UPDATE
             SET generation = EXCLUDED.generation,
                 node_key = EXCLUDED.node_key,
                 effect_scope = EXCLUDED.effect_scope,
@@ -178,7 +296,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         Run Run,
         string? OperationKey,
         Transition Continuation,
-        TaskCompletionSource<TSnapshot> Tcs);
+        TaskCompletionSource<TSnapshot> Tcs,
+        CancellationToken CancellationToken);
 
     private sealed record PendingFusedStepHandoff(
         AllocatedWorkGrant CurrentGrant,

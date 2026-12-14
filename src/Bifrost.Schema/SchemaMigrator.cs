@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 
 using Microsoft.EntityFrameworkCore;
@@ -22,6 +23,8 @@ public static class SchemaMigrator
 {
     private static readonly string ShapeQuery = LegacySchemaRename.NormalizeShapeQuery(ReadShapeQuery(), toLegacy: false);
     private static readonly string LegacyShapeQuery = LegacySchemaRename.NormalizeShapeQuery(ReadShapeQuery(), toLegacy: true);
+    private static readonly ConcurrentDictionary<string, CompiledStoreCatalog> CompiledCatalogs = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<(string Store, int End), bool> VerifiedEmptyChains = new();
 
     /// <summary>Returns a read-only plan for a versioned store under its legacy lock.</summary>
     public static Task<SchemaPlan> PlanAsync(string store, NpgsqlTransaction transaction, CancellationToken cancellationToken = default) =>
@@ -78,14 +81,7 @@ public static class SchemaMigrator
                 $"Both {legacy.Schema} (v4.0.0) and {store.Schema} exist. Remove the one that holds no data before migrating {store.Name}.");
         }
 
-        await using var context = store.Open(connection);
-        var migrations = context.GetService<IMigrationsAssembly>();
-        var generator = context.GetService<IMigrationsSqlGenerator>();
-        var history = context.GetService<IHistoryRepository>();
-        if (!steps.Select(step => step.Id).SequenceEqual(migrations.Migrations.Keys))
-        {
-            throw new InvalidOperationException($"The migration catalog for {store.Name} is inconsistent.");
-        }
+        var catalog = GetOrCompileCatalog(store, connection);
 
         var recorded = await ReadHistoryAsync(tx, store, cancellationToken);
         var applied = recorded ?? [];
@@ -131,39 +127,84 @@ public static class SchemaMigrator
             }
         }
 
-        await ExecuteSqlAsync(tx, history.GetCreateIfNotExistsScript(), cancellationToken);
-        foreach (var id in adopt)
+        await ExecuteSqlAsync(tx, catalog.CreateHistorySql, cancellationToken);
+        for (int a = applied.Length; a < known; a++)
         {
-            await RecordAsync(tx, history, id, cancellationToken);
+            await ExecuteSqlAsync(tx, catalog.Steps[a].RecordSql, cancellationToken);
         }
 
+        bool canSkipIntermediateShapes = known == 0 && !renaming && VerifiedEmptyChains.ContainsKey((store.Name, end));
         for (int i = known; i < end; i++)
         {
-            var id = steps[i].Id;
-            var migration = migrations.CreateMigration(migrations.Migrations[id], context.Database.ProviderName!);
-            foreach (var command in generator.Generate(migration.UpOperations, context.Model))
+            var compiledStep = catalog.Steps[i];
+            foreach (var commandText in compiledStep.Commands)
             {
-                if (command.TransactionSuppressed)
-                {
-                    throw new InvalidOperationException("Store migrations must be transactional.");
-                }
-
-                await ExecuteSqlAsync(tx, command.CommandText, cancellationToken);
+                await ExecuteSqlAsync(tx, commandText, cancellationToken);
             }
 
-            if (await ReadShapeAsync(tx, store, store.Schema, null, cancellationToken) != i + 1)
+            if ((!canSkipIntermediateShapes || i == end - 1) &&
+                await ReadShapeAsync(tx, store, store.Schema, null, cancellationToken) != i + 1)
             {
-                throw new InvalidOperationException($"Migration {id} did not produce its recorded schema.");
+                throw new InvalidOperationException($"Migration {compiledStep.Id} did not produce its recorded schema.");
             }
 
-            await RecordAsync(tx, history, id, cancellationToken);
+            await ExecuteSqlAsync(tx, compiledStep.RecordSql, cancellationToken);
+        }
+
+        if (known == 0 && !renaming && !canSkipIntermediateShapes)
+        {
+            VerifiedEmptyChains[(store.Name, end)] = true;
         }
 
         return plan;
     }
 
-    private static Task RecordAsync(NpgsqlTransaction tx, IHistoryRepository history, string id, CancellationToken cancellationToken) =>
-        ExecuteSqlAsync(tx, history.GetInsertScript(new HistoryRow(id, ProductInfo.GetVersion())), cancellationToken);
+    private static CompiledStoreCatalog GetOrCompileCatalog(StoreDefinition store, NpgsqlConnection connection)
+    {
+        if (CompiledCatalogs.TryGetValue(store.Name, out var existing))
+        {
+            return existing;
+        }
+
+        using var context = store.Open(connection);
+        var migrations = context.GetService<IMigrationsAssembly>();
+        var generator = context.GetService<IMigrationsSqlGenerator>();
+        var history = context.GetService<IHistoryRepository>();
+        var steps = store.History;
+        if (!steps.Select(step => step.Id).SequenceEqual(migrations.Migrations.Keys))
+        {
+            throw new InvalidOperationException($"The migration catalog for {store.Name} is inconsistent.");
+        }
+
+        string version = ProductInfo.GetVersion();
+        string createHistorySql = history.GetCreateIfNotExistsScript();
+        var compiledSteps = new CompiledMigrationStep[steps.Length];
+        for (int i = 0; i < steps.Length; i++)
+        {
+            string id = steps[i].Id;
+            var migration = migrations.CreateMigration(migrations.Migrations[id], context.Database.ProviderName!);
+            var generated = generator.Generate(migration.UpOperations, context.Model);
+            var commands = new string[generated.Count];
+            for (int c = 0; c < generated.Count; c++)
+            {
+                if (generated[c].TransactionSuppressed)
+                {
+                    throw new InvalidOperationException("Store migrations must be transactional.");
+                }
+
+                commands[c] = generated[c].CommandText;
+            }
+
+            compiledSteps[i] = new CompiledMigrationStep(id, commands, history.GetInsertScript(new HistoryRow(id, version)));
+        }
+
+        var compiled = new CompiledStoreCatalog(createHistorySql, compiledSteps);
+        return CompiledCatalogs.GetOrAdd(store.Name, compiled);
+    }
+
+    private sealed record CompiledMigrationStep(string Id, string[] Commands, string RecordSql);
+
+    private sealed record CompiledStoreCatalog(string CreateHistorySql, CompiledMigrationStep[] Steps);
 
     private static async Task<string[]?> ReadHistoryAsync(NpgsqlTransaction tx, StoreDefinition store, CancellationToken cancellationToken)
     {

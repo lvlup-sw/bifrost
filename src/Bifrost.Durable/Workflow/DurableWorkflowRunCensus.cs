@@ -5,6 +5,8 @@ using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
+using Npgsql;
+
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -31,8 +33,11 @@ public static partial class DurableRemoteJobRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddScoped<IWorkflowRunCensusAccess, TAccess>();
-        services.TryAddScoped<IWorkflowRunCensus>(provider => new DurableWorkflowRunCensus(provider.GetRequiredService<IDocumentStore>(),
-            provider.GetRequiredService<WorkflowActivationCatalog>(), provider.GetRequiredService<IWorkflowRunCensusAccess>()));
+        services.TryAddScoped<IWorkflowRunCensus>(provider => new DurableWorkflowRunCensus(
+            provider.GetRequiredService<IDocumentStore>(),
+            provider.GetRequiredService<WorkflowActivationCatalog>(),
+            provider.GetRequiredService<IWorkflowRunCensusAccess>(),
+            DurableWorkflowRegistration.TryGetDataSource(provider)));
         return services;
     }
 }
@@ -43,7 +48,11 @@ public static partial class DurableRemoteJobRegistration
 /// review keeps its next node, so it counts. The wait kind comes from the next node of the run's activation; a run whose
 /// activation the host does not serve counts as unfinished with no wait kind.
 /// </remarks>
-internal sealed class DurableWorkflowRunCensus(IDocumentStore documents, WorkflowActivationCatalog catalog, IWorkflowRunCensusAccess access)
+internal sealed class DurableWorkflowRunCensus(
+    IDocumentStore documents,
+    WorkflowActivationCatalog catalog,
+    IWorkflowRunCensusAccess access,
+    NpgsqlDataSource? dataSource = null)
     : IWorkflowRunCensus
 {
     private const int MaxEntries = 1000;
@@ -97,6 +106,32 @@ internal sealed class DurableWorkflowRunCensus(IDocumentStore documents, Workflo
             }
 
             group.Add(run.NextNode);
+        }
+
+        if (dataSource is not null)
+        {
+            var kernelRuns = await EmbeddedWorkflowKernelStore.ReadUnfinishedKernelRunsForCensusAsync(
+                dataSource,
+                documents.Options.DatabaseSchemaName,
+                tenant,
+                activationId,
+                cancellationToken);
+            foreach (var kRun in kernelRuns)
+            {
+                var key = ((string?)kRun.ActivationId, kRun.GraphDigest, kRun.Workflow.Name, (long)kRun.Workflow.Version);
+                if (!groups.TryGetValue(key, out var group))
+                {
+                    if (groups.Count == MaxEntries)
+                    {
+                        throw new InvalidOperationException(
+                            $"The run census has more than {MaxEntries} activation and workflow entries. Filter by tenant or activation.");
+                    }
+
+                    groups[key] = group = new OpenGroup(kRun.Workflow);
+                }
+
+                group.Add(kRun.NextNode);
+            }
         }
 
         var entries = groups

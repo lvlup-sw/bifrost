@@ -19,12 +19,10 @@ public sealed class WorkflowStoreTests
     [Test]
     public async Task FreshDatabaseGetsTheWorkflowStoreAndASecondStartChangesNothing()
     {
-        if (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is not { Length: > 0 } baseConn)
-        {
-            return;
-        }
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        Skip.When(string.IsNullOrEmpty(baseConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
 
-        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var db = await PrivateDatabase.CreateAsync(baseConn!);
         await using var dataSource = NpgsqlDataSource.Create(db.ConnectionString);
 
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
@@ -32,7 +30,7 @@ public sealed class WorkflowStoreTests
 
         var plan = await PlanAsync(dataSource);
         await Assert.That(plan.State).IsEqualTo("current");
-        await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(1L);
+        await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(2L);
         await Assert.That(await ScalarAsync<long>(
             dataSource,
             "SELECT count(*) FROM pg_proc WHERE pronamespace = 'bifrost_server'::regnamespace AND proname IN (" +
@@ -45,12 +43,10 @@ public sealed class WorkflowStoreTests
     [Test]
     public async Task UnversionedSchemaOfTheSameShapeIsAdoptedWithItsRows()
     {
-        if (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is not { Length: > 0 } baseConn)
-        {
-            return;
-        }
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        Skip.When(string.IsNullOrEmpty(baseConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
 
-        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var db = await PrivateDatabase.CreateAsync(baseConn!);
         await using var dataSource = NpgsqlDataSource.Create(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
         await ExecuteAsync(
@@ -63,7 +59,7 @@ public sealed class WorkflowStoreTests
 
         var before = await PlanAsync(dataSource);
         await Assert.That(before.State).IsEqualTo("legacy");
-        await Assert.That(before.Adopt.Count).IsEqualTo(1);
+        await Assert.That(before.Adopt.Count).IsEqualTo(2);
         await Assert.That(before.Apply.Count).IsEqualTo(0);
 
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
@@ -82,12 +78,10 @@ public sealed class WorkflowStoreTests
     [Arguments("ALTER FUNCTION bifrost_server.hand_off_v1(integer[], text[], text[], integer[], text[], bigint[], integer[], uuid[], uuid[], text[], text[], text[], text[], text[], uuid[], timestamptz[], interval) RESET jit")]
     public async Task UnknownSchemaShapeStopsTheServer(string change)
     {
-        if (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is not { Length: > 0 } baseConn)
-        {
-            return;
-        }
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        Skip.When(string.IsNullOrEmpty(baseConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
 
-        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var db = await PrivateDatabase.CreateAsync(baseConn!);
         await using var dataSource = NpgsqlDataSource.Create(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
         await ExecuteAsync(dataSource, change);
@@ -102,12 +96,10 @@ public sealed class WorkflowStoreTests
     [Test]
     public async Task WaitingHostRechecksTenantCapacityAfterThePoolLock()
     {
-        if (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is not { Length: > 0 } baseConn)
-        {
-            return;
-        }
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        Skip.When(string.IsNullOrEmpty(baseConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
 
-        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var db = await PrivateDatabase.CreateAsync(baseConn!);
         await using var source = NpgsqlDataSource.Create(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(source);
         await ExecuteAsync(source, """
@@ -199,7 +191,11 @@ public sealed class WorkflowStoreTests
 
         public async ValueTask DisposeAsync()
         {
-            NpgsqlConnection.ClearAllPools();
+            await using (var c = new NpgsqlConnection(this.ConnectionString))
+            {
+                NpgsqlConnection.ClearPool(c);
+            }
+
             await using var conn = new NpgsqlConnection(this.adminConnectionString);
             await conn.OpenAsync();
             await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);

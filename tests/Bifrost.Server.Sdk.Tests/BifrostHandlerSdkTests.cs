@@ -37,10 +37,8 @@ public sealed class BifrostHandlerSdkTests
     [Test]
     public async Task MidStreamKillReplaysAttemptOneMemosWithZeroExtraReadsAndRejectsZombieAttemptOneMemoWrite()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
 
@@ -169,10 +167,8 @@ public sealed class BifrostHandlerSdkTests
     [Test]
     public async Task ExternalEffectDisconnectBetweenAuthorizeAndObserveQuarantinesInReviewRequiredAndCleanObservationReplays()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
 
@@ -395,9 +391,13 @@ public sealed class BifrostHandlerSdkTests
     [Test]
     public async Task FragmentedAndBomPrefixedRequestsSucceedAcrossSynchronousHeartbeatAndEmptyUpcasterPaths()
     {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = timeout.Token;
         DateTimeOffset expectedDeadline = new(2026, 12, 13, 6, 30, 0, TimeSpan.Zero);
         DateTimeOffset observedDeadline = default;
         string padding = new('p', 9000);
+        var releaseAsyncHeartbeat = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStrictHeartbeat = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await using var worker = await StartSdkWorkerAsync(
             configureOptions: opts =>
@@ -444,13 +444,13 @@ public sealed class BifrostHandlerSdkTests
                     .AddJobHandler<OrderInput, OrderOutput>(
                         "async-heartbeat-job",
                         1,
-                        async (ctx, input, ct) =>
+                        async (ctx, input, jobCt) =>
                         {
                             int memoVal = await ctx.RunAsync(
                                 "hb-memo",
                                 _ => ValueTask.FromResult(input.Amount * 3),
-                                cancellationToken: ct);
-                            await Task.Delay(45, ct);
+                                cancellationToken: jobCt);
+                            await releaseAsyncHeartbeat.Task.WaitAsync(jobCt);
                             return new OrderOutput(memoVal + 1);
                         })
                     .AddWorkflowEvaluator(
@@ -512,10 +512,10 @@ public sealed class BifrostHandlerSdkTests
             },
         };
 
-        using (var syncResp = await client.PostAsync("/bifrost/v1/steps:execute", JsonContent(stepRequest)))
+        using (var syncResp = await client.PostAsync("/bifrost/v1/steps:execute", JsonContent(stepRequest), ct))
         {
             await Assert.That(syncResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
-            string rawLines = await syncResp.Content.ReadAsStringAsync();
+            string rawLines = await syncResp.Content.ReadAsStringAsync(ct);
             var completed = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(rawLines.Trim(), WireOptions)!;
             await Assert.That(completed.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
             await Assert.That(completed.SpeculativeContinuation).IsNotNull();
@@ -525,10 +525,11 @@ public sealed class BifrostHandlerSdkTests
         byte[] stepBytes = JsonSerializer.SerializeToUtf8Bytes(stepRequest, WireOptions);
         using (var bomFragmentedResp = await client.PostAsync(
             "/bifrost/v1/steps:execute",
-            new FragmentedStreamContent(stepBytes, prependUtf8Bom: true, chunkSize: 127)))
+            new FragmentedStreamContent(stepBytes, prependUtf8Bom: true, chunkSize: 127),
+            ct))
         {
             await Assert.That(bomFragmentedResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
-            string rawLines = await bomFragmentedResp.Content.ReadAsStringAsync();
+            string rawLines = await bomFragmentedResp.Content.ReadAsStringAsync(ct);
             var completed = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(rawLines.Trim(), WireOptions)!;
             await Assert.That(completed.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
             JsonElement resEl = (JsonElement)completed.Result!;
@@ -541,17 +542,22 @@ public sealed class BifrostHandlerSdkTests
             Input = JsonSerializer.SerializeToElement(new OrderInput(14), WireOptions),
             ContinuationContext = null,
         };
-        using (var asyncResp = await client.PostAsync("/bifrost/v1/steps:execute", JsonContent(asyncStepReq)))
-        {
-            await Assert.That(asyncResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
-            string[] lines = (await asyncResp.Content.ReadAsStringAsync())
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var frames = lines.Select(line => JsonSerializer.Deserialize<StepStreamFrameV1>(line, WireOptions)!).ToArray();
-            await Assert.That(frames.OfType<StepMemoFrameV1>().Count()).IsEqualTo(1);
-            await Assert.That(frames.OfType<StepHeartbeatFrameV1>().Count()).IsGreaterThanOrEqualTo(1);
-            var completed = frames.OfType<StepCompletedFrameV1>().Single();
-            await Assert.That(((JsonElement)completed.Result!).GetProperty("FinalTotal").GetInt32()).IsEqualTo(43);
-        }
+        var frames = await ReadStreamingStepFramesAsync(
+            client,
+            asyncStepReq,
+            releaseWhen: seen =>
+                seen.OfType<StepMemoFrameV1>().Any() &&
+                seen.OfType<StepHeartbeatFrameV1>().Any(hb => hb.ProgressDetail == "alive"),
+            releaseAsyncHeartbeat,
+            ct);
+        var observedMemos = frames.OfType<StepMemoFrameV1>().ToArray();
+        await Assert.That(observedMemos.Length).IsEqualTo(1);
+        await Assert.That(observedMemos[0].StepKey).IsEqualTo("hb-memo");
+        var observedHeartbeats = frames.OfType<StepHeartbeatFrameV1>().ToArray();
+        await Assert.That(observedHeartbeats.Length).IsGreaterThanOrEqualTo(1);
+        await Assert.That(observedHeartbeats.Any(hb => hb.ProgressDetail == "alive")).IsTrue();
+        var asyncCompleted = frames.OfType<StepCompletedFrameV1>().Single();
+        await Assert.That(((JsonElement)asyncCompleted.Result!).GetProperty("FinalTotal").GetInt32()).IsEqualTo(43);
 
         var batchReq = new BindingEvaluateBatchRequestV1
         {
@@ -585,11 +591,13 @@ public sealed class BifrostHandlerSdkTests
         byte[] batchBytes = JsonSerializer.SerializeToUtf8Bytes(batchReq, WireOptions);
         using var evalResp = await client.PostAsync(
             "/bifrost/v1/bindings:evaluate",
-            new FragmentedStreamContent(batchBytes, prependUtf8Bom: true, chunkSize: 61));
+            new FragmentedStreamContent(batchBytes, prependUtf8Bom: true, chunkSize: 61),
+            ct);
         await Assert.That(evalResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var evalBody = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchResponseV1>(
-            await evalResp.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            await evalResp.Content.ReadAsStreamAsync(ct),
+            WireOptions,
+            ct))!;
         await Assert.That(evalBody.Results.Count).IsEqualTo(1);
         await Assert.That(evalBody.Results[0].Succeeded).IsTrue();
         await Assert.That(evalBody.Results[0].Continuation!.NextNode).IsEqualTo("done");
@@ -611,12 +619,12 @@ public sealed class BifrostHandlerSdkTests
                     .AddJobHandler<OrderInput, OrderOutput>(
                         "strict-concurrent-hb-job",
                         1,
-                        async (ctx, input, ct) =>
+                        async (ctx, input, jobCt) =>
                         {
                             await Task.WhenAll(
-                                ctx.HeartbeatAsync("hb-a", ct).AsTask(),
-                                ctx.HeartbeatAsync("hb-b", ct).AsTask());
-                            await Task.Delay(30, ct);
+                                ctx.HeartbeatAsync("hb-a", jobCt).AsTask(),
+                                ctx.HeartbeatAsync("hb-b", jobCt).AsTask());
+                            await releaseStrictHeartbeat.Task.WaitAsync(jobCt);
                             return new OrderOutput(input.Amount + 200);
                         });
             },
@@ -629,26 +637,74 @@ public sealed class BifrostHandlerSdkTests
             Input = JsonSerializer.SerializeToElement(new OrderInput(5), WireOptions),
             ContinuationContext = null,
         };
-        using (var strictSyncResp = await strictClient.PostAsync("/bifrost/v1/steps:execute", JsonContent(strictSyncReq)))
+        using (var strictSyncResp = await strictClient.PostAsync("/bifrost/v1/steps:execute", JsonContent(strictSyncReq), ct))
         {
             await Assert.That(strictSyncResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
             var frame = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(
-                (await strictSyncResp.Content.ReadAsStringAsync()).Trim(),
+                (await strictSyncResp.Content.ReadAsStringAsync(ct)).Trim(),
                 WireOptions)!;
             await Assert.That(((JsonElement)frame.Result!).GetProperty("FinalTotal").GetInt32()).IsEqualTo(105);
         }
 
         var strictHbReq = strictSyncReq with { JobName = "strict-concurrent-hb-job" };
-        using (var strictHbResp = await strictClient.PostAsync("/bifrost/v1/steps:execute", JsonContent(strictHbReq)))
+        var hbFrames = await ReadStreamingStepFramesAsync(
+            strictClient,
+            strictHbReq,
+            releaseWhen: seen =>
+                seen.OfType<StepHeartbeatFrameV1>().Any(hb => hb.ProgressDetail == "hb-a") &&
+                seen.OfType<StepHeartbeatFrameV1>().Any(hb => hb.ProgressDetail == "hb-b") &&
+                seen.OfType<StepHeartbeatFrameV1>().Any(hb => hb.ProgressDetail == "alive"),
+            releaseStrictHeartbeat,
+            ct);
+        var strictHeartbeats = hbFrames.OfType<StepHeartbeatFrameV1>().ToArray();
+        await Assert.That(strictHeartbeats.Length).IsGreaterThanOrEqualTo(3);
+        await Assert.That(strictHeartbeats.Any(hb => hb.ProgressDetail == "hb-a")).IsTrue();
+        await Assert.That(strictHeartbeats.Any(hb => hb.ProgressDetail == "hb-b")).IsTrue();
+        await Assert.That(strictHeartbeats.Any(hb => hb.ProgressDetail == "alive")).IsTrue();
+        var done = hbFrames.OfType<StepCompletedFrameV1>().Single();
+        await Assert.That(((JsonElement)done.Result!).GetProperty("FinalTotal").GetInt32()).IsEqualTo(205);
+    }
+
+    private static async Task<IReadOnlyList<StepStreamFrameV1>> ReadStreamingStepFramesAsync(
+        HttpClient client,
+        StepExecuteRequestV1 request,
+        Func<IReadOnlyList<StepStreamFrameV1>, bool> releaseWhen,
+        TaskCompletionSource<bool> releaseSignal,
+        CancellationToken cancellationToken)
+    {
+        var frames = new List<StepStreamFrameV1>();
+        try
         {
-            await Assert.That(strictHbResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
-            string[] hbLines = (await strictHbResp.Content.ReadAsStringAsync())
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var hbFrames = hbLines.Select(line => JsonSerializer.Deserialize<StepStreamFrameV1>(line, WireOptions)!).ToArray();
-            await Assert.That(hbFrames.OfType<StepHeartbeatFrameV1>().Count()).IsGreaterThanOrEqualTo(2);
-            var done = hbFrames.OfType<StepCompletedFrameV1>().Single();
-            await Assert.That(((JsonElement)done.Result!).GetProperty("FinalTotal").GetInt32()).IsEqualTo(205);
+            using var httpReq = new HttpRequestMessage(HttpMethod.Post, "/bifrost/v1/steps:execute")
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                Content = JsonContent(request),
+            };
+            using var resp = await client.SendAsync(httpReq, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            await Assert.That(resp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            while (await reader.ReadLineAsync(cancellationToken) is { } line)
+            {
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                frames.Add(JsonSerializer.Deserialize<StepStreamFrameV1>(line, WireOptions)!);
+                if (releaseWhen(frames))
+                {
+                    releaseSignal.TrySetResult(true);
+                }
+            }
         }
+        finally
+        {
+            releaseSignal.TrySetResult(true);
+        }
+
+        return frames;
     }
 
     private static string? GetBaseConnectionString() =>

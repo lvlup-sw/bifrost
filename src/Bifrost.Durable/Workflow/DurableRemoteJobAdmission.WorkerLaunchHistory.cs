@@ -24,7 +24,7 @@ internal sealed partial class DurableRemoteJobAdmission : IRemoteJobWorkerLaunch
         var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken);
         if (visit is null)
         {
-            return null;
+            return await this.TryFindKernelWorkerLaunchHistoryAsync(principal, job, workId, cancellationToken);
         }
 
         var intent = visit.Visit.Intent;

@@ -47,6 +47,35 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
+        await using (var kernelExists = Command(snapshot, "SELECT to_regclass('bifrost_server.workflow_run') IS NOT NULL"))
+        {
+            if (await kernelExists.ExecuteScalarAsync(cancellationToken) is true)
+            {
+                bool serverSchemaEnrolled = witness.Enrollment.InventorySchemas.Contains("bifrost_server", StringComparer.Ordinal);
+                await using var kernelCmd = Command(
+                    snapshot,
+                    "SELECT DISTINCT tenant, deployment_id, graph_digest FROM bifrost_server.workflow_run WHERE service_schema = $1");
+                kernelCmd.Parameters.AddWithValue(witness.Enrollment.DocumentSchema);
+                await using var kRows = await kernelCmd.ExecuteReaderAsync(cancellationToken);
+                while (await kRows.ReadAsync(cancellationToken))
+                {
+                    if (!serverSchemaEnrolled)
+                    {
+                        throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
+                    }
+
+                    string tenant = kRows.GetString(0);
+                    string activationId = kRows.GetString(1);
+                    string graphDigest = kRows.GetString(2);
+                    var batch = ReadActivationByIdentity(tenant, activationId, graphDigest, null, activationJsonById);
+                    foreach (var component in batch)
+                    {
+                        output.Add(component);
+                    }
+                }
+            }
+        }
+
         var migrationState = await ReadMigrationStateAsync(snapshot, witness.Enrollment.InventorySchemas, cancellationToken);
         output.Add(new($"database:{witness.Target.Position.SystemIdentifier}", RecoveryReferenceKind.MigrationManifest,
             "migration-state-v1", Digest(migrationState), migrationState));
@@ -279,7 +308,34 @@ internal static partial class RecoveryPostgresSnapshot
         string scope = RequireNonEmptyString(tenantElement, ActivationInvalid);
         string graph = RequireNonEmptyString(graphElement, ActivationInvalid);
         string identity = RequireNonEmptyString(identityElement, ActivationInvalid);
-        string json = hasInlineManifest
+        var components = ReadActivationByIdentity(scope, identity, graph, hasInlineManifest ? inlineManifest : null, activationJsonById);
+        if (hasInlineManifest)
+        {
+            lastVerifiedActivation = new CachedActivation(
+                inlineManifest!,
+                JsonMarshal.GetRawUtf8Value(tenantElement).ToArray(),
+                JsonMarshal.GetRawUtf8Value(graphElement).ToArray(),
+                JsonMarshal.GetRawUtf8Value(identityElement).ToArray(),
+                JsonMarshal.GetRawUtf8Value(captured).ToArray(),
+                components);
+        }
+
+        return components;
+    }
+
+    private static RecoveryComponentRequirement[] ReadActivationByIdentity(
+        string scope,
+        string identity,
+        string graph,
+        string? inlineManifest,
+        Dictionary<string, string> activationJsonById)
+    {
+        if (string.IsNullOrWhiteSpace(scope) || string.IsNullOrWhiteSpace(identity) || string.IsNullOrWhiteSpace(graph))
+        {
+            throw new RecoveryAssemblyFailure(ActivationInvalid);
+        }
+
+        string json = !string.IsNullOrEmpty(inlineManifest)
             ? inlineManifest!
             : activationJsonById.TryGetValue(identity, out var storedManifest) && storedManifest.Length > 0
                 ? storedManifest
@@ -289,7 +345,6 @@ internal static partial class RecoveryPostgresSnapshot
         if (VerifiedActivations.TryGetValue(key, out var cached)
             && string.Equals(cached.Json, json, StringComparison.Ordinal))
         {
-            lastVerifiedActivation = cached;
             return cached.Components;
         }
 
@@ -345,17 +400,16 @@ internal static partial class RecoveryPostgresSnapshot
         var components = list.ToArray();
         var verified = new CachedActivation(
             json,
-            JsonMarshal.GetRawUtf8Value(tenantElement).ToArray(),
-            JsonMarshal.GetRawUtf8Value(graphElement).ToArray(),
-            JsonMarshal.GetRawUtf8Value(identityElement).ToArray(),
-            JsonMarshal.GetRawUtf8Value(captured).ToArray(),
+            [],
+            [],
+            [],
+            [],
             components);
         if (VerifiedActivations.Count < MaxCachedActivations)
         {
             VerifiedActivations.TryAdd(key, verified);
         }
 
-        lastVerifiedActivation = verified;
         return components;
     }
 

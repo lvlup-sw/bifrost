@@ -199,7 +199,7 @@ internal static class ServerRecoveryRehearsal
 
                 string visitedJson = Query(
                     5572,
-                    $"SELECT visited_nodes::text FROM bifrost_server.workflow_run WHERE tenant = '{Tenant}' AND workflow_name = '{WorkflowName}' AND scope = 'midflight-pitr-run'");
+                    $"SELECT COALESCE((SELECT jsonb_agg(cp.node_key ORDER BY cp.revision ASC)::text FROM bifrost_server.workflow_checkpoint cp WHERE cp.run_id = wr.run_id AND cp.node_key IS NOT NULL), '[]') FROM bifrost_server.workflow_run wr WHERE wr.tenant = '{Tenant}' AND wr.workflow_name = '{WorkflowName}' AND wr.scope = 'midflight-pitr-run'");
                 using var visitedDoc = JsonDocument.Parse(visitedJson);
                 string[] visited = visitedDoc.RootElement.EnumerateArray().Select(e => e.GetString()!).ToArray();
                 Require(visited.SequenceEqual(["step-1", "step-2"]), $"Unexpected visited_nodes after PITR: {visitedJson}");
@@ -325,7 +325,7 @@ internal static class ServerRecoveryRehearsal
 
                 string visitedJson = Query(
                     5574,
-                    $"SELECT visited_nodes::text FROM bifrost_server.workflow_run WHERE tenant = '{Tenant}' AND workflow_name = '{WorkflowName}' AND scope = 'failover-midflight-run'");
+                    $"SELECT COALESCE((SELECT jsonb_agg(cp.node_key ORDER BY cp.revision ASC)::text FROM bifrost_server.workflow_checkpoint cp WHERE cp.run_id = wr.run_id AND cp.node_key IS NOT NULL), '[]') FROM bifrost_server.workflow_run wr WHERE wr.tenant = '{Tenant}' AND wr.workflow_name = '{WorkflowName}' AND wr.scope = 'failover-midflight-run'");
                 using var visitedDoc = JsonDocument.Parse(visitedJson);
                 string[] visited = visitedDoc.RootElement.EnumerateArray().Select(e => e.GetString()!).ToArray();
                 Require(visited.SequenceEqual(["step-1", "step-2"]), $"Unexpected visited_nodes after pg_promote failover: {visitedJson}");

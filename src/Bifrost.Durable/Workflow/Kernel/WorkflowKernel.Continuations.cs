@@ -145,11 +145,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var loopsJsons = new string[count];
         var nextEffectScopes = new string[count];
         var stagedJsons = new string[count];
-        var ckptJsons = new string[count];
         var requiredWorkIds = new Guid?[count];
         var requiredLeaseIds = new Guid?[count];
         var applied = new bool[count];
-        DateTimeOffset approxNowUtc = DateTimeOffset.UtcNow;
+        bool hasLeaseFence = false;
 
         for (int i = 0; i < count; i++)
         {
@@ -157,6 +156,11 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             ords[i] = i;
             requiredWorkIds[i] = entry.RequiredWorkId;
             requiredLeaseIds[i] = entry.RequiredLeaseId;
+            if (entry.RequiredWorkId.HasValue)
+            {
+                hasLeaseFence = true;
+            }
+
             tenants[i] = entry.Tenant;
             wfNames[i] = entry.Run.WorkflowName;
             wfVers[i] = entry.Run.WorkflowVersion;
@@ -171,15 +175,47 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             string effectScope = Guid.CreateVersion7().ToString("N");
             nextEffectScopes[i] = effectScope;
             stagedJsons[i] = entry.Continuation.HasDispatch ? entry.Continuation.StagedJson : string.Empty;
-            ckptJsons[i] = entry.Continuation.NextNode is { Length: > 0 }
-                ? entry.Continuation.CheckpointJson(entry.ExpectedRevision + 1, entry.Run.Generation, effectScope, approxNowUtc)
-                : string.Empty;
         }
 
         var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
         try
         {
-            await using (var cmd = new PlannerPinnedCommand(BatchUpdateContinuationsUnnestSql, connection))
+            await using var tx = hasLeaseFence
+                ? await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted)
+                : null;
+            if (tx is not null)
+            {
+                await using var lockCmd = new PlannerPinnedCommand(
+                    """
+                    WITH locked AS MATERIALIZED (
+                        SELECT q.tenant COLLATE "C" AS tenant, q.work_id
+                        FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::uuid[])
+                            AS q(tenant, name, version, scope, work_id)
+                        JOIN bifrost_server.workflow_run AS wr
+                          ON wr.tenant = q.tenant COLLATE "C"
+                         AND wr.workflow_name = q.name COLLATE "C"
+                         AND wr.workflow_version = q.version
+                         AND wr.scope = q.scope COLLATE "C"
+                        ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+                        FOR NO KEY UPDATE OF wr
+                    )
+                    SELECT 1 FROM locked AS l
+                    JOIN bifrost_allocation.intent AS i ON i.tenant = l.tenant AND i.work_id = l.work_id
+                    WHERE l.work_id IS NOT NULL
+                    ORDER BY i.tenant COLLATE "C", i.invocation_id
+                    FOR SHARE OF i
+                    """,
+                    connection,
+                    tx);
+                lockCmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
+                lockCmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNames });
+                lockCmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = wfVers });
+                lockCmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
+                lockCmd.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Uuid, requiredWorkIds);
+                await lockCmd.ExecuteNonQueryAsync(CancellationToken.None);
+            }
+
+            await using (var cmd = new PlannerPinnedCommand(BatchUpdateContinuationsUnnestSql, connection, tx))
             {
                 cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
                 cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
@@ -195,7 +231,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = loopsJsons });
                 cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = nextEffectScopes });
                 cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stagedJsons });
-                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = ckptJsons });
                 cmd.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Uuid, requiredWorkIds);
                 cmd.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Uuid, requiredLeaseIds);
 
@@ -206,32 +241,49 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 }
             }
 
+            if (tx is not null)
+            {
+                await tx.CommitAsync();
+            }
+
             await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
         }
-        catch
+        catch (Exception)
         {
             await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
             throw;
         }
 
         var dispatches = new List<AllocationRequest>(count);
-        for (int i = 0; i < count; i++)
+        try
         {
-            if (!applied[i])
+            for (int i = 0; i < count; i++)
             {
-                continue;
+                if (!applied[i])
+                {
+                    continue;
+                }
+
+                var entry = batch[i];
+                if (entry.Continuation.HasDispatch && entry.Continuation.NextNode is not null)
+                {
+                    dispatches.Add(entry.Continuation.BuildAllocation(entry.Tenant, entry.Run, entry.ExpectedRevision + 1, nextEffectScopes[i]));
+                }
             }
 
-            var entry = batch[i];
-            if (entry.Continuation.HasDispatch && entry.Continuation.NextNode is not null)
+            if (dispatches.Count > 0)
             {
-                dispatches.Add(entry.Continuation.BuildAllocation(entry.Tenant, entry.Run, entry.ExpectedRevision + 1, nextEffectScopes[i]));
+                await this.WorkerPool.StartAndClaimOverflowAsync(dispatches, this.PendingLimits, CancellationToken.None);
             }
         }
-
-        if (dispatches.Count > 0)
+        catch (Exception)
         {
-            await this.Dispatcher.StartAndClaimAsync(dispatches, this.PendingLimits, CancellationToken.None);
+            for (int i = 0; i < dispatches.Count; i++)
+            {
+                this.EvictResidentGrantPayload(dispatches[i].InvocationId);
+            }
+
+            throw;
         }
 
         for (int i = 0; i < count; i++)

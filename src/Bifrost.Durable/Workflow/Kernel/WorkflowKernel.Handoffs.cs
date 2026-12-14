@@ -206,8 +206,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             int expectedRev = entry.Continuation.ExpectedRunRevision;
             Guid carrierInvId = entry.CurrentGrant.InvocationId;
             Guid carrierWorkId = entry.CurrentGrant.WorkId;
-            string nextEffectScope = Guid.CreateVersion7().ToString("N");
-            var hydratedNextPayload = entry.Continuation.CreatePayload(entry.Run, expectedRev + 1, carrierInvId, nextEffectScope);
+            Guid nextEffectId = Guid.CreateVersion7();
+            string nextEffectScope = nextEffectId.ToString("N");
+            var hydratedNextPayload = entry.Continuation.CreatePayload(entry.Run, expectedRev + 1, carrierInvId, nextEffectId, nextEffectScope);
 
             ords[i] = i;
             tenants[i] = entry.CurrentGrant.Tenant;
@@ -229,6 +230,45 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
 
         int appliedCount = 0;
+
+        void CompleteRotatedWaiters(bool completeUnappliedAsNull)
+        {
+            if (appliedCount > 0)
+            {
+                this.WorkerPool.RecordFusedCompletions(appliedCount);
+                appliedCount = 0;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                var entry = batch[i];
+                if (rotatedTimes[i] is { } rotatedAt)
+                {
+                    rotatedTimes[i] = null;
+                    var nextLease = new AllocationLease(
+                        carrierWorkIds[i],
+                        nextLeaseIds[i],
+                        rotatedAt + this.StepLeaseDuration,
+                        entry.CurrentLease.Payload);
+                    var nextGrant = new AllocatedWorkGrant(
+                        tenants[i],
+                        entry.CurrentGrant.InvocationId,
+                        carrierWorkIds[i],
+                        entry.CurrentGrant.AdmittedAt,
+                        nextLease)
+                    {
+                        DirectSingleSlotRunToken = entry.CurrentGrant.DirectSingleSlotRunToken,
+                        KernelLease = !asCarrier[i],
+                    };
+                    entry.Tcs.TrySetResult(new FusedNextStepGrant(nextGrant, nextLease, nextPayloadObjects[i]));
+                }
+                else if (completeUnappliedAsNull)
+                {
+                    entry.Tcs.TrySetResult(null);
+                }
+            }
+        }
+
         var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
         try
         {
@@ -256,24 +296,45 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 }
 
                 cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
-                if (!kernel)
+                if (kernel)
+                {
+                    cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
+                }
+                else
                 {
                     cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = rows is null ? invocationIds : Pick(invocationIds, rows) });
                 }
 
-                await using var tx = kernel ? null : await LockCarriersAsync(cmd);
-                await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
-                while (await reader.ReadAsync(CancellationToken.None))
+                if (kernel)
                 {
-                    int ord = reader.GetInt32(0);
-                    rotatedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(1, CancellationToken.None);
-                    appliedCount++;
+                    await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
+                    while (await reader.ReadAsync(CancellationToken.None))
+                    {
+                        int ord = reader.GetInt32(0);
+                        rotatedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(1, CancellationToken.None);
+                        appliedCount++;
+                    }
                 }
-
-                await reader.CloseAsync();
-                if (tx is not null)
+                else
                 {
+                    await using var tx = await LockCarriersAsync(cmd);
+                    var stagedRotations = new List<(int Ord, DateTimeOffset RotatedAt)>(rows?.Count ?? count);
+                    await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
+                    while (await reader.ReadAsync(CancellationToken.None))
+                    {
+                        int ord = reader.GetInt32(0);
+                        DateTimeOffset rotatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, CancellationToken.None);
+                        stagedRotations.Add((ord, rotatedAt));
+                    }
+
+                    await reader.CloseAsync();
                     await tx.CommitAsync();
+                    for (int r = 0; r < stagedRotations.Count; r++)
+                    {
+                        var (ord, rotatedAt) = stagedRotations[r];
+                        rotatedTimes[ord] = rotatedAt;
+                        appliedCount++;
+                    }
                 }
             }
 
@@ -307,43 +368,20 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
             await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
         }
-        catch
+        catch (Exception)
         {
-            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
+            try
+            {
+                await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
+            }
+            finally
+            {
+                CompleteRotatedWaiters(completeUnappliedAsNull: false);
+            }
+
             throw;
         }
 
-        if (appliedCount > 0)
-        {
-            this.Dispatcher.RecordFusedCompletions(appliedCount);
-        }
-
-        for (int i = 0; i < count; i++)
-        {
-            var entry = batch[i];
-            if (rotatedTimes[i] is { } rotatedAt)
-            {
-                var nextLease = new AllocationLease(
-                    carrierWorkIds[i],
-                    nextLeaseIds[i],
-                    rotatedAt + this.StepLeaseDuration,
-                    entry.CurrentLease.Payload);
-                var nextGrant = new AllocatedWorkGrant(
-                    tenants[i],
-                    entry.CurrentGrant.InvocationId,
-                    carrierWorkIds[i],
-                    entry.CurrentGrant.AdmittedAt,
-                    nextLease)
-                {
-                    DirectSingleSlotRunToken = entry.CurrentGrant.DirectSingleSlotRunToken,
-                    KernelLease = !asCarrier[i],
-                };
-                entry.Tcs.TrySetResult(new FusedNextStepGrant(nextGrant, nextLease, nextPayloadObjects[i]));
-            }
-            else
-            {
-                entry.Tcs.TrySetResult(null);
-            }
-        }
+        CompleteRotatedWaiters(completeUnappliedAsNull: true);
     }
 }

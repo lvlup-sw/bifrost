@@ -90,7 +90,7 @@ internal sealed partial class DurableRemoteJobAdmission
         var parent = await this.ResolveWorkAsync(principal, job, parentWorkId, cancellationToken);
         if (parent is null)
         {
-            return new(RemoteJobEffectFreeRerunStatus.NotFound);
+            return await this.TryRefuseKernelWorkRerunAsync(principal, job, parentWorkId, decisionId, request, reviewed, access, cancellationToken);
         }
 
         var command = new WorkflowWorkRerun(parent.Visit.Intent.Address, parentWorkId, decisionId, request.ExpectedRevision, request.Reason)

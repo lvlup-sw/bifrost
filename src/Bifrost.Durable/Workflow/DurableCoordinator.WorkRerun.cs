@@ -246,6 +246,32 @@ public sealed partial class DurableCoordinator
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
         if (observed?.VisitGeneration != address.Generation || observed.WorkId != request.ParentWorkId)
         {
+            if (await EmbeddedWorkflowKernelStore.HasKernelRunForServiceScopeAsync(
+                transactions.DataSource,
+                context.Transaction.Connection!,
+                context.Transaction,
+                transactions.DocumentStore.Options.DatabaseSchemaName,
+                address.Tenant,
+                address.Scope,
+                address.Generation,
+                cancellationToken))
+            {
+                var kernelWork = await EmbeddedWorkflowKernelStore.TryResolveKernelWorkByWorkIdAsync(
+                    transactions.DataSource,
+                    transactions.DocumentStore.Options.DatabaseSchemaName,
+                    address.Tenant,
+                    request.ParentWorkId,
+                    cancellationToken);
+                if (kernelWork is not null &&
+                    kernelWork.RunRow.Scope == address.Scope &&
+                    kernelWork.RunRow.Generation == address.Generation &&
+                    this.TryReconstructKernelIntent(kernelWork) is { } kIntent &&
+                    await access.AllowsAsync(principal, kIntent, request, cancellationToken))
+                {
+                    return new(WorkflowWorkRerunStatus.Ineligible);
+                }
+            }
+
             return new(WorkflowWorkRerunStatus.NotFound);
         }
 

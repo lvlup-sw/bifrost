@@ -41,12 +41,10 @@ public sealed class ServerTransportAuthAndFencingTests
     [Test]
     public async Task SignedTransportMtlsTenantClaimsInspectorIsolationAndScopedLeaseTokensFailClosed()
     {
-        if (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is not { Length: > 0 } baseConn)
-        {
-            return;
-        }
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        Skip.When(string.IsNullOrEmpty(baseConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
 
-        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var db = await PrivateDatabase.CreateAsync(baseConn!);
         byte[] sharedTransportKey = RandomNumberGenerator.GetBytes(32);
         byte[] wrongTransportKey = RandomNumberGenerator.GetBytes(32);
         byte[] leaseSigningKey = RandomNumberGenerator.GetBytes(32);
@@ -371,12 +369,10 @@ public sealed class ServerTransportAuthAndFencingTests
     [Arguments(true)]
     public async Task RotatedStepLeaseRejectsPriorStepLeaseTokenWith409StaleLeaseWhileStepTwoIsInFlight(bool carrierLeases)
     {
-        if (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is not { Length: > 0 } baseConn)
-        {
-            return;
-        }
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        Skip.When(string.IsNullOrEmpty(baseConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
 
-        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var db = await PrivateDatabase.CreateAsync(baseConn!);
         byte[] leaseKey = RandomNumberGenerator.GetBytes(32);
         byte[] transportKey = RandomNumberGenerator.GetBytes(32);
 
@@ -572,8 +568,11 @@ public sealed class ServerTransportAuthAndFencingTests
         await Assert.That(codec.TryValidate(token, now.AddMinutes(10), out _, out bool expiredAfter)).IsFalse();
         await Assert.That(expiredAfter).IsTrue();
 
-        char last = token[^1] == 'A' ? 'B' : 'A';
-        string tampered = token[..^1] + last;
+        int sigIndex = token.LastIndexOf('.') + 1;
+        await Assert.That(sigIndex).IsGreaterThan(0);
+        await Assert.That(sigIndex).IsLessThan(token.Length);
+        char firstSigChar = token[sigIndex] == 'A' ? 'B' : 'A';
+        string tampered = $"{token[..sigIndex]}{firstSigChar}{token[(sigIndex + 1)..]}";
         await Assert.That(codec.TryValidate(tampered, now, out _, out bool tamperedExpired)).IsFalse();
         await Assert.That(tamperedExpired).IsFalse();
 

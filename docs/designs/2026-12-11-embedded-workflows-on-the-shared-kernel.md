@@ -1019,7 +1019,7 @@ T-00 is done and missed its limits. T-01 is done and met them (0.424 ms store CP
 under the gate protocol). A start-latency round after T-01 changed no product code; its findings are above and they
 bear on T-04 (the start wait for in-process callers). T-02 is done: the `workflow` store exists and the server uses
 it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost.Server` and met its exit test
-(0.222 ms store CPU and 4,809 B WAL for each run). T-02c is done (`d28c2cd8`): persistence lives in `Bifrost.Durable` and passed both five-round T1 acceptance sessions (`zerodwell64` and `zerodwellwarm`) within 3% of `713e688c` on throughput and WAL. T-03 is done: `workflow_queue`, `claim_queued_leases_v1`, keyset-paged `claim_expired_leases_v1` across all registered kernel pools, and durable `workflow_run.attempt` restoration are in place and verified. T-04 awaits the maintainer's U-1 and public `DurableWorkflowOptions.UseWorkflowKernel` decision.
+(0.222 ms store CPU and 4,809 B WAL for each run). T-02c is done (`d28c2cd8`): persistence lives in `Bifrost.Durable` and passed both five-round T1 acceptance sessions (`zerodwell64` and `zerodwellwarm`) within 3% of `713e688c` on throughput and WAL. T-03 is done: `workflow_queue`, `claim_queued_leases_v1`, keyset-paged `claim_expired_leases_v1` across all registered kernel pools, and durable `workflow_run.attempt` restoration are in place and verified. T-04 is done: qualifying embedded workflows run on the shared kernel behind `DurableWorkflowOptions.UseWorkflowKernel`, U-1 and Check 1.4 are updated, and the carrier lifecycle, differential, fallback, and duplicate-start coexistence suites pass. T-05 is done: DR-4 readers, service-schema scoping, work status/search/stop, generation-2 supersede, worker demand, recovery snapshot coverage, DR-4 skip/refusal tests, and public `DurableWorkflowOptions.UseWorkflowKernel` (default false) are in place.
 
 ```remit-plan-v1
 {
@@ -1264,7 +1264,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "A document start and a kernel start of one run identity give exactly one run in either commit order.",
         "A transactional start, a child run and a workflow with an emitting end stay on the document path."
       ],
-      "instructions": "Behind DurableWorkflowOptions.UseWorkflowKernel, off by default. The U-1 text and check change here and need a maintainer's decision first. The slot lane's start wait for in-process callers (1.06x to 1.08x in the start-latency round) belongs here, and the host registers the workflow store with DurableSchemaPreflight.",
+      "instructions": "Done 2026-12-13: qualifying embedded workflows run on WorkflowKernel via DurableCoordinator and EmbeddedWorkflowKernelService behind internal DurableWorkflowOptions.UseWorkflowKernel (default false, promoted to public in T-05), with DurableSchemaPreflight registering workflow, 400 us in-process slot-lane start wait, embedded pool virtual_policy and raw generation-scope arbitration, U-1 + Check 1.4 updated, and CarrierLifecycle + EmbeddedKernel differential/coexistence suites green.",
       "parallelizable": false
     },
     {
@@ -1295,7 +1295,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "Every reader in the DR-4 table has a test for a kernel run: it reads it, skips it or refuses it.",
         "Two services in one database see only their own kernel runs."
       ],
-      "instructions": "The option cannot be offered to users before this task is done.",
+      "instructions": "Done 2026-12-13: added DR-4 kernel visibility across PostgresWorkflowInspectionSource, DurableWorkflowRunCensus, WorkflowHistoryReader, DurableRemoteJobAdmission (status, scope/pool search, outcome/attempt/launch history, action audit, work stop with stop_decision_id, and rerun Ineligible refusal), generation-2 supersede in DurableCoordinator and DurableWorkflowClient, PostgresWorkerDemandSource, and RecoveryPostgresSnapshot, and promoted DurableWorkflowOptions.UseWorkflowKernel to public (default false).",
       "parallelizable": false
     },
     {
@@ -1322,7 +1322,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "pg_walinspect shows at most 5,400 B per 3-step run on both runtimes.",
         "Rewind restores the checkpoint state, and recovery works with an empty carrier payload."
       ],
-      "instructions": "A second workflow store migration; measure with BIFROST_BENCH_KEEP_DB=1.",
+      "instructions": "Done 2026-12-13: migration 20261204000002_CompactKernelRows drops state, loops, visited_nodes, and checkpoints from workflow_run, keys workflow_checkpoint by (run_id, revision), derives visited nodes from checkpoints, appends a terminal state checkpoint, and leaves carrier intent.payload empty. Rewind, crash recovery, store adoption, kernel coordinator, and server suites passed on PostgreSQL 17. Verified with pg_walinspect on T2 (2026-12-14, 25fe4c34): 4,125.7 B/run on the server and 4,315.7 B/run on the embedded kernel (both <= 5,400 B/run), 6,144/6,144 HOT updates on workflow_run, and zero rows in intent, open_work, or Marten document tables.",
       "parallelizable": true
     },
     {
@@ -1346,7 +1346,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
       "acceptance": [
         "A T2 certification session passes G-WFE, G-WFE-STMT, G-WFS and G-WFS-WAL with no guard regression."
       ],
-      "instructions": "The default flips in the next major release.",
+      "instructions": "Open for maintainer review at 25fe4c34; DurableWorkflowOptions.UseWorkflowKernel stays false by default for this release (DR-9), and the bench opts in with BIFROST_BENCH_WORKFLOW_KERNEL=1. Initial 2026-12-13 T1 probes on Xeon 8573C (616c0f2f..281258cf) cut embedded statements from 0.426 to 0.200 per run by stopping kernel completions from waking the document pump, claiming workflow_queue only after a queued start, and skipping empty document grants while a kernel pool is idle, while embedded and in-process kernel rates stayed near 3,200-3,360 runs/s due to store CPU (0.379 ms/run vs 0.222 ms at t02b-gate). On 2026-12-14, dropping plan_cache_mode = force_generic_plan from the workflow lane functions, indexing workflow_queue by (pool, queued_at, ord), probing generation rows before insert, and trimming unused advance_leases_v1 return columns (339a5d8b) cut T1 store CPU to 0.229 ms/run and raised embedded to 3,740.8/s (1.25x) and in-process to 4,210.8/s (1.36x). Trimming embedded and HTTP/2 worker allocations (e8dc473c), caching compiled SchemaMigrator DDL scripts and writing wire frames directly (fce9c9a0), reading HTTP/2 step and binding JSON directly with Utf8JsonReader (e7e8c17e), and restoring group commit for deferred standalone job starts to remove a 40P01 pool deadlock at 4,000 jobs/s (25fe4c34) completed the candidate stack. Five-round T2 certification on Standard_FX8mds_v2 (Xeon Platinum 8573C, Docker 29.1.3 with cgroup-cpuset on local NVMe, DOTNET_TieredPGO=0 and DOTNET_TC_CallCountingDelayMs=0 on all arms, fdatasync 49->44 us; see 2026-12-14-t2-kernel-certification.md and 528-campaign.csv): G-WFE passed at 6,138.5 runs/s (4.830x v4.2.0 1,270.8/s; 6,552.1/s and 5.013x warm; 7,248.6/s and 8.078x at 20,000), G-WFE-STMT passed at 0.160 statements/run (0.155 warm), G-WFS-WAL passed at 4,098.8 B/run (pg_walinspect physical records 4,125.7 B/run server and 4,315.7 B/run embedded), G-LAT passed at p50 5.924 ms and p99 10.166 ms (0/5 saturated; 4,000/s 0/5 saturated at p50 10.127 ms, p99 52.347 ms vs Restate 1.8.1 44.163/129.698 ms), and closed-loop 20k drains matched stack base 1ee75fa3 (Fifo 0.999x at 28,115.7/s, Relaxed 0.992x at 16,129.5/s, KeyedRelaxed 0.996x at 11,409.7/s, srvdrain 1.022x at 11,840.7/s). T-07 stays open rather than Done because on the 44 us NVMe T2 allocation srv:2048 (--warmup 64) ran 3,388.4 vs 1,472.7 runs/s (2.301x vs 2.31x, -0.40%, inside 1.6% CV, spread 1.03x; identical server workflow code at e7e8c17e ran 3,453.9 vs 1,487.2/s = 2.322x on a 23 us NVMe T2 allocation, warm srv:2048 ran 4,046.5/s = 2.710x, and srv:20000 ran 4,296.7/s = 2.631x) and srvdrain:20000 WAL was 920.1 B/job vs Campaign Plan G-WAL 900 B/job (0.604x v4.2.0). All T1 and T2 benchmark resource groups were deleted immediately after collection.",
       "parallelizable": false
     }
   ]

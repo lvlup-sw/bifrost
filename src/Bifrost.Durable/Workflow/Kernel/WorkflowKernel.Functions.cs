@@ -68,7 +68,7 @@ internal abstract partial class WorkflowKernel
             lane.Transaction = tx;
             return tx;
         }
-        catch
+        catch (Exception)
         {
             await tx.DisposeAsync();
             throw;
@@ -107,7 +107,7 @@ internal abstract partial class WorkflowKernel
 
     /// <summary>One step-lane flush of kernel leases: every hand-off of the batch.</summary>
     internal const string HandOffLeaseCallSql =
-        "SELECT o_ord, o_rotated_at FROM bifrost_server.hand_off_lease_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)";
+        "SELECT o_ord, o_rotated_at FROM bifrost_server.hand_off_lease_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)";
 
     /// <summary>The finishes of carrier leases in a slot-lane flush.</summary>
     internal static readonly string FinishCarriersCallSql =
@@ -118,7 +118,7 @@ internal abstract partial class WorkflowKernel
         "SELECT o_kind, o_ord, o_started_at, o_admitted_at FROM bifrost_server.advance_leases_v1(" +
         "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, " +
         "$13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, " +
-        "$33, $34, $35, $36, $37, $38, $39, $40)";
+        "$33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44)";
 
     /// <summary>Gives back the pool places of kernel leases whose runs left the lanes; the answer is the number of places.</summary>
     internal const string ReleaseSlotCallSql =
@@ -128,15 +128,15 @@ internal abstract partial class WorkflowKernel
     internal const string ClaimExpiredLeasesCallSql =
         "SELECT o_tenant, o_workflow_name, o_workflow_version, o_scope, o_work_id, o_invocation_id, o_taken_at, " +
         "o_lease_id, o_lease_expires_at, o_attempt, o_deployment_id, o_graph_digest, o_generation, o_revision, " +
-        "o_current_node, o_effect_scope, o_state, o_loops, o_staged " +
-        "FROM bifrost_server.claim_expired_leases_v1($1, $2, $3, $4, $5, $6, $7)";
+        "o_current_node, o_effect_scope, o_state, o_loops, o_staged, o_run_origin " +
+        "FROM bifrost_server.claim_expired_leases_v1($1, $2, $3, $4, $5, $6, $7, $8, $9)";
 
     /// <summary>Admits the oldest eligible queued kernel runs on a pool when no pending or fairness work waits ahead of them.</summary>
     internal const string ClaimQueuedLeasesCallSql =
         "SELECT o_tenant, o_workflow_name, o_workflow_version, o_scope, o_work_id, o_invocation_id, o_taken_at, " +
         "o_lease_id, o_lease_expires_at, o_attempt, o_deployment_id, o_graph_digest, o_generation, o_revision, " +
-        "o_current_node, o_effect_scope, o_state, o_loops, o_staged " +
-        "FROM bifrost_server.claim_queued_leases_v1($1, $2, $3, $4, $5, $6, $7)";
+        "o_current_node, o_effect_scope, o_state, o_loops, o_staged, o_run_origin " +
+        "FROM bifrost_server.claim_queued_leases_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
 
     /// <summary>The result kind of a finished run in <see cref="AdvanceLeasesCallSql"/>.</summary>
     internal const short SlotResultFinish = 1;

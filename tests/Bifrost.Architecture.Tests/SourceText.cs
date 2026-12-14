@@ -50,9 +50,65 @@ internal static class SourceText
             {
                 i = Blank(source, i, EndOfVerbatimString(source, i + 1), output);
             }
+            else if (c == '@' && next == '$' && i + 2 < source.Length && source[i + 2] == '"')
+            {
+                i = Blank(source, i, EndOfVerbatimString(source, i + 2), output);
+            }
             else if (c == '\'')
             {
                 i = Blank(source, i, EndOfCharLiteral(source, i), output);
+            }
+            else
+            {
+                output.Append(c);
+                i++;
+            }
+        }
+
+        return output.ToString();
+    }
+
+    /// <summary>
+    /// Blanks C# comments (<c>//</c>, <c>/* */</c>) while preserving line breaks and leaving
+    /// regular, verbatim, and raw string literals and char literals intact.
+    /// </summary>
+    internal static string StripCSharpComments(string source)
+    {
+        var output = new StringBuilder(source.Length);
+        var i = 0;
+        while (i < source.Length)
+        {
+            var c = source[i];
+            var next = i + 1 < source.Length ? source[i + 1] : '\0';
+
+            if (c == '/' && next == '/')
+            {
+                i = Blank(source, i, IndexOfOrEnd(source, "\n", i), output);
+            }
+            else if (c == '/' && next == '*')
+            {
+                var close = source.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                i = Blank(source, i, close < 0 ? source.Length : close + 2, output);
+            }
+            else if (c == '"' && next == '"' && i + 2 < source.Length && source[i + 2] == '"')
+            {
+                i = CopySlice(source, i, EndOfRawString(source, i), output);
+            }
+            else if (c == '"')
+            {
+                i = CopySlice(source, i, EndOfRegularString(source, i), output);
+            }
+            else if (c == '@' && next == '"')
+            {
+                i = CopySlice(source, i, EndOfVerbatimString(source, i + 1), output);
+            }
+            else if (c == '@' && next == '$' && i + 2 < source.Length && source[i + 2] == '"')
+            {
+                i = CopySlice(source, i, EndOfVerbatimString(source, i + 2), output);
+            }
+            else if (c == '\'')
+            {
+                i = CopySlice(source, i, EndOfCharLiteral(source, i), output);
             }
             else
             {
@@ -84,6 +140,12 @@ internal static class SourceText
         }
 
         return output.ToString();
+    }
+
+    private static int CopySlice(string source, int start, int end, StringBuilder output)
+    {
+        output.Append(source, start, end - start);
+        return end;
     }
 
     private static int Blank(string source, int start, int end, StringBuilder output)

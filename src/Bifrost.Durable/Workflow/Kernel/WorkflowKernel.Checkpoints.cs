@@ -138,7 +138,6 @@ internal abstract partial class WorkflowKernel
     internal sealed record Checkpoint(
         int Revision,
         string EffectScope,
-        string? InlineJson,
         string? StateJson,
         string? LoopsJson,
         string? StagedJson);
@@ -159,36 +158,20 @@ internal abstract partial class WorkflowKernel
         await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             """
-            SELECT revision, effect_scope, state_text, loops_text, staged_text, elem_text
-            FROM (
-                SELECT (elem->>'r')::int AS revision,
-                       elem->>'e' AS effect_scope,
-                       (elem->'s')::text AS state_text,
-                       coalesce((elem->'l')::text, '{}') AS loops_text,
-                       CASE WHEN jsonb_typeof(elem->'d') = 'null' THEN NULL ELSE (elem->'d')::text END AS staged_text,
-                       elem::text AS elem_text
-                FROM bifrost_server.workflow_run AS wr
-                CROSS JOIN LATERAL jsonb_array_elements(wr.checkpoints) AS elem
-                WHERE wr.tenant = $1
-                  AND wr.workflow_name = $2
-                  AND wr.workflow_version = $3
-                  AND wr.scope = $4
-                  AND (elem->>'n') = $5
-                UNION ALL
-                SELECT cp.revision,
-                       cp.effect_scope,
-                       cp.state_envelope::text AS state_text,
-                       cp.loop_iterations::text AS loops_text,
-                       cp.staged_dispatch::text AS staged_text,
-                       NULL::text AS elem_text
-                FROM bifrost_server.workflow_checkpoint AS cp
-                WHERE cp.tenant = $1
-                  AND cp.workflow_name = $2
-                  AND cp.workflow_version = $3
-                  AND cp.scope = $4
-                  AND cp.node_key = $5
-            ) AS all_ckpts
-            ORDER BY revision DESC
+            SELECT cp.revision,
+                   COALESCE(cp.effect_scope, ''),
+                   cp.state_envelope::text,
+                   cp.loop_iterations::text,
+                   cp.staged_dispatch::text
+            FROM bifrost_server.workflow_run AS wr
+            JOIN bifrost_server.workflow_checkpoint AS cp
+              ON cp.run_id = wr.run_id
+            WHERE wr.tenant = $1
+              AND wr.workflow_name = $2
+              AND wr.workflow_version = $3
+              AND wr.scope = $4
+              AND cp.node_key = $5
+            ORDER BY cp.revision DESC
             LIMIT 1
             """,
             conn);
@@ -204,17 +187,9 @@ internal abstract partial class WorkflowKernel
             return null;
         }
 
-        int rev = reader.GetInt32(0);
-        string effectScope = reader.GetString(1);
-        if (!await reader.IsDBNullAsync(5, cancellationToken))
-        {
-            return new Checkpoint(rev, effectScope, reader.GetString(5), null, null, null);
-        }
-
         return new Checkpoint(
-            rev,
-            effectScope,
-            null,
+            reader.GetInt32(0),
+            reader.GetString(1),
             reader.GetString(2),
             reader.GetString(3),
             await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4));
@@ -235,23 +210,16 @@ internal abstract partial class WorkflowKernel
         await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             """
-            SELECT DISTINCT ON (revision) revision, generation, node_key, effect_scope, recorded_at
-            FROM (
-                SELECT (elem->>'r')::int AS revision,
-                       coalesce((elem->>'g')::bigint, 1) AS generation,
-                       elem->>'n' AS node_key,
-                       elem->>'e' AS effect_scope,
-                       CASE WHEN elem ? 'm' THEN to_timestamp((elem->>'m')::double precision / 1000.0) ELSE (elem->>'t')::timestamptz END AS recorded_at,
-                       1 AS src_ord
-                FROM bifrost_server.workflow_run AS wr
-                CROSS JOIN LATERAL jsonb_array_elements(wr.checkpoints) AS elem
-                WHERE wr.tenant = $1 AND wr.workflow_name = $2 AND wr.workflow_version = $3 AND wr.scope = $4
-                UNION ALL
-                SELECT cp.revision, cp.generation, cp.node_key, cp.effect_scope, cp.recorded_at, 0 AS src_ord
-                FROM bifrost_server.workflow_checkpoint AS cp
-                WHERE cp.tenant = $1 AND cp.workflow_name = $2 AND cp.workflow_version = $3 AND cp.scope = $4
-            ) AS all_ckpts
-            ORDER BY revision ASC, src_ord ASC
+            SELECT cp.revision, cp.generation, cp.node_key, COALESCE(cp.effect_scope, ''), cp.recorded_at
+            FROM bifrost_server.workflow_run AS wr
+            JOIN bifrost_server.workflow_checkpoint AS cp
+              ON cp.run_id = wr.run_id
+            WHERE wr.tenant = $1
+              AND wr.workflow_name = $2
+              AND wr.workflow_version = $3
+              AND wr.scope = $4
+              AND cp.node_key IS NOT NULL
+            ORDER BY cp.revision ASC
             """,
             conn);
         cmd.Parameters.AddWithValue(tenant);
