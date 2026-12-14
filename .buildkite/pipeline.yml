@@ -156,6 +156,8 @@ steps:
       - "tests/Bifrost.Services.Tests/**"
       - "tests/Bifrost.Concurrency.Tests/HistoryTools.cs"
       - "tests/Bifrost.Generators.Tests/Services/RouteFixtures/**"
+      - "tests/Bifrost.Contracts.Tests/PaymentUnionTests.cs"
+      - "samples/Bifrost.SleepAndSignals/InvoiceReminderWorkflow.cs"
       - "tests/basileus-smoke/**"
       - "tests/bifrost-*/**"
       - "tests/installed-*/**"
@@ -259,6 +261,12 @@ steps:
     timeout_in_minutes: 5
     cancel_on_build_failing: true
     if_changed:
+      - "contracts/**"
+      - "eng/api/workflow-vocabulary.yml"
+      - "scripts/ci/workflow-vocabulary.py"
+      - "Directory.Build.*"
+      - "Directory.Packages.props"
+      - "global.json"
       - "src/**"
       - "tests/**"
       - "docs/**"

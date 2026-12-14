@@ -7,51 +7,125 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
+
+using Bifrost.Generators;
+using Bifrost.Tests.Shared;
+
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Bifrost.Architecture.Tests;
 
-/// <summary>Applies the declaration vocabulary to both public API baselines, including protected helpers.</summary>
+/// <summary>Checks source-generated handles and authored symbols with the same rules as compiled libraries.</summary>
 public sealed class WorkflowVocabularyTests
 {
     private static readonly string Source = File.ReadAllText(RepoTree.RequireFile("eng/api/workflow-vocabulary.yml"))
         .ReplaceLineEndings("\n");
 
-    internal static readonly JsonNode Vocabulary = JsonNode.Parse(Source)!;
+    internal static readonly WorkflowVocabularyChecker Checker = new(JsonNode.Parse(Source)!);
 
-    private static readonly Regex Declaration = new(
-        @"^(?:[a-z]+ )*Bifrost\.Services\.(?<type>Workflow<TState>|Routes\.\w+(?:<[^>]+>)?)(?:\.(?<member>\w+))?",
-        RegexOptions.CultureInvariant);
-
-    private static readonly Regex Extension = new(
-        @"\.(?<member>\w+)(?:<[^>]+>)?\(this Bifrost\.Services\.(?:Workflow(?:Plan|FlowItem)?<|Routes\.\w+Route\b)",
-        RegexOptions.CultureInvariant);
+    internal static readonly CSharpCompilation Compilation = CSharpCompilation.Create(
+        "VocabularyConsumer",
+        references: ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
+            .Distinct(StringComparer.Ordinal).Select(path => MetadataReference.CreateFromFile(path)),
+        options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
 
     [Test]
-    [Arguments("net10.0")]
-    [Arguments("net11.0")]
-    public async Task AuthoringNamesFollowTheSharedVocabulary(string target)
+    public async Task GeneratedCatalogsExposeOnlyValidWorkflowHandles()
     {
-        var lines = CurrentSymbols(target).ToArray();
-        await Assert.That(lines.Any(line => line.StartsWith("static Bifrost.Services.Workflow<TState>.Dispatch", StringComparison.Ordinal))).IsTrue();
-        await Assert.That(lines.Any(line => line.Contains("Bifrost.Services.Routes.WorkflowRoute<TState>.From(", StringComparison.Ordinal))).IsTrue();
-        await Assert.That(lines.Where(IsViolation)).IsEmpty();
+        const string source = """
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            [Service("billing"), IncludesWorkflow<Reminder>]
+            internal static partial class Billing { }
+
+            [Workflow("invoice-reminder", 1, "invoice.state")]
+            internal sealed class Reminder : Workflow<int>
+            {
+                public override WorkflowPlan<int> Flow => [Finish("done")];
+            }
+            """;
+        foreach (var invalid in new[] { false, true })
+        {
+            var text = invalid ? source.Replace("invoice-reminder", "invoice-graph", StringComparison.Ordinal) : source;
+            var input = Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(text));
+            var driver = CSharpGeneratorDriver.Create(new WorkflowIncrementalGenerator());
+            _ = driver.RunGeneratorsAndUpdateCompilation(input, out var output, out var diagnostics);
+            await Assert.That(diagnostics).IsEmpty();
+            await Assert.That(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error)).IsEmpty();
+            var members = WorkflowVocabularyChecker.Surface(output.Assembly.GlobalNamespace, consumer: true).ToArray();
+            var handles = members.OfType<IPropertySymbol>().Where(p => p.ContainingType.Name == "Workflows").ToArray();
+            await Assert.That(handles.Select(p => p.ContainingType.ContainingType.Name)).IsEquivalentTo(["Billing", "BillingContract"]);
+            var expected = invalid ? "InvoiceGraphV1" : "InvoiceReminderV1";
+            await Assert.That(handles.Select(p => p.Name)).IsEquivalentTo([expected, expected]);
+            await Assert.That(members.Where(Checker.Violates).Select(m => m.Name)).IsEquivalentTo(invalid ? [expected, expected] : Array.Empty<string>());
+
+            var catalog = handles.Single(handle => handle.ContainingType.ContainingType.Name == "Billing");
+            var property = (PropertyDeclarationSyntax)catalog.DeclaringSyntaxReferences.Single().GetSyntax();
+            var tree = property.SyntaxTree;
+            var fields = SyntaxFactory.ParseMemberDeclaration($"public static readonly {property.Type} FieldEdge, HiddenGraph;")!;
+            var replacement = tree.WithRootAndOptions(tree.GetRoot().ReplaceNode(property, fields), tree.Options);
+            var changed = output.ReplaceSyntaxTree(tree, replacement);
+            await Assert.That(changed.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error)).IsEmpty();
+            var generatedFields = WorkflowVocabularyChecker.Surface(changed.Assembly.GlobalNamespace, consumer: true).OfType<IFieldSymbol>();
+            await Assert.That(generatedFields.Where(Checker.Violates).Select(field => field.Name)).IsEquivalentTo(["FieldEdge", "HiddenGraph"]);
+        }
     }
 
     [Test]
-    [Arguments("static Bifrost.Services.Workflow<TState>.DispatchAsync() -> void", true)]
-    [Arguments("static Bifrost.Services.Workflow<TState>.Delay() -> System.Threading.Tasks.Task!", true)]
-    [Arguments("static Bifrost.Services.Workflow<TState>.Send() -> void", true)]
-    [Arguments("Bifrost.Services.Routes.SuccessRoute<TState>.ToVertex() -> void", true)]
-    [Arguments("Bifrost.Services.Routes.WorkflowNode<TState>.NextEdge.get -> string!", true)]
-    [Arguments("Bifrost.Services.Routes.GraphPath", true)]
-    [Arguments("static Bifrost.Extensions.AddNode<T>(this Bifrost.Services.WorkflowPlan<T>! plan) -> void", true)]
-    [Arguments("static Bifrost.Services.Workflow<TState>.Branch() -> void", false)]
-    [Arguments("Bifrost.Execution.Run.StartAsync() -> System.Threading.Tasks.Task!", false)]
-    [Arguments("Bifrost.Ontology.Graph.AddEdge() -> void", false)]
-    public async Task DeclarationsAreDistinctFromOperationsAndOntology(string signature, bool violation)
+    public async Task CompiledDeclarationsIncludeProtectedExtensionsAndGeneratedHandles()
     {
-        await Assert.That(IsViolation(signature)).IsEqualTo(violation);
+        const string source = """
+            using System.Threading.Tasks;
+            using Bifrost.Contracts;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+            public abstract class Author : Workflow<int>
+            {
+                protected static WorkflowPlan<int> DispatchAsync() => [];
+                protected internal static WorkflowPlan<int> Prepare() => [];
+                protected WorkflowPlan<int> GraphPlan => [];
+                protected readonly WorkflowPlan<int> BadNode = [];
+                private static WorkflowPlan<int> PrivateGraph() => [];
+            }
+            public static class Helpers
+            {
+                public static WorkflowPlan<int> ConnectEdge(this WorkflowPlan<int> plan) => plan;
+                public static WorkflowPlan<int> Prepare(this WorkflowPlan<int> plan) => plan;
+                public static void AddVertex(this SuccessRoute<int> route) { }
+                public static void Send(this SuccessRoute<int> route) { }
+                public static Task Dispatch(this Workflow<int> workflow) => Task.CompletedTask;
+                public static void Delay(this Workflow<int> workflow) { }
+                public static Task RunAsync() => Task.CompletedTask;
+            }
+            internal static class Catalog
+            {
+                public static class Workflows
+                {
+                    public static readonly WorkflowHandle<int> FieldEdge, HiddenGraph, ReminderV1;
+                    public static WorkflowHandle<int> PropertyNode { get; }
+                    public static WorkflowHandle<int> Mutable { get; set; }
+                    public static string WrongShape => "";
+                    public static WorkflowHandle<int> RunAsync { get; }
+                }
+            }
+            namespace Bifrost.Ontology
+            {
+                public static class Graph { public static void Edge() { } }
+            }
+            """;
+        await AssertViolationsAsync(source, ["DispatchAsync", "GraphPlan", "BadNode", "ConnectEdge", "AddVertex", "Send",
+            "Dispatch", "Delay", "FieldEdge", "HiddenGraph", "PropertyNode", "Mutable", "WrongShape", "RunAsync"]);
+    }
+
+    internal static async Task AssertViolationsAsync(string source, string[] expected)
+    {
+        var input = Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(source));
+        await Assert.That(input.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error)).IsEmpty();
+        var members = WorkflowVocabularyChecker.Surface(input.Assembly.GlobalNamespace, consumer: true);
+        await Assert.That(members.Where(Checker.Violates).Select(m => m.Name)).IsEquivalentTo(expected);
     }
 
     // The coverage job also runs on table-only commits. The quality job checks the full rendering.
@@ -69,81 +143,4 @@ public sealed class WorkflowVocabularyTests
         var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source)));
         return guide.Contains($"<!-- Vocabulary SHA256 {digest} -->", StringComparison.Ordinal);
     }
-
-    // PublicApiAnalyzers resolves signatures from Roslyn symbols. Apply tombstones per assembly
-    // so that a deleted overload cannot grant a permanent exception to a replacement.
-    internal static IEnumerable<string> CurrentSymbols(string target)
-    {
-        const string Removed = "*REMOVED*";
-        foreach (var path in RepoTree.Files("src", "PublicAPI.Unshipped.txt")
-            .Where(path => Path.GetFileName(Path.GetDirectoryName(path)) == target))
-        {
-            var shipped = Path.Combine(Path.GetDirectoryName(path)!, "PublicAPI.Shipped.txt");
-            var lines = File.ReadLines(shipped).Concat(File.ReadLines(path)).ToArray();
-            var deleted = lines.Where(line => line.StartsWith(Removed, StringComparison.Ordinal))
-                .Select(line => line[Removed.Length..]).ToHashSet(StringComparer.Ordinal);
-            foreach (var line in lines)
-            {
-                if (line.Length > 0 && line[0] is not ('#' or '*') && !deleted.Contains(line))
-                {
-                    yield return line;
-                }
-            }
-        }
-    }
-
-    internal static bool ExceptionFor(string receiver, string member) =>
-        Vocabulary["exceptions"]!.AsArray().Any(row => row!["receiver"]!.GetValue<string>() == receiver &&
-            row["members"]!.AsArray().Any(name => name!.GetValue<string>() == member));
-
-    private static bool Declared(string receiver, string member) =>
-        Vocabulary["declarations"]!.AsArray().Single(row => row!["receiver"]!.GetValue<string>() == receiver)!["members"]!
-            .AsArray().Any(name => name!.GetValue<string>() == member);
-
-    private static bool IsViolation(string signature)
-    {
-        var asynchronous = signature.Contains(" -> System.Threading.Tasks.", StringComparison.Ordinal) ||
-            signature.Contains(" -> System.Collections.Generic.IAsyncEnumerable<", StringComparison.Ordinal);
-        var extension = Extension.Match(signature);
-        if (extension.Success)
-        {
-            return asynchronous || Forbidden(extension.Groups["member"].Value);
-        }
-
-        var match = Declaration.Match(signature);
-        if (!match.Success)
-        {
-            return false;
-        }
-
-        var type = match.Groups["type"].Value;
-        var member = match.Groups["member"].Value;
-        if (type == "Workflow<TState>")
-        {
-            return asynchronous || (member is not ("" or "Workflow" or "Flow") && !Declared(type, member));
-        }
-
-        var route = type["Routes.".Length..];
-        var name = route.Split('<')[0];
-        if (member == name)
-        {
-            return false;
-        }
-
-        var identity = member.Length == 0 ? route : $"{route}.{member}";
-        if (ExceptionFor("Bifrost.Services.Routes", identity))
-        {
-            return false;
-        }
-
-        return asynchronous || Forbidden(member.Length == 0 ? name : member) ||
-            (name.EndsWith("Route", StringComparison.Ordinal) && signature.Contains('(') && !Declared("Routes.*Route", member));
-    }
-
-    private static bool Forbidden(string name) =>
-        name.EndsWith(Vocabulary["forbiddenSuffix"]!.GetValue<string>(), StringComparison.Ordinal) ||
-        Words("forbiddenTerms").Any(term => name.Contains(term, StringComparison.Ordinal));
-
-    private static IEnumerable<string> Words(string key) =>
-        Vocabulary[key]!.AsArray().Select(item => item!.GetValue<string>());
 }

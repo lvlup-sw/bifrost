@@ -82,7 +82,7 @@ A rejected standalone start returns 400 for invalid input, 409 for a conflicting
 
 `WorkflowCompletion<TState>` describes a terminal observation of one generation. Each case carries its last committed state. A business decline handled by the workflow can end in `Succeeded`. An unhandled timeout can end in `Failed` with a cause code. A pending review, a cancellation request and a cancelled wait do not establish a terminal result. The [typed run client](https://github.com/lvlup-sw/bifrost/issues/545) owns observation and reconnect operations. The start receipt remains the admission record.
 
-A C# 15 consumer of the .NET 11 assembly can switch over both closed record families without a fallback.
+Once all producers return only the declared cases, a C# 15 consumer of the .NET 11 assembly can switch over both closed record families without a fallback.
 
 ```csharp
 using Bifrost.Contracts;
@@ -108,7 +108,26 @@ static int End(Result result) => result switch
 | .NET 11 with C# 15 | Omitting a case produces CS8509. Treat warnings as errors to require coverage. Keep an explicit fallback if old plugins can still supply a custom subclass. |
 | .NET 10 | The same cases derive from abstract records. Add `_ => throw new InvalidOperationException("Unknown outcome"),` to each switch. No SDK or target upgrade is required. |
 
-**Source change for .NET 11.** The previous protected copy constructor allowed external records to derive from `WorkflowStartResult`. C# 15 now rejects such declarations with CS9382. Wrap a start result in your application record instead. Existing binaries retain the same constructors, deconstructors, properties and method signatures. The new completion family is additive. Neither family changes a versioned job envelope, persisted state, JSON schema or TypeScript contract.
+#### Migrating plugins on .NET 11
+
+Earlier releases allowed an external record to derive from `WorkflowStartResult` through its protected copy constructor. C# 15 rejects this declaration against the .NET 11 assembly with CS9382. Keep your metadata alongside the result and pass the original result to the switches above.
+
+```csharp
+public sealed record ApplicationResult(WorkflowStartResult Inner, string Origin);
+```
+
+A plugin compiled against Contracts 0.23.0 can still load and return a derived instance. Passing that instance to the two-arm `Start` switch above throws `SwitchExpressionException`. Deploy a fallback at the plugin boundary before updating the host. Handle unknown values separately and preserve the original delivery key for reconciliation. Never infer acceptance or rejection from an unknown value.
+
+```csharp
+static string ReadPlugin(WorkflowStartResult result) => result switch
+{
+    WorkflowStartResult.Accepted => "accepted",
+    WorkflowStartResult.Rejected => "rejected",
+    _ => "external",
+};
+```
+
+Retain the fallback while any active or rollback version of a plugin can supply a subclass. Test old binaries alongside recompiled wrappers on both targets. The completion family is additive. Neither family changes a versioned job envelope, persisted state, JSON schema or TypeScript contract.
 
 The stable choices are workflow acceptance or rejection and the four completion cases above. Keep rejection reasons and standalone job admission extensible across carriers. Approval decisions can acquire new operator policies, signal delivery can gain buffering and deduplication dispositions, cancellation requests can race a terminal write, and recovery depends on the available evidence. Their operation-specific result sets remain open. Adding a closed case requires a breaking-change review and migration guidance for exhaustive switches. Publish a newly versioned Contracts NuGet/npm pair together before releasing dependent product packages.
 

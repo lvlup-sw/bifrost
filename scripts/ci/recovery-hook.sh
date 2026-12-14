@@ -32,13 +32,13 @@ dotnet build "$run/probe/Recovery.InventoryProbe.csproj" -c Release --no-restore
 # Copy just the .NET host/runtime. Avoid exposing a home directory or an SDK to the container.
 runtime=$(dirname "$(readlink -f "$(command -v dotnet)")")
 mkdir -p "$run/runtime/shared"
-cp -a "$runtime/dotnet" "$runtime/host" "$run/runtime/"
+cp -aL "$runtime/dotnet" "$runtime/host" "$run/runtime/"
 mkdir -p "$run/runtime/shared/Microsoft.NETCore.App"
 framework=$(dotnet --list-runtimes | awk '$1 == "Microsoft.NETCore.App" && $2 ~ /^10\./ {print $2}' | sort -V | tail -1)
-cp -a "$runtime/shared/Microsoft.NETCore.App/$framework" "$run/runtime/shared/Microsoft.NETCore.App/"
+cp -aL "$runtime/shared/Microsoft.NETCore.App/$framework" "$run/runtime/shared/Microsoft.NETCore.App/"
 aspnet=$(dotnet --list-runtimes | awk '$1 == "Microsoft.AspNetCore.App" && $2 ~ /^10\./ {print $2}' | sort -V | tail -1)
 mkdir -p "$run/runtime/shared/Microsoft.AspNetCore.App"
-cp -a "$runtime/shared/Microsoft.AspNetCore.App/$aspnet" "$run/runtime/shared/Microsoft.AspNetCore.App/"
+cp -aL "$runtime/shared/Microsoft.AspNetCore.App/$aspnet" "$run/runtime/shared/Microsoft.AspNetCore.App/"
 chmod -R a+rX "$run/inventory" "$run/tool" "$run/rehearsal" "$run/runtime"
 "$engine" run --pull=never --rm --network=none --user postgres \
   -v "$run/runtime:/opt/dotnet:ro,Z" -v "$run/tool:/opt/bifrost:ro,Z" \

@@ -1,20 +1,44 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Cross-cutting architecture suite (the basileus tests/Basileus.Architecture.Tests
-       shape). It asserts the invariants catalog (.exarchos/invariants.md) stays paired
-       with docs/architecture/invariants/ and runs the deterministic checks from
-       docs/architecture/invariants/deterministic-checks.md against the repository
-       tree. It reads files only, so it references no product project: nothing here
-       can go green because a scanned assembly stopped being built. -->
-
   <PropertyGroup>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <OutputType>Exe</OutputType>
+    <TargetFramework Condition="'$(WorkflowVocabularyTargetFramework)' != ''">$(WorkflowVocabularyTargetFramework)</TargetFramework>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="TUnit" />
+    <Compile Include="../Shared/WorkflowVocabularyChecker.cs" Link="Shared/WorkflowVocabularyChecker.cs" />
+  </ItemGroup>
+
+  <!-- The symbol tests verify that every public API inventory has a corresponding compiled assembly. -->
+  <ItemGroup>
+    <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" />
+    <ProjectReference Include="../../src/Bifrost/Bifrost.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Agents/Bifrost.Agents.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Agents.AgentFramework/Bifrost.Agents.AgentFramework.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Agents.AgentFramework.Npgsql/Bifrost.Agents.AgentFramework.Npgsql.csproj" />
+    <ProjectReference Include="../../src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Aspire/Bifrost.Aspire.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Caching.Fusion/Bifrost.Caching.Fusion.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Client/Bifrost.Client.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Durable.Redis/Bifrost.Durable.Redis.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Inspector/Bifrost.Inspector.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Ontology/Bifrost.Ontology.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Ontology.Embeddings/Bifrost.Ontology.Embeddings.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Ontology.MCP/Bifrost.Ontology.MCP.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Ontology.MCP.Hosting/Bifrost.Ontology.MCP.Hosting.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Ontology.Npgsql/Bifrost.Ontology.Npgsql.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Quartz/Bifrost.Quartz.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Schema/Bifrost.Schema.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Server/Bifrost.Server.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Server.Sdk/Bifrost.Server.Sdk.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Testing/Bifrost.Testing.csproj" />
+    <ProjectReference Include="../../src/Bifrost.WorkerRunner.Docker/Bifrost.WorkerRunner.Docker.csproj" />
+    <ProjectReference Include="../../src/Bifrost.WorkerRunner.Hosting/Bifrost.WorkerRunner.Hosting.csproj" />
+    <ProjectReference Include="../../src/Bifrost.WorkerRunner.Testing/Bifrost.WorkerRunner.Testing.csproj" />
   </ItemGroup>
 
 </Project>

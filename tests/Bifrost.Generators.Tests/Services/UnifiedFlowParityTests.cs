@@ -198,13 +198,10 @@ public sealed class UnifiedFlowParityTests
         }
         """ + "\n" + ControlCatalog;
 
-    private static readonly string Repository = FindRepository();
-    private static readonly JsonNode Vocabulary = JsonNode.Parse(File.ReadAllText(Path.Combine(Repository, "eng/api/workflow-vocabulary.yml")))!;
-
     /// <summary>Removes the JSON context because this fixture runs only the Bifrost generator.</summary>
     private static string InvoiceSample()
     {
-        var source = File.ReadAllText(Path.Combine(Repository, "samples/Bifrost.SleepAndSignals/InvoiceReminderWorkflow.cs"));
+        var source = Fixture("InvoiceReminderWorkflow.cs.txt");
         var root = CSharpSyntaxTree.ParseText(source).GetRoot();
         var context = root.DescendantNodes().OfType<ClassDeclarationSyntax>().Single(type => type.Identifier.Text == "ReminderJson");
         return "using System;\n" + root.RemoveNode(context, SyntaxRemoveOptions.KeepNoTrivia)!.ToFullString();
@@ -236,9 +233,15 @@ public sealed class UnifiedFlowParityTests
 
         var manifest = ManifestJson(result);
         await Assert.That(Hash(manifest)).IsEqualTo(manifestHash);
-        var generatedNames = result.GeneratedTrees.SelectMany(tree => DeclarationNames(compilation, tree)).ToArray();
-        await Assert.That(generatedNames).IsNotEmpty();
-        await Assert.That(generatedNames.Where(Forbidden)).IsEmpty();
+        var handleName = invoice ? "InvoiceReminderV1" : "DispatchControlV1";
+        foreach (var catalog in new[] { "ReminderCatalog", "ReminderCatalogContract" })
+        {
+            var handles = compilation.GetTypeByMetadataName($"Bifrost.SleepAndSignals.{catalog}+Workflows")!;
+            var handle = handles.GetMembers(handleName).OfType<IPropertySymbol>().Single();
+            await Assert.That(handle.DeclaredAccessibility).IsEqualTo(Accessibility.Public);
+            await Assert.That(handle.IsStatic && handle.IsReadOnly).IsTrue();
+            await Assert.That(handle.Type.ToDisplayString()).IsEqualTo("Bifrost.Contracts.WorkflowHandle<Bifrost.SleepAndSignals.InvoiceState>");
+        }
 
         var bindings = compiled.Coordinator.Bindings.Select(binding => binding.Id);
         string[] shared = ["invoice.apply-reminder", "invoice.await-review", "invoice.build-reminder", "invoice.deadline"];
@@ -396,105 +399,7 @@ public sealed class UnifiedFlowParityTests
         return trace;
     }
 
-    [Test]
-    public async Task CompiledDeclarationsIncludeProtectedExtensionsAndGeneratedHandles()
-    {
-        const string source = """
-            using System.Threading.Tasks;
-            using Bifrost.Services;
-            using Bifrost.Services.Routes;
-
-            public abstract class Author : Workflow<int>
-            {
-                protected static WorkflowPlan<int> DispatchAsync() => [];
-                protected static WorkflowPlan<int> Prepare() => [];
-                private static WorkflowPlan<int> PrivateGraph() => [];
-            }
-
-            public static class Helpers
-            {
-                public static WorkflowPlan<int> ConnectEdge(this WorkflowPlan<int> plan) => plan;
-                public static WorkflowPlan<int> Prepare(this WorkflowPlan<int> plan) => plan;
-                public static void AddVertex(this SuccessRoute<int> route) { }
-                public static Task RunAsync() => Task.CompletedTask;
-            }
-
-            namespace Bifrost.Ontology
-            {
-                public static class Graph
-                {
-                    public static void Edge() { }
-                }
-            }
-            """;
-        var result = GenerateWithOutput("Coordinator", source, out var compilation);
-        await Assert.That(result.Diagnostics).IsEmpty();
-        var names = DeclarationNames(compilation, compilation.SyntaxTrees.First()).ToArray();
-        await Assert.That(names.Where(Forbidden)).IsEquivalentTo(["DispatchAsync", "ConnectEdge", "AddVertex"]);
-        await Assert.That(names.Where(name => !Forbidden(name))).IsEquivalentTo(["Prepare", "Prepare"]);
-
-        var generated = GenerateWithOutput("Coordinator",
-            ExplicitInvoiceSource.Replace("invoice-reminder\"", "invoice-graph\"", StringComparison.Ordinal), out var output);
-        await Assert.That(generated.Diagnostics).IsEmpty();
-        var violations = generated.GeneratedTrees.SelectMany(tree => DeclarationNames(output, tree)).Where(Forbidden);
-        await Assert.That(violations.Count()).IsEqualTo(2);
-    }
-
     private static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
-
-    private static string FindRepository()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory != null; directory = directory.Parent)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "bifrost.slnx")))
-            {
-                return directory.FullName;
-            }
-        }
-
-        throw new DirectoryNotFoundException("Missing repository root for the workflow vocabulary.");
-    }
-
-    private static bool Forbidden(string name) =>
-        name.EndsWith(Vocabulary["forbiddenSuffix"]!.GetValue<string>(), StringComparison.Ordinal) ||
-        Vocabulary["forbiddenTerms"]!.AsArray().Any(term => name.Contains(term!.GetValue<string>(), StringComparison.Ordinal));
-
-    private static IEnumerable<string> DeclarationNames(Compilation compilation, SyntaxTree tree)
-    {
-        var model = compilation.GetSemanticModel(tree);
-        foreach (var declaration in tree.GetRoot().DescendantNodes().OfType<MemberDeclarationSyntax>())
-        {
-            var symbol = model.GetDeclaredSymbol(declaration);
-            if (symbol?.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal))
-            {
-                continue;
-            }
-
-            if (symbol is IMethodSymbol { MethodKind: MethodKind.Ordinary } method &&
-                (AuthoringType(method.ContainingType) || AuthoringType(method.ReturnType) ||
-                    (method.IsExtensionMethod && AuthoringType(method.Parameters[0].Type))) ||
-                symbol is IPropertySymbol property && AuthoringType(property.Type))
-            {
-                yield return symbol.Name;
-            }
-        }
-    }
-
-    private static bool AuthoringType(ITypeSymbol? type)
-    {
-        for (var current = type as INamedTypeSymbol; current != null; current = current.BaseType)
-        {
-            var ns = current.ContainingNamespace?.ToDisplayString();
-            if ((ns == "Bifrost.Services" && current.Name is "Workflow" or "WorkflowPlan" or "WorkflowFlowItem") ||
-                (ns == "Bifrost.Services.Routes" && current.Name.EndsWith("Route", StringComparison.Ordinal)) ||
-                (ns == "Bifrost.Contracts" && current.Name == "WorkflowHandle"))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
 
     [Test]
     public async Task ParallelWithoutMergeIsACompilationError()
