@@ -1,0 +1,13 @@
+family,arm,offered_per_s,runs,saturated_runs,complete_p99_ms_worst,achieved_per_s_median,complete_p50_ms_median,complete_p90_ms_median,complete_p99_ms_median,complete_p999_ms_median,complete_max_ms_median,handler_p50_ms_median,handler_p90_ms_median,handler_p99_ms_median,handler_p999_ms_median
+Bifrost,Bifrost Fifo,100,5,0,6.332,100.002,3.533,5.519,5.999,6.904,6.975,3.288,5.284,5.764,6.670
+Bifrost,Bifrost KeyedRelaxed,100,5,0,7.744,99.999,4.425,6.519,7.651,11.671,12.831,4.296,6.380,7.435,9.847
+Bifrost,Bifrost Relaxed,100,5,0,8.062,100.007,4.785,7.019,8.002,8.738,9.000,4.018,6.147,6.801,7.672
+BifrostServer,bifrost-server,100,5,0,6.610,100.002,3.463,5.606,6.499,17.710,31.433,3.306,5.457,6.352,17.489
+Bifrost,Bifrost Fifo,1000,5,0,6.737,999.988,3.850,6.129,6.713,31.042,38.269,3.620,5.901,6.429,30.656
+Bifrost,Bifrost KeyedRelaxed,1000,5,0,20.625,999.953,5.408,7.878,10.448,25.916,32.548,5.309,7.756,8.869,20.115
+Bifrost,Bifrost Relaxed,1000,5,0,8.824,999.865,4.945,7.288,8.482,19.353,25.517,4.786,7.136,7.801,17.682
+BifrostServer,bifrost-server,1000,5,0,12.342,999.807,6.371,9.798,11.838,31.643,42.643,6.093,9.512,11.543,30.610
+Bifrost,Bifrost Fifo,4000,5,0,28.027,4000.015,5.472,7.993,26.852,39.026,44.506,4.779,7.263,26.099,38.171
+Bifrost,Bifrost KeyedRelaxed,4000,5,1,64600.417,3998.616,17.812,26.616,51.873,136.305,355.572,15.054,23.112,50.751,136.166
+Bifrost,Bifrost Relaxed,4000,5,0,10.799,3999.971,6.595,9.210,10.625,35.000,52.904,6.426,9.036,9.952,34.117
+BifrostServer,bifrost-server,4000,5,0,35.785,4000.307,7.395,10.793,33.763,47.285,55.822,6.854,10.191,31.922,44.237
