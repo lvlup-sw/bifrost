@@ -8,6 +8,7 @@ using System.Data;
 using System.Globalization;
 using System.Text.Json;
 using Bifrost.Client;
+using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Contracts.Generated;
 using Npgsql;
 using NpgsqlTypes;
@@ -69,13 +70,14 @@ public sealed partial class ServerWorkflowRuntime
             priorGeneration = locked.Generation;
             long newGeneration = checked(priorGeneration + 1);
 
-            await AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, allocatorScope, priorGeneration, newGeneration, cancellationToken);
+            await WorkflowKernel.AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, workflowName, workflowVersion, scope, allocatorScope, priorGeneration, newGeneration, cancellationToken);
 
             await using (var updateRun = new NpgsqlCommand(
                 """
                 UPDATE bifrost_server.workflow_run
                 SET generation = $5,
                     status = 'Paused',
+                    active_work_id = NULL,
                     updated_at = clock_timestamp()
                 WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
                 """,
@@ -230,12 +232,13 @@ public sealed partial class ServerWorkflowRuntime
         int newRevision = current.Revision + 1;
         string stateJson = JsonSerializer.Serialize(nextState, WireOptions);
         string loopsJson = JsonSerializer.Serialize(nextLoops, WireOptions);
+        string? stagedJson = nextDispatch is not null ? JsonSerializer.Serialize(nextDispatch, WireOptions) : null;
 
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
-            await AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, allocatorScope, current.Generation, newGeneration, cancellationToken);
+            await WorkflowKernel.AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, workflowName, workflowVersion, scope, allocatorScope, current.Generation, newGeneration, cancellationToken);
 
             await using var updateCmd = new NpgsqlCommand(
                 """
@@ -248,6 +251,9 @@ public sealed partial class ServerWorkflowRuntime
                     current_node = $12,
                     state_envelope = $13::jsonb,
                     loop_iterations = $14::jsonb,
+                    current_effect_scope = $15,
+                    staged_dispatch = $16::jsonb,
+                    active_work_id = NULL,
                     updated_at = clock_timestamp()
                 WHERE tenant = $1
                   AND workflow_name = $2
@@ -270,9 +276,11 @@ public sealed partial class ServerWorkflowRuntime
             updateCmd.Parameters.AddWithValue(targetDeploymentId);
             updateCmd.Parameters.AddWithValue(targetGraphDigest);
             updateCmd.Parameters.AddWithValue(nextStatus.ToString());
-            updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)nextNode ?? DBNull.Value });
+            updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)nextNode ?? DBNull.Value });
             updateCmd.Parameters.AddWithValue(stateJson);
             updateCmd.Parameters.AddWithValue(loopsJson);
+            updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = string.IsNullOrWhiteSpace(nextNode) ? DBNull.Value : effectScope });
+            updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb, Value = (object?)stagedJson ?? DBNull.Value });
 
             int rows = await updateCmd.ExecuteNonQueryAsync(cancellationToken);
             if (rows == 0)
@@ -468,6 +476,7 @@ public sealed partial class ServerWorkflowRuntime
         int newRevision;
         string stateJson = JsonSerializer.Serialize(restoredState, WireOptions);
         string loopsJson = JsonSerializer.Serialize(restoredLoops, WireOptions);
+        string? restoredStagedJson = restoredDispatch is not null ? JsonSerializer.Serialize(restoredDispatch, WireOptions) : null;
 
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
@@ -482,7 +491,7 @@ public sealed partial class ServerWorkflowRuntime
             }
 
             newRevision = locked.Revision + 1;
-            await AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, allocatorScope, priorGeneration, newGeneration, cancellationToken);
+            await WorkflowKernel.AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, workflowName, workflowVersion, scope, allocatorScope, priorGeneration, newGeneration, cancellationToken);
 
             await using var updateCmd = new NpgsqlCommand(
                 """
@@ -496,6 +505,9 @@ public sealed partial class ServerWorkflowRuntime
                     state_envelope = $12::jsonb,
                     loop_iterations = $13::jsonb,
                     visited_nodes = visited_nodes || to_jsonb(ARRAY[$11]::text[]),
+                    current_effect_scope = $14,
+                    staged_dispatch = $15::jsonb,
+                    active_work_id = NULL,
                     updated_at = clock_timestamp()
                 WHERE tenant = $1
                   AND workflow_name = $2
@@ -518,6 +530,8 @@ public sealed partial class ServerWorkflowRuntime
             updateCmd.Parameters.AddWithValue(restoredNode);
             updateCmd.Parameters.AddWithValue(stateJson);
             updateCmd.Parameters.AddWithValue(loopsJson);
+            updateCmd.Parameters.AddWithValue(effectScope);
+            updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb, Value = (object?)restoredStagedJson ?? DBNull.Value });
 
             int rows = await updateCmd.ExecuteNonQueryAsync(cancellationToken);
             if (rows == 0)
@@ -635,6 +649,22 @@ public sealed partial class ServerWorkflowRuntime
                   AND lease_id = $5
                   AND outcome_kind IS NULL
                   AND lease_expires_at > clock_timestamp()
+            ) OR EXISTS (
+                SELECT 1
+                FROM bifrost_server.workflow_slot AS s
+                JOIN bifrost_server.workflow_run AS wr
+                  ON wr.tenant = s.tenant
+                 AND wr.workflow_name = s.workflow_name
+                 AND wr.workflow_version = s.workflow_version
+                 AND wr.scope = s.scope
+                WHERE s.tenant = $1
+                  AND s.work_id = $4
+                  AND s.invocation_id = $2
+                  AND wr.active_work_id = s.work_id
+                  AND wr.generation = $3
+                  AND wr.status = 'Running'
+                  AND wr.lease_id = $5
+                  AND wr.lease_expires_at > clock_timestamp()
             )
             """,
             conn);
@@ -750,90 +780,6 @@ public sealed partial class ServerWorkflowRuntime
             CurrentNode: await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetString(5));
     }
 
-    private static async Task AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(
-        NpgsqlTransaction tx,
-        string tenant,
-        string scope,
-        long maxSupersededGeneration,
-        long newGeneration,
-        CancellationToken cancellationToken)
-    {
-        await using (var genCmd = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
-            VALUES ($1, $2, $3)
-            ON CONFLICT (tenant, scope) DO UPDATE
-            SET generation = GREATEST(bifrost_allocation.generation.generation + 1, EXCLUDED.generation)
-            """,
-            tx.Connection,
-            tx))
-        {
-            genCmd.Parameters.AddWithValue(tenant);
-            genCmd.Parameters.AddWithValue(scope);
-            genCmd.Parameters.AddWithValue(newGeneration);
-            await genCmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        await using (var delPendingCmd = new NpgsqlCommand(
-            """
-            WITH dropped AS (
-                DELETE FROM bifrost_allocation.workflow_pending AS wp
-                USING bifrost_allocation.intent AS i
-                WHERE wp.tenant = i.tenant
-                  AND wp.invocation_id = i.invocation_id
-                  AND i.tenant = $1
-                  AND i.scope = $2
-                  AND i.generation <= $3
-                  AND i.work_id IS NULL
-                RETURNING i.invocation_id
-            )
-            DELETE FROM bifrost_allocation.intent AS i
-            WHERE i.tenant = $1
-              AND i.scope = $2
-              AND i.generation <= $3
-              AND i.work_id IS NULL
-            """,
-            tx.Connection,
-            tx))
-        {
-            delPendingCmd.Parameters.AddWithValue(tenant);
-            delPendingCmd.Parameters.AddWithValue(scope);
-            delPendingCmd.Parameters.AddWithValue(maxSupersededGeneration);
-            await delPendingCmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        await using (var supersedeCmd = new NpgsqlCommand(
-            """
-            WITH superseded AS (
-                UPDATE bifrost_allocation.intent AS i
-                SET lease_id = NULL,
-                    lease_expires_at = NULL,
-                    outcome_kind = 5,
-                    revision = i.revision + 1,
-                    completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN clock_timestamp() ELSE i.completed_at END,
-                    result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULL ELSE i.result_reference END,
-                    outcome_reason = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN 'SupersededByOperator' ELSE i.outcome_reason END
-                WHERE i.tenant = $1
-                  AND i.scope = $2
-                  AND i.generation <= $3
-                  AND i.work_id IS NOT NULL
-                  AND i.outcome_kind IS NULL
-                RETURNING i.work_id
-            )
-            DELETE FROM bifrost_allocation.open_work AS ow
-            USING superseded AS s
-            WHERE ow.tenant = $1 AND ow.work_id = s.work_id
-            """,
-            tx.Connection,
-            tx))
-        {
-            supersedeCmd.Parameters.AddWithValue(tenant);
-            supersedeCmd.Parameters.AddWithValue(scope);
-            supersedeCmd.Parameters.AddWithValue(maxSupersededGeneration);
-            await supersedeCmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-    }
-
     private static async Task RecordOperatorEventAsync(
         NpgsqlTransaction tx,
         string tenant,
@@ -883,47 +829,63 @@ public sealed partial class ServerWorkflowRuntime
         string? nodeKey,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(nodeKey))
+        var checkpoint = await this.kernel.LoadLatestCheckpointForNodeAsync(
+            tenant, workflowName, workflowVersion, scope, nodeKey, cancellationToken);
+        if (checkpoint is null)
         {
             return null;
         }
 
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT revision, effect_scope, state_envelope::text, loop_iterations::text, staged_dispatch::text
-            FROM bifrost_server.workflow_checkpoint
-            WHERE tenant = $1
-              AND workflow_name = $2
-              AND workflow_version = $3
-              AND scope = $4
-              AND node_key = $5
-            ORDER BY revision DESC
-            LIMIT 1
-            """,
-            conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workflowName);
-        cmd.Parameters.AddWithValue(workflowVersion);
-        cmd.Parameters.AddWithValue(scope);
-        cmd.Parameters.AddWithValue(nodeKey);
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
+        if (checkpoint.InlineJson is { } inline)
         {
-            return null;
+            return ParseInlineCheckpointElement(checkpoint.Revision, checkpoint.EffectScope, inline);
         }
 
-        int rev = reader.GetInt32(0);
-        string effectScope = reader.GetString(1);
-        var state = JsonSerializer.Deserialize<StateEnvelopeV1>(reader.GetString(2), WireOptions)!;
-        var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(reader.GetString(3), WireOptions)
+        var state = DeserializeStoredStateEnvelope(checkpoint.StateJson!)!;
+        var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(checkpoint.LoopsJson!, WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
-        StagedDispatchIntentV1? staged = await reader.IsDBNullAsync(4, cancellationToken)
-            ? null
-            : JsonSerializer.Deserialize<StagedDispatchIntentV1>(reader.GetString(4), WireOptions);
+        var staged = checkpoint.StagedJson is { } json ? DeserializeStoredStagedDispatch(json) : null;
+        return new StoredCheckpoint(checkpoint.Revision, checkpoint.EffectScope, state, loops, staged);
+    }
 
-        return new StoredCheckpoint(rev, effectScope, state, loops, staged);
+    private static StoredCheckpoint ParseInlineCheckpointElement(int revision, string effectScope, string elemJson)
+    {
+        using var doc = JsonDocument.Parse(elemJson);
+        var root = doc.RootElement;
+        StateEnvelopeV1 state;
+        if (root.TryGetProperty("i", out var schemaIdProp) && schemaIdProp.ValueKind == JsonValueKind.String)
+        {
+            JsonElement payload = root.TryGetProperty("p", out var pProp) ? pProp.Clone() : default;
+            state = new StateEnvelopeV1
+            {
+                SchemaId = schemaIdProp.GetString()!,
+                SchemaVersion = 1,
+                Digest = ServerStepStore.ComputePrefixedSha256(payload),
+                Encoding = "inline",
+                MaxInlineBytes = 262_144,
+                Payload = payload,
+            };
+        }
+        else
+        {
+            state = DeserializeStoredStateEnvelope(root.GetProperty("s").GetRawText())!;
+        }
+
+        Dictionary<string, int> loops = root.TryGetProperty("l", out var lProp) && lProp.ValueKind == JsonValueKind.Object
+            ? JsonSerializer.Deserialize<Dictionary<string, int>>(lProp.GetRawText(), WireOptions) ?? new Dictionary<string, int>(StringComparer.Ordinal)
+            : new Dictionary<string, int>(StringComparer.Ordinal);
+
+        StagedDispatchIntentV1? staged = null;
+        if (root.TryGetProperty("c", out var cProp) && cProp.ValueKind == JsonValueKind.Object)
+        {
+            staged = HydrateCompactStagedDispatchElement(cProp);
+        }
+        else if (root.TryGetProperty("d", out var dProp) && dProp.ValueKind == JsonValueKind.Object)
+        {
+            staged = DeserializeStoredStagedDispatch(dProp.GetRawText());
+        }
+
+        return new StoredCheckpoint(revision, effectScope, state, loops, staged);
     }
 
     private async ValueTask<(LeaseFenceStatus Status, ServerWorkflowSnapshot? Snapshot)> CompleteAwakeableCoreAsync(

@@ -366,6 +366,234 @@ public sealed class ServerTransportAuthAndFencingTests
         await Assert.That(validCertResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RotatedStepLeaseRejectsPriorStepLeaseTokenWith409StaleLeaseWhileStepTwoIsInFlight(bool carrierLeases)
+    {
+        if (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is not { Length: > 0 } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        byte[] leaseKey = RandomNumberGenerator.GetBytes(32);
+        byte[] transportKey = RandomNumberGenerator.GetBytes(32);
+
+        string? step1LeaseToken = null;
+        string? step1EffectScope = null;
+        string? step2LeaseToken = null;
+        string? step2EffectScope = null;
+        var step2Entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStep2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var compiled = BuildCompiledService("rotated-fence-flow");
+        await using var worker = await StartSignedSdkWorkerAsync("rotated-fence-dep", transportKey, registry =>
+        {
+            registry
+                .AddPortableServiceJson(compiled.PortableJson)
+                .AddWorkflowEvaluator("rotated-fence-flow", 1, "secure.state", 1, (item, _) =>
+                {
+                    if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
+                    {
+                        return ValueTask.FromResult(new BindingEvaluateResultV1
+                        {
+                            ItemId = item.ItemId,
+                            Succeeded = true,
+                            Continuation = new SpeculativeContinuationV1
+                            {
+                                ExpectedRunRevision = 0,
+                                NextState = item.CurrentState!,
+                                NextNode = "step-1",
+                                LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                NextDispatch = new StagedDispatchIntentV1
+                                {
+                                    JobName = "fence-step-1",
+                                    JobVersion = 1,
+                                    Request = new { v = 1 },
+                                    RequestSchemaId = "secure.req",
+                                    OperationKey = "op-fence-s1",
+                                    DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O", CultureInfo.InvariantCulture),
+                                },
+                            },
+                        });
+                    }
+
+                    return ValueTask.FromResult(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false });
+                })
+                .AddJobHandler<JsonElement, JsonElement>("fence-step-1", 1, (ctx, input, _) =>
+                {
+                    step1LeaseToken = ctx.LeaseToken;
+                    step1EffectScope = ctx.EffectScope;
+                    ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                        NextState = MakeEnvelope("secure.state", 1, JsonSerializer.SerializeToElement(new { v = 2 }, WireOptions)),
+                        NextNode = "step-2",
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        NextDispatch = new StagedDispatchIntentV1
+                        {
+                            JobName = "fence-step-2",
+                            JobVersion = 1,
+                            Request = new { v = 2 },
+                            RequestSchemaId = "secure.req",
+                            OperationKey = "op-fence-s2",
+                            DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O", CultureInfo.InvariantCulture),
+                        },
+                    });
+                    return ValueTask.FromResult(input);
+                })
+                .AddJobHandler<JsonElement, JsonElement>("fence-step-2", 1, async (ctx, input, ct) =>
+                {
+                    step2LeaseToken = ctx.LeaseToken;
+                    step2EffectScope = ctx.EffectScope;
+                    step2Entered.TrySetResult(true);
+                    await releaseStep2.Task.WaitAsync(ct);
+                    ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                        NextState = MakeEnvelope("secure.state", 1, JsonSerializer.SerializeToElement(new { v = 3 }, WireOptions)),
+                        NextNode = null,
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                    });
+                    return input;
+                });
+        });
+
+        await using var server = await StartAuthenticatedServerWithInspectorAsync(db.ConnectionString, compiled, leaseKey, transportKey);
+        worker.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
+        server.App.Services.GetRequiredService<ServerWorkflowRuntime>().AdmitThroughAllocatorOnly = carrierLeases;
+
+        try
+        {
+            using var tenantHttp = CreateBearerHttp2Client(server.BaseUri, "tenant-fence");
+            var regResp = await tenantHttp.PostAsync(
+                "/bifrost/v1/deployments",
+                JsonContent(new ServerRegisterDeploymentRequest
+                {
+                    DeploymentId = "rotated-fence-dep",
+                    BaseUri = worker.BaseUri,
+                }));
+            await Assert.That(regResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+
+            var startResp = await tenantHttp.PostAsync(
+                "/bifrost/v1/workflows:start",
+                JsonContent(new ServerWorkflowStartRequest
+                {
+                    WorkflowName = "rotated-fence-flow",
+                    WorkflowVersion = 1,
+                    Scope = "fence-run-1",
+                    DeploymentId = "rotated-fence-dep",
+                    InitialState = MakeEnvelope("secure.state", 1, JsonSerializer.SerializeToElement(new { v = 0 }, WireOptions)),
+                }));
+            await Assert.That(startResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+            await step2Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await using (var formConn = new NpgsqlConnection(db.ConnectionString))
+            {
+                await formConn.OpenAsync();
+                await using var formCmd = new NpgsqlCommand(
+                    """
+                    SELECT (SELECT count(*)::int FROM bifrost_server.workflow_slot WHERE tenant = 'tenant-fence' AND scope = 'fence-run-1'),
+                           (SELECT count(*)::int FROM bifrost_server.workflow_run WHERE tenant = 'tenant-fence' AND scope = 'fence-run-1' AND lease_id IS NOT NULL),
+                           (SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = 'tenant-fence' AND work_id IS NOT NULL AND outcome_kind IS NULL AND lease_id IS NOT NULL)
+                    """,
+                    formConn);
+                await using var form = await formCmd.ExecuteReaderAsync();
+                await Assert.That(await form.ReadAsync()).IsTrue();
+                await Assert.That(form.GetInt32(0)).IsEqualTo(carrierLeases ? 0 : 1).Because("a kernel lease has one slot row");
+                await Assert.That(form.GetInt32(1)).IsEqualTo(carrierLeases ? 0 : 1).Because("a kernel lease is on the run row");
+                await Assert.That(form.GetInt32(2)).IsEqualTo(carrierLeases ? 1 : 0).Because("a carrier lease is an intent row; the step holds one form only");
+            }
+
+            using var callbackHttp = CreateSignedHttp2Client(server.BaseUri, transportKey);
+            var staleStep1Resp = await callbackHttp.PostAsync(
+                "/bifrost/v1/memos:write",
+                JsonContent(new ServerMemoWriteRequest
+                {
+                    Tenant = "tenant-fence",
+                    EffectScope = step1EffectScope!,
+                    LeaseToken = step1LeaseToken!,
+                    StepKey = "zombie-step1-write",
+                    Value = new { zombie = true },
+                }));
+            await Assert.That(staleStep1Resp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+
+            var liveStep2Resp = await callbackHttp.PostAsync(
+                "/bifrost/v1/memos:write",
+                JsonContent(new ServerMemoWriteRequest
+                {
+                    Tenant = "tenant-fence",
+                    EffectScope = step2EffectScope!,
+                    LeaseToken = step2LeaseToken!,
+                    StepKey = "valid-step2-write",
+                    Value = new { ok = true },
+                }));
+            await Assert.That(liveStep2Resp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+            releaseStep2.TrySetResult(true);
+            var attachResp = await tenantHttp.GetAsync("/bifrost/v1/workflows/rotated-fence-flow/1:attach?scope=fence-run-1");
+            await Assert.That(attachResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
+                await attachResp.Content.ReadAsStreamAsync(),
+                WireOptions))!;
+            await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        }
+        finally
+        {
+            releaseStep2.TrySetResult(true);
+        }
+    }
+
+    [Test]
+    public async Task LeaseTokenMintAndStoredStateEnvelopeRoundTripCanonicalAndCustomDigests()
+    {
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        var codec = new ServerLeaseTokenCodec(key);
+        DateTimeOffset now = new(2026, 12, 13, 4, 0, 0, TimeSpan.Zero);
+        var claims = new ScopedLeaseTokenClaims
+        {
+            Tenant = "tenant-token-fast",
+            Scope = "wf:orders@1:ord-42",
+            EffectScope = Guid.CreateVersion7().ToString("N"),
+            InvocationId = Guid.CreateVersion7(),
+            WorkId = Guid.CreateVersion7(),
+            LeaseId = Guid.CreateVersion7(),
+            Generation = 3,
+            ExpiresAtUtc = now.AddMinutes(5),
+        };
+
+        string token = codec.Mint(claims);
+        await Assert.That(token.StartsWith("blt1.", StringComparison.Ordinal)).IsTrue();
+        await Assert.That(codec.TryValidate(token, now, out var decoded, out bool expired)).IsTrue();
+        await Assert.That(expired).IsFalse();
+        await Assert.That(decoded).IsEqualTo(claims);
+
+        await Assert.That(codec.TryValidate(token, now.AddMinutes(10), out _, out bool expiredAfter)).IsFalse();
+        await Assert.That(expiredAfter).IsTrue();
+
+        char last = token[^1] == 'A' ? 'B' : 'A';
+        string tampered = token[..^1] + last;
+        await Assert.That(codec.TryValidate(tampered, now, out _, out bool tamperedExpired)).IsFalse();
+        await Assert.That(tamperedExpired).IsFalse();
+
+        JsonElement statePayload = JsonSerializer.SerializeToElement(new { orderId = "ord-42", totalCents = 9900 }, WireOptions);
+        var canonical = MakeEnvelope("orders.state", 2, statePayload);
+        string compactJson = ServerWorkflowRuntime.SerializeStoredStateEnvelope(canonical);
+        await Assert.That(compactJson.Contains("\"digest\"", StringComparison.Ordinal)).IsFalse();
+        var restoredCanonical = ServerWorkflowRuntime.DeserializeStoredStateEnvelope(compactJson)!;
+        await Assert.That(restoredCanonical.Digest).IsEqualTo(canonical.Digest);
+        await Assert.That(restoredCanonical.SchemaId).IsEqualTo("orders.state");
+        await Assert.That(restoredCanonical.SchemaVersion).IsEqualTo(2);
+
+        string customDigest = "sha256:" + new string('f', 64);
+        var customEnvelope = canonical with { Digest = customDigest };
+        string fullJson = ServerWorkflowRuntime.SerializeStoredStateEnvelope(customEnvelope);
+        await Assert.That(fullJson.Contains(customDigest, StringComparison.Ordinal)).IsTrue();
+        var restoredCustom = ServerWorkflowRuntime.DeserializeStoredStateEnvelope(fullJson)!;
+        await Assert.That(restoredCustom.Digest).IsEqualTo(customDigest);
+    }
+
     private static X509Certificate2 CreateSelfSignedCertificate(string subject, TimeSpan notBeforeOffset, TimeSpan notAfterOffset)
     {
         using var rsa = RSA.Create(2048);

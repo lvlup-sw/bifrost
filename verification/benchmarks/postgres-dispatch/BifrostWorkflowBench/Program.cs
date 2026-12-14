@@ -30,8 +30,7 @@ namespace BifrostWorkflowBench;
 /// </summary>
 /// <remarks>
 /// Each cell creates a fresh database, starts the host, drains a warm-up of 64 runs, then starts the measured runs from
-/// 16 concurrent producers with the clock running and stops it when the last run's third step is durable. Restate and
-/// DBOS run the same contract.
+/// 16 concurrent producers with the clock running and stops it when every run has a durable success outcome.
 /// Usage: <c>BifrostWorkflowBench &lt;postgres-host-conn&gt; &lt;depths&gt; [out.csv]</c>.
 /// </remarks>
 internal static class Program
@@ -49,7 +48,7 @@ internal static class Program
         string host = args[0];
         int[] depths = args[1].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => int.Parse(x, CultureInfo.InvariantCulture)).ToArray();
         await using StreamWriter? output = args.Length > 2 ? new StreamWriter(args[2]) : null;
-        await EmitAsync(output, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job");
+        await EmitAsync(output, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows");
         foreach (int runs in depths)
         {
             await EmitAsync(output, await RunCellAsync(host, runs));
@@ -66,6 +65,7 @@ internal static class Program
         }
     }
 
+    /// <remarks>Set BIFROST_BENCH_KEEP_DB to 1 to inspect the database after the cell finishes.</remarks>
     private static async Task<string> RunCellAsync(string hostConn, int runs)
     {
         string dbName = string.Create(CultureInfo.InvariantCulture, $"bwf_{runs}_{Environment.TickCount64}");
@@ -117,27 +117,32 @@ internal static class Program
             try
             {
                 await StartRunsAsync(app.Services, "warm", WarmupRuns);
-                await WaitStepsAsync(connection, WarmupRuns * Steps, TimeSpan.FromMinutes(2));
+                await WaitForSuccessAsync(connection, WarmupRuns, TimeSpan.FromMinutes(2));
                 await ExecAsync(connection, "VACUUM ANALYZE");
                 await Task.Delay(TimeSpan.FromMilliseconds(1200));
                 await ExecAsync(monitorConn, "CHECKPOINT");
                 await ExecAsync(monitorConn, "SELECT pg_stat_statements_reset()");
                 var before = await ReadCountersAsync(monitorConn, dbName);
+                var walStart = await BenchWal.PositionAsync(connection);
                 var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
 
                 long start = Stopwatch.GetTimestamp();
                 await StartRunsAsync(app.Services, "run", runs);
                 await Console.Error.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"starts accepted after {Stopwatch.GetElapsedTime(start).TotalSeconds:F2}s"));
-                await WaitStepsAsync(connection, (WarmupRuns + runs) * Steps, TimeSpan.FromMinutes(30));
+                long completed = await WaitForSuccessAsync(connection, WarmupRuns + runs, TimeSpan.FromMinutes(30));
                 double seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
                 var cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
+                var walEnd = await BenchWal.PositionAsync(connection);
                 var after = await ReadCountersAsync(monitorConn, dbName);
+                await TraceStatementsAsync(monitorConn, dbName, $"embedded/{runs}");
+                await BenchWal.ReportAsync(connection, walStart, walEnd, runs, after.WalBytes - before.WalBytes);
+                await WorkflowCensus.VerifyAsync(connection, WarmupRuns + runs, Steps, embedded: true);
                 double n = runs;
                 return string.Create(CultureInfo.InvariantCulture,
                     $"bifrost-workflow,Bifrost-workflow,{runs},{seconds:F4},{n / seconds:F1},{seconds:F4},{n / seconds:F1},{seconds:F4},{n / seconds:F1}," +
                     $"{(after.Commits - before.Commits) / n:F4},{(after.Statements - before.Statements) / n:F3},{(after.WalBytes - before.WalBytes) / n:F1}," +
                     $"{(after.DbMs - before.DbMs) / n:F3},{(after.WalSyncs - before.WalSyncs) / n:F4}," +
-                    $"{BenchCpu.MsPerJob(cpuBefore.StoreNs, cpuAfter.StoreNs, runs)},{BenchCpu.MsPerJob(cpuBefore.WorkerNs, cpuAfter.WorkerNs, runs)}");
+                    $"{BenchCpu.MsPerJob(cpuBefore.StoreNs, cpuAfter.StoreNs, runs)},{BenchCpu.MsPerJob(cpuBefore.WorkerNs, cpuAfter.WorkerNs, runs)},{completed - WarmupRuns}");
             }
             finally
             {
@@ -147,7 +152,15 @@ internal static class Program
         finally
         {
             NpgsqlConnection.ClearAllPools();
-            await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {dbName} WITH (FORCE)");
+
+            if (Environment.GetEnvironmentVariable("BIFROST_BENCH_KEEP_DB") != "1")
+            {
+                await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {dbName} WITH (FORCE)");
+            }
+            else
+            {
+                await Console.Error.WriteLineAsync($"kept database {dbName}");
+            }
         }
     }
 
@@ -172,27 +185,81 @@ internal static class Program
         }));
     }
 
-    /// <summary>Waits until <paramref name="expected"/> step outcomes are durable in the allocator (5 ms poll).</summary>
-    private static async Task WaitStepsAsync(string connection, int expected, TimeSpan timeout)
+    /// <summary>Waits for durable success of all runs in this fresh database, including warm-up.</summary>
+    /// <remarks>Sequential steps share a carrier, so one terminal intent per run suffices to start checking documents.</remarks>
+    private static async Task<long> WaitForSuccessAsync(string connection, int expected, TimeSpan timeout)
     {
         await using var conn = new NpgsqlConnection(connection.Replace("bifrost-worker", HarnessTag, StringComparison.Ordinal));
         await conn.OpenAsync();
+        await using var steps = new NpgsqlCommand($"/* {HarnessTag} */ SELECT count(*) FROM bifrost_allocation.intent WHERE outcome_kind IS NOT NULL", conn);
+        await using var outcomes = new NpgsqlCommand($"""
+            /* {HarnessTag} */
+            SELECT count(*) FILTER (WHERE data->>'TerminalOutcome' IN (@number, @name)), count(*)
+            FROM bench_docs.mt_doc_workflowrundocument
+            WHERE data->>'TerminalOutcome' IS NOT NULL
+            """, conn);
+        outcomes.Parameters.AddWithValue("number", ((int)EdgeKind.Success).ToString(CultureInfo.InvariantCulture));
+        outcomes.Parameters.AddWithValue("name", nameof(EdgeKind.Success));
         long start = Stopwatch.GetTimestamp();
+        long done = 0;
+        long succeeded = 0;
         while (true)
         {
-            await using var cmd = new NpgsqlCommand($"/* {HarnessTag} */ SELECT count(*) FROM bifrost_allocation.intent WHERE outcome_kind IS NOT NULL", conn);
-            long done = (long)(await cmd.ExecuteScalarAsync())!;
+            if (done < expected)
+            {
+                done = (long)(await steps.ExecuteScalarAsync())!;
+            }
+
             if (done >= expected)
             {
-                return;
+                await using var reader = await outcomes.ExecuteReaderAsync();
+                await reader.ReadAsync();
+                succeeded = reader.GetInt64(0);
+                long terminal = reader.GetInt64(1);
+                if (terminal != succeeded || terminal > expected)
+                {
+                    throw new InvalidOperationException($"Expected {expected} successful workflows, saw {succeeded} successes among {terminal} terminal runs.");
+                }
+
+                if (succeeded == expected)
+                {
+                    return succeeded;
+                }
             }
 
             if (Stopwatch.GetElapsedTime(start) > timeout)
             {
-                throw new TimeoutException($"Timed out with {done}/{expected} step outcomes.");
+                throw new TimeoutException($"Timed out with {done}/{expected} allocator outcomes and {succeeded}/{expected} verified workflow successes.");
             }
 
             await Task.Delay(5);
+        }
+    }
+
+    private static async Task TraceStatementsAsync(string monitorConn, string dbName, string label)
+    {
+        if (Environment.GetEnvironmentVariable("BIFROST_BENCH_TRACE") != "1")
+        {
+            return;
+        }
+
+        await using var conn = new NpgsqlConnection(monitorConn);
+        await conn.OpenAsync();
+        string sql = $"""
+            SELECT s.calls, round(s.total_exec_time::numeric, 2), round(s.mean_exec_time::numeric, 3), s.wal_bytes, left(regexp_replace(s.query, '\s+', ' ', 'g'), 120)
+            FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
+            WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'
+            ORDER BY s.total_exec_time DESC LIMIT 15
+            """;
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("db", dbName);
+        await using var r = await cmd.ExecuteReaderAsync();
+        await Console.Error.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"--- trace {label}"));
+        while (await r.ReadAsync())
+        {
+            await Console.Error.WriteLineAsync(string.Create(
+                CultureInfo.InvariantCulture,
+                $"{r.GetInt64(0),6} calls {r.GetDecimal(1),9} exec-ms {r.GetDecimal(2),8} mean-ms {r.GetDecimal(3),10} walB  {r.GetString(4)}"));
         }
     }
 

@@ -16,6 +16,108 @@ public sealed partial class PostgresAllocatorTests
         RelaxedPriority = new(4, 16),
     };
 
+    /// <summary>A first lease cannot reuse a recovery entry pointing to another invocation.</summary>
+    [Test]
+    public async Task FirstLeaseRejectsConflictingRecoveryRow()
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var connection = await dataSource.OpenConnectionAsync();
+        string pool = $"conflict-{Guid.NewGuid():N}";
+        await this.SeedCollapsePoolAsync(dataSource, connection, pool, 1);
+        Guid work = Guid.CreateVersion7();
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await using var orphan = new NpgsqlCommand(
+                """
+                INSERT INTO bifrost_allocation.shard_held_work (pool, tenant, work_id, invocation_id)
+                VALUES ($1, 'tenant-sole', $2, gen_random_uuid())
+                """, connection, transaction);
+            orphan.Parameters.AddWithValue(pool);
+            orphan.Parameters.AddWithValue(work);
+            await orphan.ExecuteNonQueryAsync();
+
+            await using var claim = new NpgsqlCommand(
+                """
+                UPDATE bifrost_allocation.intent
+                SET work_id = $2, admitted_at = clock_timestamp(), dispatch_shard = 0,
+                    fast_claim = true, lease_id = $3, fast_lease_id = $3,
+                    lease_expires_at = clock_timestamp() + interval '5 minutes'
+                WHERE pool = $1
+                """, connection, transaction);
+            claim.Parameters.AddWithValue(pool);
+            claim.Parameters.AddWithValue(work);
+            claim.Parameters.AddWithValue(Guid.NewGuid());
+            var conflict = await Assert.ThrowsAsync<PostgresException>(() => claim.ExecuteNonQueryAsync());
+            await Assert.That(conflict!.SqlState).IsEqualTo(PostgresErrorCodes.UniqueViolation);
+            await Assert.That(conflict.ConstraintName).IsEqualTo("shard_held_work_pkey");
+            await transaction.RollbackAsync();
+        }
+
+        await SetCollapseAsync(connection, pool, collapsed: true);
+        await Assert.That(await GrantShardZeroAsync(connection, pool, 1)).IsEqualTo(1);
+        await SetCollapseAsync(connection, pool, collapsed: false);
+        await using var recovered = new NpgsqlCommand(
+            """
+            SELECT count(*) FROM bifrost_allocation.shard_held_work h
+            JOIN bifrost_allocation.intent i USING (tenant, pool, invocation_id, work_id)
+            WHERE h.pool = $1 AND i.lease_id IS NOT NULL AND i.outcome_kind IS NULL
+            """, connection);
+        recovered.Parameters.AddWithValue(pool);
+        await Assert.That((long)(await recovered.ExecuteScalarAsync())!).IsEqualTo(1L);
+    }
+
+    /// <remarks>
+    /// Change just the generation inside a savepoint. Public generation advancement would
+    /// also supersede the intent and mask a missing generation check in the handoff.
+    /// </remarks>
+    [Test]
+    public async Task RelaxedHandoffRequiresTheLockedGenerationBeforeAcceptingACompletion()
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var connection = await dataSource.OpenConnectionAsync();
+        string pool = $"fence-{Guid.NewGuid():N}";
+        await this.SeedCollapsePoolAsync(dataSource, connection, pool, 2);
+        await SetCollapseAsync(connection, pool, collapsed: true);
+        await Assert.That(await GrantShardZeroAsync(connection, pool, 1)).IsEqualTo(1);
+
+        await using var tx = await connection.BeginTransactionAsync();
+        await tx.SaveAsync("current_generation");
+        await using (var advance = new NpgsqlCommand(
+            "UPDATE bifrost_allocation.generation SET generation = 2 WHERE tenant = 'tenant-sole' AND scope = $1", connection, tx))
+        {
+            advance.Parameters.AddWithValue($"scope-{pool}");
+            await Assert.That(await advance.ExecuteNonQueryAsync()).IsEqualTo(1);
+        }
+
+        await using var transfer = new NpgsqlCommand(
+            """
+            SELECT count(*) FILTER (WHERE h.finished)::integer, count(*) FILTER (WHERE NOT h.finished)::integer
+            FROM bifrost_allocation.intent AS i
+            CROSS JOIN LATERAL bifrost_allocation.handoff_relaxed_shard_batch(
+                ARRAY[i.tenant], ARRAY[i.work_id], ARRAY[i.lease_id], ARRAY[1::smallint], ARRAY['result'::text], ARRAY[''::text],
+                $1, 0, 1, true, 0, interval '0', NULL::interval, true, interval '5 minutes') AS h
+            WHERE i.pool = $1 AND i.lease_id IS NOT NULL
+            """, connection, tx);
+        transfer.Parameters.AddWithValue(pool);
+        await using (var stale = await transfer.ExecuteReaderAsync())
+        {
+            await stale.ReadAsync();
+            await Assert.That(stale.GetInt32(0)).IsEqualTo(0);
+            await Assert.That(stale.GetInt32(1)).IsEqualTo(0);
+        }
+
+        await tx.RollbackAsync("current_generation");
+        await using (var current = await transfer.ExecuteReaderAsync())
+        {
+            await current.ReadAsync();
+            await Assert.That(current.GetInt32(0)).IsEqualTo(1);
+            await Assert.That(current.GetInt32(1)).IsEqualTo(1);
+        }
+
+        await tx.CommitAsync();
+        await SetCollapseAsync(connection, pool, collapsed: false);
+    }
+
     /// <remarks>
     /// Six reservations sit on the first stripe of shard 0 and six on the last stripe of shard 1. With the session
     /// setting for this pool, one call on shard 0 grants all twelve and charges them to shard 0.
@@ -189,7 +291,7 @@ public sealed partial class PostgresAllocatorTests
         for (int i = 0; i < trickle; i += 2)
         {
             await this.RecordCollapseJobsAsync(connection, pool, scope, i, 2);
-            await Task.Delay(5);
+            await dispatcher.WaitForCompletedCountAsync(i + 2, timeout.Token);
         }
 
         await this.RecordCollapseJobsAsync(connection, pool, scope, trickle, backlog);

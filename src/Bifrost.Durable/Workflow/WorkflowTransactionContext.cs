@@ -25,6 +25,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     private List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
     private List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
     private Dictionary<Guid, WorkflowRunDocument>? stagedRunCursors;
+    private List<CarrierRelease>? stagedCarrierReleases;
     private readonly ExecutionTransaction step;
     private readonly string invocationId;
     private readonly ITransactionObserver? observer;
@@ -57,6 +58,9 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     internal bool BatchDispatch { get; init; }
 
     internal List<PendingDirectSuccessor>? BatchDirectLeaseCollector { get; set; }
+
+    // Pools this transaction already found without pending work, so a batch probes each pool once.
+    internal HashSet<string>? PoolsWithoutPending { get; set; }
 
     /// <summary>The active PostgreSQL transaction for immediate Bifrost writes.</summary>
     public NpgsqlTransaction Transaction { get; }
@@ -136,6 +140,17 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
 
     internal void StageEagerOutcomeResume(OutcomeNotification notice) =>
         (this.stagedOutcomeResumes ??= []).Add(notice);
+
+    // A settled run's carrier row, released by the start lane after this transaction commits so this one never writes pool counters.
+    internal void StageCarrierRelease(CarrierRelease release) =>
+        (this.stagedCarrierReleases ??= []).Add(release);
+
+    internal List<CarrierRelease>? TakeStagedCarrierReleases()
+    {
+        var items = this.stagedCarrierReleases;
+        this.stagedCarrierReleases = null;
+        return items;
+    }
 
     internal void StageDirectStepClaim(string pool, ClaimedStepVisit claim) =>
         (this.stagedDirectStepClaims ??= []).Add((pool, claim));
@@ -225,6 +240,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         this.stagedDirectStepClaims = null;
         this.stagedActivations = null;
         this.stagedRunCursors = null;
+        this.stagedCarrierReleases = null;
     }
 
     internal void Record(WorkflowRunIdentity run, string kind, string node, DateTimeOffset at, Guid occurrenceId,

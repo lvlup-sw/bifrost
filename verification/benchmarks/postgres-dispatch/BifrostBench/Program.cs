@@ -56,10 +56,9 @@ internal static partial class Program
             .Where(p => string.Equals(policyFilter, "all", StringComparison.OrdinalIgnoreCase)
                 || policyFilter.Split(',').Any(f => string.Equals(p, f, StringComparison.OrdinalIgnoreCase)))
             .ToArray();
-        string[] modes = allModes
-            .Where(m => (string.Equals(modeFilter, "all", StringComparison.OrdinalIgnoreCase) && m is not "asyncgrant" and not "latency" && (m == "hosted" || !HostedModes.Contains(m)))
-                || modeFilter.Split(',').Any(f => string.Equals(m, f, StringComparison.OrdinalIgnoreCase)))
-            .ToArray();
+        string[] modes = string.Equals(modeFilter, "all", StringComparison.OrdinalIgnoreCase)
+            ? allModes.Where(m => m is not "asyncgrant" and not "latency" && (m == "hosted" || !HostedModes.Contains(m))).ToArray()
+            : RequestedModes(modeFilter, allModes);
 
         await using StreamWriter? fileWriter = outputPath is not null ? new StreamWriter(outputPath) : null;
         await EmitLineAsync(
@@ -102,6 +101,16 @@ internal static partial class Program
                 }
             }
         }
+    }
+
+    /// <summary>Preserve the caller's order so alternating the arms also reverses their storage history.</summary>
+    private static string[] RequestedModes(string filter, string[] supported)
+    {
+        var names = supported.ToDictionary(m => m, StringComparer.OrdinalIgnoreCase);
+        return filter.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(m => names.TryGetValue(m, out string? name) ? name : throw new ArgumentException($"Unknown mode '{m}'.", nameof(filter)))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
     }
 
     private static async Task EmitLineAsync(StreamWriter? writer, string line)
@@ -313,6 +322,7 @@ internal static partial class Program
             string? walEnd = await BenchWal.PositionAsync(harnessConn);
 
             var after = await ReadCountersAsync(monitorConn, dbName);
+            await VerifyDispatchAsync(harnessConn, jobs + (hosted ? HostedWarmupJobs : 0));
             var (eventSeconds, observedPeak) = await ReadOutcomeSpanAsync(harnessConn, "bench-pool", jobs);
 
             long commits = Math.Max(0, after.Commits - before.Commits);
@@ -652,6 +662,44 @@ internal static partial class Program
         await cmd.ExecuteNonQueryAsync();
     }
 
+    /// <summary>Check the measured pool after timing. Hosted warm-ups use this pool, preparation uses a different one.</summary>
+    /// <remarks>The untimed census scans more than 21 million rows in the 90-minute diagnostic.</remarks>
+    private static async Task VerifyDispatchAsync(string harnessConn, int expected)
+    {
+        await using var conn = new NpgsqlConnection(harnessConn);
+        await conn.OpenAsync();
+        await using var check = new NpgsqlCommand(CommentPrefix + """
+            SELECT count(*) AS intents,
+                   count(*) FILTER (WHERE outcome_kind IS DISTINCT FROM 1 OR work_id IS NULL OR lease_id IS NOT NULL) AS unfinished,
+                   (SELECT count(*) FROM bifrost_allocation.workflow_pending) AS pending,
+                   (SELECT count(*) FROM bifrost_allocation.open_work) AS open,
+                   (SELECT count(*) FROM bifrost_allocation.shard_held_work) AS held,
+                   (SELECT count(*) FROM bifrost_allocation.pool WHERE active_count <> 0) AS pools,
+                   (SELECT count(*) FROM bifrost_allocation.pool_tenant_active WHERE active_count <> 0) AS tenants,
+                   (SELECT count(*) FROM bifrost_allocation.pool_shard WHERE active_count <> 0) AS shards,
+                   (SELECT count(*) FROM bifrost_allocation.pool_shard_key WHERE active_count <> 0) AS keys
+            FROM bifrost_allocation.intent WHERE pool = 'bench-pool'
+            """, conn);
+        if (Environment.GetEnvironmentVariable("BIFROST_BENCH_SUSTAIN") == "1")
+        {
+            check.CommandTimeout = 600;
+        }
+
+        await using var reader = await check.ExecuteReaderAsync();
+        await reader.ReadAsync();
+        for (int column = 0; column < reader.FieldCount; column++)
+        {
+            long count = reader.GetInt64(column);
+            int wanted = column == 0 ? expected : 0;
+            if (count != wanted)
+            {
+                throw new InvalidOperationException($"Dispatch check failed for {reader.GetName(column)}. Expected {wanted}, got {count}.");
+            }
+        }
+
+        await Console.Error.WriteLineAsync($"Verified {expected} successful bench-pool intents and zero outstanding leases or reservations.");
+    }
+
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "CommentPrefix is a compile-time constant.")]
     private static async Task<(double Span, long Peak)> ReadOutcomeSpanAsync(string harnessConn, string pool, int expected)
     {
@@ -659,7 +707,7 @@ internal static partial class Program
         await conn.OpenAsync();
         string sql = CommentPrefix + """
             WITH outcomes AS MATERIALIZED (
-                SELECT i.admitted_at, o.recorded_at
+                SELECT i.invocation_id, i.admitted_at, o.recorded_at, o.outcome_kind
                 FROM bifrost_allocation.intent AS i
                 CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS o
                 WHERE i.pool = $1 AND i.operation_key NOT LIKE 'warm-%' AND i.work_id IS NOT NULL
@@ -670,7 +718,8 @@ internal static partial class Program
                 SELECT sum(sum(delta)) OVER (ORDER BY at) AS outstanding FROM changes GROUP BY at
             )
             SELECT count(*), coalesce(extract(epoch FROM max(recorded_at) - min(recorded_at))::float8, 0),
-                   (SELECT max(outstanding)::bigint FROM occupancy)
+                   (SELECT max(outstanding)::bigint FROM occupancy),
+                   count(DISTINCT invocation_id) FILTER (WHERE outcome_kind = 1 AND recorded_at IS NOT NULL)
             FROM outcomes
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
@@ -678,10 +727,11 @@ internal static partial class Program
         await using var r = await cmd.ExecuteReaderAsync();
         await r.ReadAsync();
         long actual = r.GetInt64(0);
-        if (actual != expected)
+        long successes = r.GetInt64(3);
+        if (actual != expected || successes != expected)
         {
             throw new InvalidOperationException(
-                string.Create(CultureInfo.InvariantCulture, $"Outcome census mismatch: expected {expected}, got {actual}."));
+                string.Create(CultureInfo.InvariantCulture, $"Expected {expected} successful jobs, got {actual} outcomes for {successes} successful jobs."));
         }
 
         return (r.GetDouble(1), r.GetInt64(2));

@@ -392,6 +392,265 @@ public sealed class BifrostHandlerSdkTests
         await Assert.That(upgraded.GetProperty("amountCents").GetInt32()).IsEqualTo(1500);
     }
 
+    [Test]
+    public async Task FragmentedAndBomPrefixedRequestsSucceedAcrossSynchronousHeartbeatAndEmptyUpcasterPaths()
+    {
+        DateTimeOffset expectedDeadline = new(2026, 12, 13, 6, 30, 0, TimeSpan.Zero);
+        DateTimeOffset observedDeadline = default;
+        string padding = new('p', 9000);
+
+        await using var worker = await StartSdkWorkerAsync(
+            configureOptions: opts =>
+            {
+                opts.DeploymentName = "sdk-hotpath-worker";
+                opts.HeartbeatInterval = TimeSpan.FromMilliseconds(15);
+                opts.AllowUnacknowledgedStreamMemos = true;
+            },
+            configureHandlers: registry =>
+            {
+                registry
+                    .AddJobHandler<PaddedOrderInput, OrderOutput>(
+                        "sync-job",
+                        1,
+                        (ctx, input, _) =>
+                        {
+                            observedDeadline = ctx.DeadlineUtc;
+                            return ValueTask.FromResult(new OrderOutput(input.Amount + input.Note.Length));
+                        })
+                    .AddStepContinuationEvaluator(
+                        "sync-job",
+                        1,
+                        (_, contCtx, output, _) =>
+                        {
+                            var statePayload = JsonSerializer.SerializeToElement(
+                                new { total = output.GetProperty("FinalTotal").GetInt32() },
+                                WireOptions);
+                            return ValueTask.FromResult<SpeculativeContinuationV1?>(new SpeculativeContinuationV1
+                            {
+                                ExpectedRunRevision = contCtx.ExpectedRunRevision,
+                                NextState = new StateEnvelopeV1
+                                {
+                                    SchemaId = "orders.state",
+                                    SchemaVersion = 1,
+                                    Digest = ServerStepStore.ComputePrefixedSha256(statePayload),
+                                    Encoding = "inline",
+                                    MaxInlineBytes = 262_144,
+                                    Payload = statePayload,
+                                },
+                                NextNode = null,
+                                LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                            });
+                        })
+                    .AddJobHandler<OrderInput, OrderOutput>(
+                        "async-heartbeat-job",
+                        1,
+                        async (ctx, input, ct) =>
+                        {
+                            int memoVal = await ctx.RunAsync(
+                                "hb-memo",
+                                _ => ValueTask.FromResult(input.Amount * 3),
+                                cancellationToken: ct);
+                            await Task.Delay(45, ct);
+                            return new OrderOutput(memoVal + 1);
+                        })
+                    .AddWorkflowEvaluator(
+                        "plain-flow",
+                        1,
+                        "plain.state",
+                        1,
+                        (item, _) => ValueTask.FromResult(new BindingEvaluateResultV1
+                        {
+                            ItemId = item.ItemId,
+                            Succeeded = true,
+                            Continuation = new SpeculativeContinuationV1
+                            {
+                                ExpectedRunRevision = item.ExpectedRunRevision ?? 0,
+                                NextState = item.CurrentState!,
+                                NextNode = "done",
+                                LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                            },
+                        }));
+            },
+            resolveLateServerUri: null);
+
+        using var client = CreateHttp2Client(worker.BaseUri);
+        var stateJson = JsonSerializer.SerializeToElement(new { seed = 7 }, WireOptions);
+        var stepRequest = new StepExecuteRequestV1
+        {
+            ProtocolVersion = "1.0",
+            Tenant = "tenant-sdk-fast",
+            InvocationId = Guid.CreateVersion7().ToString("N"),
+            WorkId = Guid.CreateVersion7().ToString("D"),
+            EffectScope = Guid.CreateVersion7().ToString("N"),
+            LeaseToken = "token-sync-1",
+            Generation = 1,
+            Attempt = 1,
+            JobName = "sync-job",
+            JobVersion = 1,
+            OperationKey = "op-sync-1",
+            DeadlineUtc = expectedDeadline.ToString("O", CultureInfo.InvariantCulture),
+            Input = JsonSerializer.SerializeToElement(new PaddedOrderInput(25, padding), WireOptions),
+            ContinuationContext = new StepContinuationContextV1
+            {
+                WorkflowName = "plain-flow",
+                WorkflowVersion = 1,
+                Scope = "scope-1",
+                DeploymentId = "sdk-hotpath-worker",
+                GraphDigest = new string('b', 64),
+                CurrentNode = "step-1",
+                ExpectedRunRevision = 1,
+                CurrentState = new StateEnvelopeV1
+                {
+                    SchemaId = "orders.state",
+                    SchemaVersion = 1,
+                    Digest = ServerStepStore.ComputePrefixedSha256(stateJson),
+                    Encoding = "inline",
+                    MaxInlineBytes = 262_144,
+                    Payload = stateJson,
+                },
+                LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+            },
+        };
+
+        using (var syncResp = await client.PostAsync("/bifrost/v1/steps:execute", JsonContent(stepRequest)))
+        {
+            await Assert.That(syncResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            string rawLines = await syncResp.Content.ReadAsStringAsync();
+            var completed = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(rawLines.Trim(), WireOptions)!;
+            await Assert.That(completed.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
+            await Assert.That(completed.SpeculativeContinuation).IsNotNull();
+            await Assert.That(observedDeadline).IsEqualTo(expectedDeadline);
+        }
+
+        byte[] stepBytes = JsonSerializer.SerializeToUtf8Bytes(stepRequest, WireOptions);
+        using (var bomFragmentedResp = await client.PostAsync(
+            "/bifrost/v1/steps:execute",
+            new FragmentedStreamContent(stepBytes, prependUtf8Bom: true, chunkSize: 127)))
+        {
+            await Assert.That(bomFragmentedResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            string rawLines = await bomFragmentedResp.Content.ReadAsStringAsync();
+            var completed = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(rawLines.Trim(), WireOptions)!;
+            await Assert.That(completed.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
+            JsonElement resEl = (JsonElement)completed.Result!;
+            await Assert.That(resEl.GetProperty("FinalTotal").GetInt32()).IsEqualTo(25 + padding.Length);
+        }
+
+        var asyncStepReq = stepRequest with
+        {
+            JobName = "async-heartbeat-job",
+            Input = JsonSerializer.SerializeToElement(new OrderInput(14), WireOptions),
+            ContinuationContext = null,
+        };
+        using (var asyncResp = await client.PostAsync("/bifrost/v1/steps:execute", JsonContent(asyncStepReq)))
+        {
+            await Assert.That(asyncResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            string[] lines = (await asyncResp.Content.ReadAsStringAsync())
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var frames = lines.Select(line => JsonSerializer.Deserialize<StepStreamFrameV1>(line, WireOptions)!).ToArray();
+            await Assert.That(frames.OfType<StepMemoFrameV1>().Count()).IsEqualTo(1);
+            await Assert.That(frames.OfType<StepHeartbeatFrameV1>().Count()).IsGreaterThanOrEqualTo(1);
+            var completed = frames.OfType<StepCompletedFrameV1>().Single();
+            await Assert.That(((JsonElement)completed.Result!).GetProperty("FinalTotal").GetInt32()).IsEqualTo(43);
+        }
+
+        var batchReq = new BindingEvaluateBatchRequestV1
+        {
+            ProtocolVersion = "1.0",
+            DeploymentId = "sdk-hotpath-worker",
+            GraphDigest = new string('c', 64),
+            Items =
+            [
+                new BindingEvaluateItemV1
+                {
+                    ItemId = "plain-upcast-noop",
+                    EvaluateKind = BindingEvaluateKindV1.UpcastAndPrepare,
+                    WorkflowName = "plain-flow",
+                    WorkflowVersion = 1,
+                    CurrentNode = "start",
+                    ExpectedRunRevision = 0,
+                    CurrentState = new StateEnvelopeV1
+                    {
+                        SchemaId = "plain.state",
+                        SchemaVersion = 1,
+                        Digest = ServerStepStore.ComputePrefixedSha256(stateJson),
+                        Encoding = "inline",
+                        MaxInlineBytes = 262_144,
+                        Payload = stateJson,
+                    },
+                    Arguments = [],
+                    EvaluatedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                },
+            ],
+        };
+        byte[] batchBytes = JsonSerializer.SerializeToUtf8Bytes(batchReq, WireOptions);
+        using var evalResp = await client.PostAsync(
+            "/bifrost/v1/bindings:evaluate",
+            new FragmentedStreamContent(batchBytes, prependUtf8Bom: true, chunkSize: 61));
+        await Assert.That(evalResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var evalBody = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchResponseV1>(
+            await evalResp.Content.ReadAsStreamAsync(),
+            WireOptions))!;
+        await Assert.That(evalBody.Results.Count).IsEqualTo(1);
+        await Assert.That(evalBody.Results[0].Succeeded).IsTrue();
+        await Assert.That(evalBody.Results[0].Continuation!.NextNode).IsEqualTo("done");
+
+        await using var defaultMemoDisabledWorker = await StartSdkWorkerAsync(
+            configureOptions: opts =>
+            {
+                opts.DeploymentName = "sdk-default-strict-worker";
+                opts.HeartbeatInterval = TimeSpan.FromMilliseconds(15);
+                opts.AllowUnacknowledgedStreamMemos = false;
+            },
+            configureHandlers: registry =>
+            {
+                registry
+                    .AddJobHandler<OrderInput, OrderOutput>(
+                        "strict-sync-job",
+                        1,
+                        (_, input, _) => ValueTask.FromResult(new OrderOutput(input.Amount + 100)))
+                    .AddJobHandler<OrderInput, OrderOutput>(
+                        "strict-concurrent-hb-job",
+                        1,
+                        async (ctx, input, ct) =>
+                        {
+                            await Task.WhenAll(
+                                ctx.HeartbeatAsync("hb-a", ct).AsTask(),
+                                ctx.HeartbeatAsync("hb-b", ct).AsTask());
+                            await Task.Delay(30, ct);
+                            return new OrderOutput(input.Amount + 200);
+                        });
+            },
+            resolveLateServerUri: null);
+
+        using var strictClient = CreateHttp2Client(defaultMemoDisabledWorker.BaseUri);
+        var strictSyncReq = stepRequest with
+        {
+            JobName = "strict-sync-job",
+            Input = JsonSerializer.SerializeToElement(new OrderInput(5), WireOptions),
+            ContinuationContext = null,
+        };
+        using (var strictSyncResp = await strictClient.PostAsync("/bifrost/v1/steps:execute", JsonContent(strictSyncReq)))
+        {
+            await Assert.That(strictSyncResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            var frame = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(
+                (await strictSyncResp.Content.ReadAsStringAsync()).Trim(),
+                WireOptions)!;
+            await Assert.That(((JsonElement)frame.Result!).GetProperty("FinalTotal").GetInt32()).IsEqualTo(105);
+        }
+
+        var strictHbReq = strictSyncReq with { JobName = "strict-concurrent-hb-job" };
+        using (var strictHbResp = await strictClient.PostAsync("/bifrost/v1/steps:execute", JsonContent(strictHbReq)))
+        {
+            await Assert.That(strictHbResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            string[] hbLines = (await strictHbResp.Content.ReadAsStringAsync())
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var hbFrames = hbLines.Select(line => JsonSerializer.Deserialize<StepStreamFrameV1>(line, WireOptions)!).ToArray();
+            await Assert.That(hbFrames.OfType<StepHeartbeatFrameV1>().Count()).IsGreaterThanOrEqualTo(2);
+            var done = hbFrames.OfType<StepCompletedFrameV1>().Single();
+            await Assert.That(((JsonElement)done.Result!).GetProperty("FinalTotal").GetInt32()).IsEqualTo(205);
+        }
+    }
+
     private static string? GetBaseConnectionString() =>
         Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is { Length: > 0 } conn ? conn : null;
 
@@ -575,7 +834,48 @@ public sealed class BifrostHandlerSdkTests
 
     private sealed record OrderInput(int Amount);
 
+    private sealed record PaddedOrderInput(int Amount, string Note);
+
     private sealed record OrderOutput(int FinalTotal);
+
+    private sealed class FragmentedStreamContent : HttpContent
+    {
+        private readonly byte[] payload;
+        private readonly bool prependUtf8Bom;
+        private readonly int chunkSize;
+
+        public FragmentedStreamContent(byte[] payload, bool prependUtf8Bom, int chunkSize)
+        {
+            this.payload = payload;
+            this.prependUtf8Bom = prependUtf8Bom;
+            this.chunkSize = chunkSize;
+            this.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            if (this.prependUtf8Bom)
+            {
+                await stream.WriteAsync(new byte[] { 0xEF, 0xBB, 0xBF });
+                await stream.FlushAsync();
+                await Task.Yield();
+            }
+
+            for (int offset = 0; offset < this.payload.Length; offset += this.chunkSize)
+            {
+                int count = Math.Min(this.chunkSize, this.payload.Length - offset);
+                await stream.WriteAsync(this.payload.AsMemory(offset, count));
+                await stream.FlushAsync();
+                await Task.Yield();
+            }
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
 
     private sealed class OrderStateV1ToV2Upcaster : IWorkflowStateUpcaster
     {

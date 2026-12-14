@@ -41,16 +41,20 @@ internal readonly record struct BatchPendingIntentCandidate(
 
 public sealed partial class PostgresAllocator
 {
+    // Inline copy of bifrost_allocation.complete_lease_batch_fast (migration 0034), run as an auto-prepared
+    // statement behind a transaction-local planner pin. PostgreSQL before 18 parses and plans a LANGUAGE sql function
+    // again on every call; a prepared statement is planned once. InlineAllocatorSqlParityTests keeps the copy equal
+    // to the installed function.
     private const string CompleteLeaseBatchSql = """
         WITH input AS (
-            SELECT ord, tenant, scope, expected_gen, invocation_id, work_id, lease_id, outcome_kind, result_ref, reason
+            SELECT u.ord, u.tenant, u.scope, u.expected_gen, u.invocation_id, u.work_id, u.lease_id, u.outcome_kind, u.result_ref, u.reason
             FROM unnest($1::int[], $2::text[], $3::text[], $4::bigint[], $5::uuid[], $6::uuid[], $7::uuid[], $8::int[], $9::text[], $10::text[])
                 AS u(ord, tenant, scope, expected_gen, invocation_id, work_id, lease_id, outcome_kind, result_ref, reason)
         ),
         locked_gen AS MATERIALIZED (
             SELECT g.tenant, g.scope, g.generation AS active_gen
             FROM bifrost_allocation.generation AS g
-            JOIN (SELECT DISTINCT tenant, scope FROM input) AS d
+            JOIN (SELECT DISTINCT inp.tenant, inp.scope FROM input AS inp) AS d
               ON g.tenant = d.tenant AND g.scope = d.scope
             ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
             FOR SHARE OF g
@@ -87,7 +91,7 @@ public sealed partial class PostgresAllocator
         revised AS MATERIALIZED (
             UPDATE bifrost_allocation.intent AS i
             SET external_recheck_at = NULL,
-                outcome_kind = e.outcome_kind,
+                outcome_kind = e.outcome_kind::smallint,
                 revision = i.revision + 1,
                 lease_id = NULL,
                 lease_expires_at = NULL,
@@ -102,7 +106,7 @@ public sealed partial class PostgresAllocator
         written AS (
             INSERT INTO bifrost_allocation.outcome (
                 tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
-            SELECT r.tenant, r.work_id, r.revision, r.outcome_kind,
+            SELECT r.tenant, r.work_id, r.revision, r.outcome_kind::smallint,
                    NULLIF(r.result_ref, ''), NULLIF(r.reason, ''), r.lease_id, r.now
             FROM revised AS r
             WHERE NOT (r.was_fast_claim AND r.fast_lease_id IS NOT NULL AND r.revision = 1)
@@ -115,10 +119,10 @@ public sealed partial class PostgresAllocator
             FROM written AS w
             JOIN revised AS r ON r.tenant = w.tenant AND r.work_id = w.work_id
             CROSS JOIN LATERAL (
-                SELECT sequence, attempt, lease_fingerprint
-                FROM bifrost_allocation.attempt_event
-                WHERE tenant = w.tenant AND work_id = w.work_id
-                ORDER BY sequence DESC LIMIT 1
+                SELECT ae.sequence, ae.attempt, ae.lease_fingerprint
+                FROM bifrost_allocation.attempt_event AS ae
+                WHERE ae.tenant = w.tenant AND ae.work_id = w.work_id
+                ORDER BY ae.sequence DESC LIMIT 1
             ) AS a
             WHERE NOT r.was_fast_claim
               AND a.lease_fingerprint = sha256(uuid_send(w.lease_id))
@@ -131,22 +135,26 @@ public sealed partial class PostgresAllocator
                r.now
         FROM current_intent AS ci
         LEFT JOIN revised AS r ON r.ord = ci.ord
-        ORDER BY ci.ord
+        ORDER BY ci.ord;
         """;
 
+    // Inline copy of bifrost_allocation.try_record_and_lease_direct_batch_fast (migration 0034), run as an auto-prepared
+    // statement behind a transaction-local planner pin. PostgreSQL before 18 parses and plans a LANGUAGE sql function
+    // again on every call; a prepared statement is planned once. InlineAllocatorSqlParityTests keeps the copy equal
+    // to the installed function.
     private const string TryRecordAndLeaseDirectBatchSql = """
         WITH pool_state AS MATERIALIZED (
             SELECT p.pool,
-                   bifrost_allocation.locked_open_work_count(p.pool, $12) AS open_pool
+                   bifrost_allocation.locked_open_work_count(p.pool, $12::int) AS open_pool
             FROM bifrost_allocation.pool AS p
-            WHERE p.pool = $1
-              AND p.workflow_capacity = $10
-              AND p.workflow_tenant_capacity = $11
-              AND COALESCE(p.virtual_policy, '') = $19
+            WHERE p.pool = $1::text
+              AND p.workflow_capacity = $10::int
+              AND p.workflow_tenant_capacity = $11::int
+              AND COALESCE(p.virtual_policy, '') = $19::text
               AND p.relaxed_version = 0
               AND coalesce(p.fairness_pending, 0) = 0
               AND coalesce(p.fairness_concurrency, 0) = 0
-              AND (NOT $14 OR NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $1))
+              AND (NOT $14::boolean OR NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $1::text))
             FOR NO KEY UPDATE OF p
         ),
         timing AS MATERIALIZED (
@@ -163,15 +171,15 @@ public sealed partial class PostgresAllocator
         ),
         tenant_open AS MATERIALIZED (
             SELECT dt.tenant,
-                   CASE WHEN $13 >= $12 THEN 0 ELSE
-                       bifrost_allocation.locked_open_tenant_count($1, dt.tenant, $13)
+                   CASE WHEN $13::int >= $12::int THEN 0 ELSE
+                       bifrost_allocation.locked_open_tenant_count($1::text, dt.tenant, $13::int)
                    END AS open_cnt
             FROM (SELECT DISTINCT tenant FROM candidates) AS dt
         ),
         gen_check AS MATERIALIZED (
             SELECT g.tenant, g.scope, g.generation
             FROM bifrost_allocation.generation AS g
-            JOIN (SELECT DISTINCT tenant, scope FROM candidates) AS dg
+            JOIN (SELECT DISTINCT c.tenant, c.scope FROM candidates AS c) AS dg
               ON g.tenant = dg.tenant AND g.scope = dg.scope
             ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
             FOR SHARE OF g
@@ -181,24 +189,24 @@ public sealed partial class PostgresAllocator
                 tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload,
                 deadline, work_id, admitted_at, lease_id, lease_expires_at, ever_leased, fast_claim, fast_lease_id,
                 receipt_replay_until)
-            SELECT c.tenant, c.invocation_id, c.scope, c.generation, $1, c.op_key, c.fingerprint, c.payload,
-                   c.deadline, c.work_id, t.now, c.lease_id, t.now + $18, TRUE, TRUE, c.lease_id,
-                   CASE WHEN $20 > interval '0' THEN t.now + $20 END
+            SELECT c.tenant, c.invocation_id, c.scope, c.generation, $1::text, c.op_key, c.fingerprint, c.payload,
+                   c.deadline, c.work_id, t.now, c.lease_id, t.now + $18::interval, TRUE, TRUE, c.lease_id,
+                   CASE WHEN $20::interval > interval '0' THEN t.now + $20::interval END
             FROM candidates AS c
             CROSS JOIN pool_state AS ps
             CROSS JOIN timing AS t
             JOIN tenant_open AS tob ON tob.tenant = c.tenant
             JOIN gen_check AS gc ON gc.tenant = c.tenant AND gc.scope = c.scope AND gc.generation = c.generation
             WHERE t.now < c.deadline
-              AND ps.open_pool + c.pool_rank <= $12
-              AND tob.open_cnt + c.tenant_rank <= $13
+              AND ps.open_pool + c.pool_rank <= $12::int
+              AND tob.open_cnt + c.tenant_rank <= $13::int
             ON CONFLICT DO NOTHING
-            RETURNING tenant, invocation_id, work_id, admitted_at
+            RETURNING tenant, invocation_id, work_id, admitted_at AS adm
         )
-        SELECT c.ord, ins.admitted_at
+        SELECT c.ord, ins.adm
         FROM candidates AS c
         JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id AND ins.work_id = c.work_id
-        ORDER BY c.ord
+        ORDER BY c.ord;
         """;
 
     internal static Task<Dictionary<int, DateTimeOffset>> TryRecordAndLeaseDirectBatchAsync(
@@ -208,7 +216,8 @@ public sealed partial class PostgresAllocator
         AllocationLimits limits,
         TimeSpan leaseDuration,
         IReadOnlyList<DirectLeaseCandidate> candidates,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<CompleteLeaseBatchEntry>? releasesFirst = null)
     {
         ArgumentNullException.ThrowIfNull(transaction);
         return TryRecordAndLeaseDirectBatchAsync(
@@ -219,9 +228,11 @@ public sealed partial class PostgresAllocator
             limits,
             leaseDuration,
             candidates,
-            cancellationToken);
+            cancellationToken,
+            releasesFirst);
     }
 
+    /// <remarks>The pinned batch executes the statement with the parameters collected by the shared helpers.</remarks>
     internal static async Task<Dictionary<int, DateTimeOffset>> TryRecordAndLeaseDirectBatchAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction? transaction,
@@ -230,7 +241,8 @@ public sealed partial class PostgresAllocator
         AllocationLimits limits,
         TimeSpan leaseDuration,
         IReadOnlyList<DirectLeaseCandidate> candidates,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<CompleteLeaseBatchEntry>? releasesFirst = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
@@ -271,9 +283,7 @@ public sealed partial class PostgresAllocator
             leaseIds[i] = candidate.LeaseId;
         }
 
-        await using var cmd = transaction is not null
-            ? Command(transaction, TryRecordAndLeaseDirectBatchSql)
-            : new NpgsqlCommand(TryRecordAndLeaseDirectBatchSql, connection);
+        await using var cmd = new NpgsqlCommand();
         AddTextParam(cmd, pool);
         cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
         cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
@@ -295,7 +305,34 @@ public sealed partial class PostgresAllocator
         AddTextParam(cmd, limits.OrderingIdentity);
         AddIntervalParam(cmd, limits.ReceiptRetention ?? TimeSpan.Zero);
 
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        bool releasing = releasesFirst is { Count: > 0 } && transaction is not null;
+        await using var batch = new NpgsqlBatch(connection, transaction);
+        PlannerPinnedCommand.AddPin(batch);
+        if (releasing)
+        {
+            var release = new NpgsqlBatchCommand(CompleteLeaseBatchSql);
+            AddCompleteLeaseBatchParameters(release.Parameters, releasesFirst!);
+            batch.BatchCommands.Add(release);
+        }
+
+        var lease = new NpgsqlBatchCommand(TryRecordAndLeaseDirectBatchSql);
+        foreach (NpgsqlParameter parameter in cmd.Parameters)
+        {
+            lease.Parameters.Add(parameter.Clone());
+        }
+
+        batch.BatchCommands.Add(lease);
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        await PlannerPinnedCommand.SkipPinAsync(reader, cancellationToken);
+        if (releasing)
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+            }
+
+            await reader.NextResultAsync(cancellationToken);
+        }
+
         while (await reader.ReadAsync(cancellationToken))
         {
             leased[reader.GetInt32(0)] = AsUtc(reader.GetDateTime(1));
@@ -481,14 +518,18 @@ public sealed partial class PostgresAllocator
         return false;
     }
 
+    // Inline copy of bifrost_allocation.handoff_freed_slots_batch_fast (migration 0034), run as an auto-prepared
+    // statement behind a transaction-local planner pin. PostgreSQL before 18 parses and plans a LANGUAGE sql function
+    // again on every call; a prepared statement is planned once. InlineAllocatorSqlParityTests keeps the copy equal
+    // to the installed function.
     private const string HandOffFreedSlotsBatchSql = """
         WITH pool_state AS MATERIALIZED (
             SELECT p.pool
             FROM bifrost_allocation.pool AS p
-            WHERE p.pool = $1
-              AND p.workflow_capacity = $10
-              AND p.workflow_tenant_capacity = $11
-              AND COALESCE(p.virtual_policy, '') = $16
+            WHERE p.pool = $1::text
+              AND p.workflow_capacity = $10::int
+              AND p.workflow_tenant_capacity = $11::int
+              AND COALESCE(p.virtual_policy, '') = $16::text
               AND p.relaxed_version = 0
               AND coalesce(p.fairness_pending, 0) = 0
               AND coalesce(p.fairness_concurrency, 0) = 0
@@ -507,7 +548,7 @@ public sealed partial class PostgresAllocator
         gen_check AS MATERIALIZED (
             SELECT g.tenant, g.scope, g.generation
             FROM bifrost_allocation.generation AS g
-            JOIN (SELECT DISTINCT tenant, scope FROM candidates) AS dg
+            JOIN (SELECT DISTINCT c.tenant, c.scope FROM candidates AS c) AS dg
               ON g.tenant = dg.tenant AND g.scope = dg.scope
             ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
             FOR SHARE OF g
@@ -517,21 +558,21 @@ public sealed partial class PostgresAllocator
                 tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload,
                 deadline, work_id, admitted_at, lease_id, lease_expires_at, ever_leased, fast_claim, fast_lease_id,
                 receipt_replay_until)
-            SELECT c.tenant, c.invocation_id, c.scope, c.generation, $1, c.op_key, c.fingerprint, c.payload,
-                   c.deadline, c.work_id, t.now, c.lease_id, t.now + $15, TRUE, TRUE, c.lease_id,
-                   CASE WHEN $17 > interval '0' THEN t.now + $17 END
+            SELECT c.tenant, c.invocation_id, c.scope, c.generation, $1::text, c.op_key, c.fingerprint, c.payload,
+                   c.deadline, c.work_id, t.now, c.lease_id, t.now + $15::interval, TRUE, TRUE, c.lease_id,
+                   CASE WHEN $17::interval > interval '0' THEN t.now + $17::interval END
             FROM candidates AS c
             CROSS JOIN pool_state AS ps
             CROSS JOIN timing AS t
             JOIN gen_check AS gc ON gc.tenant = c.tenant AND gc.scope = c.scope AND gc.generation = c.generation
             WHERE t.now < c.deadline
             ON CONFLICT DO NOTHING
-            RETURNING tenant, invocation_id, work_id, admitted_at
+            RETURNING tenant, invocation_id, work_id, admitted_at AS adm
         )
-        SELECT c.ord, ins.admitted_at
+        SELECT c.ord, ins.adm
         FROM candidates AS c
         JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id AND ins.work_id = c.work_id
-        ORDER BY c.ord
+        ORDER BY c.ord;
         """;
 
     private const string RecordConfiguredBatchWorkflowIntentFastSql = """
@@ -584,19 +625,9 @@ public sealed partial class PostgresAllocator
             EXISTS (SELECT 1 FROM ins_pending)
         """;
 
-    internal static async Task<CompleteLeaseBatchRow[]> CompleteLeaseBatchAsync(
-        NpgsqlTransaction transaction,
-        IReadOnlyList<CompleteLeaseBatchEntry> entries,
-        CancellationToken cancellationToken)
+    private static void AddCompleteLeaseBatchParameters(NpgsqlParameterCollection parameters, IReadOnlyList<CompleteLeaseBatchEntry> entries)
     {
-        ArgumentNullException.ThrowIfNull(transaction);
-        ArgumentNullException.ThrowIfNull(entries);
         int count = entries.Count;
-        if (count == 0)
-        {
-            return [];
-        }
-
         int[] ords = new int[count];
         string[] tenants = new string[count];
         string[] scopes = new string[count];
@@ -623,17 +654,33 @@ public sealed partial class PostgresAllocator
             reasons[i] = entry.Reason ?? string.Empty;
         }
 
-        await using var cmd = Command(transaction, CompleteLeaseBatchSql);
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
-        cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = generations });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocations });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = workIds });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = leaseIds });
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = kinds });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = resultRefs });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = reasons });
+        parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
+        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
+        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
+        parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = generations });
+        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocations });
+        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = workIds });
+        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = leaseIds });
+        parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = kinds });
+        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = resultRefs });
+        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = reasons });
+    }
+
+    internal static async Task<CompleteLeaseBatchRow[]> CompleteLeaseBatchAsync(
+        NpgsqlTransaction transaction,
+        IReadOnlyList<CompleteLeaseBatchEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(entries);
+        int count = entries.Count;
+        if (count == 0)
+        {
+            return [];
+        }
+
+        await using var cmd = new PlannerPinnedCommand(CompleteLeaseBatchSql, transaction.Connection!, transaction);
+        AddCompleteLeaseBatchParameters(cmd.Parameters, entries);
 
         var rows = new CompleteLeaseBatchRow[count];
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
@@ -699,7 +746,7 @@ public sealed partial class PostgresAllocator
             leaseIds[i] = candidate.LeaseId;
         }
 
-        await using var cmd = Command(transaction, HandOffFreedSlotsBatchSql);
+        await using var cmd = new NpgsqlCommand();
         AddTextParam(cmd, pool);
         cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
         cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
@@ -718,7 +765,13 @@ public sealed partial class PostgresAllocator
         AddTextParam(cmd, limits.OrderingIdentity);
         AddIntervalParam(cmd, limits.ReceiptRetention ?? TimeSpan.Zero);
 
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        await using var pinned = new PlannerPinnedCommand(HandOffFreedSlotsBatchSql, transaction.Connection!, transaction);
+        foreach (NpgsqlParameter parameter in cmd.Parameters)
+        {
+            pinned.Parameters.Add(parameter.Clone());
+        }
+
+        await using var reader = await pinned.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
             leased[reader.GetInt32(0)] = AsUtc(reader.GetDateTime(1));

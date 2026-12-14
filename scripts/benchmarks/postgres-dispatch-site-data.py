@@ -11,6 +11,7 @@ import argparse
 from collections import defaultdict
 import csv
 import json
+import math
 from pathlib import Path
 import re
 import shlex
@@ -113,6 +114,7 @@ def validate_cells(session: Path, summaries: list[dict], rounds: int, *, paced: 
             raise ValueError(f"Missing or duplicate rounds for {cell}")
         if paced:
             if any(r["saturated"] not in ("True", "False") or int(r["jobs"]) != int(cell[1]) * 20 or
+                   not 0 < int(r["completed"]) <= int(r["jobs"]) or
                    (r["completed"] != r["jobs"] and r["saturated"] != "True") for r in samples):
                 raise ValueError(f"Invalid paced counts for {cell}")
             values = {"saturated_runs": sum(r["saturated"] == "True" for r in samples),
@@ -120,8 +122,23 @@ def validate_cells(session: Path, summaries: list[dict], rounds: int, *, paced: 
             for metric in ("complete_p50_ms", "complete_p99_ms"):
                 values[metric + "_median"] = statistics.median(float(r[metric]) for r in samples)
         else:
+            if any(not math.isfinite(float(r["drain_s"])) or float(r["drain_s"]) <= 0 for r in samples):
+                raise ValueError(f"Invalid duration for {cell}")
             rates = [int(r["jobs"]) / float(r["drain_s"]) for r in samples]
             values = {}
+            for field in ("family", "mode", "inflight", "workers", "prefetch", "pool_capacity"):
+                if any(r.get(field, "") != summary.get(field, "") for r in samples):
+                    raise ValueError(f"Inconsistent {field} for {cell}")
+            for name in ("event_per_s", "commits_per_job", "stmts_per_job", "wal_syncs_per_job",
+                         "wal_b_per_job", "db_ms_per_job", "store_cpu_ms_per_job", "worker_cpu_ms_per_job"):
+                readings = [float(r[name]) for r in samples if r.get(name)]
+                field = name + "_median"
+                if readings:
+                    if len(readings) != rounds or any(not math.isfinite(v) or v < 0 for v in readings):
+                        raise ValueError(f"Invalid {name} readings for {cell}")
+                    values[field] = round(statistics.median(readings), 4)
+                elif summary.get(field):
+                    raise ValueError(f"Missing raw {name} for {cell}")
             prefixes = ["drain_per_s"]
             if cell[0] in WORKFLOWS:
                 if any(r.get("completed_workflows") != cell[1] for r in samples):

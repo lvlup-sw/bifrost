@@ -163,6 +163,11 @@ internal sealed partial class DirectStepExecutionService(
         await Task.WhenAll(tasks);
     }
 
+    /// <remarks>
+    /// After an empty poll, leave room for committed handoffs while probing for queued work and expired leases.
+    /// Returning an unused reservation wakes the handoff reader only. Waking the pump itself would make an
+    /// empty poll immediately reacquire the slots and starve that reader.
+    /// </remarks>
     private async Task RunPoolPumpAsync(
         string pool,
         int maxInFlight,
@@ -206,7 +211,7 @@ internal sealed partial class DirectStepExecutionService(
             }
         }
 
-        void ReleaseSlots(int count)
+        void ReleaseSlots(int count, bool completed)
         {
             if (count <= 0)
             {
@@ -214,18 +219,11 @@ internal sealed partial class DirectStepExecutionService(
             }
 
             Interlocked.Add(ref inFlight, -count);
-            slotReleased.Release();
-            handoffSlotReleased.Release();
-        }
-
-        void ReturnUnusedSlots(int count)
-        {
-            if (count <= 0)
+            if (completed)
             {
-                return;
+                slotReleased.Release();
             }
 
-            Interlocked.Add(ref inFlight, -count);
             handoffSlotReleased.Release();
         }
 
@@ -241,7 +239,7 @@ internal sealed partial class DirectStepExecutionService(
                 dataSource,
                 wakeNotifier,
                 stoppingToken,
-                () => ReleaseSlots(1));
+                () => ReleaseSlots(1, completed: true));
             runningTasks[workId] = task;
             _ = task.ContinueWith(
                 finished => runningTasks.TryRemove(new KeyValuePair<Guid, Task>(workId, finished)),
@@ -299,7 +297,8 @@ internal sealed partial class DirectStepExecutionService(
                 }
 
                 long observedEpoch = wakeNotifier.ReadEpoch(pool);
-                int reserved = ReserveSlots(Math.Min(room, 128));
+                int wanted = directHub is not null && idleSweepCounter > 0 ? (room + 1) / 2 : room;
+                int reserved = ReserveSlots(Math.Min(wanted, 128));
                 if (reserved == 0)
                 {
                     continue;
@@ -331,7 +330,7 @@ internal sealed partial class DirectStepExecutionService(
                 }
                 finally
                 {
-                    ReturnUnusedSlots(reserved - claimed.Count);
+                    ReleaseSlots(reserved - claimed.Count, completed: false);
                 }
 
                 if (claimed.Count == 0)
@@ -458,7 +457,7 @@ internal sealed partial class DirectStepExecutionService(
             }
         }
 
-        if (idleSweepCounter > 0 && idleSweepCounter % 32 == 0)
+        if (idleSweepCounter == 0 || idleSweepCounter % 16 == 0)
         {
             var reclaimed = await this.TryReclaimExpiredVisitAsync(pool, dataSource, scopedServices, leaseDuration, cancellationToken);
             if (reclaimed is not null)
@@ -470,6 +469,7 @@ internal sealed partial class DirectStepExecutionService(
         return [];
     }
 
+    /// <remarks>Resume at the cursor even when the first visit is stored. A settled run only needs its carrier released.</remarks>
     private async Task<ClaimedStepVisit?> TryReclaimExpiredVisitAsync(
         string pool,
         NpgsqlDataSource dataSource,
@@ -504,18 +504,20 @@ internal sealed partial class DirectStepExecutionService(
         foreach (var candidate in candidates)
         {
             var visit = await query.LoadAsync<WorkflowVisitDocument>(candidate.Address.InvocationId, cancellationToken);
-            if (visit is null)
+            var (reconstructed, carrier, runSettled) = await WorkflowActivationStore.TryReconstructDirectVisitAsync(
+                dataSource,
+                tx,
+                query,
+                documents.Options.DatabaseSchemaName,
+                candidate.Address,
+                candidate.WorkId,
+                activations,
+                routes,
+                cancellationToken,
+                carrierOnly: visit is not null);
+            if (visit is null || carrier is not null)
             {
-                visit = await WorkflowActivationStore.TryReconstructDirectVisitAsync(
-                    dataSource,
-                    tx,
-                    query,
-                    documents.Options.DatabaseSchemaName,
-                    candidate.Address,
-                    candidate.WorkId,
-                    activations,
-                    routes,
-                    cancellationToken);
+                visit = reconstructed;
             }
             else if (visit.Visit.WorkId is null && visit.PendingReserved)
             {
@@ -528,7 +530,25 @@ internal sealed partial class DirectStepExecutionService(
                 };
             }
 
-            if (visit is null || visit.Visit.Intent.Address != candidate.Address || visit.Visit.WorkId != candidate.WorkId
+            if (runSettled)
+            {
+                var settledLease = await allocator.ClaimAsync(tx, candidate.Address.Tenant, candidate.WorkId, leaseDuration, cancellationToken);
+                if (settledLease is null)
+                {
+                    continue;
+                }
+
+                await PostgresAllocator.CompleteLeaseBatchAsync(
+                    tx,
+                    [new CompleteLeaseBatchEntry(candidate.Address, candidate.WorkId, settledLease.LeaseId, AllocationOutcomeKind.Superseded, null, "RunSettled")],
+                    cancellationToken);
+                await tx.CommitAsync(cancellationToken);
+                return null;
+            }
+
+            var stepAddress = carrier is null ? candidate.Address : candidate.Address with { InvocationId = visit?.Id ?? Guid.Empty };
+            if (visit is null || visit.Visit.Intent.Address != stepAddress || visit.Visit.WorkId is not { } stepWorkId
+                || (carrier is null && stepWorkId != candidate.WorkId)
                 || !DurableDispatcher.CanDispatch(this.roles, visit))
             {
                 continue;
@@ -544,7 +564,7 @@ internal sealed partial class DirectStepExecutionService(
             bool refusesReplay = visit.Submission is { ReplayExpiredClaims: false } &&
                 await SupervisorStore.HasExpiredGrantAsync(tx, reclaimed, cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return new ClaimedStepVisit(reclaimed, visit) { RefusesReplay = refusesReplay };
+            return new ClaimedStepVisit(new SupervisedClaim(stepAddress, stepWorkId, lease.LeaseId), visit, carrier) { RefusesReplay = refusesReplay };
         }
 
         return null;
@@ -562,8 +582,9 @@ internal sealed partial class DirectStepExecutionService(
         Action onFinished)
     {
         var claim = item.Claim;
+        var allocatorClaim = item.AllocatorClaim;
         using var leaseCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        var active = new ActiveLease(claim, leaseCts);
+        var active = new ActiveLease(allocatorClaim, leaseCts);
         this.activeLeases[claim.WorkId] = active;
         try
         {
@@ -664,7 +685,7 @@ internal sealed partial class DirectStepExecutionService(
 
             if (stepOutcome.YieldRecheckAt is { } recheckAt)
             {
-                await ReleaseForRecheckAsync(dataSource, claim, recheckAt, stoppingToken);
+                await ReleaseForRecheckAsync(dataSource, allocatorClaim, recheckAt, stoppingToken);
                 wakeNotifier.PulseLocal(pool);
                 return;
             }
@@ -673,6 +694,16 @@ internal sealed partial class DirectStepExecutionService(
         }
         catch (OperationCanceledException) when (leaseCts.IsCancellationRequested)
         {
+            if (stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [allocatorClaim], CancellationToken.None);
+                }
+                catch
+                {
+                }
+            }
         }
         catch (Exception error) when (!stoppingToken.IsCancellationRequested)
         {

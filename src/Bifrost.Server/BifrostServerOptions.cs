@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
 using System.Buffers.Text;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
@@ -401,9 +402,29 @@ public sealed class ServerLeaseTokenCodec
     public string Mint(ScopedLeaseTokenClaims claims)
     {
         ArgumentNullException.ThrowIfNull(claims);
-        byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(claims);
-        byte[] mac = HMACSHA256.HashData(this.key, payloadBytes);
-        return string.Concat(Prefix, Base64Url.EncodeToString(payloadBytes), ".", Base64Url.EncodeToString(mac));
+
+        using var buffer = new HttpStepExecutor.PooledUtf8BufferWriter(512);
+        HttpStepExecutor.SerializeToBuffer(buffer, claims, ServerExecuteJsonContext.Default.ScopedLeaseTokenClaims);
+        ReadOnlySpan<byte> payloadBytes = buffer.WrittenSpan;
+
+        Span<byte> mac = stackalloc byte[HMACSHA256.HashSizeInBytes];
+        HMACSHA256.HashData(this.key, payloadBytes, mac);
+
+        int payloadEncodedLen = Base64Url.GetEncodedLength(payloadBytes.Length);
+        int macEncodedLen = Base64Url.GetEncodedLength(mac.Length);
+        int totalLength = Prefix.Length + payloadEncodedLen + 1 + macEncodedLen;
+
+        return string.Create(
+            totalLength,
+            new MintTokenState(payloadBytes, mac),
+            static (chars, state) =>
+            {
+                Prefix.CopyTo(chars);
+                int written = Base64Url.EncodeToChars(state.Payload, chars[Prefix.Length..]);
+                int dotIndex = Prefix.Length + written;
+                chars[dotIndex] = '.';
+                _ = Base64Url.EncodeToChars(state.Mac, chars[(dotIndex + 1)..]);
+            });
     }
 
     /// <summary>Verifies <paramref name="token"/> signature and expiration against <paramref name="nowUtc"/>.</summary>
@@ -428,50 +449,79 @@ public sealed class ServerLeaseTokenCodec
             return false;
         }
 
-        byte[] payloadBytes;
-        byte[] signatureBytes;
+        ReadOnlySpan<char> payloadChars = body[..dot];
+        ReadOnlySpan<char> sigChars = body[(dot + 1)..];
+        int maxSigBytes = Base64Url.GetMaxDecodedLength(sigChars.Length);
+        if (maxSigBytes is < HMACSHA256.HashSizeInBytes or > 64)
+        {
+            return false;
+        }
+
+        int maxPayloadBytes = Base64Url.GetMaxDecodedLength(payloadChars.Length);
+        byte[]? rentedPayload = maxPayloadBytes > 1024 ? ArrayPool<byte>.Shared.Rent(maxPayloadBytes) : null;
+        Span<byte> payloadBuffer = rentedPayload is not null
+            ? rentedPayload.AsSpan(0, maxPayloadBytes)
+            : stackalloc byte[maxPayloadBytes];
+        Span<byte> sigBuffer = stackalloc byte[maxSigBytes];
         try
         {
-            payloadBytes = Base64Url.DecodeFromChars(body[..dot]);
-            signatureBytes = Base64Url.DecodeFromChars(body[(dot + 1)..]);
-        }
-        catch (FormatException)
-        {
-            return false;
-        }
+            if (Base64Url.DecodeFromChars(payloadChars, payloadBuffer, out _, out int payloadWritten) != OperationStatus.Done ||
+                Base64Url.DecodeFromChars(sigChars, sigBuffer, out _, out int sigWritten) != OperationStatus.Done)
+            {
+                return false;
+            }
 
-        byte[] expectedMac = HMACSHA256.HashData(this.key, payloadBytes);
-        if (!CryptographicOperations.FixedTimeEquals(signatureBytes, expectedMac))
-        {
-            return false;
-        }
+            ReadOnlySpan<byte> payloadBytes = payloadBuffer[..payloadWritten];
+            ReadOnlySpan<byte> signatureBytes = sigBuffer[..sigWritten];
 
-        ScopedLeaseTokenClaims? parsed;
-        try
-        {
-            parsed = JsonSerializer.Deserialize<ScopedLeaseTokenClaims>(payloadBytes);
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
+            Span<byte> expectedMac = stackalloc byte[HMACSHA256.HashSizeInBytes];
+            HMACSHA256.HashData(this.key, payloadBytes, expectedMac);
+            if (!CryptographicOperations.FixedTimeEquals(signatureBytes, expectedMac))
+            {
+                return false;
+            }
 
-        if (parsed is null ||
-            string.IsNullOrWhiteSpace(parsed.Tenant) ||
-            string.IsNullOrWhiteSpace(parsed.EffectScope) ||
-            parsed.Generation < 1)
-        {
-            return false;
-        }
+            ScopedLeaseTokenClaims? parsed;
+            try
+            {
+                parsed = JsonSerializer.Deserialize(payloadBytes, ServerExecuteJsonContext.Default.ScopedLeaseTokenClaims);
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
 
-        if (parsed.ExpiresAtUtc <= nowUtc)
-        {
+            if (parsed is null ||
+                string.IsNullOrWhiteSpace(parsed.Tenant) ||
+                string.IsNullOrWhiteSpace(parsed.EffectScope) ||
+                parsed.Generation < 1)
+            {
+                return false;
+            }
+
+            if (parsed.ExpiresAtUtc <= nowUtc)
+            {
+                claims = parsed;
+                expired = true;
+                return false;
+            }
+
             claims = parsed;
-            expired = true;
-            return false;
+            return true;
         }
+        finally
+        {
+            if (rentedPayload is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rentedPayload);
+            }
+        }
+    }
 
-        claims = parsed;
-        return true;
+    private readonly ref struct MintTokenState(ReadOnlySpan<byte> payload, ReadOnlySpan<byte> mac)
+    {
+        public ReadOnlySpan<byte> Payload { get; } = payload;
+
+        public ReadOnlySpan<byte> Mac { get; } = mac;
     }
 }

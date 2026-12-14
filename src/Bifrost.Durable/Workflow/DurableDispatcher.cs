@@ -12,8 +12,19 @@ using Wolverine;
 
 namespace Bifrost.Durable.Workflow;
 
-internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document)
+/// <summary>The run-scoped allocator row a carried step runs under: its own invocation and work differ from the claim's.</summary>
+internal readonly record struct AllocatorCarrier(Guid InvocationId, Guid WorkId);
+
+internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document, AllocatorCarrier? Carrier = null)
 {
+    /// <summary>Gets the claim as the allocator knows it: the carrier row when the step is carried, else the step's own row.</summary>
+    internal SupervisedClaim AllocatorClaim => this.Carrier is { } carrier
+        ? new SupervisedClaim(this.Claim.Address with { InvocationId = carrier.InvocationId }, carrier.WorkId, this.Claim.LeaseId)
+        : this.Claim;
+
+    /// <summary>Gets the database lease expiry confirmed when the step was claimed, when known.</summary>
+    internal DateTimeOffset? LeaseExpiresAt { get; init; }
+
     /// <summary>True when the claim replaced an expired grant of a submission that refuses a replay after expiry.</summary>
     internal bool RefusesReplay { get; init; }
 }
@@ -226,7 +237,7 @@ public sealed class DurableDispatcher(
                         }
 
                         var settledDoc = owner.LinkReceipt(receipt) with { WakeAt = null, WakeToken = null, CapacityRetry = false };
-                        return new(new(address, receipt.WorkId, lease.LeaseId), settledDoc);
+                        return new(new(address, receipt.WorkId, lease.LeaseId), settledDoc) { LeaseExpiresAt = lease.ExpiresAt };
                     }, cancellationToken);
                 if (claim is not null)
                 {
@@ -336,7 +347,7 @@ public sealed class DurableDispatcher(
                             CapacityRetry = false,
                         };
                         context.Documents.Store(linked);
-                        claims.Add(new(new(visit.Visit.Intent.Address, grant.WorkId, lease.LeaseId), linked));
+                        claims.Add(new(new(visit.Visit.Intent.Address, grant.WorkId, lease.LeaseId), linked) { LeaseExpiresAt = lease.ExpiresAt });
                     }
 
                     await context.ObserveWriteAsync("workflow-batch-link", cancellationToken);
@@ -422,7 +433,7 @@ public sealed class DurableDispatcher(
                     storedAny = true;
                 }
 
-                claims.Add(new(new(visit.Visit.Intent.Address, grant.WorkId, lease.LeaseId), linked));
+                claims.Add(new(new(visit.Visit.Intent.Address, grant.WorkId, lease.LeaseId), linked) { LeaseExpiresAt = lease.ExpiresAt });
             }
 
             if (storedAny)

@@ -158,7 +158,6 @@ internal static class DurableActivationExecutionCache
     {
         private readonly FrozenDictionary<string, ActivationEntry> byActivationId;
         private readonly FrozenDictionary<(string ActivationId, VersionedKey Workflow), WorkflowEntry> byWorkflow;
-        private readonly ConcurrentDictionary<BindingCacheKey, IContinuationBindings> bindingsCache = new();
         private readonly ConcurrentDictionary<(string ActivationId, string ManifestJson), byte> verifiedManifestStrings = new();
 
         public CatalogCache(WorkflowActivationCatalog catalog)
@@ -257,6 +256,7 @@ internal static class DurableActivationExecutionCache
             return true;
         }
 
+        /// <remarks>Each activation and outcome captures its own time. Rebind on a miss to avoid locking every cache bucket.</remarks>
         private IContinuationBindings ResolveBindings(
             WorkflowActivation activation,
             string activationId,
@@ -277,22 +277,9 @@ internal static class DurableActivationExecutionCache
                 return mru.Bound;
             }
 
-            var key = new BindingCacheKey(activationId, capturedUtcTicks, recordedUtcTicks, inputs.FactsJson);
-            if (this.bindingsCache.TryGetValue(key, out var cached))
-            {
-                mruBinding = new MruBindingEntry(activation, capturedUtcTicks, recordedUtcTicks, inputs.FactsJson, cached);
-                return cached;
-            }
-
             var created = activation.Bind(inputs, recordedAt);
-            if (this.bindingsCache.Count >= MaxCachedBindings)
-            {
-                this.bindingsCache.Clear();
-            }
-
-            cached = this.bindingsCache.GetOrAdd(key, created);
-            mruBinding = new MruBindingEntry(activation, capturedUtcTicks, recordedUtcTicks, inputs.FactsJson, cached);
-            return cached;
+            mruBinding = new MruBindingEntry(activation, capturedUtcTicks, recordedUtcTicks, inputs.FactsJson, created);
+            return created;
         }
     }
 
@@ -303,12 +290,6 @@ internal static class DurableActivationExecutionCache
         WorkflowTransitionTable Table,
         ScopedContinuationPlanner Planner,
         string CanonicalJson);
-
-    private readonly record struct BindingCacheKey(
-        string ActivationId,
-        long CapturedUtcTicks,
-        long RecordedUtcTicks,
-        string FactsJson);
 
     private readonly record struct MruBindingEntry(
         WorkflowActivation? Activation,

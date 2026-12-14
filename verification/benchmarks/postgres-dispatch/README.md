@@ -23,6 +23,7 @@ Every arm follows the same rules, so a difference in the numbers is a difference
 ## Workloads
 
 - **Dispatch drain** (every arm below): a preloaded or parked backlog of empty jobs, timed to the last durable completion.
+  - After timing, Bifrost checks for one durable success per measured invocation. Hosted warm-ups count toward the final intent count in the measured pool. The separate preparation pool does not. Drain and paced cells fail if a lease, reservation, open work row, shard recovery row or pool, tenant, shard or key counter remains active. These checks require the combined schema from migration 0037 onward.
 - **Completed workflows/s** measures three sequential durable steps per successful workflow. Both Bifrost arms time live submissions through confirmation of the last durable terminal success. Each cell uses a fresh database and excludes warm-up runs. Embedded uses the generated three-dispatch service, 16 producers and the in-process supervisor. It checks the run documents after the step outcomes arrive. HTTP/2 checks the server’s successful run count after the dispatcher drains. Restate and DBOS start from a parked backlog.
   - For [qualification](../../../docs/architecture/benchmarks/PERFORMANCE.md#postgresql-dispatch-and-completed-workflows), use `--bifrost-workflow-depths 2048,20000 --bifrost-server-modes default,workflow --bifrost-server-workflow-depths 2048,20000 --repeats 5`. Compare each depth separately. `BENCH_SUPERVISOR_POLL_MS` overrides the embedded 10 ms poll for diagnosis.
   - Bifrost workflow CSVs and `unified.csv` carry `completed_workflows`. In `summary.csv`, use `completed_workflows_per_s_median`, `completed_workflows_per_s_min` and `completed_workflows_per_s_max` for verified cells. A mismatch with submitted runs invalidates the result. Rows without verified counts leave those fields empty. Generic `drain_per_s_*` and derived `steps_per_s_median` remain available for historical and external comparisons.
@@ -92,9 +93,11 @@ python3 verification/benchmarks/postgres-dispatch/compare.py results/candidate \
   --bifrost-modes default,hosted,cold,strict4,window32,hosted128
 ```
 
-For `e9d5dd90f9150188a48677b206b167391c530c72`, the v4.2.0 qualification commit, use a separate release directory and `--bifrost-server-modes default,workflow`. That server lacks the selectable keyed path. Build its driver with `HISTORICAL_SERVER`, omit the later `UseInsecureDevelopmentDefaults` call and use the two-argument principal constructor in the embedded driver. Leave the durable stop conditions in place. Both builds use the same external drivers.
+For `e9d5dd90f9150188a48677b206b167391c530c72`, the v4.2.0 qualification commit, use the pre-sync drivers from `064aed33` in a separate release directory and `--bifrost-server-modes default,workflow`. That server lacks the selectable keyed path. Build its driver with `HISTORICAL_SERVER`, omit the later `UseInsecureDevelopmentDefaults` call and use the two-argument principal constructor in the embedded driver. Leave the durable stop conditions in place. Both builds use the same external drivers.
 
 A prebuilt directory holds one subdirectory per .NET driver named for the project, each with the full Release output, the two executable Go drivers `DbosBench` and `RestateGoBench`, and `warp/src/benchmarks/Warp.Comparison/bin/Release/net10.0/`. Its `build.json` has `commit`, `description`, `go`, `warp` and a `sha256` object mapping every other relative file name to its lowercase SHA-256. Verify the archive checksum before using the manifest. Without `--prebuilt`, the harness builds from source.
+
+BifrostBench runs explicit drain modes in the order supplied, ignoring case and keeping the first occurrence of each mode. Unknown modes fail the run. For paired rounds reverse the list in alternate rounds (for example, `hosted,hosted128` then `hosted128,hosted`) and verify the order in the raw CSV. The `all` selection keeps the standard order and exclusions.
 
 The hosted defaults use the worker count derived from the worker CPU set and a prefetch of 31. The `hostedDI` arm resolves the dispatcher from dependency injection. The `hosted2x31`, `hosted4x15`, `hosted2x63` and `hosted128` arms explicitly set workers and prefetch. The last uses 4 × 31. The pool limit is 128. Use `--bifrost-latency-modes` to select the same configurations for scheduled arrivals. Run `sweep128,sweep192,sweep256` separately with pool capacity 256. Each SQL batch remains capped at 128.
 
@@ -110,8 +113,10 @@ On the disposable VM, use `wal_probe.py` for the diagnostic timeline. The probe 
 python3 verification/benchmarks/postgres-dispatch/wal_probe.py results/sustained \
   --dotnet "$PWD/runtime/dotnet" --dll "$PWD/pkg2/candidate/BifrostBench/BifrostBench.dll" \
   --store-cpus 0,2 --worker-cpus 4,6 --rates 4000 --seconds 5400 --burst \
-  --segments 256 --min-mb 4096
+  --segments 192 --min-mb 4096
 ```
+
+The reserve check starts at the current WAL insert position and requires full-sized consecutive files. Old files behind the writer do not qualify. The current segment counts as one and may be partly full. The settings above were sufficient for preparation on the Lane A VM. They do not guarantee reuse over the entire run. Check `postgres.txt` for the verified count, actual retained bytes and preparation seconds, then inspect `segments.txt` for reuse across checkpoints.
 
 For short screens use 20 seconds, omit `--burst`, and compare `--rates 4000` with `--rates 1000,4000`. Omit the reserve flags for fresh WAL. Use `--segments 24 --min-mb 512` to reproduce `--warm-wal`. Use `--segment-mb 256` only for a fresh diagnostic cluster. The burst is three seconds at twice the offered rate, followed by drain. Its timestamps and interval summaries are separate from the 90-minute window. A completion timestamp comes from the durable outcome after the run has committed. It can precede the time a client learns of commit.
 

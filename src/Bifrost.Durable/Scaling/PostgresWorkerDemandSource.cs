@@ -22,6 +22,21 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                 UNION
                 SELECT tenant, invocation_id FROM bifrost_allocation.shard_held_work WHERE pool = $1
                 UNION
+                SELECT i.tenant, i.invocation_id
+                FROM (
+                    SELECT pta.pool, pta.tenant
+                    FROM bifrost_allocation.pool_tenant_active AS pta
+                    WHERE pta.pool = $1 AND pta.active_count > 0
+                    OFFSET 0
+                ) AS active_pta
+                CROSS JOIN LATERAL (
+                    SELECT i.tenant, i.invocation_id
+                    FROM bifrost_allocation.intent AS i
+                    WHERE i.tenant = active_pta.tenant AND i.pool = active_pta.pool
+                      AND i.work_id IS NOT NULL AND i.pruned_at IS NULL AND i.outcome_kind IS NULL
+                      AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL
+                ) AS i
+                UNION
                 SELECT tenant, invocation_id FROM bifrost_allocation.workflow_pending WHERE pool = $1
             ), eligible AS MATERIALIZED (
                 SELECT i.tenant, coalesce(i.lease_expires_at > statement_timestamp(), false) AS active,

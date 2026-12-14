@@ -24,6 +24,7 @@
     <ProjectReference Include="../Bifrost.Server.Sdk/Bifrost.Server.Sdk.csproj" />
     <InternalsVisibleTo Include="Bifrost.Server.Tests" />
     <InternalsVisibleTo Include="Bifrost.Server.Sdk.Tests" />
+    <InternalsVisibleTo Include="BifrostServerBench" />
   </ItemGroup>
 
   <PropertyGroup>

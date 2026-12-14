@@ -36,10 +36,14 @@ public sealed partial class PostgresAllocatorTests
             }
 
             await MigrateAsync("20261204000034_GenericPlanFifoClaims");
-            await this.SeedWarmPoolAsync(connection, "fifo34", WarmLimits("Fifo"), 9, keyed: false);
+            await SeedPredecessorAsync(connection, "fifo34", WarmLimits("Fifo"), 9);
             await MigrateAsync("20261204000035_LowDepthRelaxedCollapse");
-            await this.SeedWarmPoolAsync(connection, "relaxed35", WarmLimits("Relaxed"), 17, keyed: false);
+            await SeedPredecessorAsync(connection, "relaxed35", WarmLimits("Relaxed"), 17);
             await MigrateAsync("20261204000036_FastDispatchTransitions");
+            await MigrateAsync("20261204000037_CompactHotLeaseAndPoolCounts");
+            await MigrateAsync("20261204000038_HeapLocalCompletions");
+            await MigrateAsync("20261204000039_NewShardRecoveryRows");
+            await MigrateAsync("20261204000040_ReuseHandoffScopes");
             foreach (var (pool, policy, expected) in new[] { ("fifo34", "Fifo", 9), ("relaxed35", "Relaxed", 17) })
             {
                 await using var dispatcher = new PostgresWorkDispatcher(
@@ -54,6 +58,49 @@ public sealed partial class PostgresAllocatorTests
             await using var drop = admin.CreateCommand($"DROP DATABASE {database}");
             await drop.ExecuteNonQueryAsync();
         }
+    }
+
+    /// <summary>Seed the pre-0037 schema directly. The current allocator requires the new pool counters.</summary>
+    private static async Task SeedPredecessorAsync(NpgsqlConnection connection, string pool, AllocationLimits limits, int count)
+    {
+        var topology = limits.RelaxedPriority?.Bind();
+        await using var tx = await connection.BeginTransactionAsync();
+        await using var setup = new NpgsqlCommand("""
+            INSERT INTO bifrost_allocation.pool
+                (pool, workflow_capacity, workflow_tenant_capacity, virtual_policy,
+                 relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes)
+            VALUES ($1, 512, 512, NULLIF($2, ''), $3, $4, $5, $6)
+            """, connection, tx);
+        setup.Parameters.AddWithValue(pool);
+        setup.Parameters.AddWithValue(limits.OrderingIdentity);
+        setup.Parameters.AddWithValue(topology is null ? 0 : 1);
+        setup.Parameters.AddWithValue(topology?.SizingInput ?? 0);
+        setup.Parameters.AddWithValue(topology?.ExplicitSizing ?? false);
+        setup.Parameters.AddWithValue(topology?.StripeCount ?? 0);
+        await setup.ExecuteNonQueryAsync();
+        await using var generation = new NpgsqlCommand("""
+            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+            VALUES ('tenant-warm', 'scope-' || $1, 1)
+            """, connection, tx);
+        generation.Parameters.AddWithValue(pool);
+        await generation.ExecuteNonQueryAsync();
+        await using var seed = new NpgsqlCommand("""
+            WITH jobs AS MATERIALIZED (
+                SELECT n, gen_random_uuid() AS id FROM generate_series(0, $2 - 1) AS n
+            ), inserted AS (
+                INSERT INTO bifrost_allocation.intent
+                    (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline)
+                SELECT 'tenant-warm', id, 'scope-' || $1, 1, $1, 'op-' || $1 || '-' || n, sha256('{}'::bytea),
+                       '{}', clock_timestamp() + interval '10 minutes' FROM jobs
+                RETURNING invocation_id
+            )
+            INSERT INTO bifrost_allocation.workflow_pending (tenant, invocation_id, pool, priority)
+            SELECT 'tenant-warm', id, $1, n % 5 FROM jobs JOIN inserted ON id = invocation_id ORDER BY n
+            """, connection, tx);
+        seed.Parameters.AddWithValue(pool);
+        seed.Parameters.AddWithValue(count);
+        await Assert.That(await seed.ExecuteNonQueryAsync()).IsEqualTo(count);
+        await tx.CommitAsync();
     }
 
     /// <remarks>The warmed sessions belong to one run; a second drain opens its own and finds nothing left.</remarks>
@@ -278,7 +325,9 @@ public sealed partial class PostgresAllocatorTests
                  CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS o
                  WHERE i.pool = $1 AND i.work_id IS NOT NULL),
                 (SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND outcome_kind IS NULL),
-                (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_shard WHERE pool = $1)
+                (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_shard WHERE pool = $1),
+                (SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1),
+                (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_tenant_active WHERE pool = $1)
             """, connection);
         census.Parameters.AddWithValue(pool);
         await using var row = await census.ExecuteReaderAsync();
@@ -287,6 +336,8 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(row.GetInt64(1)).IsEqualTo(totalJobs);
         await Assert.That(row.GetInt64(2)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(3)).IsEqualTo(0L);
+        await Assert.That(row.GetInt32(4)).IsEqualTo(0);
+        await Assert.That(row.GetInt64(5)).IsEqualTo(0L);
     }
 
     private async Task SeedWarmPoolAsync(NpgsqlConnection connection, string pool, AllocationLimits limits, int count, bool keyed)

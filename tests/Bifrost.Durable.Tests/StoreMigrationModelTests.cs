@@ -13,6 +13,7 @@ public sealed class StoreMigrationModelTests
     [Arguments("control")]
     [Arguments("catalog")]
     [Arguments("runner")]
+    [Arguments("workflow")]
     public async Task StoreModelMatchesItsMigrationSnapshotAndTarget(string store)
     {
         using var connection = new NpgsqlConnection();

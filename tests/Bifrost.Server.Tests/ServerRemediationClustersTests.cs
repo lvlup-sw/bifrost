@@ -259,6 +259,26 @@ public sealed class ServerRemediationClustersTests
             WireOptions))!;
         await Assert.That(ToElement(betaSnap.State.Payload).GetProperty("executedBy").GetString()).IsEqualTo("beta");
         await Assert.That(betaWorkerHits).IsEqualTo(1);
+
+        using var drain = await alphaClient1.PostAsync("/bifrost/v1/deployments/orders-v1:drain", null);
+        await Assert.That(drain.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        using var betaClient2 = CreateHttp2Client(serverReplica2.BaseUri, "tenant-beta");
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(async index =>
+        {
+            bool alpha = index % 2 == 0;
+            using var result = await (alpha ? alphaClient2 : betaClient2).PostAsync(
+                "/bifrost/v1/workflows:start",
+                JsonContent(new ServerWorkflowStartRequest
+                {
+                    WorkflowName = "tenant-iso-flow",
+                    Scope = $"after-drain-{index}",
+                    DeploymentId = index < 4 ? "orders-v1" : null,
+                    InitialState = MakeEnvelope("orders.state", 1, MakePayload(new { init = true })),
+                }));
+            await Assert.That(result.StatusCode).IsEqualTo(alpha ? HttpStatusCode.Conflict : HttpStatusCode.Created);
+        }));
+        await Assert.That(alphaWorkerHits).IsEqualTo(1);
+        await Assert.That(betaWorkerHits).IsEqualTo(5);
     }
 
     [Test]

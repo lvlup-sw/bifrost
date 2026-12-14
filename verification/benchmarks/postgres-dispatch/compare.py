@@ -253,6 +253,28 @@ def finish_host_json(out: Path, rounds: list[dict[str, object]]) -> None:
     path.write_text(json.dumps(host, indent=2) + "\n", encoding="utf-8")
 
 
+def verify_wal_reserve(psql, requested: int) -> int:
+    """Count consecutive usable segments from the current insert position, including its file."""
+    # A checkpoint can retain old segments. Only count full-sized files in the write direction.
+    usable = int(psql(f"""
+        WITH head AS MATERIALIZED (
+            SELECT pg_current_wal_insert_lsn() AS lsn,
+                   pg_size_bytes(current_setting('wal_segment_size')) AS bytes
+        ), files AS MATERIALIZED (
+            SELECT name FROM pg_ls_waldir(), head WHERE size = head.bytes
+        )
+        SELECT coalesce(min(n), {requested})
+        FROM head CROSS JOIN generate_series(0, {requested - 1}) n
+        WHERE NOT EXISTS (
+            SELECT FROM files
+            WHERE name = pg_walfile_name(head.lsn + (n * head.bytes + 1)::numeric)
+        )
+    """))
+    if usable < requested:
+        raise RuntimeError(f"Expected {requested} consecutive WAL segments from the insert position, got {usable}")
+    return usable
+
+
 class Postgres:
     """A fresh, CPU-pinned PostgreSQL 16 container with the suite's settings verified."""
 
@@ -308,12 +330,12 @@ class Postgres:
                 """)
                 self.psql("CHECKPOINT")
             segments = int(self.psql("SELECT count(*) FROM pg_ls_waldir() WHERE name ~ '^[0-9A-F]{24}$'"))
-            if warm_wal and segments < reserve_segments:
-                raise RuntimeError(f"Expected at least {reserve_segments} retained WAL segments, got {segments}")
+            if warm_wal:
+                usable = verify_wal_reserve(self.psql, reserve_segments)
             config = [self.psql("SELECT version()").strip(), f"wal_segment_size={segment}",
                       f"min_wal_size={self.psql('SHOW min_wal_size').strip()}", f"initial_wal_segments={segments}"]
             if warm_wal:
-                config += [f"reserve_seconds={time.monotonic() - reserve_start:.4f}",
+                config += [f"verified_wal_segments={usable}", f"reserve_seconds={time.monotonic() - reserve_start:.4f}",
                            f"reserve_bytes={self.psql('SELECT sum(size) FROM pg_ls_waldir()').strip()}"]
             config += [f"{k}={v}" for k, v in zip(ASSERTED_SETTINGS, settings)]
             (out / "postgres.txt").write_text("\n".join(config) + "\n", encoding="utf-8")

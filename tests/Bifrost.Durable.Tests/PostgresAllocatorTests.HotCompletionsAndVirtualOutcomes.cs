@@ -1,6 +1,7 @@
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Schema;
 using Npgsql;
 using TUnit.Core;
 
@@ -8,6 +9,7 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {
+    /// <summary>Keep the pending version visible so completion cannot depend on opportunistic pruning after grant.</summary>
     [Test]
     public async Task CompletionUpdatesOnIntentExecuteAsHotUpdatesAbovePointNineRatio()
     {
@@ -36,6 +38,11 @@ public sealed partial class PostgresAllocatorTests
             return true;
         });
 
+        await using var observer = await dataSource.OpenConnectionAsync();
+        await using var snapshot = await observer.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
+        const string pending = "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND work_id IS NULL";
+        await Assert.That(await ExecuteAsync(observer, snapshot, pending, pool)).IsEqualTo((long)totalJobs);
+
         var granted = await InTransactionAsync(
             connection,
             tx => this.allocator.GrantBatchAsync(tx, pool, totalJobs, limits, TimeSpan.FromMinutes(5)));
@@ -63,6 +70,8 @@ public sealed partial class PostgresAllocatorTests
             });
         await Assert.That(applied.Count).IsEqualTo(totalJobs);
         await Assert.That(completionUpdates).IsEqualTo(totalJobs);
+        await Assert.That(await ExecuteAsync(observer, snapshot, pending, pool)).IsEqualTo((long)totalJobs);
+        await snapshot.CommitAsync();
         double hotRatio = (double)completionHotUpdates / completionUpdates;
         await Assert.That(hotRatio).IsGreaterThanOrEqualTo(0.90);
 
@@ -76,6 +85,66 @@ public sealed partial class PostgresAllocatorTests
         await reader.ReadAsync();
         await Assert.That(reader.GetInt64(0)).IsEqualTo(0L);
         await Assert.That(reader.GetInt64(1)).IsEqualTo(0L);
+    }
+
+    /// <remarks>
+    /// Keep two expired carriers at the start and one healthy lease at the end.
+    /// At 160 jobs both expired leases are beyond the first 128 work IDs.
+    /// </remarks>
+    [Test]
+    [Arguments(32)]
+    [Arguments(160)]
+    public async Task SupervisionFindsOlderExpiredFastCarriersPastNewerCompletedAndLeasedWork(int batchSize)
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var connection = await dataSource.OpenConnectionAsync();
+        string pool = $"supervise-{Guid.NewGuid():N}";
+        var limits = new AllocationLimits { Pool = batchSize, PerTenant = batchSize, FirstInFirstOut = true };
+        var pending = new WorkflowPendingLimits { Pool = batchSize, PerTenant = batchSize };
+        var deadline = DateTimeOffset.UtcNow.AddHours(1);
+
+        var grants = await InTransactionAsync(connection, async tx =>
+        {
+            await this.allocator.InitializeAsync(tx);
+            await this.allocator.SetGenerationAsync(tx, "tenant", pool, 1);
+            for (int i = 0; i < batchSize; i++)
+            {
+                var request = new AllocationRequest("tenant", pool, 1, Guid.CreateVersion7(), pool, $"work-{i}", "{}", deadline);
+                await this.allocator.RecordWorkflowIntentAsync(tx, request, pending, 0, limits);
+            }
+
+            var first = await this.allocator.GrantBatchAsync(tx, pool, batchSize / 2, limits, TimeSpan.FromMinutes(5));
+            var second = await this.allocator.GrantBatchAsync(tx, pool, batchSize / 2, limits, TimeSpan.FromMinutes(5));
+            return first.Concat(second).OrderBy(g => g.WorkId).ToArray();
+        });
+        await Assert.That(grants.Length).IsEqualTo(batchSize);
+
+        var completed = grants[2..^1].Select(g => new AllocationCompletionItem(
+            "tenant", g.WorkId, g.Lease!.LeaseId, Success)).ToArray();
+        await InTransactionAsync(connection, tx => this.allocator.CompleteBatchAsync(tx, completed));
+        await using (var expire = new NpgsqlCommand(
+            "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE pool = $1 AND work_id = ANY($2)", connection))
+        {
+            expire.Parameters.AddWithValue(pool);
+            expire.Parameters.AddWithValue(new[] { grants[0].WorkId, grants[1].WorkId });
+            await Assert.That(await expire.ExecuteNonQueryAsync()).IsEqualTo(2);
+        }
+
+        await Assert.That(await ReadPoolTenantActiveCountAsync(connection, pool, "tenant")).IsEqualTo(3);
+        Guid after = Guid.Empty;
+        for (int i = 0; i < 2; i++)
+        {
+            var page = await InTransactionAsync(
+                connection, tx => PostgresAllocator.ReadSupervisionCandidatesAsync(tx, [pool], after, 1, CancellationToken.None));
+            await Assert.That(page.Count).IsEqualTo(1);
+            await Assert.That(page[0].WorkId).IsEqualTo(grants[i].WorkId);
+            after = page[0].WorkId;
+        }
+
+        var end = await InTransactionAsync(
+            connection, tx => PostgresAllocator.ReadSupervisionCandidatesAsync(tx, [pool], after, 1, CancellationToken.None));
+        await Assert.That(end.Count).IsEqualTo(0);
     }
 
     [Test]
@@ -139,9 +208,16 @@ public sealed partial class PostgresAllocatorTests
 
         var longOpen = await InTransactionAsync(
             connection,
-            tx => this.allocator.GrantBatchAsync(tx, pool, 1, limits, TimeSpan.FromMilliseconds(20)));
+            tx => this.allocator.GrantBatchAsync(tx, pool, 1, limits, TimeSpan.FromMinutes(1)));
         await Assert.That(longOpen.Count).IsEqualTo(1);
-        await Task.Delay(40);
+        await using (var expire = new NpgsqlCommand(
+            "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = $1 AND work_id = $2",
+            connection))
+        {
+            expire.Parameters.AddWithValue(longOpen[0].Tenant);
+            expire.Parameters.AddWithValue(longOpen[0].WorkId);
+            await Assert.That(await expire.ExecuteNonQueryAsync()).IsEqualTo(1);
+        }
 
         await using (var analyze = new NpgsqlCommand("ANALYZE bifrost_allocation.intent; ANALYZE bifrost_allocation.open_work;", connection))
         {
@@ -293,6 +369,368 @@ public sealed partial class PostgresAllocatorTests
             return true;
         });
         await Assert.That(await CountOutcomeRowsAsync(connection, gFk.WorkId)).IsEqualTo(1L);
+    }
+
+    [Test]
+    public async Task UnkeyedFifoTwoPhaseGrantsCompletionsHandoffsAndSupervisionPerformZeroOpenWorkWritesWithExactPoolCounters()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
+        await using var connection = await dataSource.OpenConnectionAsync();
+
+        string pool = $"d2-fifo-zero-open-{Guid.NewGuid():N}";
+        string scopeName = $"scope-{pool}";
+        var limits = new AllocationLimits { Pool = 16, PerTenant = 10, FirstInFirstOut = true };
+        var pendingLimits = new WorkflowPendingLimits { Pool = 128, PerTenant = 128 };
+        var deadline = DateTimeOffset.UtcNow.AddHours(1);
+
+        await InTransactionAsync(connection, async tx =>
+        {
+            await this.allocator.InitializeAsync(tx);
+            await this.allocator.SetGenerationAsync(tx, "tenant-a", scopeName, 1);
+            await this.allocator.SetGenerationAsync(tx, "tenant-b", scopeName, 1);
+            for (int i = 0; i < 6; i++)
+            {
+                var req = new AllocationRequest("tenant-a", scopeName, 1, Guid.CreateVersion7(), pool, $"op-a-{i}", "{\"k\":1}", deadline);
+                var status = await this.allocator.RecordWorkflowIntentAsync(tx, req, pendingLimits, 0, limits);
+                await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
+            }
+
+            return true;
+        });
+
+        long openInsertsInGrants = 0;
+        long openDeletesInGrants = 0;
+        var claimedA = (await InTransactionAsync(connection, async tx =>
+        {
+            var (ins0, del0) = await ReadXactOpenWorkWritesAsync(connection, tx);
+            var res = await this.allocator.GrantBatchAsync(tx, pool, 6, limits, TimeSpan.FromMinutes(5));
+            var (ins1, del1) = await ReadXactOpenWorkWritesAsync(connection, tx);
+            openInsertsInGrants += ins1 - ins0;
+            openDeletesInGrants += del1 - del0;
+            return res;
+        })).ToArray();
+
+        await InTransactionAsync(connection, async tx =>
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var req = new AllocationRequest("tenant-b", scopeName, 1, Guid.CreateVersion7(), pool, $"op-b-{i}", "{\"k\":2}", deadline);
+                var status = await this.allocator.RecordWorkflowIntentAsync(tx, req, pendingLimits, 0, limits);
+                await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
+            }
+
+            return true;
+        });
+
+        var claimedB = (await InTransactionAsync(connection, async tx =>
+        {
+            var (ins0, del0) = await ReadXactOpenWorkWritesAsync(connection, tx);
+            var res = await this.allocator.GrantBatchAsync(tx, pool, 4, limits, TimeSpan.FromMilliseconds(40));
+            var (ins1, del1) = await ReadXactOpenWorkWritesAsync(connection, tx);
+            openInsertsInGrants += ins1 - ins0;
+            openDeletesInGrants += del1 - del0;
+            return res;
+        })).ToArray();
+
+        await Assert.That(claimedA.Length).IsEqualTo(6);
+        await Assert.That(claimedB.Length).IsEqualTo(4);
+        await Assert.That(openInsertsInGrants).IsEqualTo(0L);
+        await Assert.That(openDeletesInGrants).IsEqualTo(0L);
+        await Assert.That(await CountOpenWorkRowsForPoolAsync(connection, pool)).IsEqualTo(0L);
+        await Assert.That(await ReadPoolActiveCountAsync(connection, pool)).IsEqualTo(10);
+        await Assert.That(await ReadPoolTenantActiveCountAsync(connection, pool, "tenant-a")).IsEqualTo(6);
+        await Assert.That(await ReadPoolTenantActiveCountAsync(connection, pool, "tenant-b")).IsEqualTo(4);
+
+        await InTransactionAsync(connection, async tx =>
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                var pendingReq = new AllocationRequest("tenant-a", scopeName, 1, Guid.CreateVersion7(), pool, $"op-pend-{i}", "{\"p\":1}", deadline);
+                var status = await this.allocator.RecordWorkflowIntentAsync(tx, pendingReq, pendingLimits, 0, limits);
+                await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
+            }
+
+            return true;
+        });
+
+        var handoffCompletions = new AllocationCompletionItem[3];
+        for (int i = 0; i < 3; i++)
+        {
+            handoffCompletions[i] = new AllocationCompletionItem(
+                "tenant-a",
+                claimedA[i].WorkId,
+                claimedA[i].Lease!.LeaseId,
+                new AllocationOutcome(AllocationOutcomeKind.Succeeded, "{\"ok\":true}"));
+        }
+
+        var (handoffRes, openInsHandoff, openDelHandoff) = await InTransactionAsync(connection, async tx =>
+        {
+            var (ins0, del0) = await ReadXactOpenWorkWritesAsync(connection, tx);
+            var res = await this.allocator.HandoffBatchAsync(
+                tx,
+                handoffCompletions,
+                pool,
+                maxGrants: 3,
+                limits,
+                TimeSpan.FromMinutes(5));
+            var (ins1, del1) = await ReadXactOpenWorkWritesAsync(connection, tx);
+            return (res, ins1 - ins0, del1 - del0);
+        });
+        await Assert.That(handoffRes.Completed.Count).IsEqualTo(3);
+        await Assert.That(handoffRes.Granted.Count).IsEqualTo(3);
+        await Assert.That(openInsHandoff).IsEqualTo(0L);
+        await Assert.That(openDelHandoff).IsEqualTo(0L);
+        await Assert.That(await ReadPoolActiveCountAsync(connection, pool)).IsEqualTo(10);
+        await Assert.That(await ReadPoolTenantActiveCountAsync(connection, pool, "tenant-a")).IsEqualTo(6);
+
+        await Task.Delay(70);
+        var supervisionCandidates = await InTransactionAsync(
+            connection,
+            tx => PostgresAllocator.ReadSupervisionCandidatesAsync(tx, [pool], Guid.Empty, 16, CancellationToken.None));
+        await Assert.That(supervisionCandidates.Count).IsEqualTo(4);
+
+        var expiredBByWork = claimedB.ToDictionary(g => g.WorkId, g => g.Lease!.LeaseId);
+        foreach (var cand in supervisionCandidates)
+        {
+            var staleOutcome = await InTransactionAsync(
+                connection,
+                tx => this.allocator.CompleteAsync(
+                    tx,
+                    cand.Address.Tenant,
+                    cand.WorkId,
+                    expiredBByWork[cand.WorkId],
+                    new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "StaleAttempt")));
+            await Assert.That(staleOutcome.Status).IsEqualTo(OutcomeStatus.Stale);
+
+            var reclaimed = await InTransactionAsync(
+                connection,
+                tx => this.allocator.ClaimAsync(tx, cand.Address.Tenant, cand.WorkId, TimeSpan.FromMinutes(5)));
+            await Assert.That(reclaimed is not null).IsTrue();
+
+            var expiredOutcome = await InTransactionAsync(
+                connection,
+                tx => this.allocator.CompleteAsync(
+                    tx,
+                    cand.Address.Tenant,
+                    cand.WorkId,
+                    reclaimed!.LeaseId,
+                    new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "ExpiredSupervised")));
+            await Assert.That(expiredOutcome.Status).IsEqualTo(OutcomeStatus.Applied);
+        }
+
+        await Assert.That(await ReadPoolActiveCountAsync(connection, pool)).IsEqualTo(6);
+        await Assert.That(await ReadPoolTenantActiveCountAsync(connection, pool, "tenant-b")).IsEqualTo(0);
+
+        var remainingA = new List<AllocationCompletionItem>(6);
+        for (int i = 3; i < 6; i++)
+        {
+            remainingA.Add(new AllocationCompletionItem(
+                "tenant-a",
+                claimedA[i].WorkId,
+                claimedA[i].Lease!.LeaseId,
+                new AllocationOutcome(AllocationOutcomeKind.Succeeded, "{}")));
+        }
+
+        for (int i = 0; i < 3; i++)
+        {
+            remainingA.Add(new AllocationCompletionItem(
+                "tenant-a",
+                handoffRes.Granted[i].WorkId,
+                handoffRes.Granted[i].Lease!.LeaseId,
+                new AllocationOutcome(AllocationOutcomeKind.Succeeded, "{}")));
+        }
+
+        var (doneItems, openInsComplete, openDelComplete) = await InTransactionAsync(connection, async tx =>
+        {
+            var (ins0, del0) = await ReadXactOpenWorkWritesAsync(connection, tx);
+            var applied = await this.allocator.CompleteBatchAsync(tx, remainingA);
+            var (ins1, del1) = await ReadXactOpenWorkWritesAsync(connection, tx);
+            return (applied, ins1 - ins0, del1 - del0);
+        });
+
+        await Assert.That(doneItems.Count).IsEqualTo(6);
+        await Assert.That(openInsComplete).IsEqualTo(0L);
+        await Assert.That(openDelComplete).IsEqualTo(0L);
+        await Assert.That(await CountOpenWorkRowsForPoolAsync(connection, pool)).IsEqualTo(0L);
+        await Assert.That(await ReadPoolActiveCountAsync(connection, pool)).IsEqualTo(0);
+        await Assert.That(await ReadPoolTenantActiveCountAsync(connection, pool, "tenant-a")).IsEqualTo(0);
+        await Assert.That(await ReadPoolTenantActiveCountAsync(connection, pool, "tenant-b")).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task SchemaMigratorUpgradesFreshV400AndV410FixturesToMigration0040WithZeroShapeDrift()
+    {
+        string target = SchemaMigrator.CurrentTarget("allocator");
+
+        await using (var freshDb = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None))
+        await using (var freshConn = new NpgsqlConnection(freshDb.ConnectionString))
+        {
+            await freshConn.OpenAsync();
+            await using var tx = await freshConn.BeginTransactionAsync();
+            var applied = await SchemaMigrator.ApplyAsync("allocator", target, tx, CancellationToken.None);
+            await Assert.That(applied.Target).IsEqualTo(target);
+            var currentPlan = await SchemaMigrator.PlanAsync("allocator", tx, CancellationToken.None);
+            await Assert.That(currentPlan.State).IsEqualTo("current");
+            await tx.CommitAsync();
+        }
+
+        string v4FixturePath = Path.Combine(
+            AppContext.BaseDirectory,
+            "..",
+            "..",
+            "..",
+            "Fixtures",
+            "SchemaV4",
+            "v4.0.0.sql");
+        string v4Sql = await File.ReadAllTextAsync(Path.GetFullPath(v4FixturePath));
+
+        await using (var v40Db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None))
+        await using (var v40Conn = new NpgsqlConnection(v40Db.ConnectionString))
+        {
+            await v40Conn.OpenAsync();
+            await ExecutePgDumpScriptAsync(v40Conn, v4Sql);
+
+            await using var tx = await v40Conn.BeginTransactionAsync();
+            var prePlan = await SchemaMigrator.PlanAsync("allocator", tx, CancellationToken.None);
+            await Assert.That(prePlan.State).IsEqualTo("rename");
+            await SchemaMigrator.ApplyAsync("allocator", target, tx, CancellationToken.None);
+            var postPlan = await SchemaMigrator.PlanAsync("allocator", tx, CancellationToken.None);
+            await Assert.That(postPlan.State).IsEqualTo("current");
+            await tx.CommitAsync();
+        }
+
+        await using (var v41Db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None))
+        await using (var v41Conn = new NpgsqlConnection(v41Db.ConnectionString))
+        {
+            await v41Conn.OpenAsync();
+            await using (var tx31 = await v41Conn.BeginTransactionAsync())
+            {
+                await SchemaMigrator.ApplyAsync("allocator", "20261204000031_ResidentKeyTurns", tx31, CancellationToken.None);
+                await using (var seedMeta = new NpgsqlCommand("""
+                    INSERT INTO bifrost_allocation.generation (tenant, scope, generation) VALUES ('tenant-upg', 'scope-upg', 1);
+                    INSERT INTO bifrost_allocation.pool (pool, workflow_capacity, workflow_tenant_capacity) VALUES ('pool-upg', 32, 32);
+                    """, v41Conn, tx31))
+                {
+                    await seedMeta.ExecuteNonQueryAsync();
+                }
+
+                await using var seedActive = new NpgsqlCommand("""
+                    INSERT INTO bifrost_allocation.intent
+                        (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline,
+                         work_id, admitted_at, lease_id, lease_expires_at, fast_claim, fast_lease_id, fairness_key)
+                    VALUES
+                        ('tenant-upg', $1, 'scope-upg', 1, 'pool-upg', 'op-fast-1', decode(repeat('11', 32), 'hex'), '{}', now() + interval '1 hour',
+                         $2, now(), $3, now() + interval '5 minutes', true, $3, NULL),
+                        ('tenant-upg', $4, 'scope-upg', 1, 'pool-upg', 'op-keyed-1', decode(repeat('22', 32), 'hex'), '{}', now() + interval '1 hour',
+                         $5, now(), $6, now() + interval '5 minutes', true, $6, 'fk-1')
+                    """, v41Conn, tx31);
+                seedActive.Parameters.AddWithValue(Guid.CreateVersion7());
+                seedActive.Parameters.AddWithValue(Guid.CreateVersion7());
+                seedActive.Parameters.AddWithValue(Guid.CreateVersion7());
+                seedActive.Parameters.AddWithValue(Guid.CreateVersion7());
+                seedActive.Parameters.AddWithValue(Guid.CreateVersion7());
+                seedActive.Parameters.AddWithValue(Guid.CreateVersion7());
+                await seedActive.ExecuteNonQueryAsync();
+                await tx31.CommitAsync();
+            }
+
+            await using (var tx40 = await v41Conn.BeginTransactionAsync())
+            {
+                await SchemaMigrator.ApplyAsync("allocator", target, tx40, CancellationToken.None);
+                var plan40 = await SchemaMigrator.PlanAsync("allocator", tx40, CancellationToken.None);
+                await Assert.That(plan40.State).IsEqualTo("current");
+                await tx40.CommitAsync();
+            }
+
+            await Assert.That(await ReadPoolActiveCountAsync(v41Conn, "pool-upg")).IsEqualTo(1);
+            await Assert.That(await ReadPoolTenantActiveCountAsync(v41Conn, "pool-upg", "tenant-upg")).IsEqualTo(1);
+            await Assert.That(await CountOpenWorkRowsForPoolAsync(v41Conn, "pool-upg")).IsEqualTo(1L);
+        }
+    }
+
+    private static async Task<(long Inserts, long Deletes)> ReadXactOpenWorkWritesAsync(NpgsqlConnection connection, NpgsqlTransaction tx)
+    {
+        await using var cmd = new NpgsqlCommand("""
+            SELECT coalesce(n_tup_ins, 0), coalesce(n_tup_del, 0)
+            FROM pg_stat_xact_user_tables
+            WHERE schemaname = 'bifrost_allocation' AND relname = 'open_work';
+            """, connection, tx);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        if (!await reader.ReadAsync())
+        {
+            return (0L, 0L);
+        }
+
+        return (reader.GetInt64(0), reader.GetInt64(1));
+    }
+
+    private static async Task<long> CountOpenWorkRowsForPoolAsync(NpgsqlConnection connection, string pool)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT count(*) FROM bifrost_allocation.open_work WHERE pool = $1",
+            connection);
+        cmd.Parameters.AddWithValue(pool);
+        return (long)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    private static async Task<int> ReadPoolActiveCountAsync(NpgsqlConnection connection, string pool)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT coalesce((SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1), 0)",
+            connection);
+        cmd.Parameters.AddWithValue(pool);
+        return (int)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    private static async Task<int> ReadPoolTenantActiveCountAsync(NpgsqlConnection connection, string pool, string tenant)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT coalesce((SELECT active_count FROM bifrost_allocation.pool_tenant_active WHERE pool = $1 AND tenant = $2), 0)",
+            connection);
+        cmd.Parameters.AddWithValue(pool);
+        cmd.Parameters.AddWithValue(tenant);
+        return (int)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    private static async Task ExecutePgDumpScriptAsync(NpgsqlConnection connection, string dumpSql)
+    {
+        var sqlBatch = new System.Text.StringBuilder();
+        using var reader = new StringReader(dumpSql);
+        string? line;
+        while ((line = await reader.ReadLineAsync()) is not null)
+        {
+            if (line.StartsWith("COPY ", StringComparison.Ordinal) && line.EndsWith(" FROM stdin;", StringComparison.Ordinal))
+            {
+                if (sqlBatch.Length > 0)
+                {
+                    await using var preCmd = new NpgsqlCommand(sqlBatch.ToString(), connection);
+                    await preCmd.ExecuteNonQueryAsync();
+                    sqlBatch.Clear();
+                }
+
+                await using var importer = await connection.BeginTextImportAsync(line);
+                while ((line = await reader.ReadLineAsync()) is not null && !string.Equals(line, "\\.", StringComparison.Ordinal))
+                {
+                    await importer.WriteLineAsync(line);
+                }
+
+                continue;
+            }
+
+            if (line.StartsWith('\\'))
+            {
+                continue;
+            }
+
+            sqlBatch.AppendLine(line);
+        }
+
+        if (sqlBatch.Length > 0)
+        {
+            await using var postCmd = new NpgsqlCommand(sqlBatch.ToString(), connection);
+            await postCmd.ExecuteNonQueryAsync();
+        }
     }
 
     private static async Task<(long Updates, long HotUpdates)> ReadXactIntentUpdatesAsync(NpgsqlConnection connection, NpgsqlTransaction tx)

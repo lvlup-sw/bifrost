@@ -49,6 +49,11 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000034_GenericPlanFifoClaims", "c9ece8b3e35865553742ddf8b5818240e2c5845bf1d59f304f0e586644d7f262"),
                 ("20261204000035_LowDepthRelaxedCollapse", "c1f9c8f90211399f27eede8c2c89bbf5bc07f9ace2c14d91e4d2a3db3e526fea"),
                 ("20261204000036_FastDispatchTransitions", "d0cd36fae727f29f03e97ad14cd76c2e4c4d4f02be9fbce4e7ebca2cbce66382"),
+                ("20261204000037_CompactHotLeaseAndPoolCounts", "75267fde3432312762cc9eb50f7feca71e5671520a6c92cce5541c82356fbf29"),
+                ("20261204000038_HeapLocalCompletions", "f07f15d107167f72d3fd00f409bdfb144d3a9e984b272f35b3cde8420c3e68e6"),
+                ("20261204000039_NewShardRecoveryRows", "340099b85c1e1c85b4ec294c1de312e65b866f5509237cc660653e4fb359b38d"),
+                ("20261204000040_ReuseHandoffScopes", "07119617b6c4153e37676f8b1d5ed00952806054191b0cc196d48df9a08fc624"),
+                ("20261204000041_DispatchReviewHardening", "5c861344310cc51dd5e0e026fce48d5e1bb66ae3275d0366190496474bdb50bf"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
@@ -96,6 +101,12 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 .UseNpgsql(connection, options => options.MigrationsHistoryTable("history", "bifrost_runner_history")).Options),
             [
                 ("20261204000001_InitialRunner", "b9c6050daaadde317c078b1fb56ca749379275084e69d63c550cf4a40ed686cd"),
+            ]),
+        "workflow" => new("workflow", "bifrost_server", "hashtextextended('bifrost_server.workflow.schema', 0)", false,
+            connection => new Workflow.WorkflowContext(new DbContextOptionsBuilder<Workflow.WorkflowContext>()
+                .UseNpgsql(connection, options => options.MigrationsHistoryTable("history", "bifrost_workflow_history")).Options),
+            [
+                ("20261204000001_WorkflowKernel", "2fdd35f67a0cff0f51f45283711a42d5573a55ca5e52474d81d8caa807b91bbd"),
             ]),
         _ => throw new ArgumentException("Unknown schema store.", nameof(store)),
     };

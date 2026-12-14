@@ -115,6 +115,7 @@ internal static partial class Program
 
             await runTask;
             await Console.Error.WriteLineAsync($"drained,{BenchLatency.NowUnixNs()},{total},{dispatcher.CompletedCount - HostedWarmupJobs}");
+            await VerifyDispatchAsync(harnessConn, total + HostedWarmupJobs);
             long[] completeNs = await ReadCompletionTimesAsync(harnessConn, index, total);
             if (Array.IndexOf(completeNs, 0L) >= 0 || Array.IndexOf(handlerNs, 0L) >= 0)
             {
@@ -205,6 +206,11 @@ internal static partial class Program
             CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS o
             WHERE i.pool = 'bench-pool' AND i.operation_key LIKE 'lat-%' AND i.work_id IS NOT NULL
             """, conn);
+        if (Environment.GetEnvironmentVariable("BIFROST_BENCH_SUSTAIN") == "1")
+        {
+            cmd.CommandTimeout = 600;
+        }
+
         await using var r = await cmd.ExecuteReaderAsync();
         while (await r.ReadAsync())
         {
