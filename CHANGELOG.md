@@ -9,6 +9,20 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Dispatch and ledger performance (#525)
+
+Items 1, 2, 3 and 6 of #525. Item 5 (Server batch dwell) has no code change: the 1,000/s latency is one durable admission flush and client CPU, and the issue's zero-dwell claim was slower in A/B runs.
+
+- **Ledger append (item 6).** `TaskLedger` keeps the 32-byte SHA-256 content digest inline and makes the `ContentHash` text only on its first read. `TaskLedger.WithTask` allocates 168 B per append (was 288 B). The digest is still computed when the ledger is made, so a tampered copy still fails `VerifyIntegrity`. The public API does not change.
+- **Low-depth `Relaxed` collapse (item 1).** At low depth, shard 0's pump of a sharded `Relaxed` pool grants and hands off across every stripe of the pool, and the other pumps park. A grant or handoff that reaches `min(MaxGrantBatchSize, shardWindow)` (the grant batch cap) or fills the owner's shard window fans the run out again. Keyed pools, a tenant limit below the pool limit and drains do not collapse. Allocator store migration 35 adds `bifrost_allocation.collapsed_stripe_bound` and the collapsed path in the shard grant and handoff. The measured gain at 4,000/s paced arrivals is within round-to-round noise, and the 20,000-job hosted drain was about 4% lower, also inside the spread. The paced-latency benchmark now runs `Bifrost KeyedRelaxed`.
+
+#### Fifo claims on deep backlogs (items 2 and 3)
+
+- A `Fifo` pool claims work in one ordered walk of the `(pool, position)` index, locking each eligible intent and generation row as it scans and skipping locked rows without a second window query or a full-backlog sort. The claim grants the same rows in the same order as before, and a long ineligible prefix still scans past the skipped rows. Before, PostgreSQL could choose to sort every eligible pending row of the pool on each claim.
+- Allocator store migration 36 (`20261204000036_FastDispatchTransitions`) replaces migration 34's two-stage window-and-tail claim and updates `bifrost_allocation.lock_wake_fifo`, `bifrost_allocation.finish_wake_fifo` and `bifrost_allocation.handoff_fast_fifo`. Each function runs with `plan_cache_mode = force_generic_plan`, so PostgreSQL plans each claim or inline-completion statement once per connection instead of replanning on every deep-backlog call. The setting applies only inside the functions, so it never stays on a pooled connection. Other policies keep the default.
+- On the Azure benchmark host (`docs/architecture/benchmarks/2026-12-11-dispatch-bounds.md`), migration 36 reaches 4,708.0 jobs/s at 2,048 jobs and 4,942.8 jobs/s at 20,000 jobs on 4-lease `strict4` `Fifo` (0.1615 and 0.1714 ms store CPU/job), and raises 20,000-job hosted `Fifo` from 17,053.2 to 19,950.1 jobs/s (+17.0%) at 64 leases and from 21,523.9 to 25,608.2 jobs/s (+19.0%) at 128 leases.
+- Historical migration 34 results (the superseded two-stage claim, which was about 14% slower at 2,048 jobs and 2.3 times faster on 20,000-job `strict4` `Fifo` on its measurement host) remain in `docs/architecture/benchmarks/fifo-ordered-claim.md`; migration 36 results and stock-WAL follow-ups are in `docs/architecture/benchmarks/2026-12-11-dispatch-bounds.md` and `docs/architecture/benchmarks/2026-12-11-fixed-windows.md`.
+
 ### Public API freeze for GA (#449)
 
 This section removes the last positional strings and same-type pairs from the public surface. Each change is a source break with no shim. The JSON wire format does not change. See `docs/handoffs/2026-12-10-public-api-freeze.md` for each before and after form.

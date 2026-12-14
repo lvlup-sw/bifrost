@@ -8,10 +8,13 @@ are kept as they are, because they come from the earlier i9-13900K session. Ever
 Usage: postgres-dispatch-site-data.py <compare.py output dir> [--data benchmarks/src/data/migration-replay.json]
 """
 import argparse
+from collections import defaultdict
 import csv
 import json
 from pathlib import Path
 import re
+import shlex
+import statistics
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPTHS = ("64", "2048", "20000")
@@ -44,8 +47,9 @@ VERSIONS = {
     "Bifrost": "Bifrost",
 }
 BIFROST_MODES = {
-    "default": "drain fast path, default options (4 workers, 128-lease window)",
+    "default": "drain fast path, default options",
     "hosted": "hosted continuous loop, default options, backlog committed while idle",
+    "hosted128": "hosted continuous loop, 4 workers with 31 prefetched leases each",
     "cold": "drain fast path, cold connections and statements",
     "strict4": "4 workers, no prefetch (4 in flight)",
     "window32": "4 workers, prefetch 7 (32 in flight)",
@@ -69,6 +73,67 @@ def number(value: str, scale: float = 1.0) -> float | None:
     return round(float(value) * scale, 4) if value not in ("", None) else None
 
 
+WORKFLOWS = {"bifrost-workflow", "bifrost-server-workflow", "restate-workflow", "restate-go-workflow", "dbos-workflow"}
+BIFROST_CONFIGS = ("default", "hosted", "cold", "strict4", "window32", "hosted128")
+DRAINS = {
+    "bifrost-" + policy + ("" if mode == "default" else "-" + mode)
+    for mode in BIFROST_CONFIGS for policy in ("fifo", "relaxed", "keyed-relaxed")
+} | {
+    "bifrost-server", "bifrost-server-keyed",
+    "tickerq-default", "tickerq-strict4", "tickerq-w32", "tickerq-w128", "tickerq-live",
+    "hangfire-default", "hangfire-strict4", "hangfire-w32", "hangfire-w128",
+    "restate-strict4", "restate-w32", "restate-w128", "restate-default", "restate-default-p4",
+    "restate-keyed-rules", "restate-go-default", "restate-go-default-p4",
+    "dbos-default", "dbos-local-w4", "dbos-local-w32", "dbos-keyed-local", "dbos-keyed-poll10",
+} | {"warp-dispatcher" + variant + "-" + workers for variant in ("", "-prefetch") for workers in ("default", "w4", "w10")}
+PACED = {"Bifrost Relaxed", "Bifrost KeyedRelaxed", "Bifrost Fifo", "bifrost-server",
+         "tickerq-latency", "hangfire-latency", "restate-latency", "dbos-latency"}
+
+
+def validate_cells(session: Path, summaries: list[dict], rounds: int, *, paced: bool) -> None:
+    """A complete count can still hide a duplicated round or an entirely missing cell."""
+    def key(row):
+        if paced:
+            return row["arm"], row["offered_per_s"]
+        return (row["arm"] if row["arm"] in WORKFLOWS else arm_id(row)), row["jobs"]
+
+    expected = ({(a, r) for a in PACED for r in ("100", "1000", "4000")} if paced
+                else {(a, d) for a in DRAINS | WORKFLOWS for d in DEPTHS})
+    groups = defaultdict(list)
+    with (session / ("latency.csv" if paced else "unified.csv")).open(encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            groups[key(row)].append(row)
+    keys = {key(row) for row in summaries}
+    if set(groups) != expected or keys != expected or len(summaries) != len(expected):
+        raise ValueError(f"Unexpected matrix. Raw difference {set(groups) ^ expected}, summary difference {keys ^ expected}")
+    for summary in summaries:
+        cell = key(summary)
+        samples = groups[cell]
+        if sorted(int(r["run"]) for r in samples) != list(range(1, rounds + 1)):
+            raise ValueError(f"Missing or duplicate rounds for {cell}")
+        if paced:
+            if any(r["saturated"] not in ("True", "False") or int(r["jobs"]) != int(cell[1]) * 20 or
+                   (r["completed"] != r["jobs"] and r["saturated"] != "True") for r in samples):
+                raise ValueError(f"Invalid paced counts for {cell}")
+            values = {"saturated_runs": sum(r["saturated"] == "True" for r in samples),
+                      "complete_p99_ms_worst": max(float(r["complete_p99_ms"]) for r in samples)}
+            for metric in ("complete_p50_ms", "complete_p99_ms"):
+                values[metric + "_median"] = statistics.median(float(r[metric]) for r in samples)
+        else:
+            rates = [int(r["jobs"]) / float(r["drain_s"]) for r in samples]
+            values = {}
+            prefixes = ["drain_per_s"]
+            if cell[0] in WORKFLOWS:
+                if any(r.get("completed_workflows") != cell[1] for r in samples):
+                    raise ValueError(f"Unverified terminal counts for {cell}")
+                prefixes.append("completed_workflows_per_s")
+            for prefix in prefixes:
+                for label, stat in (("median", statistics.median), ("min", min), ("max", max)):
+                    values[prefix + "_" + label] = round(stat(rates), 1)
+        if any(not summary.get(field) or float(summary[field]) != value for field, value in values.items()):
+            raise ValueError(f"Summary does not match raw rows for {cell}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("session", type=Path)
@@ -79,17 +144,44 @@ def main() -> None:
     rows = list(csv.DictReader((args.session / "summary.csv").open(encoding="utf-8")))
     data = json.loads(args.data.read_text(encoding="utf-8"))
 
+    rounds = int(host["repeats"])
+    if (rounds < 5 or rounds % 2 == 0 or
+            [r["round"] for r in host.get("rounds", [])] != list(range(1, rounds + 1)) or
+            any(item.get("failed_blocks") for item in host["rounds"])):
+        raise ValueError("A site refresh needs five or more complete rounds")
+    validate_cells(args.session, rows, rounds, paced=False)
+    workflows = []
     arms: dict[str, dict] = {}
     for row in rows:
         if row["jobs"] not in DEPTHS:
             continue
+        if int(row["runs"]) != rounds:
+            raise ValueError(f"Incomplete rounds for {row['arm']} at {row['jobs']}")
         if "workflow" in row["arm"]:
-            continue  # Workflow arms count three-step runs, not jobs; the comparison page reports them separately.
+            if not row.get("completed_workflows_per_s_median"):
+                raise ValueError(f"Unverified terminal count for {row['arm']} at {row['jobs']}")
+            workflows.append({
+                "arm": row["arm"],
+                "engine": row["mode"],
+                "workload": "live" if row["family"].startswith("Bifrost") else "parked",
+                "depth": int(row["jobs"]),
+                "runs": rounds,
+                "completedPerSec": number(row["completed_workflows_per_s_median"]),
+                "minimum": number(row["completed_workflows_per_s_min"]),
+                "maximum": number(row["completed_workflows_per_s_max"]),
+                "storeCpuMs": number(row["store_cpu_ms_per_job_median"]),
+                "walBytes": number(row["wal_b_per_job_median"]),
+            })
+            continue
         aid = arm_id(row)
         family = row["family"]
         arm = arms.get(aid)
         if arm is None:
-            if family == "Bifrost":
+            if family == "BifrostServer":
+                label = "Bifrost HTTP/2" + (" keyed" if aid.endswith("-keyed") else "")
+                mode = "HTTP/2 loopback, " + ("eight keys, cap 32 per key" if aid.endswith("-keyed") else "FIFO")
+                family = "Bifrost"
+            elif family == "Bifrost":
                 policy = row["arm"].removeprefix("Bifrost ")
                 suffix = "" if row["mode"] == "default" else f" {row['mode']}"
                 label = f"Bifrost {policy}{suffix}"
@@ -128,22 +220,53 @@ def main() -> None:
 
     cpu = next((line.split(":", 1)[1].strip() for line in host["lscpu"].splitlines() if line.startswith("Model name")), "unknown CPU")
     settings = host["postgres_settings"]
+    runtime = re.search(r"Microsoft.NETCore.App ([\d.]+)", host["tools"].get("dotnet", ""))
+    dotnet = runtime[1] if runtime else host["tools"].get("dotnet", "")
+    postgres = (args.session / "postgres.txt").read_text(encoding="utf-8").splitlines()[0].split(" (")[0]
     data["environment"] = {
         "cpu": f"{cpu}, {host['nproc']} vCPUs (Linux x64)",
-        "runtime": f".NET {host['tools'].get('dotnet', '')}, {host['tools'].get('go', '')}; workers pinned to CPUs {host['worker_cpus']}",
+        "runtime": f".NET {dotnet}, {host['tools'].get('go', '')}, workers pinned to CPUs {host['worker_cpus']}",
         "containerSpec": f"stores pinned to CPUs {host['store_cpus']}, --memory=4g",
-        "postgresVersion": "PostgreSQL 16",
-        "durabilityFlags": f"fsync={settings['fsync']}, synchronous_commit={settings['synchronous_commit']}, full_page_writes={settings['full_page_writes']}",
+        "postgresVersion": postgres,
+        "durabilityFlags": f"fsync={settings['fsync']}, synchronous_commit={settings['synchronous_commit']}, full_page_writes={settings['full_page_writes']}, wal_compression={settings.get('wal_compression', 'off')}",
         "restateVersion": "Restate 1.8.1 (replicated loglet, replication 1, log-server WAL fsync on)",
         "dbosVersion": "DBOS Transact 1.10.0 (official Go SDK)",
         "reproduceCommand": (
             "python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispatch-results "
-            f"--engine docker --repeats {host['repeats']} --store-cpus {host['store_cpus']} --worker-cpus {host['worker_cpus']}"
+            f"--engine docker --repeats {host['repeats']} --store-cpus {host['store_cpus']} --worker-cpus {host['worker_cpus']} "
+            f"--seed {host['order_seed']} --bifrost-modes {','.join(BIFROST_CONFIGS)} "
+            "--bifrost-server-modes default,keyed,workflow "
+            f"--wal-segment-mb {host.get('wal_segment_mb', 16)}"
+            + f" --wal-compression {settings.get('wal_compression', 'off')}"
+            + (" --store-data-dir " + shlex.quote(host["store_data_dir"]) if host.get("store_data_dir") else "")
+            + (" --warm-wal" if host.get("warm_wal") else "")
+            + (" --prebuilt ./release" if (args.session / "build.json").exists() else "")
         ),
+        "commit": host["bifrost_commit"],
+        "build": host["bifrost_describe"],
+        "walSegmentMb": host.get("wal_segment_mb", 16),
+        "recycledWal": host.get("warm_wal", False),
         "session": host["started_utc"][:10],
         "repeats": host["repeats"],
     }
+    with (args.session / "latency-summary.csv").open(encoding="utf-8") as stream:
+        latency = []
+        cells = list(csv.DictReader(stream))
+        validate_cells(args.session, cells, rounds, paced=True)
+        for cell in cells:
+            if int(cell["runs"]) != rounds:
+                raise ValueError(f"Incomplete paced rounds for {cell['arm']}")
+            latency.append({
+                "arm": cell["arm"],
+                "rate": int(cell["offered_per_s"]),
+                "saturated": int(cell["saturated_runs"]),
+                "p50Ms": number(cell["complete_p50_ms_median"]),
+                "p99Ms": number(cell["complete_p99_ms_median"]),
+                "worstP99Ms": number(cell["complete_p99_ms_worst"]),
+            })
     data["shootoutArms"] = list(arms.values())
+    data["workflowResults"] = workflows
+    data["pacedResults"] = latency
     text = json.dumps(data, indent=2, ensure_ascii=False)
     # Keep flat array entries and each depth's metrics on one line, as the file was written by hand.
     text = re.sub(

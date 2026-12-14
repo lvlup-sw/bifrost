@@ -62,6 +62,7 @@ internal static class BenchLatency
     /// </summary>
     public static async Task WriteAsync(string path, LatencyPlan plan, long startNs, long[]? handlerNs, long[] completeNs)
     {
+        await File.WriteAllTextAsync(path + ".start-ns", startNs.ToString(CultureInfo.InvariantCulture));
         await using var writer = new StreamWriter(path);
         await writer.WriteLineAsync("job,handler_ms,complete_ms");
         for (int i = plan.RampJobs; i < plan.TotalJobs; i++)

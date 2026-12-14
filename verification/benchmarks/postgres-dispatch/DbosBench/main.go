@@ -198,7 +198,7 @@ func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 		defer f.Close()
 		out = io.MultiWriter(os.Stdout, f)
 	}
-	fmt.Fprintln(out, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job")
+	fmt.Fprintln(out, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows")
 
 	self, err := os.Executable()
 	if err != nil {
@@ -422,7 +422,11 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	if eventSpan > 0 {
 		eventRate = n / eventSpan
 	}
-	fmt.Printf("ROW:%s,DBOS-Go-1.10.0,%d,%.4f,%.1f,%.4f,%.1f,%.4f,%.1f,%.4f,%.3f,%.1f,%.3f,%.4f,%s,%s\n",
+	completed := ""
+	if mode == "dbos-workflow" {
+		completed = strconv.FormatInt(count, 10)
+	}
+	fmt.Printf("ROW:%s,DBOS-Go-1.10.0,%d,%.4f,%.1f,%.4f,%.1f,%.4f,%.1f,%.4f,%.3f,%.1f,%.3f,%.4f,%s,%s,%s\n",
 		mode, jobs, drain, drainRate, handler, handlerRate, eventSpan, eventRate,
 		float64(max64(0, after.commits-before.commits))/n,
 		float64(max64(0, after.statements-before.statements))/n,
@@ -430,7 +434,7 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 		maxf(0, after.dbMs-before.dbMs)/n,
 		float64(max64(0, after.walSyncs-before.walSyncs))/n,
 		msPerJob(cpuBefore.storeNs, cpuAfter.storeNs, jobs),
-		msPerJob(cpuBefore.workerNs, cpuAfter.workerNs, jobs))
+		msPerJob(cpuBefore.workerNs, cpuAfter.workerNs, jobs), completed)
 	return nil
 }
 

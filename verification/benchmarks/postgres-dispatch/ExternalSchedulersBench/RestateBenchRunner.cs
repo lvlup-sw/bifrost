@@ -645,6 +645,11 @@ internal static class RestateBenchRunner
                         throw new InvalidOperationException($"Restate recorded {failed} failed invocations.");
                     }
 
+                    if (handlerName == "Steps3" && done > expectedCompleted)
+                    {
+                        throw new InvalidOperationException($"Restate completed {done} workflows, expected {expectedCompleted}.");
+                    }
+
                     if (done >= expectedCompleted)
                     {
                         return row.TryGetProperty("span_ms", out var span) && span.ValueKind == JsonValueKind.Number

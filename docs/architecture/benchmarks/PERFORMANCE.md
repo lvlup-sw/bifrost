@@ -18,9 +18,34 @@ This document defines performance targets for Bifrost subsystems, documents curr
 | PostgreSQL `Exact` dispatch (20,000 jobs, 2-vCPU PG 16) | > 2,500/sec | > 6,000/sec | Throughput | 9.1K/sec | ✓ |
 | PostgreSQL `Relaxed` WAL footprint (20,000 jobs, `full_page_writes=on`) | < 10 KB/job | < 6.5 KB/job | WAL / Job | 5.68 KB | ✓ |
 | Cache hit allocation | 0 B | 0 B | Memory | 0 B | ✓ |
-| Ledger append allocation | < 1KB | < 200B | Memory | 443 B | ⚠ |
+| Ledger append allocation | < 1KB | < 200B | Memory | 168 B | ✓ |
 
 **Legend:** ✓ = Meets target | ⚠ = Needs optimization | ✗ = Below target
+
+## PostgreSQL dispatch and completed workflows
+
+The [optimization plan](../../plans/2026-12-11-postgres-dispatch-optimization.md) tracks two independent throughput targets on two PostgreSQL cores and two worker cores. Report five-round medians and ranges for each row. Keep these results separate from the concurrent-workflows microbenchmark and earlier dispatch baselines above.
+
+| Workload | Acceptance | Stretch target | Reference measurement |
+|---|---|---|---|
+| Hosted FIFO, 20,000 jobs | ≥23,500 jobs/s | ≥30,000 jobs/s | [25,608.2 jobs/s at 128 leases](2026-12-11-dispatch-bounds.md) |
+| Hosted Relaxed, 20,000 jobs | ≥20,000 jobs/s | ≥28,000 jobs/s | [22,021.6 jobs/s at 128 leases](2026-12-11-dispatch-bounds.md) |
+| Embedded three-step workflow | >2,500 completed workflows/s and faster than matched HTTP/2 | ≥4,000 completed workflows/s | [1,004.0 runs/s by step count](postgres-dispatch-2026-12-10-phase1-summary.csv), terminal success unverified |
+| HTTP/2 three-step workflow | >2,500 completed workflows/s, max/min ≤1.6× | ≥3,333 completed workflows/s | [1,590.2 completed workflows/s](postgres-dispatch-2026-12-10-g3-summary.csv), max/min 2.97× |
+
+**Completed workflows/s** equals the number of distinct measured runs with durable terminal success divided by elapsed seconds from the first submission through confirmation of the last success. Exclude warm-up runs, retries and intermediate steps from the numerator. Require every submitted run to succeed. Report both transports separately at 2,048 and 20,000 runs with 128 slots. The historical workflow references cover 2,048 runs only. Neither transport has qualified at both depths.
+
+For this three-step graph, multiply completed workflows/s by three to report logical steps/s. Use store CPU, statements and WAL per completed workflow to explain throughput. Require <7,500 WAL bytes/workflow and aim for ≤5,000. See the [benchmark protocol](../../../verification/benchmarks/postgres-dispatch/README.md#workloads) for timing and CSV fields.
+
+### Azure controls before the kernel rebase
+
+The [fixed-window comparison](2026-12-11-fixed-windows.md) separates hosted defaults from short-handler tuning. The [workflow diagnostics](2026-12-11-workflow-screen.md) include a missing terminal event. Keep the public defaults unchanged until both measures qualify in phase 7 on the combined stack.
+
+For the v4.2.0 control at `e9d5dd90f9150188a48677b206b167391c530c72`, five rounds covered 156 [drain and workflow cells](2026-12-11-reference-summary.csv) and 24 [paced cells](2026-12-11-reference-latency-summary.csv). The [raw throughput](2026-12-11-reference-unified.csv) and [paced rounds](2026-12-11-reference-latency.csv) exclude HTTP/2 keyed dispatch, which this version cannot select. See the [driver instructions](../../../verification/benchmarks/postgres-dispatch/README.md) for that version.
+
+The Lane A Standard_D8ads_v6 in West US 2 ran from 2026-12-11 22:04:38 UTC to the deletion request at 05:44:10 UTC the next day. It was gone by 05:45:10 UTC, at most 7.68 VM hours. At the shared planning rate of $0.452/hour this is about $3.47 for compute, excluding ancillary charges. Reserve the tagged $10 limit in the shared budget until reconciled. The verified pre-sync archive SHA-256 is `09c23b2cc4bc13775e1073779c1630a25cdb6aed75723c8de70f420e6d572b49`. The experimental build used `f38aacb8` plus patch SHA-256 `132851adced534741be2cfc1fac58307e900b796852055046b0c9811b72477a2`.
+
+The sustained 4,000/s trial stopped during setup. PostgreSQL retained 235 of the required 256 WAL segments. No 90-minute latency result is available. Recheck the reserve and checkpoint settings on a disposable cluster before repeating phase 2.
 
 ## Current Baselines
 
@@ -47,6 +72,8 @@ This document defines performance targets for Bifrost subsystems, documents curr
 
 ### Ledger Operations
 
+A separate [five-round Azure check](2026-12-11-ledger.csv) timed 20,000 calls to `TaskLedger.WithTask` per round on the same starting ledger after 2,048 warm-ups. At 1,000 entries, median append time was 45.7769 µs on the original PR and 45.8352 µs with the integrity fix. Both allocated 168 bytes/append at all three depths. The 328 ns historical figure above uses a different measurement and should not be used to estimate this workload.
+
 | Operation | Entries | P95 | Status | Date |
 |-----------|---------|-----|--------|------|
 | Append | 10 | 32 ns | ✓ | 2026-01-17 |
@@ -55,6 +82,15 @@ This document defines performance targets for Bifrost subsystems, documents curr
 | GetRecent | 10 | 1.2 μs | - | 2026-01-17 |
 | GetRecent | 100 | 5.5 μs | - | 2026-01-17 |
 | GetRecent | 1000 | 65.5 μs | - | 2026-01-17 |
+
+Append allocation per operation (`LedgerAllocationBenchmarks`, BenchmarkDotNet `MemoryDiagnoser`, .NET 10, measured 2026-12-11). Allocated bytes do not depend on the host. The figure is the same at 10, 100 and 1,000 existing entries.
+
+| Operation | Allocated | Status | Date |
+|-----------|-----------|--------|------|
+| `ProgressLedger.WithEntry` | 120 B | ✓ | 2026-12-11 |
+| `TaskLedger.WithTask` | 168 B (was 288 B) | ✓ | 2026-12-11 |
+
+`TaskLedger` keeps the 32-byte SHA-256 content digest inline and makes the 64-character `ContentHash` text only on its first read, so an append does not allocate the 152-byte hash string.
 
 ### Cache Operations
 
@@ -158,6 +194,7 @@ An optimization is warranted when:
 | Condition | Action |
 |-----------|--------|
 | < 500 workflows/sec at 100 concurrency | Profile contention |
+| ≤2,500 completed three-step workflows/s or embedded fails to exceed matched HTTP/2 | Profile continuation CPU, polling and WAL per completed workflow |
 | Linear scaling fails before 50 workers | Identify bottleneck |
 
 ## Package Integration Decision Criteria
@@ -235,6 +272,6 @@ AddExporter(JsonExporter.Full);
 - [Baseline Details](./BASELINE.md)
 - [PostgreSQL Dispatch Comparison (Warp, TickerQ, Hangfire)](./postgres-dispatch-comparison.md)
 - [Dispatch Policy Benchmarks](./dispatch-policies.md)
-- [Benchmark README](../../src/Bifrost.Benchmarks/README.md)
-- [Design Document](../designs/2026-01-17-performance-benchmarks-and-optimizations.md)
+- [Benchmark README](../../../src/Bifrost.Benchmarks/README.md)
+- [Performance optimization design](../../designs/2026-01-07-performance-optimizations.md)
 - [BenchmarkDotNet Documentation](https://benchmarkdotnet.org/)

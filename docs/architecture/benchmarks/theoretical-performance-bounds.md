@@ -36,23 +36,23 @@ Suppose a dispatcher processes a backlog of $N$ jobs with batch size $B$ (bounde
 - $k = 1$ when claim and terminal outcome fuse into one transaction (either inline synchronous execution within the lock window, or claim-on-complete handoff where completing batch $i$ claims batch $i + 1$ in the same transaction).
 - $k = 2$ when durable lease acquisition (`grant`) and durable settlement (`complete`) commit in separate transactions so workers can execute long-running asynchronous handlers outside any open database transaction.
 
-The theoretical commit rate per job is:
+The embedded window is $W = \min(\text{Pool}, \text{WorkerCount} \times (1 + \text{PrefetchPerWorker}))$. The default on two logical CPUs is $2 \times 32 = 64$ even when the pool admits 128 leases. The divisor $S$ below counts active shard sessions, not the number of priority stripes. A full handoff completes one batch and grants the next in the same transaction, so its steady-state $k$ is one. For an explicit 128-lease comparison use `hosted128`.
 
-$$\text{commits/job}_{\min}(k, B, N) = \frac{k}{B} + \frac{r_{\text{tail}}}{N}$$
-
-where $r_{\text{tail}} \in [1, 2S]$ accounts for initial ramp-up and final drain-tail partial batches ($r_{\text{tail}} / N \le 0.0004$ at $N = 20,000$). Because PostgreSQL's WAL writer coalesces concurrent backend commits landing within the same physical `fdatasync` window, WAL syncs satisfy $s_{\text{job}} \le \text{commits/job}$.
+For full batches, the steady-state commit floor is $k/B$. Partial batches, initial grants and final settlements add transactions. The measured database counters also include other sessions. WAL flushes and transactions are separate counters. Group commit can share one flush and WAL activity outside the handler can add flushes.
 
 | Dispatch Regime | Window $W$ | Stripes $S$ | Batch $B = W/S$ | Phases $k$ | Theoretical Floor ($k / B$) | Measured `commits/job` (20k) | Measured `wal_syncs/job` (20k) | Deviation from Floor |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`Bifrost.Server` HTTP/2** (`bifrost-server`) | `256` | `1` (4 lanes) | `256` (coalesced) | `1`–`2` | **`0.0039 – 0.0078`** | **`0.0066`** | **`0.0069`** (~`145` jobs/sync) | Within theoretical band |
-| **Embedded `Fifo` (`hosted` / `default`)** | `128` | `1` | `128` | `1`–`2` | **`0.0078 – 0.0156`** | **`0.0162` / `0.0166`** | **`0.0160` / `0.0163`** (~`62` jobs/sync) | `+3.8%` (ramp + tail batches) |
-| **Embedded `Relaxed` (`hosted`)** | `128` | `2` | `64` | `2` | **`0.03125`** (`2 / 64`) | **`0.0322`** | **`0.0316`** (~`31.6` jobs/sync) | **`+3.0%`** |
-| **Embedded `KeyedRelaxed` (`hosted`)** | `128` | `2` | `64` | `2` | **`0.03125`** (`2 / 64`) | **`0.0323`** | **`0.0316`** (~`31.6` jobs/sync) | **`+3.4%`** |
-| **Embedded `Fifo` (`strict4`, claim-on-complete)** | `4` | `1` | `4` | `1` | **`0.2500`** (`1 / 4`) | **`0.2543`** | **`0.2536`** | **`+1.7%`** (was `2.002` in `v4.1.0-rc.7`) |
+| **`Bifrost.Server` HTTP/2** (`bifrost-server`) | `128` | `1` (coalesced) | `128` (coalesced) | `1`–`2` | **`0.0078 – 0.0156`** | **`0.0066`†** | **`0.0069`** (~`145` jobs/sync) | Sub-2 s `pg_stat` window† |
+| **Embedded `Fifo` (`hosted` / `default`)** | `64` | `1` | `64` | `1` | **`0.015625`** | **`0.0162` / `0.0166`** | **`0.0160` / `0.0163`** | +3.7% / +6.2% |
+| **Embedded `Relaxed` (`hosted`)** | `64` | `2` | `32` | `1` | **`0.03125`** | **`0.0322`** | **`0.0316`** | +3.0% |
+| **Embedded `KeyedRelaxed` (`hosted`)** | `64` | `2` | `32` | `1` | **`0.03125`** | **`0.0323`** | **`0.0316`** | +3.4% |
+| **Embedded `Fifo` (`strict4`, claim-on-complete)** | `4` | `1` | `4` | `1` | **`0.2500`** (`1 / 4`) | **`0.2543`** | **`0.2536`** | **`+1.7%`** (was `0.3351` in `v4.1.0-rc.7`) |
 | **Embedded `KeyedRelaxed` (`strict4`)** | `4` | `1` | `4` | `1` | **`0.2500`** (`1 / 4`) | **`0.2543`** | **`0.2538`** | **`+1.7%`** |
 | **Embedded `Relaxed` (`strict4`, 2 stripes × 2)** | `4` | `2` | `2` | `1` | **`0.5000`** (`1 / 2`) | **`0.5071`** | **`0.5047`** | **`+1.4%`** |
 
-Every policy sits within **1.4%–3.8%** of its exact $k / B$ lower bound.
+†`Bifrost.Server` runs with an in-flight window of `W = 128` (`inflight = 128` in [`g3-summary.csv`](postgres-dispatch-2026-12-10-g3-summary.csv)) and `MaxGroupCommitBatchSize = 128` (theoretical `1/128 = 0.0078` to `2/128 = 0.0156`). Its measured `0.0066` `commits/job` reflects coarse ~1-second `pg_stat_database.xact_commit` reporting over a sub-2-second (`1.39 s`) cell.
+
+The [Azure follow-up](2026-12-11-dispatch-bounds.md) measures both effective windows and reports the throughput and latency limits separately.
 
 ---
 
@@ -109,10 +109,10 @@ Let $\tau_{\text{inline}} = 0.5\text{ ms}$ be the synchronous inline execution b
 
 1. **Regime A — Synchronous sub-`0.5 ms` in-process handlers ($L_{\text{handler}} \approx 0 < \tau_{\text{inline}}$, no priority ranking):**
    - `Fifo hosted` stays in $k = 1$ phase ($c_{\text{store}} = 0.0319\text{ ms}$, $s_{\text{job}} = 0.0160$), reaching **`24,064.5 jobs/s`**.
-   - `Relaxed hosted` runs $k = 2$ phases asynchronously through `CPQ` ($c_{\text{store}} = 0.0765\text{ ms}$, $s_{\text{job}} = 0.0316$), reaching **`20,267.5 jobs/s`**.
+   - `Relaxed hosted` uses one steady-state handoff transaction per shard batch through `CPQ` ($c_{\text{store}} = 0.0765\text{ ms}$, $s_{\text{job}} = 0.0316$), reaching **`20,267.5 jobs/s`**.
 2. **Regime B — Asynchronous I/O handlers ($L_{\text{handler}} > 0$ async: HTTP/2, LLM, DB, or `default` 2-phase drain):**
-   - Both policies must materialize leases ($k = 2$). `Fifo` has $S = 1$ serialized SQL head, so every network + WAL stall leaves workers waiting on one head (`14,872.1 jobs/s` at $W = 128$; `1,715.3 jobs/s` at $W = 4$).
-   - `Relaxed` overlaps $S = 2$ striped SQL sessions feeding the lock-free `CPQ`, hiding per-shard round-trip latency and delivering **`19,323.7 jobs/s` (+30%)** at $W = 128$ and **`3,299.5 jobs/s` (+92%)** at $W = 4$, while bounding run-to-run jitter (`spread 1.37x` vs `Fifo`'s `2.45x`).
+   - Both policies must materialize leases. A handoff amortizes the grant and completion into one transaction. `Fifo` has $S = 1$ serialized SQL head, so every network + WAL stall leaves workers waiting on one head (`14,872.1 jobs/s` with `1.73x` spread in `default` 20k at $W = 64$; `1,715.3 jobs/s` in `strict4` 20k at $W = 4$).
+   - `Relaxed` overlaps $S = 2$ striped SQL sessions feeding the lock-free `CPQ`, hiding per-shard round-trip latency and delivering **`19,323.7 jobs/s` (+30%)** in `default` 20k at $W = 64$ (`2.34x` spread vs `Fifo`'s `1.73x` in `default` mode) and **`3,299.5 jobs/s` (+92%)** in `strict4` 20k at $W = 4$. In `hosted` mode 20k, `Relaxed` bounds run-to-run spread to `1.37x` (`20,267.5 jobs/s`) compared with `Fifo`'s `2.45x` (`24,064.5 jobs/s`).
 3. **Regime C — Multi-tenant fairness (`KeyedRelaxed`, $K$ active keys with per-key caps):**
    - Naive FIFO with key caps suffers $O(K)$ head-of-line scan/rejection amplification; naive per-key row rewriting costs $O(N)$ updates (`24.99M` row updates in Act 0).
    - Resident indexed key-turn markers rotate across $K$ active keys in **$O(1)$ amortized SQL work per shard batch**, adding just `0.0189 ms` (`18.9 µs`) of store CPU per job over unkeyed `Relaxed` (`17,208.7/s` vs `20,267.5/s` — a **15.1% fairness tax**).
@@ -131,6 +131,8 @@ Consider an $M$-step sequential workflow ($M = 3$ in `G1` and `G3`).
   $$\text{commits/step}_{\min} = \frac{M + 1}{M \cdot B_{\text{wf}}} \quad (\text{1 admission} + M \text{ fused step-completion/continuations divided across } B_{\text{wf}} \text{ runs})$$
   - **Embedded `G1` (`2,048` 3-step runs):** Measured **`0.333 commits/run` (`0.111 commits/step`)**, **`0.137` WAL syncs/run (`0.046` syncs/step)**, **`3,011.9 steps/s`** (`1,004.0 runs/s`, **51.9×** over `E1`).
   - **HTTP/2 `Bifrost.Server` `G3` (`2,048` 3-step runs):** Measured **`0.5425 commits/run` (`0.181 commits/step`)**, **`0.3945` WAL syncs/run (`0.132` syncs/step)**, **`4,770.6 steps/s`** (`1,590.2 runs/s`, **82.3×** over `E1`, **1.29×** in-process Go DBOS `3,693.0 steps/s`).
+
+For [completed workflow targets](PERFORMANCE.md#postgresql-dispatch-and-completed-workflows), count durable terminal successes. The historical embedded arm stopped at the expected number of allocator outcomes, so its 1,004.0 runs/s is a proxy. The HTTP/2 arm also checked terminal success. The two-vCPU budget for the proposed 4,000 embedded and 3,333 HTTP/2 workflows/s is approximately 0.500 and 0.600 ms of store CPU per completed run at full utilization.
 
 ### 5.2 Store-CPU & Relational Write Roofline on Multi-Step Workflows
 
@@ -156,12 +158,14 @@ With $\Delta t_{\text{producer}} = 5\text{ ms}$ (mean phase offset `2.5 ms`) and
 
 ### 6.2 High-Rate Queueing Stability Condition ($\lambda = 4,000\text{/s}$)
 
-By queueing theory ($M/G/1$ batch-service discipline), the queue remains stable ($0/5$ saturated runs, bounded `p99`) if and only if the single-head service capacity at realized micro-batch size $\bar{b}(\lambda) = \max(1, \lambda \cdot t_{\text{cycle}})$ exceeds $\lambda$:
+By queueing theory ($M/G/1$ batch-service discipline), let $\mu(b) = b / t_{\text{cycle}}(b)$ be the batch-service capacity at batch size $b \in [1, B_{\max}]$. The queue remains stable ($0/5$ saturated runs, bounded `p99`) if and only if the arrival rate $\lambda$ stays below full-batch service capacity $\mu(B_{\max})$:
 
-$$\mu(\lambda) = \frac{\bar{b}(\lambda)}{t_{\text{cycle}}(\bar{b})} > \lambda \iff t_{\text{fixed\_cycle}} < \frac{B_{\max}}{\lambda}$$
+$$\lambda < \mu(B_{\max}) = \frac{B_{\max}}{t_{\text{cycle}}(B_{\max})} \iff t_{\text{cycle}}(B_{\max}) < \frac{B_{\max}}{\lambda}$$
 
-- Pre-`4.2.0` (`v4.1.0-rc.7`), ordered `Fifo` claimed only small per-wake slices while paying full round-trip + `fdatasync` overhead, capping $\mu \approx 1,822\text{/s} < 4,000\text{/s}$ (`5/5` saturated).
-- With `D1` micro-batched wake coalescing ($B_{\max} = 128$, $\bar{b} \approx 23\text{–}60$ jobs per `~6–15 ms` cycle), service capacity rises to $\mu > 20,000\text{/s} \gg 4,000\text{/s}$ ($\rho = \lambda / \mu \approx 0.20$), yielding **`0/5` saturated runs** with **`p50 5.87 ms / p99 10.33 ms`** (embedded `Fifo`) and **`p50 15.15 ms / p99 24.06 ms`** (HTTP/2 `Bifrost.Server`, **3.48× lower `p99`** than Restate's `83.69 ms`).
+Below saturation ($\lambda < \mu(B_{\max})$), steady-state flow conservation fixes the realized batch size at $\bar{b}(\lambda) = \min\!\left(B_{\max},\; \max\!\left(1,\; \lambda \cdot t_{\text{cycle}}(\bar{b})\right)\right)$, where the realized departure rate satisfies $\bar{b}(\lambda) / t_{\text{cycle}}(\bar{b}) = \lambda$ for $1 < \bar{b}(\lambda) < B_{\max}$ while reserve service capacity remains $\mu(B_{\max}) > \lambda$.
+
+- Pre-`4.2.0` (`v4.1.0-rc.7`), ordered `Fifo` claimed only small per-wake slices while paying full round-trip + `fdatasync` overhead, capping $\mu(B_{\max}) \approx 1,822\text{/s} < 4,000\text{/s}$ (`5/5` saturated).
+- With `D1` micro-batched wake coalescing ($B_{\max} = 64$ embedded / $128$ server, $\bar{b} \approx 23\text{–}60$ jobs per `~6–15 ms` cycle), service capacity rises to $\mu(B_{\max}) > 20,000\text{/s} \gg 4,000\text{/s}$ ($\rho = \lambda / \mu(B_{\max}) \approx 0.20$), yielding **`0/5` saturated runs** with **`p50 5.87 ms / p99 10.33 ms`** (embedded `Fifo`) and **`p50 15.15 ms / p99 24.06 ms`** (HTTP/2 `Bifrost.Server`, **3.48× lower `p99`** than Restate's `83.69 ms`).
 
 ---
 
@@ -169,7 +173,7 @@ $$\mu(\lambda) = \frac{\bar{b}(\lambda)}{t_{\text{cycle}}(\bar{b})} > \lambda \i
 
 | System Bound | Theoretical Limit (2 Store + 2 Worker vCPUs, `~2k fdatasync/s`) | Verified `v4.2.0` (`e9d5dd90`) | Headroom Assessment |
 | :--- | :--- | :--- | :--- |
-| **Commits / job (`128–256` window)** | `0.0039` (`Server 256`) · `0.0078–0.0156` (`Fifo 128`) · `0.03125` (`Relaxed 2×64`) | **`0.0066` · `0.0162` · `0.0322`** | **At theoretical floor** (`< 4%` delta) |
+| **Commits / job (`64–128` window)** | `0.0078–0.0156` (`Server 128`) · `0.015625` (`Fifo 64`) · `0.03125` (`Relaxed 2×32`) | **`0.0066`† · `0.0162` · `0.0322`** | **At theoretical floor** (`< 4%` embedded delta; †1.39 s cell under ~1 s `pg_stat_database.xact_commit` flush) |
 | **Commits / job (`strict4` cap)** | `0.2500` (`1 / 4` fused claim-on-complete) | **`0.2543`** | **At theoretical floor** (`+1.7%` delta) |
 | **1-phase SQL WAL bytes / job** | `~900 – 1,000 B/job` (heap + B-tree + amortized 8 KiB FPI) | **`967.3 – 969.3 B/job`** | **At paged-SQL floor** |
 | **2-phase leased SQL WAL bytes / job** | `~1,250 – 1,600 B/job` (with `open_work` + HOT virtual outcome) | **`1,287.7 – 1,525.4 B/job`** | **Near paged-SQL floor** |
@@ -177,4 +181,5 @@ $$\mu(\lambda) = \frac{\bar{b}(\lambda)}{t_{\text{cycle}}(\bar{b})} > \lambda \i
 | **Keyed fairness tax (8 keys)** | $O(1)$ resident turn rotation (`~10–20%` CPU delta) | **`15.1%`** (`17,209/s` vs `20,268/s`) | **At design target** (`spread 1.18x`) |
 | **Embedded `Relaxed` `4,000/s` open-loop `p99`** | Should approach `Fifo` / `Server` (`~15–25 ms`) via low-depth stripe collapse | **`74.46 ms`** (`p50 19.28 ms`) | **Actionable headroom** (partial-stripe rotation wait) |
 | **`Fifo` single-head 20k burst spread** | `~1.2–1.5x` if immune to single-head dirty-page flush stalls | **`2.45x`** (`9.9k–24.3k/s`) | **Structural 1-head sensitivity** (mitigated by `Relaxed` `1.37x`) |
-| **3-step HTTP/2 workflow throughput** | `~7,180 steps/s` at current `0.836 ms/run` store CPU; higher if `13 KiB/run` WAL shrinks | **`4,770.6 steps/s`** (`1,590.2 runs/s`) | **Actionable headroom** (compact JSONB/memo/cursor WAL) |
+| **3-step embedded workflow throughput** | ~2,413 workflows/s at 0.8290 ms/run store CPU | 1,004.0 runs/s by step count | Verify terminal success and reduce continuation overhead |
+| **3-step HTTP/2 workflow throughput** | ~2,393 workflows/s at 0.8357 ms/run store CPU | **1,590.2 completed workflows/s** (4,770.6 steps/s) | **Actionable headroom** (compact JSONB/memo/cursor WAL) |

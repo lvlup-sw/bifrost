@@ -170,7 +170,7 @@ internal static class Program
         await using StreamWriter? fileWriter = outputPath is not null ? new StreamWriter(outputPath) : null;
         await EmitLineAsync(
             fileWriter,
-            "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,run");
+            "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows,run");
 
         foreach (string mode in modes)
         {
@@ -190,7 +190,10 @@ internal static class Program
                 {
                     string row = await RestateBenchRunner
                         .RunCellInFreshContainerAsync(containerEngine, restateImage, mode, jobs, storeCpuset);
-                    await EmitLineAsync(fileWriter, string.Create(CultureInfo.InvariantCulture, $"{row},{run}"));
+                    string completed = mode.EndsWith("-workflow", StringComparison.Ordinal)
+                        ? jobs.ToString(CultureInfo.InvariantCulture)
+                        : string.Empty;
+                    await EmitLineAsync(fileWriter, string.Create(CultureInfo.InvariantCulture, $"{row},{completed},{run}"));
                 }
             }
         }

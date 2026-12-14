@@ -42,7 +42,9 @@ public sealed record TaskLedger : ITaskLedger
 
     private readonly string? _verifiedRequest;
     private readonly IReadOnlyList<TaskEntry>? _verifiedTasks;
-    private readonly string? _verifiedContentHash;
+    private readonly ContentDigest _verifiedDigest;
+    private readonly bool _hasVerifiedDigest;
+    private string? _contentHash;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="TaskLedger"/> class.
@@ -51,22 +53,27 @@ public sealed record TaskLedger : ITaskLedger
     {
     }
 
+    /// <remarks>
+    /// The ledger keeps the 32-byte digest inline and makes the hexadecimal <see cref="ContentHash"/> text
+    /// only when a caller reads it. It initializes the cache before marking the digest as verified.
+    /// </remarks>
     [SetsRequiredMembers]
     private TaskLedger(
         string ledgerId,
         string originalRequest,
         IReadOnlyList<TaskEntry> tasks,
         DateTimeOffset createdAt,
-        string contentHash)
+        in ContentDigest digest)
     {
         LedgerId = ledgerId;
         OriginalRequest = originalRequest;
         Tasks = tasks;
         CreatedAt = createdAt;
-        ContentHash = contentHash;
+        ContentHash = null!;
         _verifiedRequest = originalRequest;
         _verifiedTasks = tasks;
-        _verifiedContentHash = contentHash;
+        _verifiedDigest = digest;
+        _hasVerifiedDigest = true;
     }
 
     /// <inheritdoc />
@@ -82,7 +89,17 @@ public sealed record TaskLedger : ITaskLedger
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
 
     /// <inheritdoc />
-    public required string ContentHash { get; init; }
+    /// <remarks>
+    /// A ledger made by <see cref="Create"/>, <see cref="WithTask"/> or <see cref="WithUpdatedTask"/> makes this text
+    /// from its inline digest on the first read. An explicit null from a caller or serializer is an invalid hash.
+    /// </remarks>
+    public required string ContentHash
+    {
+        get => _contentHash ??= MaterializeContentHash();
+        // A record copy already carries the digest. Explicitly clearing its hash must
+        // invalidate the copy instead of asking the getter to regenerate the digest.
+        init => _contentHash = value ?? (_hasVerifiedDigest ? string.Empty : null);
+    }
 
     /// <summary>
     /// Creates a new task ledger from a user request and decomposed tasks.
@@ -98,14 +115,15 @@ public sealed record TaskLedger : ITaskLedger
 
         var ledgerId = $"ledger-{Guid.NewGuid():N}";
         var chunkedTasks = ChunkedAppendList<TaskEntry>.FromReadOnlyList(tasks);
-        var contentHash = ComputeContentHash(originalRequest, chunkedTasks);
+        var digest = default(ContentDigest);
+        ComputeContentDigest(originalRequest, chunkedTasks, digest);
 
         return new TaskLedger(
             ledgerId,
             originalRequest,
             chunkedTasks,
             DateTimeOffset.UtcNow,
-            contentHash);
+            digest);
     }
 
     /// <inheritdoc />
@@ -116,14 +134,15 @@ public sealed record TaskLedger : ITaskLedger
         var baseTasks = Tasks as ChunkedAppendList<TaskEntry>
             ?? ChunkedAppendList<TaskEntry>.FromReadOnlyList(Tasks);
         var newTasks = baseTasks.AppendOne(task);
-        var newHash = ComputeContentHash(OriginalRequest, newTasks);
+        var digest = default(ContentDigest);
+        ComputeContentDigest(OriginalRequest, newTasks, digest);
 
         return new TaskLedger(
             LedgerId,
             OriginalRequest,
             newTasks,
             CreatedAt,
-            newHash);
+            digest);
     }
 
     /// <inheritdoc />
@@ -146,14 +165,15 @@ public sealed record TaskLedger : ITaskLedger
             throw new KeyNotFoundException($"Task with ID '{taskId}' not found in ledger.");
         }
 
-        var newHash = ComputeContentHash(OriginalRequest, newTasks);
+        var digest = default(ContentDigest);
+        ComputeContentDigest(OriginalRequest, newTasks, digest);
 
         return new TaskLedger(
             LedgerId,
             OriginalRequest,
             newTasks,
             CreatedAt,
-            newHash);
+            digest);
     }
 
     /// <inheritdoc />
@@ -211,11 +231,16 @@ public sealed record TaskLedger : ITaskLedger
     /// <inheritdoc />
     public bool VerifyIntegrity()
     {
-        if (_verifiedContentHash is not null
+        if (!_hasVerifiedDigest && _contentHash is null)
+        {
+            return false;
+        }
+
+        if (_hasVerifiedDigest
             && ReferenceEquals(_verifiedRequest, OriginalRequest)
             && ReferenceEquals(_verifiedTasks, Tasks))
         {
-            return string.Equals(ContentHash, _verifiedContentHash, StringComparison.Ordinal);
+            return _contentHash is null || MatchesDigest(_contentHash, _verifiedDigest);
         }
 
         var computedHash = ComputeContentHash(OriginalRequest, Tasks);
@@ -268,8 +293,20 @@ public sealed record TaskLedger : ITaskLedger
     /// <returns>The 64-character lowercase hexadecimal SHA-256 digest.</returns>
     internal static string ComputeContentHash(string originalRequest, IReadOnlyList<TaskEntry> tasks)
     {
+        var digest = default(ContentDigest);
+        ComputeContentDigest(originalRequest, tasks, digest);
+        return Convert.ToHexStringLower(digest);
+    }
+
+    /// <summary>
+    /// Computes the length-prefixed UTF-8 SHA-256 content digest into <paramref name="digest"/> with no heap allocation.
+    /// </summary>
+    /// <param name="originalRequest">The original request text.</param>
+    /// <param name="tasks">The ordered task entries.</param>
+    /// <param name="digest">Receives the 32-byte SHA-256 digest.</param>
+    internal static void ComputeContentDigest(string originalRequest, IReadOnlyList<TaskEntry> tasks, Span<byte> digest)
+    {
         Span<byte> scratch = stackalloc byte[ScratchBufferSize];
-        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
         var pos = 0;
         IncrementalHash? hasher = null;
         var hasherReset = false;
@@ -332,8 +369,6 @@ public sealed record TaskLedger : ITaskLedger
                 hasher.GetHashAndReset(digest);
                 hasherReset = true;
             }
-
-            return Convert.ToHexStringLower(digest);
         }
         finally
         {
@@ -434,5 +469,31 @@ public sealed record TaskLedger : ITaskLedger
             hasher.AppendData(scratch[..pos]);
             pos = 0;
         }
+    }
+
+    private static bool MatchesDigest(string contentHash, in ContentDigest digest)
+    {
+        Span<char> expected = stackalloc char[SHA256.HashSizeInBytes * 2];
+        _ = Convert.TryToHexStringLower(digest, expected, out _);
+        return contentHash.AsSpan().SequenceEqual(expected);
+    }
+
+    private string MaterializeContentHash()
+    {
+        if (!_hasVerifiedDigest)
+        {
+            throw new InvalidOperationException("The task ledger has no content hash.");
+        }
+
+        return Convert.ToHexStringLower(_verifiedDigest);
+    }
+
+    /// <summary>
+    /// The 32-byte SHA-256 content digest, stored inline in the ledger object.
+    /// </summary>
+    [InlineArray(SHA256.HashSizeInBytes)]
+    internal struct ContentDigest
+    {
+        private byte _element0;
     }
 }

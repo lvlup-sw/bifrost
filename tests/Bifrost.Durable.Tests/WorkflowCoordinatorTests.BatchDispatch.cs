@@ -201,6 +201,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         var claims = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default);
         await Assert.That(claims!.Count).IsEqualTo(2);
+        var emptyWhileActive = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default);
+        await Assert.That(emptyWhileActive?.Count).IsEqualTo(0);
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(1L);
 
         await using (var scope = fixture.OpenEffectScope())
@@ -220,7 +222,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         var emptyAfterDrain = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default);
-        await Assert.That(emptyAfterDrain!.Count).IsEqualTo(0);
+        await Assert.That(emptyAfterDrain?.Count).IsEqualTo(0);
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(0L);
 
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), inputs);

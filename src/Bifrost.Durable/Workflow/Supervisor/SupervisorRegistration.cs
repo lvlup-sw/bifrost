@@ -1,3 +1,5 @@
+using System.Reflection;
+
 using Bifrost.Durable;
 using Marten;
 
@@ -117,13 +119,29 @@ public static class SupervisorRegistration
 
     private sealed class SupervisorStartup(IServiceScopeFactory scopes) : IHostedLifecycleService
     {
+        private static readonly FieldInfo RoutesField =
+            typeof(DurableDispatchRoutes).GetField("routes", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("DurableDispatchRoutes.routes field was not found.");
+
         public async Task StartingAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             await using var scope = scopes.CreateAsyncScope();
             var services = scope.ServiceProvider;
             var routes = services.GetRequiredService<DurableDispatchRoutes>();
-            routes.RequireSupervisorBudget(services.GetRequiredService<SupervisorLimits>().Budget);
+            var limits = services.GetRequiredService<SupervisorLimits>();
+            routes.RequireSupervisorBudget(limits.Budget);
+            var registeredRoutes = RoutesField.GetValue(routes) as IReadOnlyDictionary<(string Graph, VersionedKey Job), DurableJobRoute>
+                ?? throw new InvalidOperationException("DurableDispatchRoutes route table could not be read.");
+            foreach (var route in registeredRoutes.Values)
+            {
+                if (route.LaunchSpend is { } routeLaunchSpend && routeLaunchSpend > limits.SpendLimit)
+                {
+                    throw new InvalidOperationException(
+                        $"Route '{route.Job}' declares LaunchSpend ({routeLaunchSpend}) exceeding SupervisorLimits.SpendLimit ({limits.SpendLimit}).");
+                }
+            }
+
             await services.GetRequiredService<AttemptSupervisor>()
                 .VerifyRecoveryConfigurationAsync(services.GetService<RecoveryRuntimeSession>(), cancellationToken);
             await using var read = services.GetRequiredService<IDocumentStore>().QuerySession();
@@ -136,7 +154,7 @@ public static class SupervisorRegistration
             _ = await read.Query<WorkflowDependencyTransition>().AnyAsync(cancellationToken);
 
             if (services.GetService<SupervisorPollingPolicy>() is { } polling &&
-                polling.Interval >= services.GetRequiredService<SupervisorLimits>().HeartbeatLease / 2)
+                polling.Interval >= limits.HeartbeatLease / 2)
             {
                 throw new InvalidOperationException("The supervisor polling interval must be less than half its heartbeat lease.");
             }

@@ -220,8 +220,14 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     }
                 }
 
-                var budget = await this.ReadBudgetAsync(context, cancellationToken);
                 long launchSpend = visit.Route.LaunchSpend ?? limits.LaunchSpend;
+                if (launchSpend <= 0 || launchSpend > limits.SpendLimit)
+                {
+                    throw new InvalidOperationException(
+                        $"Route LaunchSpend ({launchSpend}) must be positive and cannot exceed SupervisorLimits.SpendLimit ({limits.SpendLimit}).");
+                }
+
+                var budget = await this.ReadBudgetAsync(context, cancellationToken);
                 var throttled = last;
                 if (resume)
                 {

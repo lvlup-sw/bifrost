@@ -248,6 +248,10 @@ export interface MigrationReplayDataset {
     restateVersion: string;
     dbosVersion: string;
     reproduceCommand: string;
+    commit?: string;
+    build?: string;
+    walSegmentMb?: number;
+    recycledWal?: boolean;
     /** Date of the session every shootout number comes from, and its interleaved rounds. */
     session?: string;
     repeats?: number;
@@ -255,6 +259,26 @@ export interface MigrationReplayDataset {
   acts: MigrationAct[];
   referenceLines: CompetitorReferenceLine[];
   shootoutArms: ShootoutArm[];
+  workflowResults?: Array<{
+    arm: string;
+    engine: string;
+    workload: string;
+    depth: number;
+    runs: number;
+    completedPerSec: number;
+    minimum: number;
+    maximum: number;
+    storeCpuMs: number | null;
+    walBytes: number | null;
+  }>;
+  pacedResults?: Array<{
+    arm: string;
+    rate: number;
+    saturated: number;
+    p50Ms: number;
+    p99Ms: number;
+    worstP99Ms: number;
+  }>;
   walCompaction: WalCompactionRow[];
 }
 

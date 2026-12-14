@@ -925,6 +925,7 @@ public static class BifrostServerRegistration
             dataSourceResolver,
             dispatcherOptions =>
             {
+                dispatcherOptions.RequireCommittedLease = true;
                 dispatcherOptions.WorkerCount = workerCount;
                 dispatcherOptions.PrefetchPerWorker = Math.Max(1, (cap / workerCount) - 1);
                 dispatcherOptions.LeaseDuration = options.StepLeaseDuration;
