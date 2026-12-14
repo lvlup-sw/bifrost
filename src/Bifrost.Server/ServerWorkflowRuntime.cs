@@ -572,7 +572,7 @@ public sealed partial class ServerWorkflowRuntime
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentNullException.ThrowIfNull(request);
-        this.ValidateStateEnvelope(request.InitialState);
+        var validatedInitial = this.ValidateAndPrepareStateEnvelope(request.InitialState);
 
         if (this.knownStartedRuns.ContainsKey((tenant, request.WorkflowName, request.WorkflowVersion, request.Scope)))
         {
@@ -617,7 +617,26 @@ public sealed partial class ServerWorkflowRuntime
             continuation = evalResult.Continuation;
         }
 
-        var validatedNext = this.ValidateAndPrepareStateEnvelope(continuation.NextState);
+        ValidatedStateEnvelope validatedNext;
+        if (ReferenceEquals(continuation.NextState, request.InitialState))
+        {
+            validatedNext = validatedInitial;
+        }
+        else if (continuation.NextState is { Payload: JsonElement nextPayload } nextEnv &&
+                 nextEnv.SchemaVersion == request.InitialState.SchemaVersion &&
+                 nextEnv.MaxInlineBytes == request.InitialState.MaxInlineBytes &&
+                 string.Equals(nextEnv.SchemaId, request.InitialState.SchemaId, StringComparison.Ordinal) &&
+                 string.Equals(nextEnv.Encoding, request.InitialState.Encoding, StringComparison.Ordinal) &&
+                 string.Equals(nextEnv.Digest, request.InitialState.Digest, StringComparison.Ordinal) &&
+                 JsonMarshal.GetRawUtf8Value(validatedInitial.Payload).SequenceEqual(JsonMarshal.GetRawUtf8Value(nextPayload)))
+        {
+            validatedNext = new ValidatedStateEnvelope(nextPayload, validatedInitial.IsCompactInline);
+        }
+        else
+        {
+            validatedNext = this.ValidateAndPrepareStateEnvelope(continuation.NextState);
+        }
+
         return await this.CommitNewWorkflowRunAsync(
             tenant,
             request.WorkflowName,

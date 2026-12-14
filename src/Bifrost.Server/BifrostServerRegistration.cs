@@ -241,7 +241,7 @@ public static class BifrostServerRegistration
                 return authFailure;
             }
 
-            var request = await ReadSpanOrStreamJsonBodyAsync(http, ServerWireJson.ServerWorkflowStartRequest, cancellationToken);
+            var request = await ReadWorkflowStartRequestAsync(http, cancellationToken);
             if (request is null)
             {
                 return Results.BadRequest();
@@ -252,7 +252,7 @@ public static class BifrostServerRegistration
                 var snapshot = await runtime.StartWorkflowAsync(tenant, request, cancellationToken);
                 http.Response.StatusCode = StatusCodes.Status201Created;
                 http.Response.ContentType = "application/json; charset=utf-8";
-                HttpStepExecutor.SerializeToBuffer(http.Response.BodyWriter, snapshot, ServerWireJson.ServerWorkflowSnapshot);
+                HttpStepExecutor.WriteWorkflowSnapshotToBuffer(http.Response.BodyWriter, snapshot);
                 _ = await http.Response.BodyWriter.FlushAsync(cancellationToken);
                 return Results.Empty;
             }
@@ -1153,6 +1153,50 @@ public static class BifrostServerRegistration
         }
 
         return builder.ConnectionString;
+    }
+
+    private static async ValueTask<ServerWorkflowStartRequest?> ReadWorkflowStartRequestAsync(
+        HttpContext http,
+        CancellationToken cancellationToken)
+    {
+        PipeReader reader = http.Request.BodyReader;
+        while (true)
+        {
+            ReadResult read = await reader.ReadAsync(cancellationToken);
+            ReadOnlySequence<byte> buffer = read.Buffer;
+            if (read.IsCompleted)
+            {
+                if (buffer.IsEmpty)
+                {
+                    reader.AdvanceTo(buffer.End);
+                    return null;
+                }
+
+                if (buffer.IsSingleSegment)
+                {
+                    ReadOnlySpan<byte> span = buffer.FirstSpan;
+                    if (!span.StartsWith(Utf8Bom))
+                    {
+                        ServerWorkflowStartRequest? parsed = HttpStepExecutor.TryReadFastWorkflowStartRequest(span, out var fast)
+                            ? fast
+                            : JsonSerializer.Deserialize(span, ServerWireJson.ServerWorkflowStartRequest);
+                        reader.AdvanceTo(buffer.End);
+                        return parsed;
+                    }
+                }
+
+                reader.AdvanceTo(buffer.Start);
+                return await DeserializeStreamWithBomSupportAsync(reader, ServerWireJson.ServerWorkflowStartRequest, cancellationToken);
+            }
+
+            if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
+            {
+                reader.AdvanceTo(buffer.Start);
+                return await DeserializeStreamWithBomSupportAsync(reader, ServerWireJson.ServerWorkflowStartRequest, cancellationToken);
+            }
+
+            reader.AdvanceTo(buffer.Start, buffer.End);
+        }
     }
 
     private static async ValueTask<T?> ReadSpanOrStreamJsonBodyAsync<T>(

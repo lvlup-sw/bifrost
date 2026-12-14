@@ -30,6 +30,9 @@ namespace Bifrost.Server;
 /// </summary>
 public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 {
+    internal static readonly IReadOnlyDictionary<string, int> SharedEmptyLoops =
+        new Dictionary<string, int>(0, StringComparer.Ordinal).AsReadOnly();
+
     private static readonly MediaTypeWithQualityHeaderValue NdjsonAcceptHeader = new("application/x-ndjson");
     private static readonly MediaTypeHeaderValue JsonContentTypeHeader = new("application/json");
 
@@ -278,17 +281,15 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
         }
 
-        string leaseToken = this.tokenCodec.Mint(new ScopedLeaseTokenClaims
-        {
-            Tenant = request.Address.Tenant,
-            Scope = request.Address.Scope,
-            EffectScope = effectScope,
-            InvocationId = request.Address.InvocationId,
-            WorkId = request.WorkId,
-            LeaseId = request.LeaseId,
-            Generation = request.Address.Generation,
-            ExpiresAtUtc = request.ExecutionDeadline,
-        });
+        string leaseToken = this.tokenCodec.Mint(
+            request.Address.Tenant,
+            request.Address.Scope,
+            effectScope,
+            request.Address.InvocationId,
+            request.WorkId,
+            request.LeaseId,
+            request.Address.Generation,
+            request.ExecutionDeadline);
 
         using var activity = BifrostServerTelemetry.StartOutboundActivity("bifrost.server.step.execute");
         activity?.SetTag("bifrost.invocation.id", request.Address.InvocationId);
@@ -439,8 +440,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
                             if (!IsAsciiWhitespace(lineSpan))
                             {
-                                frame = JsonSerializer.Deserialize(lineSpan, ServerWireJson.StepStreamFrameV1)
-                                    ?? throw new InvalidOperationException("Handler returned a null NDJSON frame.");
+                                frame = DeserializeStepStreamFrame(lineSpan);
                                 haveLine = true;
                             }
                             else
@@ -460,8 +460,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
                             if (!IsAsciiWhitespace(tailSpan))
                             {
-                                frame = JsonSerializer.Deserialize(tailSpan, ServerWireJson.StepStreamFrameV1)
-                                    ?? throw new InvalidOperationException("Handler returned a null NDJSON frame.");
+                                frame = DeserializeStepStreamFrame(tailSpan);
                                 haveLine = true;
                             }
                             else
@@ -760,6 +759,1195 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         using var pooled = new PooledUtf8BufferWriter(512, returnToPoolOnDispose: true);
         SerializeToBuffer(pooled, value, typeInfo);
         return Encoding.UTF8.GetString(pooled.WrittenSpan);
+    }
+
+    internal static void WriteLeaseTokenClaimsToBuffer(
+        IBufferWriter<byte> bufferWriter,
+        string tenant,
+        string scope,
+        string effectScope,
+        Guid invocationId,
+        Guid workId,
+        Guid leaseId,
+        long generation,
+        DateTimeOffset expiresAtUtc)
+    {
+        Utf8JsonWriter? writer = reusableJsonWriter;
+        reusableJsonWriter = null;
+        if (writer is null)
+        {
+            writer = new Utf8JsonWriter(bufferWriter);
+        }
+        else
+        {
+            writer.Reset(bufferWriter);
+        }
+
+        try
+        {
+            writer.WriteStartObject();
+            writer.WriteString("t"u8, tenant);
+            writer.WriteString("s"u8, scope);
+            writer.WriteString("es"u8, effectScope);
+            writer.WriteString("i"u8, invocationId);
+            writer.WriteString("w"u8, workId);
+            writer.WriteString("l"u8, leaseId);
+            writer.WriteNumber("g"u8, generation);
+            writer.WriteString("e"u8, expiresAtUtc);
+            writer.WriteEndObject();
+            writer.Flush();
+        }
+        finally
+        {
+            writer.Reset();
+            reusableJsonWriter = writer;
+        }
+    }
+
+    internal static void WriteWorkflowSnapshotToBuffer(IBufferWriter<byte> bufferWriter, ServerWorkflowSnapshot snapshot)
+    {
+        if (snapshot.State is not { Encoding: "inline", Digest.Length: >= 71, Payload: JsonElement statePayload } ||
+            string.IsNullOrWhiteSpace(snapshot.State.SchemaId))
+        {
+            SerializeToBuffer(bufferWriter, snapshot, ServerWireJson.ServerWorkflowSnapshot);
+            return;
+        }
+
+        ReadOnlySpan<byte> statusUtf8 = snapshot.Status switch
+        {
+            ServerWorkflowRunStatus.Running => "Running"u8,
+            ServerWorkflowRunStatus.Waiting => "Waiting"u8,
+            ServerWorkflowRunStatus.Paused => "Paused"u8,
+            ServerWorkflowRunStatus.Succeeded => "Succeeded"u8,
+            ServerWorkflowRunStatus.Failed => "Failed"u8,
+            ServerWorkflowRunStatus.ReviewRequired => "ReviewRequired"u8,
+            ServerWorkflowRunStatus.Cancelled => "Cancelled"u8,
+            _ => default,
+        };
+        if (statusUtf8.IsEmpty)
+        {
+            SerializeToBuffer(bufferWriter, snapshot, ServerWireJson.ServerWorkflowSnapshot);
+            return;
+        }
+
+        Utf8JsonWriter? writer = reusableJsonWriter;
+        reusableJsonWriter = null;
+        if (writer is null)
+        {
+            writer = new Utf8JsonWriter(bufferWriter);
+        }
+        else
+        {
+            writer.Reset(bufferWriter);
+        }
+
+        try
+        {
+            var st = snapshot.State;
+            writer.WriteStartObject();
+            writer.WriteString("runId"u8, snapshot.RunId);
+            writer.WriteString("tenant"u8, snapshot.Tenant);
+            writer.WriteString("workflowName"u8, snapshot.WorkflowName);
+            writer.WriteNumber("workflowVersion"u8, snapshot.WorkflowVersion);
+            writer.WriteString("scope"u8, snapshot.Scope);
+            writer.WriteString("deploymentId"u8, snapshot.DeploymentId);
+            writer.WriteString("graphDigest"u8, snapshot.GraphDigest);
+            writer.WriteNumber("generation"u8, snapshot.Generation);
+            writer.WriteNumber("revision"u8, snapshot.Revision);
+            writer.WriteString("status"u8, statusUtf8);
+            if (snapshot.CurrentNode is not null)
+            {
+                writer.WriteString("currentNode"u8, snapshot.CurrentNode);
+            }
+
+            writer.WritePropertyName("state"u8);
+            writer.WriteStartObject();
+            writer.WriteString("schemaId"u8, st.SchemaId);
+            writer.WriteNumber("schemaVersion"u8, st.SchemaVersion);
+            writer.WriteString("digest"u8, st.Digest);
+            writer.WriteString("encoding"u8, "inline"u8);
+            writer.WriteNumber("maxInlineBytes"u8, st.MaxInlineBytes);
+            writer.WritePropertyName("payload"u8);
+            statePayload.WriteTo(writer);
+            writer.WriteEndObject();
+
+            writer.WriteString("startedAtUtc"u8, snapshot.StartedAtUtc);
+            writer.WriteString("updatedAtUtc"u8, snapshot.UpdatedAtUtc);
+            writer.WriteEndObject();
+            writer.Flush();
+        }
+        finally
+        {
+            writer.Reset();
+            reusableJsonWriter = writer;
+        }
+    }
+
+    internal static bool TryReadFastWorkflowStartRequest(ReadOnlySpan<byte> utf8, out ServerWorkflowStartRequest? parsed)
+    {
+        parsed = null;
+        try
+        {
+            var reader = new Utf8JsonReader(utf8, isFinalBlock: true, state: default);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return false;
+            }
+
+            string? workflowName = null;
+            int workflowVersion = 1;
+            string? scope = null;
+            StateEnvelopeV1? initialState = null;
+            string? operationKey = null;
+            string? deploymentId = null;
+
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject)
+                {
+                    if (reader.Read() || workflowName is null || scope is null || initialState is null)
+                    {
+                        return false;
+                    }
+
+                    parsed = new ServerWorkflowStartRequest
+                    {
+                        WorkflowName = workflowName,
+                        WorkflowVersion = workflowVersion,
+                        Scope = scope,
+                        InitialState = initialState,
+                        OperationKey = operationKey,
+                        DeploymentId = deploymentId,
+                    };
+                    return true;
+                }
+
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    return false;
+                }
+
+                if (reader.ValueTextEquals("workflowName"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                    {
+                        return false;
+                    }
+
+                    workflowName = reader.GetString();
+                }
+                else if (reader.ValueTextEquals("workflowVersion"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out workflowVersion))
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("scope"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                    {
+                        return false;
+                    }
+
+                    scope = reader.GetString();
+                }
+                else if (reader.ValueTextEquals("initialState"u8))
+                {
+                    if (!reader.Read() || !TryReadFastStateEnvelope(ref reader, out initialState))
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("operationKey"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        operationKey = null;
+                    }
+                    else if (reader.TokenType == JsonTokenType.String)
+                    {
+                        operationKey = reader.GetString();
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("deploymentId"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        deploymentId = null;
+                    }
+                    else if (reader.TokenType == JsonTokenType.String)
+                    {
+                        deploymentId = reader.GetString();
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool TryWriteFastBindingBatchRequest(IBufferWriter<byte> bufferWriter, BindingEvaluateBatchRequestV1 request)
+    {
+        if (request.ProtocolVersion != "1.0" ||
+            string.IsNullOrWhiteSpace(request.DeploymentId) ||
+            request.GraphDigest is not { Length: >= 64 } ||
+            request.Items is not { Count: > 0 } items)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            if (item is null ||
+                item.EvaluateKind != BindingEvaluateKindV1.WorkflowStart ||
+                string.IsNullOrWhiteSpace(item.ItemId) ||
+                string.IsNullOrWhiteSpace(item.WorkflowName) ||
+                item.WorkflowVersion is null ||
+                item.JobName is not null ||
+                item.JobVersion is not null ||
+                item.BindingId is not null ||
+                item.CurrentNode is not null ||
+                item.TargetSchemaVersion is not null ||
+                item.Arguments is not { Count: 0 } ||
+                string.IsNullOrWhiteSpace(item.EvaluatedAtUtc) ||
+                item.CurrentState is not { Encoding: "inline", Digest.Length: >= 71, Payload: JsonElement } ||
+                string.IsNullOrWhiteSpace(item.CurrentState.SchemaId))
+            {
+                return false;
+            }
+        }
+
+        Utf8JsonWriter? writer = reusableJsonWriter;
+        reusableJsonWriter = null;
+        if (writer is null)
+        {
+            writer = new Utf8JsonWriter(bufferWriter);
+        }
+        else
+        {
+            writer.Reset(bufferWriter);
+        }
+
+        try
+        {
+            writer.WriteStartObject();
+            writer.WriteString("protocolVersion"u8, "1.0"u8);
+            writer.WriteString("deploymentId"u8, request.DeploymentId);
+            writer.WriteString("graphDigest"u8, request.GraphDigest);
+            writer.WritePropertyName("items"u8);
+            writer.WriteStartArray();
+            for (int i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                var st = item.CurrentState!;
+                var stEl = (JsonElement)st.Payload!;
+                writer.WriteStartObject();
+                writer.WriteString("itemId"u8, item.ItemId);
+                writer.WriteString("evaluateKind"u8, "workflow_start"u8);
+                writer.WriteString("workflowName"u8, item.WorkflowName);
+                writer.WriteNumber("workflowVersion"u8, item.WorkflowVersion!.Value);
+                if (item.ExpectedRunRevision is { } expRev)
+                {
+                    writer.WriteNumber("expectedRunRevision"u8, expRev);
+                }
+
+                writer.WritePropertyName("currentState"u8);
+                writer.WriteStartObject();
+                writer.WriteString("schemaId"u8, st.SchemaId);
+                writer.WriteNumber("schemaVersion"u8, st.SchemaVersion);
+                writer.WriteString("digest"u8, st.Digest);
+                writer.WriteString("encoding"u8, "inline"u8);
+                writer.WriteNumber("maxInlineBytes"u8, st.MaxInlineBytes);
+                writer.WritePropertyName("payload"u8);
+                stEl.WriteTo(writer);
+                writer.WriteEndObject();
+
+                writer.WritePropertyName("arguments"u8);
+                writer.WriteStartArray();
+                writer.WriteEndArray();
+
+                if (item.LoopIterations is { } loops)
+                {
+                    writer.WritePropertyName("loopIterations"u8);
+                    writer.WriteStartObject();
+                    foreach (var kv in loops)
+                    {
+                        writer.WriteNumber(kv.Key, kv.Value);
+                    }
+
+                    writer.WriteEndObject();
+                }
+
+                writer.WriteString("evaluatedAtUtc"u8, item.EvaluatedAtUtc);
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+            writer.Flush();
+            return true;
+        }
+        finally
+        {
+            writer.Reset();
+            reusableJsonWriter = writer;
+        }
+    }
+
+    internal static bool TryReadFastBindingBatchResponse(ReadOnlySpan<byte> utf8, out BindingEvaluateBatchResponseV1? response)
+    {
+        response = null;
+        try
+        {
+            var reader = new Utf8JsonReader(utf8, isFinalBlock: true, state: default);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return false;
+            }
+
+            string? protocolVersion = null;
+            List<BindingEvaluateResultV1>? results = null;
+
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject)
+                {
+                    if (reader.Read() || protocolVersion != "1.0" || results is null)
+                    {
+                        return false;
+                    }
+
+                    var parsed = new BindingEvaluateBatchResponseV1
+                    {
+                        ProtocolVersion = protocolVersion,
+                        Results = results,
+                    };
+                    ((IJsonOnDeserialized)parsed).OnDeserialized();
+                    response = parsed;
+                    return true;
+                }
+
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    return false;
+                }
+
+                if (reader.ValueTextEquals("protocolVersion"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                    {
+                        return false;
+                    }
+
+                    protocolVersion = reader.GetString();
+                }
+                else if (reader.ValueTextEquals("results"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray)
+                    {
+                        return false;
+                    }
+
+                    results = new List<BindingEvaluateResultV1>(8);
+                    while (reader.Read())
+                    {
+                        if (reader.TokenType == JsonTokenType.EndArray)
+                        {
+                            break;
+                        }
+
+                        if (!TryReadFastBindingResultItem(ref reader, out var item))
+                        {
+                            return false;
+                        }
+
+                        results.Add(item!);
+                    }
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static StepStreamFrameV1 DeserializeStepStreamFrame(ReadOnlySpan<byte> utf8)
+    {
+        if (TryReadFastCompletedFrame(utf8, out var fast))
+        {
+            return fast!;
+        }
+
+        return JsonSerializer.Deserialize(utf8, ServerWireJson.StepStreamFrameV1)
+            ?? throw new InvalidOperationException("Handler returned a null NDJSON frame.");
+    }
+
+    private static bool TryReadFastCompletedFrame(ReadOnlySpan<byte> utf8, out StepCompletedFrameV1? completed)
+    {
+        completed = null;
+        try
+        {
+            var reader = new Utf8JsonReader(utf8, isFinalBlock: true, state: default);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return false;
+            }
+
+            bool hasKind = false;
+            bool hasOutcome = false;
+            StepAttemptOutcomeKindV1 outcome = default;
+            object? result = null;
+            string? resultSchemaId = null;
+            string? failureCode = null;
+            string? failureMessage = null;
+            bool? retryable = null;
+            SpeculativeContinuationV1? speculativeContinuation = null;
+
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject)
+                {
+                    if (reader.Read() || !hasKind || !hasOutcome)
+                    {
+                        return false;
+                    }
+
+                    var frame = new StepCompletedFrameV1
+                    {
+                        Outcome = outcome,
+                        Result = result,
+                        ResultSchemaId = resultSchemaId,
+                        FailureCode = failureCode,
+                        FailureMessage = failureMessage,
+                        Retryable = retryable,
+                        SpeculativeContinuation = speculativeContinuation,
+                    };
+                    ((IJsonOnDeserialized)frame).OnDeserialized();
+                    completed = frame;
+                    return true;
+                }
+
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    return false;
+                }
+
+                if (reader.ValueTextEquals("kind"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String || !reader.ValueTextEquals("completed"u8))
+                    {
+                        return false;
+                    }
+
+                    hasKind = true;
+                }
+                else if (reader.ValueTextEquals("outcome"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                    {
+                        return false;
+                    }
+
+                    if (reader.ValueTextEquals("succeeded"u8))
+                    {
+                        outcome = StepAttemptOutcomeKindV1.Succeeded;
+                    }
+                    else if (reader.ValueTextEquals("failed"u8))
+                    {
+                        outcome = StepAttemptOutcomeKindV1.Failed;
+                    }
+                    else
+                    {
+                        return false;
+                    }
+
+                    hasOutcome = true;
+                }
+                else if (reader.ValueTextEquals("result"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    result = reader.TokenType == JsonTokenType.Null ? null : JsonElement.ParseValue(ref reader);
+                }
+                else if (reader.ValueTextEquals("resultSchemaId"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        resultSchemaId = null;
+                    }
+                    else if (reader.TokenType == JsonTokenType.String)
+                    {
+                        resultSchemaId = reader.GetString();
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("failureCode"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        failureCode = null;
+                    }
+                    else if (reader.TokenType == JsonTokenType.String)
+                    {
+                        failureCode = reader.GetString();
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("failureMessage"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        failureMessage = null;
+                    }
+                    else if (reader.TokenType == JsonTokenType.String)
+                    {
+                        failureMessage = reader.GetString();
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("retryable"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    retryable = reader.TokenType switch
+                    {
+                        JsonTokenType.True => true,
+                        JsonTokenType.False => false,
+                        JsonTokenType.Null => null,
+                        _ => null,
+                    };
+                    if (reader.TokenType is not (JsonTokenType.True or JsonTokenType.False or JsonTokenType.Null))
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("speculativeContinuation"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        speculativeContinuation = null;
+                    }
+                    else if (!TryReadFastSpeculativeContinuation(ref reader, out speculativeContinuation))
+                    {
+                        return false;
+                    }
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryReadFastBindingResultItem(ref Utf8JsonReader reader, out BindingEvaluateResultV1? result)
+    {
+        result = null;
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            return false;
+        }
+
+        string? itemId = null;
+        bool hasSucceeded = false;
+        bool succeeded = false;
+        SpeculativeContinuationV1? continuation = null;
+        string? errorCode = null;
+        string? errorMessage = null;
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                if (itemId is null || !hasSucceeded)
+                {
+                    return false;
+                }
+
+                var parsed = new BindingEvaluateResultV1
+                {
+                    ItemId = itemId,
+                    Succeeded = succeeded,
+                    Continuation = continuation,
+                    ErrorCode = errorCode,
+                    ErrorMessage = errorMessage,
+                };
+                ((IJsonOnDeserialized)parsed).OnDeserialized();
+                result = parsed;
+                return true;
+            }
+
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                return false;
+            }
+
+            if (reader.ValueTextEquals("itemId"u8))
+            {
+                if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                {
+                    return false;
+                }
+
+                itemId = reader.GetString();
+            }
+            else if (reader.ValueTextEquals("succeeded"u8))
+            {
+                if (!reader.Read() || reader.TokenType is not (JsonTokenType.True or JsonTokenType.False))
+                {
+                    return false;
+                }
+
+                succeeded = reader.TokenType == JsonTokenType.True;
+                hasSucceeded = true;
+            }
+            else if (reader.ValueTextEquals("continuation"u8))
+            {
+                if (!reader.Read())
+                {
+                    return false;
+                }
+
+                if (reader.TokenType == JsonTokenType.Null)
+                {
+                    continuation = null;
+                }
+                else if (!TryReadFastSpeculativeContinuation(ref reader, out continuation))
+                {
+                    return false;
+                }
+            }
+            else if (reader.ValueTextEquals("errorCode"u8))
+            {
+                if (!reader.Read())
+                {
+                    return false;
+                }
+
+                if (reader.TokenType == JsonTokenType.Null)
+                {
+                    errorCode = null;
+                }
+                else if (reader.TokenType == JsonTokenType.String)
+                {
+                    errorCode = reader.GetString();
+                }
+                else
+                {
+                    return false;
+                }
+            }
+            else if (reader.ValueTextEquals("errorMessage"u8))
+            {
+                if (!reader.Read())
+                {
+                    return false;
+                }
+
+                if (reader.TokenType == JsonTokenType.Null)
+                {
+                    errorMessage = null;
+                }
+                else if (reader.TokenType == JsonTokenType.String)
+                {
+                    errorMessage = reader.GetString();
+                }
+                else
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryReadFastSpeculativeContinuation(ref Utf8JsonReader reader, out SpeculativeContinuationV1? continuation)
+    {
+        continuation = null;
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            return false;
+        }
+
+        bool hasExpectedRev = false;
+        int expectedRunRevision = 0;
+        StateEnvelopeV1? nextState = null;
+        string? nextNode = null;
+        IReadOnlyDictionary<string, int>? loopIterations = null;
+        StagedDispatchIntentV1? nextDispatch = null;
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                if (!hasExpectedRev || nextState is null || loopIterations is null)
+                {
+                    return false;
+                }
+
+                var spec = new SpeculativeContinuationV1
+                {
+                    ExpectedRunRevision = expectedRunRevision,
+                    NextState = nextState,
+                    NextNode = nextNode,
+                    LoopIterations = loopIterations,
+                    NextDispatch = nextDispatch,
+                };
+                ((IJsonOnDeserialized)spec).OnDeserialized();
+                continuation = spec;
+                return true;
+            }
+
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                return false;
+            }
+
+            if (reader.ValueTextEquals("expectedRunRevision"u8))
+            {
+                if (!reader.Read() || reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out expectedRunRevision))
+                {
+                    return false;
+                }
+
+                hasExpectedRev = true;
+            }
+            else if (reader.ValueTextEquals("nextState"u8))
+            {
+                if (!reader.Read() || !TryReadFastStateEnvelope(ref reader, out nextState))
+                {
+                    return false;
+                }
+            }
+            else if (reader.ValueTextEquals("nextNode"u8))
+            {
+                if (!reader.Read())
+                {
+                    return false;
+                }
+
+                if (reader.TokenType == JsonTokenType.Null)
+                {
+                    nextNode = null;
+                }
+                else if (reader.TokenType == JsonTokenType.String)
+                {
+                    nextNode = reader.GetString();
+                }
+                else
+                {
+                    return false;
+                }
+            }
+            else if (reader.ValueTextEquals("loopIterations"u8))
+            {
+                if (!reader.Read() || !TryReadFastLoops(ref reader, out loopIterations))
+                {
+                    return false;
+                }
+            }
+            else if (reader.ValueTextEquals("nextDispatch"u8))
+            {
+                if (!reader.Read())
+                {
+                    return false;
+                }
+
+                if (reader.TokenType == JsonTokenType.Null)
+                {
+                    nextDispatch = null;
+                }
+                else if (!TryReadFastStagedDispatch(ref reader, out nextDispatch))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryReadFastStateEnvelope(ref Utf8JsonReader reader, out StateEnvelopeV1? envelope)
+    {
+        envelope = null;
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            return false;
+        }
+
+        string? schemaId = null;
+        bool hasSchemaVersion = false;
+        int schemaVersion = 0;
+        string? digest = null;
+        string? encoding = null;
+        bool hasMaxInlineBytes = false;
+        int maxInlineBytes = 0;
+        bool hasPayload = false;
+        object? payload = null;
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                if (schemaId is null || !hasSchemaVersion || digest is null || encoding is null || !hasMaxInlineBytes || !hasPayload)
+                {
+                    return false;
+                }
+
+                var parsed = new StateEnvelopeV1
+                {
+                    SchemaId = schemaId,
+                    SchemaVersion = schemaVersion,
+                    Digest = digest,
+                    Encoding = encoding,
+                    MaxInlineBytes = maxInlineBytes,
+                    Payload = payload,
+                };
+                ((IJsonOnDeserialized)parsed).OnDeserialized();
+                envelope = parsed;
+                return true;
+            }
+
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                return false;
+            }
+
+            if (reader.ValueTextEquals("schemaId"u8))
+            {
+                if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                {
+                    return false;
+                }
+
+                schemaId = reader.GetString();
+            }
+            else if (reader.ValueTextEquals("schemaVersion"u8))
+            {
+                if (!reader.Read() || reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out schemaVersion))
+                {
+                    return false;
+                }
+
+                hasSchemaVersion = true;
+            }
+            else if (reader.ValueTextEquals("digest"u8))
+            {
+                if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                {
+                    return false;
+                }
+
+                digest = reader.GetString();
+            }
+            else if (reader.ValueTextEquals("encoding"u8))
+            {
+                if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                {
+                    return false;
+                }
+
+                encoding = reader.ValueTextEquals("inline"u8) ? "inline" : reader.GetString();
+            }
+            else if (reader.ValueTextEquals("maxInlineBytes"u8))
+            {
+                if (!reader.Read() || reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out maxInlineBytes))
+                {
+                    return false;
+                }
+
+                hasMaxInlineBytes = true;
+            }
+            else if (reader.ValueTextEquals("payload"u8))
+            {
+                if (!reader.Read())
+                {
+                    return false;
+                }
+
+                payload = reader.TokenType == JsonTokenType.Null ? null : JsonElement.ParseValue(ref reader);
+                hasPayload = true;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryReadFastStagedDispatch(ref Utf8JsonReader reader, out StagedDispatchIntentV1? staged)
+    {
+        staged = null;
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            return false;
+        }
+
+        string? jobName = null;
+        bool hasJobVersion = false;
+        int jobVersion = 0;
+        bool hasRequest = false;
+        object? request = null;
+        string? requestSchemaId = null;
+        string? operationKey = null;
+        string? deadlineUtc = null;
+        string? fairnessKey = null;
+        string? pool = null;
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                if (jobName is null || !hasJobVersion || !hasRequest || requestSchemaId is null || operationKey is null || deadlineUtc is null)
+                {
+                    return false;
+                }
+
+                var parsed = new StagedDispatchIntentV1
+                {
+                    JobName = jobName,
+                    JobVersion = jobVersion,
+                    Request = request,
+                    RequestSchemaId = requestSchemaId,
+                    OperationKey = operationKey,
+                    DeadlineUtc = deadlineUtc,
+                    FairnessKey = fairnessKey,
+                    Pool = pool,
+                };
+                ((IJsonOnDeserialized)parsed).OnDeserialized();
+                staged = parsed;
+                return true;
+            }
+
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                return false;
+            }
+
+            if (reader.ValueTextEquals("jobName"u8))
+            {
+                if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                {
+                    return false;
+                }
+
+                jobName = reader.GetString();
+            }
+            else if (reader.ValueTextEquals("jobVersion"u8))
+            {
+                if (!reader.Read() || reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out jobVersion))
+                {
+                    return false;
+                }
+
+                hasJobVersion = true;
+            }
+            else if (reader.ValueTextEquals("request"u8))
+            {
+                if (!reader.Read())
+                {
+                    return false;
+                }
+
+                request = reader.TokenType == JsonTokenType.Null ? null : JsonElement.ParseValue(ref reader);
+                hasRequest = true;
+            }
+            else if (reader.ValueTextEquals("requestSchemaId"u8))
+            {
+                if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                {
+                    return false;
+                }
+
+                requestSchemaId = reader.GetString();
+            }
+            else if (reader.ValueTextEquals("operationKey"u8))
+            {
+                if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                {
+                    return false;
+                }
+
+                operationKey = reader.GetString();
+            }
+            else if (reader.ValueTextEquals("deadlineUtc"u8))
+            {
+                if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                {
+                    return false;
+                }
+
+                deadlineUtc = reader.GetString();
+            }
+            else if (reader.ValueTextEquals("fairnessKey"u8))
+            {
+                if (!reader.Read())
+                {
+                    return false;
+                }
+
+                if (reader.TokenType == JsonTokenType.Null)
+                {
+                    fairnessKey = null;
+                }
+                else if (reader.TokenType == JsonTokenType.String)
+                {
+                    fairnessKey = reader.GetString();
+                }
+                else
+                {
+                    return false;
+                }
+            }
+            else if (reader.ValueTextEquals("pool"u8))
+            {
+                if (!reader.Read())
+                {
+                    return false;
+                }
+
+                if (reader.TokenType == JsonTokenType.Null)
+                {
+                    pool = null;
+                }
+                else if (reader.TokenType == JsonTokenType.String)
+                {
+                    pool = reader.GetString();
+                }
+                else
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryReadFastLoops(ref Utf8JsonReader reader, out IReadOnlyDictionary<string, int>? loops)
+    {
+        loops = null;
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            return false;
+        }
+
+        Dictionary<string, int>? dict = null;
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                loops = dict is null ? SharedEmptyLoops : dict;
+                return true;
+            }
+
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                return false;
+            }
+
+            string key = reader.GetString()!;
+            if (!reader.Read() || reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out int val))
+            {
+                return false;
+            }
+
+            dict ??= new Dictionary<string, int>(StringComparer.Ordinal);
+            dict[key] = val;
+        }
+
+        return false;
     }
 
     private static bool TryWriteFastStepExecuteRequest(
@@ -1087,6 +2275,7 @@ internal static class ServerWireJson
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     RespectNullableAnnotations = true)]
 [JsonSerializable(typeof(ServerJobStatusReceipt))]
+[JsonSerializable(typeof(ScopedLeaseTokenClaims))]
 [JsonSerializable(typeof(CompactStoredStateEnvelope))]
 [JsonSerializable(typeof(CompactStoredStagedDispatch))]
 [JsonSerializable(typeof(Dictionary<string, int>))]

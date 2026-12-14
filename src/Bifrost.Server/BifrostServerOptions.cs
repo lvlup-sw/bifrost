@@ -402,9 +402,38 @@ public sealed class ServerLeaseTokenCodec
     public string Mint(ScopedLeaseTokenClaims claims)
     {
         ArgumentNullException.ThrowIfNull(claims);
+        return this.Mint(
+            claims.Tenant,
+            claims.Scope,
+            claims.EffectScope,
+            claims.InvocationId,
+            claims.WorkId,
+            claims.LeaseId,
+            claims.Generation,
+            claims.ExpiresAtUtc);
+    }
 
+    internal string Mint(
+        string tenant,
+        string scope,
+        string effectScope,
+        Guid invocationId,
+        Guid workId,
+        Guid leaseId,
+        long generation,
+        DateTimeOffset expiresAtUtc)
+    {
         using var buffer = new HttpStepExecutor.PooledUtf8BufferWriter(512);
-        HttpStepExecutor.SerializeToBuffer(buffer, claims, ServerExecuteJsonContext.Default.ScopedLeaseTokenClaims);
+        HttpStepExecutor.WriteLeaseTokenClaimsToBuffer(
+            buffer,
+            tenant,
+            scope,
+            effectScope,
+            invocationId,
+            workId,
+            leaseId,
+            generation,
+            expiresAtUtc);
         ReadOnlySpan<byte> payloadBytes = buffer.WrittenSpan;
 
         Span<byte> mac = stackalloc byte[HMACSHA256.HashSizeInBytes];
@@ -484,7 +513,7 @@ public sealed class ServerLeaseTokenCodec
             ScopedLeaseTokenClaims? parsed;
             try
             {
-                parsed = JsonSerializer.Deserialize(payloadBytes, ServerExecuteJsonContext.Default.ScopedLeaseTokenClaims);
+                parsed = JsonSerializer.Deserialize(payloadBytes, ServerFastStorageJsonContext.Default.ScopedLeaseTokenClaims);
             }
             catch (JsonException)
             {

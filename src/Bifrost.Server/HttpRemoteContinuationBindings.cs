@@ -220,7 +220,11 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         };
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out _, out _);
         using var pooledBody = new HttpStepExecutor.PooledUtf8BufferWriter(4096, returnToPoolOnDispose: false);
-        HttpStepExecutor.SerializeToBuffer(pooledBody, request, ServerWireJson.BindingEvaluateBatchRequestV1);
+        if (!HttpStepExecutor.TryWriteFastBindingBatchRequest(pooledBody, request))
+        {
+            HttpStepExecutor.SerializeToBuffer(pooledBody, request, ServerWireJson.BindingEvaluateBatchRequestV1);
+        }
+
         httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
         httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
 
@@ -268,6 +272,11 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
                 if (payload.Length >= 3 && payload[0] == 0xEF && payload[1] == 0xBB && payload[2] == 0xBF)
                 {
                     payload = payload[3..];
+                }
+
+                if (HttpStepExecutor.TryReadFastBindingBatchResponse(payload, out var fastResponse))
+                {
+                    return fastResponse!;
                 }
 
                 return JsonSerializer.Deserialize(payload, ServerWireJson.BindingEvaluateBatchResponseV1)
