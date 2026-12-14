@@ -64,7 +64,7 @@ That figure mixed `jobs/s` with `commits/s`:
 | **U-2** (`Bifrost.Ontology` self-contained) | Untouched; ontology packages gain no server or persistence dependencies. |
 | **U-3** (MCP protocol revision) | Untouched. |
 | **U-4** (Concrete workflow domain nomenclature) | Preserved; `ServiceDefinition` and handler SDK APIs retain workflow domain terms (`Workflow`, `Step`, `Dispatch`, `Approval`, `Signal`) with no graph-theory DSL leakage. |
-| **U-5** (Three-tiered validation and stable diagnostic IDs) | Preserved; `ServiceCompiler.CompileJson` enforces the same `AGWF*` catalog at registration time that `Bifrost.Generators` enforces at compile time. |
+| **U-5** (Three-tiered validation and stable diagnostic IDs) | Preserved; `ServiceCompiler.CompileJson` enforces the same graph-level `AGWF*` catalog at registration time that `Bifrost.Generators` enforces at compile time, except ontology action-reference validation (`AGWF040`), which requires the build-time ontology action catalog and runs in `Bifrost.Generators` during C# compilation. |
 | **U-6** (Sealed-by-default public types) | Preserved across all server and SDK concrete types. |
 | **U-7** (Immutable record workflow state) | Preserved; steps and bindings consume and produce immutable `StateEnvelope` snapshots fenced by `(Generation, Revision)`. |
 | **U-8** (Polyglot ontology identity) | Preserved; runtime registration uses portable monikers and schema IDs rather than in-process `System.Type` assumptions. |

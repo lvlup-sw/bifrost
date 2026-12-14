@@ -54,8 +54,18 @@ internal static class CanonicalJsonDigest
             writer.Reset(buffer);
         }
 
-        WriteCanonical(writer, element);
-        writer.Flush();
+        try
+        {
+            WriteCanonical(writer, element);
+            writer.Flush();
+        }
+        catch (InvalidOperationException error)
+        {
+            bufferWriter = null;
+            jsonWriter = null;
+            throw new ArgumentException("JSON string contains an unpaired UTF-16 surrogate.", nameof(element), error);
+        }
+
         SHA256.HashData(buffer.WrittenSpan, hash);
         if (buffer.Capacity > 65_536)
         {
@@ -75,9 +85,14 @@ internal static class CanonicalJsonDigest
         }
 
         var buffer = new ArrayBufferWriter<byte>(256);
-        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+        try
         {
+            using var writer = new Utf8JsonWriter(buffer, WriterOptions);
             WriteCanonical(writer, element);
+        }
+        catch (InvalidOperationException error)
+        {
+            throw new ArgumentException("JSON string contains an unpaired UTF-16 surrogate.", nameof(element), error);
         }
 
         return Encoding.UTF8.GetString(buffer.WrittenSpan);
@@ -88,8 +103,22 @@ internal static class CanonicalJsonDigest
     /// It does not for a top-level <c>null</c>, a string or name with a NUL character, a number with an exponent, or a
     /// negative zero, because <c>jsonb</c> rejects or rewrites those values.
     /// </summary>
-    internal static bool JsonbPreserves(JsonElement element) =>
-        element.ValueKind != JsonValueKind.Null && JsonbPreservesValue(element);
+    internal static bool JsonbPreserves(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Null)
+        {
+            return false;
+        }
+
+        try
+        {
+            return JsonbPreservesValue(element);
+        }
+        catch (InvalidOperationException error)
+        {
+            throw new ArgumentException("JSON string contains an unpaired UTF-16 surrogate.", nameof(element), error);
+        }
+    }
 
     private static bool JsonbPreservesValue(JsonElement element)
     {

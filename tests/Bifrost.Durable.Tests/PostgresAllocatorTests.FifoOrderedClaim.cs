@@ -31,10 +31,23 @@ public sealed partial class PostgresAllocatorTests
                     DELETE FROM bifrost_allocation.workflow_pending WHERE pool = $1 RETURNING tenant, invocation_id
                 )
                 UPDATE bifrost_allocation.intent AS i
-                SET admitted_at = clock_timestamp(), work_id = gen_random_uuid()
+                SET admitted_at = clock_timestamp(),
+                    work_id = gen_random_uuid(),
+                    fast_claim = true,
+                    fast_lease_id = gen_random_uuid(),
+                    outcome_kind = 1,
+                    revision = 1,
+                    completed_at = clock_timestamp(),
+                    result_reference = 'result'
                 FROM finished AS f
                 WHERE i.tenant = f.tenant AND i.invocation_id = f.invocation_id
                 """, history);
+            long openWork = (long)(await ExecuteAsync(
+                connection,
+                null,
+                "SELECT count(*) FROM bifrost_allocation.open_work WHERE pool = $1",
+                history))!;
+            await Assert.That(openWork).IsEqualTo(0L);
             await this.SeedFifoRowsAsync(connection, pool, 4096, delayed: _ => false);
             await ExecuteAsync(connection, null, "ANALYZE bifrost_allocation.workflow_pending");
             await ExecuteAsync(connection, null, "ANALYZE bifrost_allocation.intent");
@@ -137,16 +150,22 @@ public sealed partial class PostgresAllocatorTests
             dataSource,
             pool,
             limits,
-            (grant, _) =>
+            async (grant, _) =>
             {
+                await Task.Yield();
                 lock (order)
                 {
                     order.Add(grant.InvocationId);
                 }
 
-                return ValueTask.FromResult(Success);
+                return Success;
             },
-            new PostgresWorkDispatcherOptions { WorkerCount = 1, PrefetchPerWorker = 0, CompletionBatchSize = 1 }))
+            new PostgresWorkDispatcherOptions
+            {
+                WorkerCount = 1,
+                PrefetchPerWorker = 0,
+                CompletionBatchSize = 1,
+            }))
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             await Assert.That(await dispatcher.RunUntilCompletedAsync(10, timeout.Token)).IsEqualTo(10L);

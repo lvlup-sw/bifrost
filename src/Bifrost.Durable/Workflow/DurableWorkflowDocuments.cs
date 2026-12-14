@@ -257,8 +257,7 @@ public sealed record WorkflowResultDocument(
         if (string.IsNullOrEmpty(Json))
         {
             return Payload is { ValueKind: not JsonValueKind.Undefined } payload
-                ? CanonicalJsonDigest.MatchesHex(payload, Digest)
-                : CanonicalJsonDigest.MatchesTextHex("null", Digest);
+                && CanonicalJsonDigest.MatchesHex(payload, Digest);
         }
 
         return CanonicalJsonDigest.MatchesTextHex(Json, Digest);

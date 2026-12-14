@@ -45,7 +45,7 @@ All Phase 1 cells below run embedded in-process `.NET` (`LevelUp.Bifrost.Durable
 | **Gate G1** (`W2`–`W6`) | `bifrost-workflow`, 2,048 3-step runs | `≥ 2,500 steps/s` (`≥ 833 runs/s`) | 58.0 steps/s (19.3 runs/s) | **3,011.9 steps/s** (`1,004.0 runs/s`, `0.111` commits/step) | PASS |
 | **W4** | `Bifrost Fifo` `100/s` open-loop `p50` | `≤ 5.7 ms`, `0/5` sat. | 8.8 ms (2026-12-09) | **5.28 ms** (`p99 8.00 ms`, `0/5` sat.) | PASS |
 | **D1** | `Bifrost Fifo` `4,000/s` open-loop `p99` | `0/5` sat., `p99 < 60 ms` | `5/5` saturated | **p50 5.87 ms · p99 10.33 ms** (`4,000.3/s`, `0/5` sat.) | PASS |
-| **D2** | `Bifrost Relaxed` & `Fifo` `hosted` 20k | Non-bimodal, `≤ 0.035` commits/job | `0.0639` commits/job | **20,267.5/s** (`Relaxed`, `spread 1.37`, `0.0322` commits/job) · **24,064.5/s** (`Fifo`, `0.0162` commits/job) | PASS |
+| **D2** | `Bifrost Relaxed` & `Fifo` `hosted` 20k | Non-bimodal, `≤ 0.035` commits/job | `0.0639` (`Relaxed`) · `0.0321` (`Fifo`) commits/job | **20,267.5/s** (`Relaxed`, `spread 1.37x`, non-bimodal, `0.0322` commits/job: `PASS`) · **24,064.5/s** (`Fifo`, `9,944.3–24,348.7/s`, `spread 2.45x` bimodal, `0.0162` commits/job) | PARTIAL (bimodal on `Fifo`) |
 | **D3** | `Bifrost Fifo` `strict4` 20k | `≥ 1,500 jobs/s` | 1,180.8 jobs/s | **1,715.3 jobs/s** (`Relaxed strict4`: `3,299.5/s`) | PASS |
 | **D4** | `Bifrost KeyedRelaxed` `hosted` 20k (8 keys) | `≥ 10,500/s` & `≤ 0.155 ms` store CPU | 7,890.5/s, `0.2222 ms` | **17,208.7 jobs/s**, **0.0954 ms** store CPU/job (`spread 1.18`) | PASS |
 | **D5** | `Bifrost Relaxed` 20k WAL bytes/job | `≤ 1,700 B/job` | 2,638.5 B/job | **1,690.3 B/job** (`default`) · **1,287.7 B/job** (`hosted`) · **969.3 B/job** (`Fifo hosted`) | PASS |
@@ -254,16 +254,16 @@ Every 4.2.0 performance gate compares against a calibrated baseline session reco
 | Workload | Engine & arm | Depth / rate | Median throughput | Store CPU ms | Commits | Statements | WAL bytes |
 |---|---|---:|---:|---:|---:|---:|---:|
 | Drain | **Bifrost `Relaxed`** (`default`) | 20,000 jobs | 12,990.4 jobs/s | 0.1252 / job | 0.0331 / job | 0.032 / job | 2,638.5 / job |
-| Drain | **Bifrost `Relaxed`** (`hosted`) | 20,000 jobs | 14,050.9 jobs/s | 0.1489 / job | 0.0639 / job | 0.056 / job | 2,616.0 / job |
-| Drain | **Bifrost `KeyedRelaxed`** (`default`) | 20,000 jobs | 7,890.5 jobs/s | 0.2222 / job | 0.0342 / job | 0.032 / job | 2,704.9 / job |
-| Drain | **Bifrost `Fifo`** (`default`) | 20,000 jobs | 10,837.3 jobs/s | 0.1190 / job | 0.0157 / job | 0.016 / job | 2,653.4 / job |
-| Drain | **Bifrost `Fifo`** (`strict4`) | 20,000 jobs | 1,180.8 jobs/s | 0.8768 / job | 2.0020 / job | 1.000 / job | 2,906.8 / job |
-| Drain | **Bifrost `Relaxed`** (`cold` vs `default`) | 64 jobs | 1,675.4 vs 4,076.4 jobs/s | 0.6746 vs 0.1292 / job | 0.1094 vs 0.0938 / job | 0.031 / job | 3,153.6 vs 3,115.6 / job |
-| Drain | Restate (`restate-default`) | 20,000 jobs | 5,970.3 jobs/s | 0.2330 / job | — | 1.028 / job | 802.7 / job |
-| Drain | DBOS (`dbos-default`) | 20,000 jobs | 4,180.8 jobs/s | 0.3712 / job | 1.0007 / job | 6.004 / job | 1,655.8 / job |
-| 3-step workflow | Restate (`restate-workflow`) | 2,048 runs | 5,606.4 runs/s (16,819.1 steps/s) | 0.2927 / run | — | 9.088 / run | 2,099.4 / run |
-| 3-step workflow | DBOS (`dbos-workflow`) | 2,048 runs | 1,075.3 runs/s (3,226.0 steps/s) | 0.8180 / run | 4.573 / run | 28.01 / run | 3,240.9 / run |
-| 3-step workflow | **Bifrost** (`workflow`, supervised) | 2,048 runs | 19.3 runs/s (58.0 steps/s) | 30.922 / run | 77.84 / run | 495.98 / run | 84,326.8 / run |
+| Drain | **Bifrost `Relaxed`** (`hosted`) | 20,000 jobs | 14,050.9 jobs/s | 0.1227 / job | 0.0639 / job | 0.042 / job | 2,236.7 / job |
+| Drain | **Bifrost `KeyedRelaxed`** (`default`) | 20,000 jobs | 7,890.5 jobs/s | 0.2222 / job | 0.0331 / job | 0.032 / job | 2,785.8 / job |
+| Drain | **Bifrost `Fifo`** (`default`) | 20,000 jobs | 11,039.4 jobs/s | 0.0793 / job | 0.0167 / job | 0.016 / job | 2,664.7 / job |
+| Drain | **Bifrost `Fifo`** (`strict4`) | 20,000 jobs | 1,180.8 jobs/s | 0.6962 / job | 0.3351 / job | 0.320 / job | 2,569.8 / job |
+| Drain | **Bifrost `Relaxed`** (`cold` vs `default`) | 64 jobs | 1,675.4 vs 4,076.4 jobs/s | 0.7965 vs 0.4088 / job | 0.6406 vs 0.5781 / job | 0.203 vs 0.219 / job | 3,682.8 vs 3,561.0 / job |
+| Drain | Restate (`restate-default`) | 20,000 jobs | 5,970.3 jobs/s | 0.1515 / job | — | 3.108 / job | 802.7 / job |
+| Drain | DBOS (`dbos-default`) | 20,000 jobs | 4,180.8 jobs/s | 0.3459 / job | 1.0271 / job | 4.002 / job | 1,655.8 / job |
+| 3-step workflow | Restate (`restate-workflow`) | 2,048 runs | 5,606.4 runs/s (16,819.1 steps/s) | 0.2881 / run | — | 9.062 / run | 2,813.4 / run |
+| 3-step workflow | DBOS (`dbos-workflow`) | 2,048 runs | 1,075.3 runs/s (3,226.0 steps/s) | 0.8193 / run | 4.5654 / run | 28.013 / run | 3,241.1 / run |
+| 3-step workflow | **Bifrost** (`workflow`, supervised) | 2,048 runs | 19.3 runs/s (58.0 steps/s) | 30.9245 / run | 77.8389 / run | 495.976 / run | 84,327.4 / run |
 
 **How #435's `InProcessLaunchOutputDocument` write changed the supervised workflow workload.** In the #459 run (`6abf46f528e460a4192a2e6e23365b9c3af27c6b`), `InProcessWorkerLauncher` buffered completed step outputs in process memory (`ConcurrentDictionary<string, LaunchedWork>`). PR #435 (`aef357deb84126562b618dfc57c3f21f0f3a1dbd`) replaced that transient dictionary with durable `InProcessLaunchOutputDocument` records in Marten so supervised launch observation survives a process restart. On the supervised `AttemptSupervisor` path, each step now writes and retires one `mt_doc_inprocesslaunchoutputdocument` row (~1 extra Marten commit, ~6 SQL statements and ~2.8 KiB of WAL per step, or ~8.4 KiB per three-step run). Combined with #491 (`db4d36b7cee95d78d4b9c947dc9e0ab5085bcc55`, W1), which removed the serialized pool-budget advisory lock and coalesced supervisor launch/budget writes from 108.15 down to 77.84 commits/run (676.4 down to 496.0 statements/run and 47.9 ms down to 30.9 ms store CPU/run), supervised three-step workflows land at **25.95 commits, 165.3 statements and 28.1 KiB WAL per step** before Phase 1a (`W2`–`W6`).
 

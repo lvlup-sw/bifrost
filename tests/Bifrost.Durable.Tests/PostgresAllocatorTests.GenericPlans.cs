@@ -62,18 +62,28 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(builder.NoResetOnClose).IsTrue();
         await using var dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
         string pool = $"generic-{policy.ToLowerInvariant()}-{Guid.NewGuid():N}";
+        var limits = WarmLimits(policy);
         int backendPid;
         await using (var connection = await dataSource.OpenConnectionAsync())
         {
             backendPid = connection.ProcessID;
-            await using var session = await PostgresWorkDispatcher.PreparedBatchSession.CreateAsync(
-                connection, pool, WarmLimits(policy), topology: null, TimeSpan.FromMinutes(5), 8, asynchronousGrantCommit: false);
             if (policy == "Fifo")
             {
+                await using var session = await PostgresWorkDispatcher.PreparedBatchSession.CreateAsync(
+                    connection, pool, limits, topology: null, TimeSpan.FromMinutes(5), 8, asynchronousGrantCommit: false);
                 await session.ExecuteHandoffAsync([], 4, replaceAcceptedOnly: false, [], CancellationToken.None);
             }
             else
             {
+                await EnsureRelaxedPoolShardsAsync(connection, pool, limits);
+                await using var session = await PostgresWorkDispatcher.PreparedShardSession.CreateAsync(
+                    connection,
+                    pool,
+                    shardIndex: 0,
+                    limits,
+                    TimeSpan.FromMinutes(5),
+                    initialCompletionCapacity: 8,
+                    asynchronousGrantCommit: false);
                 await session.ExecuteGrantAsync(4, [], CancellationToken.None);
             }
 
@@ -85,6 +95,24 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That(reused.ProcessID).IsEqualTo(backendPid);
             await Assert.That(await ShowPlanCacheModeAsync(reused)).IsEqualTo("auto");
         }
+    }
+
+    private static async Task EnsureRelaxedPoolShardsAsync(NpgsqlConnection connection, string pool, AllocationLimits limits)
+    {
+        var topology = limits.RelaxedPriority!.Bind();
+        await using var command = new NpgsqlCommand(PostgresAllocator.EnsurePoolShardsSql, connection);
+        command.Parameters.AddWithValue(pool);
+        command.Parameters.AddWithValue(1);
+        command.Parameters.AddWithValue(limits.Pool);
+        command.Parameters.AddWithValue(limits.PerTenant);
+        command.Parameters.AddWithValue(limits.FairnessKey?.Concurrency ?? 0);
+        command.Parameters.AddWithValue(limits.FairnessKey?.Pending ?? 0);
+        command.Parameters.AddWithValue(limits.OrderingIdentity);
+        command.Parameters.AddWithValue(Bifrost.Execution.RelaxedDispatchTopology.AlgorithmVersion);
+        command.Parameters.AddWithValue(topology.SizingInput);
+        command.Parameters.AddWithValue(topology.ExplicitSizing);
+        command.Parameters.AddWithValue(topology.StripeCount);
+        await command.ExecuteScalarAsync();
     }
 
     private static async Task<string> ShowPlanCacheModeAsync(NpgsqlConnection connection)
