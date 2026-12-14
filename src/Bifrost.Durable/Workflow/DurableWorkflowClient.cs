@@ -54,13 +54,16 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
 
         var state = JsonSerializer.SerializeToElement(initialState, serializers);
         var job = new JobKeyV1(workflow.Service, workflow.Workflow, workflow.Version);
-        try
+        if (!IsValidJobStartKey(job, deliveryKey))
         {
-            _ = WireJson.Serialize(new JobStartKeyV1(1, job, deliveryKey));
-        }
-        catch (JsonException)
-        {
-            return new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest);
+            try
+            {
+                _ = WireJson.Serialize(new JobStartKeyV1(1, job, deliveryKey));
+            }
+            catch (JsonException)
+            {
+                return new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest);
+            }
         }
 
         var key = new VersionedKey(workflow.Workflow, workflow.Version);
@@ -106,13 +109,16 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
 
         var state = JsonSerializer.SerializeToElement(initialState, serializers);
         var job = new JobKeyV1(workflow.Service, workflow.Workflow, workflow.Version);
-        try
+        if (!IsValidJobStartKey(job, deliveryKey))
         {
-            _ = WireJson.Serialize(new JobStartKeyV1(1, job, deliveryKey));
-        }
-        catch (JsonException)
-        {
-            return (new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest), CallerTransactionCommit.None);
+            try
+            {
+                _ = WireJson.Serialize(new JobStartKeyV1(1, job, deliveryKey));
+            }
+            catch (JsonException)
+            {
+                return (new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest), CallerTransactionCommit.None);
+            }
         }
 
         var key = new VersionedKey(workflow.Workflow, workflow.Version);
@@ -158,6 +164,31 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
         var payloadJson = JsonSerializer.SerializeToElement(payload, serializers);
         return await coordinator.DeliverSignalAsync(run, signal, payloadJson, principal.ActorId, cancellationToken);
     }
+
+    private static bool IsValidJobStartKey(JobKeyV1 job, string? deliveryKey) =>
+        job.Version is >= 1L and <= 9_007_199_254_740_991L &&
+        IsValidWireIdentifier(job.Service) &&
+        IsValidWireIdentifier(job.Job) &&
+        IsValidWireIdentifier(deliveryKey);
+
+    private static bool IsValidWireIdentifier(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length > 128 || !char.IsAsciiLetterOrDigit(value[0]))
+        {
+            return false;
+        }
+
+        for (int i = 1; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or ':' or '-'))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }
 
 public sealed partial class DurableCoordinator
@@ -182,53 +213,47 @@ public sealed partial class DurableCoordinator
             grant.Generation == 1 &&
             (grant.Scope is null || string.Equals(grant.Scope, deliveryKey, StringComparison.Ordinal)))
         {
+            if (!DurableTracing.Source.HasListeners())
+            {
+                return this.StartProducerOnKernelOrFallbackAsync(
+                    kernelService,
+                    principal,
+                    job,
+                    key,
+                    stateSchema,
+                    state,
+                    deliveryKey,
+                    grant,
+                    delivery,
+                    scope,
+                    activation,
+                    run,
+                    id,
+                    origin,
+                    cancellationToken);
+            }
+
             return DurableTracing.TraceWorkflowStartAsync(
                 key.Name,
                 key.Version,
                 grant.Generation,
                 delivery,
-                async () =>
-                {
-                    var kernelResult = await this.TryStartProducerOnKernelAsync(
-                        kernelService,
-                        principal,
-                        job,
-                        key,
-                        stateSchema,
-                        state,
-                        deliveryKey,
-                        grant,
-                        id,
-                        run,
-                        cancellationToken);
-                    if (kernelResult is not null)
-                    {
-                        return kernelResult;
-                    }
-
-                    return await transactions.ExecuteScopedAsync<WorkflowStartResult>(
-                        ExecutionTransaction.Request,
-                        delivery,
-                        null,
-                        new RecoveryScope(principal.TenantId, scope),
-                        (context, token) => this.StageProducerStartAsync(
-                            context,
-                            principal,
-                            job,
-                            key,
-                            stateSchema,
-                            state,
-                            deliveryKey,
-                            grant,
-                            delivery,
-                            scope,
-                            activation,
-                            run,
-                            id,
-                            origin,
-                            token),
-                        cancellationToken);
-                });
+                () => this.StartProducerOnKernelOrFallbackAsync(
+                    kernelService,
+                    principal,
+                    job,
+                    key,
+                    stateSchema,
+                    state,
+                    deliveryKey,
+                    grant,
+                    delivery,
+                    scope,
+                    activation,
+                    run,
+                    id,
+                    origin,
+                    cancellationToken));
         }
 
         if (transactions.FastPathEnabled &&
@@ -273,6 +298,64 @@ public sealed partial class DurableCoordinator
                 new RecoveryScope(principal.TenantId, scope),
                 (context, token) => this.StageProducerStartAsync(context, principal, job, key, stateSchema, state, deliveryKey, grant, delivery, scope, activation, run, id, origin, token),
                 cancellationToken));
+    }
+
+    private async Task<WorkflowStartResult> StartProducerOnKernelOrFallbackAsync(
+        EmbeddedWorkflowKernelService kernelService,
+        RemoteJobPrincipal principal,
+        JobKeyV1 job,
+        VersionedKey key,
+        string stateSchema,
+        JsonElement state,
+        string deliveryKey,
+        DurableWorkflowStartGrant grant,
+        Guid delivery,
+        string scope,
+        ActivationManifest activation,
+        WorkflowRunIdentity run,
+        Guid id,
+        WorkflowProducerOrigin origin,
+        CancellationToken cancellationToken)
+    {
+        var kernelResult = await this.TryStartProducerOnKernelAsync(
+            kernelService,
+            principal,
+            job,
+            key,
+            stateSchema,
+            state,
+            deliveryKey,
+            grant,
+            id,
+            run,
+            cancellationToken);
+        if (kernelResult is not null)
+        {
+            return kernelResult;
+        }
+
+        return await transactions.ExecuteScopedAsync<WorkflowStartResult>(
+            ExecutionTransaction.Request,
+            delivery,
+            null,
+            new RecoveryScope(principal.TenantId, scope),
+            (context, token) => this.StageProducerStartAsync(
+                context,
+                principal,
+                job,
+                key,
+                stateSchema,
+                state,
+                deliveryKey,
+                grant,
+                delivery,
+                scope,
+                activation,
+                run,
+                id,
+                origin,
+                token),
+            cancellationToken);
     }
 
     internal Task<(WorkflowStartResult Result, CallerTransactionCommit Commit)> StartProducerInCallerTransactionAsync(

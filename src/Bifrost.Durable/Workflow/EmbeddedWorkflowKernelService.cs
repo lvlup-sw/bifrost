@@ -35,6 +35,7 @@ internal sealed record EmbeddedKernelStepPayload(
     JsonElement State,
     ImmutableDictionary<string, int> LoopIterations,
     DispatchIntent Intent,
+    Guid EffectId,
     string EffectScope,
     int Attempt);
 
@@ -129,9 +130,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private readonly HostActivationCheck[] dispatcherRoles = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
     private readonly ConcurrentDictionary<string, EmbeddedPoolKernel> poolKernels = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string ActivationId, VersionedKey Workflow), KernelGraphEligibility> eligibilityCache = new();
-    private readonly ConcurrentDictionary<(Guid WorkId, Guid LeaseId), ActiveKernelLease> activeLeases = new();
-    private readonly ConcurrentDictionary<Guid, Task> runningTasks = new();
+    private readonly ConcurrentDictionary<Guid, ActiveKernelLease> activeLeases = new();
+    private readonly ConcurrentDictionary<long, Task> runningTasks = new();
     private readonly SemaphoreSlim sweepGate = new(1, 1);
+    private long nextExecutionId;
 
     private NpgsqlDataSource? dataSource;
     private IDocumentStore? documentStore;
@@ -498,12 +500,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 {
                     var step = expired[i];
                     Guid newLeaseId = step.Grant.Lease?.LeaseId ?? Guid.Empty;
-                    foreach (var pair in this.activeLeases)
+                    if (this.activeLeases.TryGetValue(step.Grant.WorkId, out var staleLease) && staleLease.LeaseId != newLeaseId)
                     {
-                        if (pair.Key.WorkId == step.Grant.WorkId && pair.Key.LeaseId != newLeaseId)
-                        {
-                            pair.Value.Cancel();
-                        }
+                        staleLease.Cancel();
                     }
 
                     var hydrated = this.TryReconstructRecoveredStepPayload(step);
@@ -666,6 +665,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             OperationKey = operationKey,
         };
 
+        Guid effectId = Guid.TryParseExact(step.EffectScope, "N", out var parsedEffect) ? parsedEffect : step.Grant.WorkId;
         return new EmbeddedKernelStepPayload(
             runIdentity,
             inputs,
@@ -675,6 +675,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             state,
             loops,
             intent,
+            effectId,
             step.EffectScope,
             Math.Max(1, step.Attempt + 1));
     }
@@ -682,33 +683,33 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private void SpawnKernelGrant(EmbeddedPoolKernel poolKernel, AllocatedWorkGrant grant)
     {
         var token = this.executionCts?.Token ?? CancellationToken.None;
-        Guid executionId = Guid.CreateVersion7();
-        Task? task = null;
-        task = this.RunKernelGrantAsync(
-            poolKernel,
-            grant,
-            token,
-            () =>
+        long executionId = Interlocked.Increment(ref this.nextExecutionId);
+        Task task = this.RunKernelGrantAsync(poolKernel, grant, executionId, token);
+        if (!task.IsCompleted)
+        {
+            this.runningTasks[executionId] = task;
+            if (task.IsCompleted)
             {
-                if (task is not null)
-                {
-                    this.runningTasks.TryRemove(new KeyValuePair<Guid, Task>(executionId, task));
-                }
-            });
-        this.runningTasks[executionId] = task;
+                this.runningTasks.TryRemove(executionId, out _);
+            }
+        }
     }
 
     private async Task RunKernelGrantAsync(
         EmbeddedPoolKernel poolKernel,
         AllocatedWorkGrant rootGrant,
-        CancellationToken stoppingToken,
-        Action onFinished)
+        long executionId,
+        CancellationToken stoppingToken)
     {
         bool localSlotOwned = true;
         var currentGrant = rootGrant;
         var currentLease = rootGrant.Lease!;
-        using var leaseCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        using var leaseCts = stoppingToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(stoppingToken)
+            : new CancellationTokenSource();
         ActiveKernelLease? trackedLease = null;
+        WorkflowKernel.Run? cachedKernelRun = null;
+        bool stepExecutorAlreadyClonesResult = this.stepExecutor is InProcessStepExecutor;
 
         try
         {
@@ -721,7 +722,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     return;
                 }
 
-                var kernelRun = new WorkflowKernel.Run(
+                var kernelRun = cachedKernelRun ??= new WorkflowKernel.Run(
                     payload.RunIdentity.Workflow.Name,
                     payload.RunIdentity.Workflow.Version,
                     payload.RunIdentity.Scope,
@@ -729,25 +730,27 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     payload.RunIdentity.GraphDigest,
                     payload.RunIdentity.Generation);
 
-                if (trackedLease is not null)
+                if (trackedLease is null)
                 {
-                    this.activeLeases.TryRemove(new KeyValuePair<(Guid, Guid), ActiveKernelLease>((trackedLease.WorkId, trackedLease.LeaseId), trackedLease));
+                    trackedLease = new ActiveKernelLease(
+                        currentGrant.Tenant,
+                        kernelRun.WorkflowName,
+                        kernelRun.WorkflowVersion,
+                        kernelRun.Scope,
+                        currentGrant.WorkId,
+                        currentLease.LeaseId,
+                        leaseCts);
+                    this.activeLeases[currentGrant.WorkId] = trackedLease;
                 }
-
-                trackedLease = new ActiveKernelLease(
-                    currentGrant.Tenant,
-                    kernelRun.WorkflowName,
-                    kernelRun.WorkflowVersion,
-                    kernelRun.Scope,
-                    currentGrant.WorkId,
-                    currentLease.LeaseId,
-                    leaseCts);
-                this.activeLeases[(currentGrant.WorkId, currentLease.LeaseId)] = trackedLease;
+                else
+                {
+                    trackedLease.LeaseId = currentLease.LeaseId;
+                    trackedLease.InTransition = false;
+                }
 
                 var now = clock.GetUtcNow();
                 var deadline = now.Add(payload.Intent.ExecutionTimeout ?? this.executionTimeout);
                 ReadOnlyMemory<byte> inputBytes = ImmutableCollectionsMarshal.AsArray(payload.Intent.InputBytes);
-                Guid effectId = Guid.TryParseExact(payload.EffectScope, "N", out var parsedEffect) ? parsedEffect : currentGrant.WorkId;
 
                 var request = new StepExecutionRequest
                 {
@@ -755,7 +758,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     WorkId = currentGrant.WorkId,
                     LeaseId = currentLease.LeaseId,
                     AttemptId = Guid.CreateVersion7(),
-                    EffectId = effectId,
+                    EffectId = payload.EffectId,
                     ActivationId = payload.RunIdentity.ActivationId!,
                     GraphDigest = payload.RunIdentity.GraphDigest,
                     Executable = executable,
@@ -769,6 +772,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 StepExecutionOutcome stepOutcome = await this.stepExecutor!.ExecuteAsync(request, leaseCts.Token);
                 if (stepOutcome.YieldRecheckAt is { } recheckAt)
                 {
+                    trackedLease.InTransition = true;
                     _ = await poolKernel.TryYieldKernelLeaseAsync(currentGrant, currentLease, kernelRun, recheckAt, stoppingToken);
                     return;
                 }
@@ -805,7 +809,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     currentGrant.WorkId,
                     finalOutcome,
                     typedResult,
-                    clock.GetUtcNow());
+                    clock.GetUtcNow(),
+                    resultAlreadyCloned: stepExecutorAlreadyClonesResult);
                 if (transition is null)
                 {
                     _ = await poolKernel.ReleaseKernelSlotAsync(currentGrant.Tenant, currentGrant.WorkId, currentLease.LeaseId);
@@ -814,6 +819,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
                 if (transition.HasDispatch && transition.NextNode is not null)
                 {
+                    trackedLease.InTransition = true;
                     var next = await poolKernel.EnqueueFusedStepHandoffAsync(
                         currentGrant,
                         currentLease,
@@ -822,16 +828,20 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         stoppingToken);
                     if (next is null)
                     {
+                        trackedLease.InTransition = false;
                         await this.HandleFencedKernelTransitionAsync(poolKernel, currentGrant, currentLease, kernelRun, stoppingToken);
                         return;
                     }
 
                     currentGrant = next.NextGrant;
                     currentLease = next.NextLease;
+                    trackedLease.LeaseId = currentLease.LeaseId;
+                    trackedLease.InTransition = false;
                     currentGrant.ResidentPayload = next.NextPayload;
                     continue;
                 }
 
+                trackedLease.InTransition = true;
                 bool applied = await poolKernel.EnqueueFusedTerminalStepAsync(
                     rootGrant,
                     currentGrant,
@@ -847,6 +857,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 }
                 else
                 {
+                    trackedLease.InTransition = false;
                     await this.HandleFencedKernelTransitionAsync(poolKernel, currentGrant, currentLease, kernelRun, stoppingToken);
                 }
 
@@ -874,7 +885,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             if (trackedLease is not null)
             {
-                this.activeLeases.TryRemove(new KeyValuePair<(Guid, Guid), ActiveKernelLease>((trackedLease.WorkId, trackedLease.LeaseId), trackedLease));
+                this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveKernelLease>(trackedLease.WorkId, trackedLease));
             }
 
             if (localSlotOwned)
@@ -882,7 +893,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 poolKernel.SlotTracker.Release(1);
             }
 
-            onFinished();
+            this.runningTasks.TryRemove(executionId, out _);
         }
     }
 
@@ -941,7 +952,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 leaseIds[i] = item.LeaseId;
             }
 
-            var renewed = new HashSet<(Guid WorkId, Guid LeaseId)>(count);
+            var renewed = new HashSet<Guid>(count);
             await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
             await using var cmd = new NpgsqlCommand(RenewKernelLeasesSql, conn);
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
@@ -956,22 +967,20 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             {
                 while (await reader.ReadAsync(cancellationToken))
                 {
-                    Guid renewedWorkId = reader.GetGuid(0);
-                    for (int s = 0; s < count; s++)
-                    {
-                        if (snapshot[s].WorkId == renewedWorkId)
-                        {
-                            renewed.Add((renewedWorkId, snapshot[s].LeaseId));
-                        }
-                    }
+                    renewed.Add(reader.GetGuid(0));
                 }
             }
 
             for (int i = 0; i < count; i++)
             {
                 var item = snapshot[i];
-                if (!renewed.Contains((item.WorkId, item.LeaseId)) &&
-                    this.activeLeases.ContainsKey((item.WorkId, item.LeaseId)))
+                if (!renewed.Contains(item.WorkId) &&
+                    !item.InTransition &&
+                    item.LeaseId == leaseIds[i] &&
+                    this.activeLeases.TryGetValue(item.WorkId, out var current) &&
+                    ReferenceEquals(current, item) &&
+                    !current.InTransition &&
+                    current.LeaseId == leaseIds[i])
                 {
                     item.Cancel();
                 }
@@ -1023,20 +1032,34 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         await cmd.ExecuteNonQueryAsync(CancellationToken.None);
     }
 
-    private sealed record ActiveKernelLease(
-        string Tenant,
-        string WorkflowName,
-        int WorkflowVersion,
-        string Scope,
-        Guid WorkId,
-        Guid LeaseId,
-        CancellationTokenSource Cts)
+    private sealed class ActiveKernelLease(
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        Guid workId,
+        Guid leaseId,
+        CancellationTokenSource cts)
     {
+        public string Tenant { get; } = tenant;
+
+        public string WorkflowName { get; } = workflowName;
+
+        public int WorkflowVersion { get; } = workflowVersion;
+
+        public string Scope { get; } = scope;
+
+        public Guid WorkId { get; } = workId;
+
+        public Guid LeaseId { get; set; } = leaseId;
+
+        public volatile bool InTransition;
+
         public void Cancel()
         {
             try
             {
-                this.Cts.Cancel();
+                cts.Cancel();
             }
             catch (ObjectDisposedException)
             {

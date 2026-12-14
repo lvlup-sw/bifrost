@@ -39,7 +39,7 @@ public sealed partial class DurableCoordinator
             grant.Generation != 1 ||
             (grant.Scope is not null && !string.Equals(grant.Scope, deliveryKey, StringComparison.Ordinal)) ||
             job.Service != currentActivation.Manifest.Service ||
-            !currentActivation.Coordinator.Workflows.Any(flow => flow.Key == key && flow.StateSchema == stateSchema))
+            !HasMatchingWorkflow(currentActivation.Coordinator.Workflows, key, stateSchema))
         {
             return null;
         }
@@ -456,6 +456,19 @@ public sealed partial class DurableCoordinator
         };
     }
 
+    private static bool HasMatchingWorkflow(ImmutableArray<WorkflowDefinition> workflows, VersionedKey key, string stateSchema)
+    {
+        foreach (var flow in workflows)
+        {
+            if (flow.Key == key && string.Equals(flow.StateSchema, stateSchema, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     internal static EmbeddedKernelTransition? PlanEmbeddedKernelContinuation(
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes routes,
@@ -463,7 +476,8 @@ public sealed partial class DurableCoordinator
         Guid workId,
         AllocationOutcome outcome,
         DurableTypedResult? result,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        bool resultAlreadyCloned = false)
     {
         var activation = activations.Find(current.RunIdentity.ActivationId ?? string.Empty);
         if (activation is null)
@@ -489,7 +503,11 @@ public sealed partial class DurableCoordinator
 
         var notice = new OutcomeNotification(current.Intent.Address, workId, 1);
         var committed = outcome.Kind == AllocationOutcomeKind.Succeeded
-            ? new CommittedDispatchOutcome(notice, EdgeKind.Success, current.Intent.ResultSchema, result!.Value.Clone())
+            ? new CommittedDispatchOutcome(
+                notice,
+                EdgeKind.Success,
+                current.Intent.ResultSchema,
+                resultAlreadyCloned ? result!.Value : result!.Value.Clone())
             : new CommittedDispatchOutcome(
                 notice,
                 outcome.Kind switch
@@ -690,6 +708,7 @@ public sealed partial class DurableCoordinator
             WorkflowKernel.Run run,
             int revision,
             Guid invocationId,
+            Guid effectId,
             string effectScope)
         {
             var intent = this.nextIntent!;
@@ -707,6 +726,7 @@ public sealed partial class DurableCoordinator
                 this.state,
                 this.loopIterations,
                 intent,
+                effectId,
                 effectScope,
                 Attempt: 1);
         }

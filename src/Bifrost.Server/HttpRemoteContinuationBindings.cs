@@ -220,11 +220,13 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         };
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out _, out _);
         using var pooledBody = new HttpStepExecutor.PooledUtf8BufferWriter(4096, returnToPoolOnDispose: false);
-        HttpStepExecutor.SerializeToBuffer(pooledBody, request);
+        HttpStepExecutor.SerializeToBuffer(pooledBody, request, ServerWireJson.BindingEvaluateBatchRequestV1);
         httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
         httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
 
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var timeoutCts = cancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+            : new CancellationTokenSource();
         timeoutCts.CancelAfter(this.unaryTimeout);
         var effectiveToken = timeoutCts.Token;
 
@@ -251,14 +253,14 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
 
                         if (buffer.IsSingleSegment)
                         {
-                            var fastParsed = JsonSerializer.Deserialize<BindingEvaluateBatchResponseV1>(buffer.FirstSpan, WireOptions)
+                            var fastParsed = JsonSerializer.Deserialize(buffer.FirstSpan, ServerWireJson.BindingEvaluateBatchResponseV1)
                                 ?? throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
                             pipeReader.AdvanceTo(buffer.End);
                             return fastParsed;
                         }
 
                         pipeReader.AdvanceTo(buffer.Start);
-                        var streamParsed = await JsonSerializer.DeserializeAsync<BindingEvaluateBatchResponseV1>(pipeReader.AsStream(), WireOptions, effectiveToken)
+                        var streamParsed = await JsonSerializer.DeserializeAsync(pipeReader.AsStream(), ServerWireJson.BindingEvaluateBatchResponseV1, effectiveToken)
                             ?? throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
                         return streamParsed;
                     }
@@ -266,7 +268,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
                     if (!buffer.IsSingleSegment)
                     {
                         pipeReader.AdvanceTo(buffer.Start);
-                        var streamParsed = await JsonSerializer.DeserializeAsync<BindingEvaluateBatchResponseV1>(pipeReader.AsStream(), WireOptions, effectiveToken)
+                        var streamParsed = await JsonSerializer.DeserializeAsync(pipeReader.AsStream(), ServerWireJson.BindingEvaluateBatchResponseV1, effectiveToken)
                             ?? throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
                         return streamParsed;
                     }

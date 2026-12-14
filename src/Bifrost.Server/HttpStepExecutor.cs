@@ -37,6 +37,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
+    private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];
+
     private readonly HttpClient httpClient;
     private readonly bool ownsHttpClient;
     private readonly IServerHandlerEndpointResolver endpointResolver;
@@ -233,7 +235,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         bool checkSuccessInWorkflowLane,
         AttemptArtifacts? attempt,
         CancellationToken cancellationToken = default,
-        bool hydratePriorMemos = false)
+        bool hydratePriorMemos = false,
+        string? preFormattedEffectScope = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentOutOfRangeException.ThrowIfLessThan(attemptNumber, 1);
@@ -263,7 +266,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         Uri baseUri = this.endpointResolver.ResolveEndpoint(request.Address.Tenant, deploymentId, jobKey);
         Uri executeUri = this.executeUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/steps:execute"));
 
-        string effectScope = request.EffectId.ToString("N");
+        string effectScope = preFormattedEffectScope ?? request.EffectId.ToString("N");
         IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot = null;
         if (attemptNumber > 1 || hydratePriorMemos)
         {
@@ -333,11 +336,13 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         };
 
         using var pooledBody = new PooledUtf8BufferWriter(4096, returnToPoolOnDispose: false);
-        SerializeToBuffer(pooledBody, payload);
+        SerializeToBuffer(pooledBody, payload, ServerWireJson.StepExecuteRequestV1);
         httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
         httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
 
-        using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var streamCts = cancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+            : new CancellationTokenSource();
         var streamToken = streamCts.Token;
         bool hasHeartbeat = false;
         this.activeStreams[streamCts] = new ActiveStreamEntry(
@@ -367,63 +372,132 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
             await using var stream = await response.Content.ReadAsStreamAsync(streamToken);
             using var cancellationRegistration = streamToken.Register(static s => ((Stream)s!).Close(), stream);
-            PipeReader pipeReader = PipeReader.Create(stream, new StreamPipeReaderOptions(bufferSize: 4096, leaveOpen: true));
-            StreamReader? fallbackReader = null;
+            byte[] readBuffer = ArrayPool<byte>.Shared.Rent(4096);
+            int bufStart = 0;
+            int bufLen = 0;
+            bool bomChecked = false;
+            bool eof = false;
 
             try
             {
                 while (true)
                 {
-                    StepStreamFrameV1? frame;
-                    if (fallbackReader is not null)
+                    if (!bomChecked && bufLen > 0)
                     {
-                        string? line = await fallbackReader.ReadLineAsync(streamToken);
-                        if (line is null)
+                        if (bufLen >= 3)
+                        {
+                            bomChecked = true;
+                            if (readBuffer.AsSpan(bufStart, 3).SequenceEqual(Utf8Bom))
+                            {
+                                bufStart += 3;
+                                bufLen -= 3;
+                                if (bufLen == 0)
+                                {
+                                    bufStart = 0;
+                                }
+                            }
+                        }
+                        else if (eof || !Utf8Bom[..bufLen].SequenceEqual(readBuffer.AsSpan(bufStart, bufLen)))
+                        {
+                            bomChecked = true;
+                        }
+                    }
+
+                    StepStreamFrameV1? frame = null;
+                    bool haveLine = false;
+                    if (bomChecked && bufLen > 0)
+                    {
+                        int nlRel = readBuffer.AsSpan(bufStart, bufLen).IndexOf((byte)'\n');
+                        if (nlRel >= 0)
+                        {
+                            ReadOnlySpan<byte> lineSpan = readBuffer.AsSpan(bufStart, nlRel);
+                            bufStart += nlRel + 1;
+                            bufLen -= nlRel + 1;
+                            if (bufLen == 0)
+                            {
+                                bufStart = 0;
+                            }
+
+                            if (!lineSpan.IsEmpty && lineSpan[^1] == (byte)'\r')
+                            {
+                                lineSpan = lineSpan[..^1];
+                            }
+
+                            if (!IsAsciiWhitespace(lineSpan))
+                            {
+                                frame = JsonSerializer.Deserialize(lineSpan, ServerWireJson.StepStreamFrameV1)
+                                    ?? throw new InvalidOperationException("Handler returned a null NDJSON frame.");
+                                haveLine = true;
+                            }
+                            else
+                            {
+                                continue;
+                            }
+                        }
+                        else if (eof)
+                        {
+                            ReadOnlySpan<byte> tailSpan = readBuffer.AsSpan(bufStart, bufLen);
+                            bufStart = 0;
+                            bufLen = 0;
+                            if (!tailSpan.IsEmpty && tailSpan[^1] == (byte)'\r')
+                            {
+                                tailSpan = tailSpan[..^1];
+                            }
+
+                            if (!IsAsciiWhitespace(tailSpan))
+                            {
+                                frame = JsonSerializer.Deserialize(tailSpan, ServerWireJson.StepStreamFrameV1)
+                                    ?? throw new InvalidOperationException("Handler returned a null NDJSON frame.");
+                                haveLine = true;
+                            }
+                            else
+                            {
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!haveLine)
+                    {
+                        if (eof)
                         {
                             break;
                         }
 
-                        if (string.IsNullOrWhiteSpace(line))
+                        if (bufStart > 0)
                         {
-                            continue;
-                        }
-
-                        frame = JsonSerializer.Deserialize<StepStreamFrameV1>(line, WireOptions)
-                            ?? throw new InvalidOperationException("Handler returned a null NDJSON frame.");
-                    }
-                    else
-                    {
-                        ReadResult read = await pipeReader.ReadAsync(streamToken);
-                        ReadOnlySequence<byte> buffer = read.Buffer;
-                        if (TryReadSingleLineFrameFromSpan(
-                            buffer,
-                            read.IsCompleted,
-                            out frame,
-                            out SequencePosition consumed,
-                            out bool switchToStreamReader))
-                        {
-                            pipeReader.AdvanceTo(consumed);
-                            if (frame is null)
+                            if (bufLen == 0)
                             {
-                                if (read.IsCompleted)
-                                {
-                                    break;
-                                }
-
-                                continue;
+                                bufStart = 0;
+                            }
+                            else if (readBuffer.Length - (bufStart + bufLen) < 1024)
+                            {
+                                readBuffer.AsSpan(bufStart, bufLen).CopyTo(readBuffer);
+                                bufStart = 0;
                             }
                         }
-                        else if (switchToStreamReader)
+
+                        if (bufLen == readBuffer.Length)
                         {
-                            pipeReader.AdvanceTo(buffer.Start);
-                            fallbackReader = new StreamReader(pipeReader.AsStream(), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-                            continue;
+                            byte[] grown = ArrayPool<byte>.Shared.Rent(readBuffer.Length * 2);
+                            readBuffer.AsSpan(0, bufLen).CopyTo(grown);
+                            ArrayPool<byte>.Shared.Return(readBuffer);
+                            readBuffer = grown;
+                        }
+
+                        int bytesRead = await stream.ReadAsync(
+                            readBuffer.AsMemory(bufStart + bufLen, readBuffer.Length - (bufStart + bufLen)),
+                            streamToken);
+                        if (bytesRead == 0)
+                        {
+                            eof = true;
                         }
                         else
                         {
-                            pipeReader.AdvanceTo(buffer.Start, buffer.End);
-                            continue;
+                            bufLen += bytesRead;
                         }
+
+                        continue;
                     }
 
                     switch (frame)
@@ -542,8 +616,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
             finally
             {
-                fallbackReader?.Dispose();
-                await pipeReader.CompleteAsync();
+                ArrayPool<byte>.Shared.Return(readBuffer);
             }
 
             if (streamToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
@@ -668,73 +741,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         }
     }
 
-    private static bool TryReadSingleLineFrameFromSpan(
-        ReadOnlySequence<byte> buffer,
-        bool isCompleted,
-        out StepStreamFrameV1? frame,
-        out SequencePosition consumed,
-        out bool switchToStreamReader)
-    {
-        frame = null;
-        consumed = buffer.Start;
-        switchToStreamReader = false;
-
-        if (buffer.IsEmpty)
-        {
-            consumed = buffer.End;
-            return true;
-        }
-
-        if (!buffer.IsSingleSegment)
-        {
-            switchToStreamReader = true;
-            return false;
-        }
-
-        ReadOnlySpan<byte> span = buffer.FirstSpan;
-        if (span[0] == 0xEF || span.Contains((byte)'\r'))
-        {
-            switchToStreamReader = true;
-            return false;
-        }
-
-        int nl = span.IndexOf((byte)'\n');
-        if (nl < 0)
-        {
-            if (!isCompleted)
-            {
-                return false;
-            }
-
-            consumed = buffer.End;
-            if (IsAsciiWhitespace(span))
-            {
-                return true;
-            }
-
-            frame = JsonSerializer.Deserialize<StepStreamFrameV1>(span, WireOptions)
-                ?? throw new InvalidOperationException("Handler returned a null NDJSON frame.");
-            return true;
-        }
-
-        if (nl < span.Length - 1 && !IsAsciiWhitespace(span[(nl + 1)..]))
-        {
-            switchToStreamReader = true;
-            return false;
-        }
-
-        ReadOnlySpan<byte> lineSpan = span[..nl];
-        consumed = buffer.End;
-        if (IsAsciiWhitespace(lineSpan))
-        {
-            return true;
-        }
-
-        frame = JsonSerializer.Deserialize<StepStreamFrameV1>(lineSpan, WireOptions)
-            ?? throw new InvalidOperationException("Handler returned a null NDJSON frame.");
-        return true;
-    }
-
     private static bool IsAsciiWhitespace(ReadOnlySpan<byte> span)
     {
         for (int i = 0; i < span.Length; i++)
@@ -855,6 +861,27 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 internal static class ServerWireJson
 {
     internal static readonly JsonSerializerOptions Options = CreateOptions();
+
+    internal static readonly JsonTypeInfo<ServerJobStartRequest> ServerJobStartRequest =
+        (JsonTypeInfo<ServerJobStartRequest>)Options.GetTypeInfo(typeof(ServerJobStartRequest));
+
+    internal static readonly JsonTypeInfo<ServerWorkflowStartRequest> ServerWorkflowStartRequest =
+        (JsonTypeInfo<ServerWorkflowStartRequest>)Options.GetTypeInfo(typeof(ServerWorkflowStartRequest));
+
+    internal static readonly JsonTypeInfo<ServerWorkflowSnapshot> ServerWorkflowSnapshot =
+        (JsonTypeInfo<ServerWorkflowSnapshot>)Options.GetTypeInfo(typeof(ServerWorkflowSnapshot));
+
+    internal static readonly JsonTypeInfo<StepExecuteRequestV1> StepExecuteRequestV1 =
+        (JsonTypeInfo<StepExecuteRequestV1>)Options.GetTypeInfo(typeof(StepExecuteRequestV1));
+
+    internal static readonly JsonTypeInfo<StepStreamFrameV1> StepStreamFrameV1 =
+        (JsonTypeInfo<StepStreamFrameV1>)Options.GetTypeInfo(typeof(StepStreamFrameV1));
+
+    internal static readonly JsonTypeInfo<BindingEvaluateBatchRequestV1> BindingEvaluateBatchRequestV1 =
+        (JsonTypeInfo<BindingEvaluateBatchRequestV1>)Options.GetTypeInfo(typeof(BindingEvaluateBatchRequestV1));
+
+    internal static readonly JsonTypeInfo<BindingEvaluateBatchResponseV1> BindingEvaluateBatchResponseV1 =
+        (JsonTypeInfo<BindingEvaluateBatchResponseV1>)Options.GetTypeInfo(typeof(BindingEvaluateBatchResponseV1));
 
     private static JsonSerializerOptions CreateOptions()
     {

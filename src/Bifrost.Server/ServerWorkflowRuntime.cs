@@ -1106,6 +1106,10 @@ public sealed partial class ServerWorkflowRuntime
         int cachedWfVer = 0;
         string? cachedWfScope = null;
         string? cachedAddressScope = null;
+        string? cachedJobName = null;
+        int cachedJobVer = 0;
+        string? cachedExecDigest = null;
+        ActivatedJobExecutable? cachedExecutable = null;
 
         while (true)
         {
@@ -1116,7 +1120,12 @@ public sealed partial class ServerWorkflowRuntime
                     1,
                     static (_, prior) => prior + 1);
 
-            Guid effectGuid = Guid.TryParse(currentPayload.EffectScope, out Guid parsedEffect) ? parsedEffect : currentGrant.InvocationId;
+            Guid effectGuid = currentPayload.ParsedEffectId != Guid.Empty
+                ? currentPayload.ParsedEffectId
+                : (Guid.TryParse(currentPayload.EffectScope, out Guid parsedEffect) ? parsedEffect : currentGrant.InvocationId);
+            string? preFormattedEffectScope = currentPayload.ParsedEffectId != Guid.Empty
+                ? currentPayload.EffectScope
+                : (effectGuid != currentGrant.InvocationId && currentPayload.EffectScope is { Length: 32 } ? currentPayload.EffectScope : null);
             string addressScope;
             if (!string.IsNullOrWhiteSpace(currentPayload.WorkflowName) && !string.IsNullOrWhiteSpace(currentPayload.WorkflowScope))
             {
@@ -1151,6 +1160,24 @@ public sealed partial class ServerWorkflowRuntime
                         cancellationToken)
                     : null;
 
+            string effectiveGraphDigest = currentPayload.EffectiveGraphDigest;
+            if (cachedExecutable is null ||
+                cachedJobVer != currentPayload.JobVersion ||
+                !string.Equals(cachedJobName, currentPayload.JobName, StringComparison.Ordinal) ||
+                !string.Equals(cachedExecDigest, effectiveGraphDigest, StringComparison.Ordinal))
+            {
+                cachedJobName = currentPayload.JobName;
+                cachedJobVer = currentPayload.JobVersion;
+                cachedExecDigest = effectiveGraphDigest;
+                cachedExecutable = new ActivatedJobExecutable(
+                    new VersionedKey(cachedJobName, cachedJobVer),
+                    cachedJobName,
+                    effectiveGraphDigest,
+                    effectiveGraphDigest,
+                    effectiveGraphDigest,
+                    effectiveGraphDigest);
+            }
+
             var stepRequest = new StepExecutionRequest
             {
                 Address = new DispatchAddress(currentGrant.Tenant, addressScope, generation, currentGrant.InvocationId),
@@ -1159,14 +1186,8 @@ public sealed partial class ServerWorkflowRuntime
                 AttemptId = Guid.CreateVersion7(),
                 EffectId = effectGuid,
                 ActivationId = effectiveDeploymentId ?? "server-v1",
-                GraphDigest = currentPayload.EffectiveGraphDigest,
-                Executable = new ActivatedJobExecutable(
-                    new VersionedKey(currentPayload.JobName, currentPayload.JobVersion),
-                    currentPayload.JobName,
-                    currentPayload.EffectiveGraphDigest,
-                    currentPayload.EffectiveGraphDigest,
-                    currentPayload.EffectiveGraphDigest,
-                    currentPayload.EffectiveGraphDigest),
+                GraphDigest = effectiveGraphDigest,
+                Executable = cachedExecutable,
                 OperationKey = currentPayload.OperationKey,
                 InputSchema = currentPayload.RequestSchemaId ?? "bifrost.json",
                 InputUtf8 = ReadOnlyMemory<byte>.Empty,
@@ -1189,7 +1210,8 @@ public sealed partial class ServerWorkflowRuntime
                 checkSuccessInLane,
                 attempt,
                 cancellationToken,
-                hydratePriorMemos: currentPayload.HydratePriorMemos);
+                hydratePriorMemos: currentPayload.HydratePriorMemos,
+                preFormattedEffectScope: preFormattedEffectScope);
             var speculative = attempt.Continuation;
 
             if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Superseded)
@@ -2963,6 +2985,9 @@ public sealed partial class ServerWorkflowRuntime
     {
         [JsonPropertyName("kind")]
         public required string Kind { get; init; }
+
+        [JsonIgnore]
+        internal Guid ParsedEffectId { get; init; }
 
         [JsonPropertyName("deploymentId")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

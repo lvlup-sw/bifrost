@@ -207,7 +207,7 @@ public sealed partial class ServerWorkflowRuntime
             };
         }
 
-        internal override DispatchedGrantPayload CreatePayload(WorkflowKernel.Run run, int revision, Guid invocationId, string effectScope)
+        internal override DispatchedGrantPayload CreatePayload(WorkflowKernel.Run run, int revision, Guid invocationId, Guid effectId, string effectScope)
         {
             var (wfName, wfVer, scope, deploymentId, graphDigest, gen) = run;
             var staged = continuation.NextDispatch!;
@@ -225,6 +225,7 @@ public sealed partial class ServerWorkflowRuntime
                 OperationKey = staged.OperationKey,
                 RequestSchemaId = string.IsNullOrEmpty(staged.RequestSchemaId) ? null : staged.RequestSchemaId,
                 EffectScope = effectScope,
+                ParsedEffectId = effectId,
                 HydratePriorMemos = false,
                 Input = UnwrapOrSerializeJsonElement(staged.Request),
                 ContinuationContext = new StepContinuationContextV1

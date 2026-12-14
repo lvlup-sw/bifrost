@@ -145,7 +145,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         internal abstract string CheckpointJson(int revision, long generation, string effectScope, DateTimeOffset recordedAtUtc);
 
-        internal abstract TPayload CreatePayload(Run run, int revision, Guid invocationId, string effectScope);
+        internal abstract TPayload CreatePayload(Run run, int revision, Guid invocationId, Guid effectId, string effectScope);
 
         internal abstract AllocationRequest BuildAllocation(string tenant, Run run, int revision, string effectScope);
 

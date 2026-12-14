@@ -206,8 +206,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             int expectedRev = entry.Continuation.ExpectedRunRevision;
             Guid carrierInvId = entry.CurrentGrant.InvocationId;
             Guid carrierWorkId = entry.CurrentGrant.WorkId;
-            string nextEffectScope = Guid.CreateVersion7().ToString("N");
-            var hydratedNextPayload = entry.Continuation.CreatePayload(entry.Run, expectedRev + 1, carrierInvId, nextEffectScope);
+            Guid nextEffectId = Guid.CreateVersion7();
+            string nextEffectScope = nextEffectId.ToString("N");
+            var hydratedNextPayload = entry.Continuation.CreatePayload(entry.Run, expectedRev + 1, carrierInvId, nextEffectId, nextEffectScope);
 
             ords[i] = i;
             tenants[i] = entry.CurrentGrant.Tenant;

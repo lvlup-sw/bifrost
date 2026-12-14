@@ -63,21 +63,43 @@ internal sealed partial class InProcessStepExecutor(
             return DeadlineElapsedOutcome();
         }
 
-        using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadlineCts.CancelAfter(remaining < MaxCancelDelay ? remaining : MaxCancelDelay);
+        var cancelDelay = remaining < MaxCancelDelay ? remaining : MaxCancelDelay;
+        using var deadlineCts = cancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+            : new CancellationTokenSource();
         var attemptToken = deadlineCts.Token;
-        var parentContext = Activity.Current?.Context ?? default;
 
         try
         {
             JsonElement output = default;
-            await DurableTracing.TraceInProcessAsync(
-                parentContext,
-                workerRequest,
-                async () =>
+            if (!DurableTracing.Source.HasListeners())
+            {
+                ValueTask<JsonElement> vt = this.handlers.InvokeAsync(workerRequest, attemptToken);
+                if (!vt.IsCompleted)
                 {
-                    output = (await this.handlers.InvokeAsync(workerRequest, attemptToken)).Clone();
-                });
+                    deadlineCts.CancelAfter(cancelDelay);
+                }
+
+                output = (await vt).Clone();
+            }
+            else
+            {
+                var parentContext = Activity.Current?.Context ?? default;
+                await DurableTracing.TraceInProcessAsync(
+                    parentContext,
+                    workerRequest,
+                    async () =>
+                    {
+                        ValueTask<JsonElement> vt = this.handlers.InvokeAsync(workerRequest, attemptToken);
+                        if (!vt.IsCompleted)
+                        {
+                            deadlineCts.CancelAfter(cancelDelay);
+                        }
+
+                        output = (await vt).Clone();
+                    });
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
             if (deadlineCts.IsCancellationRequested || this.DeadlineElapsed(request))
             {

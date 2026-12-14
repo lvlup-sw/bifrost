@@ -150,10 +150,10 @@ public sealed class BifrostHandlerRegistry
 {
     private static JsonSerializerOptions WireOptions => SdkWireJson.Options;
 
-    private readonly ConcurrentDictionary<string, RegisteredJobEntry> jobs = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, RegisteredWorkflowEntry> workflows = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Name, int Version), RegisteredJobEntry> jobs = new();
+    private readonly ConcurrentDictionary<(string Name, int Version), RegisteredWorkflowEntry> workflows = new();
     private readonly ConcurrentDictionary<string, Func<BindingEvaluateItemV1, CancellationToken, ValueTask<BindingEvaluateResultV1>>> bindingEvaluators = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Func<HandlerAttemptContext, StepContinuationContextV1, JsonElement, CancellationToken, ValueTask<SpeculativeContinuationV1?>>> stepContinuations = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Name, int Version), Func<HandlerAttemptContext, StepContinuationContextV1, JsonElement, CancellationToken, ValueTask<SpeculativeContinuationV1?>>> stepContinuations = new();
     private readonly List<string> serviceDefinitionsJson = [];
     private readonly List<HandlerBindingDescriptorV1> bindingDescriptors = [];
     private readonly List<IWorkflowStateUpcaster> upcasters = [];
@@ -179,7 +179,7 @@ public sealed class BifrostHandlerRegistry
         ArgumentNullException.ThrowIfNull(handler);
 
         string key = FormatVersionedKey(jobName, jobVersion);
-        this.jobs[key] = new RegisteredJobEntry(
+        this.jobs[(jobName, jobVersion)] = new RegisteredJobEntry(
             jobName,
             jobVersion,
             inputSchemaId,
@@ -216,8 +216,7 @@ public sealed class BifrostHandlerRegistry
         ArgumentOutOfRangeException.ThrowIfLessThan(jobVersion, 1);
         ArgumentNullException.ThrowIfNull(handler);
 
-        string key = FormatVersionedKey(jobName, jobVersion);
-        this.jobs[key] = new RegisteredJobEntry(jobName, jobVersion, inputSchemaId, resultSchemaId, handler);
+        this.jobs[(jobName, jobVersion)] = new RegisteredJobEntry(jobName, jobVersion, inputSchemaId, resultSchemaId, handler);
         return this;
     }
 
@@ -238,7 +237,7 @@ public sealed class BifrostHandlerRegistry
         ArgumentOutOfRangeException.ThrowIfLessThan(jobVersion, 1);
         ArgumentNullException.ThrowIfNull(evaluator);
 
-        this.stepContinuations[FormatVersionedKey(jobName, jobVersion)] = evaluator;
+        this.stepContinuations[(jobName, jobVersion)] = evaluator;
         return this;
     }
 
@@ -264,8 +263,7 @@ public sealed class BifrostHandlerRegistry
         ArgumentOutOfRangeException.ThrowIfLessThan(stateSchemaVersion, 1);
         ArgumentNullException.ThrowIfNull(evaluator);
 
-        string key = FormatVersionedKey(workflowName, workflowVersion);
-        this.workflows[key] = new RegisteredWorkflowEntry(workflowName, workflowVersion, stateSchemaId, stateSchemaVersion, evaluator);
+        this.workflows[(workflowName, workflowVersion)] = new RegisteredWorkflowEntry(workflowName, workflowVersion, stateSchemaId, stateSchemaVersion, evaluator);
         return this;
     }
 
@@ -343,16 +341,16 @@ public sealed class BifrostHandlerRegistry
     }
 
     internal bool TryGetJob(string jobName, int jobVersion, out RegisteredJobEntry entry) =>
-        this.jobs.TryGetValue(FormatVersionedKey(jobName, jobVersion), out entry!);
+        this.jobs.TryGetValue((jobName, jobVersion), out entry!);
 
     internal bool TryGetStepContinuation(
         string jobName,
         int jobVersion,
         out Func<HandlerAttemptContext, StepContinuationContextV1, JsonElement, CancellationToken, ValueTask<SpeculativeContinuationV1?>> evaluator) =>
-        this.stepContinuations.TryGetValue(FormatVersionedKey(jobName, jobVersion), out evaluator!);
+        this.stepContinuations.TryGetValue((jobName, jobVersion), out evaluator!);
 
     internal bool TryGetWorkflow(string workflowName, int workflowVersion, out RegisteredWorkflowEntry entry) =>
-        this.workflows.TryGetValue(FormatVersionedKey(workflowName, workflowVersion), out entry!);
+        this.workflows.TryGetValue((workflowName, workflowVersion), out entry!);
 
     internal bool TryGetBindingEvaluator(
         string bindingId,
@@ -498,18 +496,18 @@ public static class BifrostHandlerSdkRegistration
 
         string normalizedPrefix = "/" + prefix.Trim('/');
         var group = endpoints.MapGroup(normalizedPrefix);
-        group.AddEndpointFilter(async (invocationContext, next) =>
+        var cachedSdkOptions = endpoints.ServiceProvider.GetService<BifrostHandlerSdkOptions>();
+        var cachedClock = endpoints.ServiceProvider.GetService<TimeProvider>();
+        group.AddEndpointFilter((invocationContext, next) =>
         {
             var http = invocationContext.HttpContext;
-            var sdkOptions = http.RequestServices.GetRequiredService<BifrostHandlerSdkOptions>();
-            var clock = http.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
-            var authFailure = await VerifyInboundTransportAsync(http, sdkOptions, clock);
-            if (authFailure is not null)
+            var sdkOptions = cachedSdkOptions ?? http.RequestServices.GetRequiredService<BifrostHandlerSdkOptions>();
+            if (!sdkOptions.RequireClientCertificate && sdkOptions.TransportSigningKey.IsEmpty)
             {
-                return authFailure;
+                return next(invocationContext);
             }
 
-            return await next(invocationContext);
+            return VerifyInboundTransportFilterAsync(invocationContext, next, http, sdkOptions, cachedClock);
         });
 
         group.MapGet("/discovery", (
@@ -528,7 +526,7 @@ public static class BifrostHandlerSdkRegistration
             BifrostHandlerRegistry registry,
             ServerCallbackHttpClientHolder clientHolder) =>
         {
-            var request = await ReadJsonBodyAsync<StepExecuteRequestV1>(http, http.RequestAborted);
+            var request = await ReadJsonBodyAsync(http, SdkWireJson.StepExecuteRequestV1, http.RequestAborted);
             if (request is null)
             {
                 http.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -556,70 +554,15 @@ public static class BifrostHandlerSdkRegistration
             http.Response.StatusCode = StatusCodes.Status200OK;
             http.Response.ContentType = "application/x-ndjson";
 
-            PipeWriter bodyWriter = http.Response.BodyWriter;
-            SemaphoreSlim? writeGate = options.AllowUnacknowledgedStreamMemos ? new SemaphoreSlim(1, 1) : null;
-            bool allowUngatedTerminalWrite = false;
-            async ValueTask WriteFrameSafeAsync(StepStreamFrameV1 frame, CancellationToken ct)
-            {
-                SemaphoreSlim? gate = Volatile.Read(ref writeGate);
-                if (gate is null && !allowUngatedTerminalWrite)
-                {
-                    var created = new SemaphoreSlim(1, 1);
-                    gate = Interlocked.CompareExchange(ref writeGate, created, null);
-                    if (gate is null)
-                    {
-                        gate = created;
-                    }
-                    else
-                    {
-                        created.Dispose();
-                    }
-                }
-
-                if (gate is not null)
-                {
-                    await gate.WaitAsync(ct);
-                    try
-                    {
-                        WriteNdjsonFrameToPipe(bodyWriter, frame);
-                        _ = await bodyWriter.FlushAsync(ct);
-                    }
-                    finally
-                    {
-                        gate.Release();
-                    }
-                }
-                else
-                {
-                    WriteNdjsonFrameToPipe(bodyWriter, frame);
-                    _ = await bodyWriter.FlushAsync(ct);
-                }
-            }
+            var attemptContext = new HandlerAttemptContext(
+                request,
+                options,
+                callbackClient,
+                serverUri,
+                http.Response.BodyWriter);
 
             try
             {
-                var attemptContext = new HandlerAttemptContext(
-                    request,
-                    () =>
-                    {
-                        Func<StepMemoFrameV1, CancellationToken, ValueTask>? streamMemoSink = options.AllowUnacknowledgedStreamMemos
-                            ? (memoFrame, ct) => WriteFrameSafeAsync(memoFrame, ct)
-                            : null;
-                        return new RemoteAttemptStepMemoizer(
-                            request.Tenant,
-                            request.EffectScope,
-                            request.LeaseToken,
-                            request.MemoSnapshot,
-                            callbackClient,
-                            serverUri,
-                            streamMemoSink,
-                            options.ServerApiPrefix);
-                    },
-                    callbackClient,
-                    serverUri,
-                    WriteFrameSafeAsync,
-                    options.ServerApiPrefix);
-
                 PeriodicTimer? heartbeatTimer = null;
                 Task? heartbeatPump = null;
                 StepStreamFrameV1 terminalFrame;
@@ -630,7 +573,7 @@ public static class BifrostHandlerSdkRegistration
                     if (!handlerVt.IsCompleted && options.HeartbeatInterval > TimeSpan.Zero)
                     {
                         heartbeatTimer = new PeriodicTimer(options.HeartbeatInterval);
-                        heartbeatPump = RunPeriodicHeartbeatsAsync(heartbeatTimer, WriteFrameSafeAsync, http.RequestAborted);
+                        heartbeatPump = RunPeriodicHeartbeatsAsync(heartbeatTimer, attemptContext, http.RequestAborted);
                     }
 
                     JsonElement outputElement = await handlerVt;
@@ -692,12 +635,11 @@ public static class BifrostHandlerSdkRegistration
                     }
                 }
 
-                allowUngatedTerminalWrite = true;
-                await WriteFrameSafeAsync(terminalFrame, http.RequestAborted);
+                await attemptContext.WriteTerminalFrameAsync(terminalFrame, http.RequestAborted);
             }
             finally
             {
-                writeGate?.Dispose();
+                attemptContext.DisposeWriteGate();
             }
         });
 
@@ -712,7 +654,7 @@ public static class BifrostHandlerSdkRegistration
                 wireTraceState: null,
                 "bifrost.sdk.bindings.evaluate");
 
-            var batch = await ReadJsonBodyAsync<BindingEvaluateBatchRequestV1>(http, http.RequestAborted);
+            var batch = await ReadJsonBodyAsync(http, SdkWireJson.BindingEvaluateBatchRequestV1, http.RequestAborted);
             if (batch is null)
             {
                 http.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -749,7 +691,8 @@ public static class BifrostHandlerSdkRegistration
                 {
                     ProtocolVersion = "1.0",
                     Results = results,
-                });
+                },
+                SdkWireJson.BindingEvaluateBatchResponseV1);
             _ = await http.Response.BodyWriter.FlushAsync(http.RequestAborted);
         });
 
@@ -844,16 +787,33 @@ public static class BifrostHandlerSdkRegistration
         };
     }
 
+    private static async ValueTask<object?> VerifyInboundTransportFilterAsync(
+        EndpointFilterInvocationContext invocationContext,
+        EndpointFilterDelegate next,
+        HttpContext http,
+        BifrostHandlerSdkOptions sdkOptions,
+        TimeProvider? cachedClock)
+    {
+        var clock = cachedClock ?? http.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
+        var authFailure = await VerifyInboundTransportAsync(http, sdkOptions, clock);
+        if (authFailure is not null)
+        {
+            return authFailure;
+        }
+
+        return await next(invocationContext);
+    }
+
     private static async Task RunPeriodicHeartbeatsAsync(
         PeriodicTimer timer,
-        Func<StepStreamFrameV1, CancellationToken, ValueTask> writer,
+        HandlerAttemptContext attemptContext,
         CancellationToken cancellationToken)
     {
         try
         {
             while (await timer.WaitForNextTickAsync(cancellationToken))
             {
-                await writer(
+                await attemptContext.WriteStreamFrameAsync(
                     new StepHeartbeatFrameV1
                     {
                         ObservedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
@@ -1082,15 +1042,15 @@ public static class BifrostHandlerSdkRegistration
         }
     }
 
-    private static void WriteNdjsonFrameToPipe(PipeWriter writer, StepStreamFrameV1 frame)
+    internal static void WriteNdjsonFrameToPipe(PipeWriter writer, StepStreamFrameV1 frame)
     {
-        WriteJsonToPipe(writer, frame);
+        WriteJsonToPipe(writer, frame, SdkWireJson.StepStreamFrameV1);
         Span<byte> nl = writer.GetSpan(1);
         nl[0] = (byte)'\n';
         writer.Advance(1);
     }
 
-    private static void WriteJsonToPipe<T>(PipeWriter writer, T value)
+    private static void WriteJsonToPipe<T>(PipeWriter writer, T value, JsonTypeInfo<T> typeInfo)
     {
         Utf8JsonWriter? jsonWriter = reusableJsonWriter;
         reusableJsonWriter = null;
@@ -1105,7 +1065,7 @@ public static class BifrostHandlerSdkRegistration
 
         try
         {
-            JsonSerializer.Serialize(jsonWriter, value, WireOptions);
+            JsonSerializer.Serialize(jsonWriter, value, typeInfo);
             jsonWriter.Flush();
         }
         finally
@@ -1115,7 +1075,10 @@ public static class BifrostHandlerSdkRegistration
         }
     }
 
-    private static async ValueTask<T?> ReadJsonBodyAsync<T>(HttpContext http, CancellationToken cancellationToken)
+    private static async ValueTask<T?> ReadJsonBodyAsync<T>(
+        HttpContext http,
+        JsonTypeInfo<T> typeInfo,
+        CancellationToken cancellationToken)
     {
         PipeReader reader = http.Request.BodyReader;
         while (true)
@@ -1135,27 +1098,30 @@ public static class BifrostHandlerSdkRegistration
                     ReadOnlySpan<byte> span = buffer.FirstSpan;
                     if (!span.StartsWith(Utf8Bom))
                     {
-                        T? parsed = JsonSerializer.Deserialize<T>(span, WireOptions);
+                        T? parsed = JsonSerializer.Deserialize(span, typeInfo);
                         reader.AdvanceTo(buffer.End);
                         return parsed;
                     }
                 }
 
                 reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync<T>(reader, cancellationToken);
+                return await DeserializeStreamWithBomSupportAsync(reader, typeInfo, cancellationToken);
             }
 
             if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
             {
                 reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync<T>(reader, cancellationToken);
+                return await DeserializeStreamWithBomSupportAsync(reader, typeInfo, cancellationToken);
             }
 
             reader.AdvanceTo(buffer.Start, buffer.End);
         }
     }
 
-    private static async ValueTask<T?> DeserializeStreamWithBomSupportAsync<T>(PipeReader reader, CancellationToken cancellationToken)
+    private static async ValueTask<T?> DeserializeStreamWithBomSupportAsync<T>(
+        PipeReader reader,
+        JsonTypeInfo<T> typeInfo,
+        CancellationToken cancellationToken)
     {
         Stream rawStream = reader.AsStream();
         byte[] prefix = new byte[3];
@@ -1178,11 +1144,11 @@ public static class BifrostHandlerSdkRegistration
 
         if (totalRead == 3 && prefix.AsSpan().SequenceEqual(Utf8Bom))
         {
-            return await JsonSerializer.DeserializeAsync<T>(rawStream, WireOptions, cancellationToken);
+            return await JsonSerializer.DeserializeAsync(rawStream, typeInfo, cancellationToken);
         }
 
         await using var combined = new PrefixedReadStream(prefix, totalRead, rawStream);
-        return await JsonSerializer.DeserializeAsync<T>(combined, WireOptions, cancellationToken);
+        return await JsonSerializer.DeserializeAsync(combined, typeInfo, cancellationToken);
     }
 
     private sealed class PrefixedReadStream(byte[] prefix, int prefixLength, Stream inner) : Stream
@@ -1247,6 +1213,18 @@ public static class BifrostHandlerSdkRegistration
 internal static class SdkWireJson
 {
     internal static readonly JsonSerializerOptions Options = CreateOptions();
+
+    internal static readonly JsonTypeInfo<StepExecuteRequestV1> StepExecuteRequestV1 =
+        (JsonTypeInfo<StepExecuteRequestV1>)Options.GetTypeInfo(typeof(StepExecuteRequestV1));
+
+    internal static readonly JsonTypeInfo<StepStreamFrameV1> StepStreamFrameV1 =
+        (JsonTypeInfo<StepStreamFrameV1>)Options.GetTypeInfo(typeof(StepStreamFrameV1));
+
+    internal static readonly JsonTypeInfo<BindingEvaluateBatchRequestV1> BindingEvaluateBatchRequestV1 =
+        (JsonTypeInfo<BindingEvaluateBatchRequestV1>)Options.GetTypeInfo(typeof(BindingEvaluateBatchRequestV1));
+
+    internal static readonly JsonTypeInfo<BindingEvaluateBatchResponseV1> BindingEvaluateBatchResponseV1 =
+        (JsonTypeInfo<BindingEvaluateBatchResponseV1>)Options.GetTypeInfo(typeof(BindingEvaluateBatchResponseV1));
 
     private static JsonSerializerOptions CreateOptions()
     {

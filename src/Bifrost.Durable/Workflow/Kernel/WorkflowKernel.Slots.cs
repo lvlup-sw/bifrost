@@ -736,7 +736,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
             Guid invId = entry.Continuation.PreparedInvocationId ?? Guid.CreateVersion7();
             step1InvIds[i] = invId;
-            string effectScope = Guid.CreateVersion7().ToString("N");
+            Guid effectId = Guid.CreateVersion7();
+            string effectScope = effectId.ToString("N");
             effectScopes[i] = effectScope;
             if (entry.Continuation.HasDispatch && entry.Continuation.NextNode is not null)
             {
@@ -747,7 +748,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     directCandidateCount++;
                     step1WorkIds[i] = Guid.CreateVersion7();
                     step1LeaseIds[i] = Guid.CreateVersion7();
-                    step1HydratedPayloads[i] = entry.Continuation.CreatePayload(entry.Run, 1, invId, effectScope);
+                    step1HydratedPayloads[i] = entry.Continuation.CreatePayload(entry.Run, 1, invId, effectId, effectScope);
                     continue;
                 }
             }
