@@ -29,6 +29,7 @@ ROOT = HERE.parents[2]
 BIFROST_PROJ = HERE / "BifrostBench/BifrostBench.csproj"
 EXTERNAL_PROJ = HERE / "ExternalSchedulersBench/ExternalSchedulersBench.csproj"
 BIFROST_WORKFLOW_PROJ = HERE / "BifrostWorkflowBench/BifrostWorkflowBench.csproj"
+BIFROST_SERVER_PROJ = HERE / "BifrostServerBench/BifrostServerBench.csproj"
 DBOS_DIR = HERE / "DbosBench"
 RESTATE_GO_DIR = HERE / "RestateGoBench"
 DBOS_SDK = "dbos-transact-golang v1.10.0"
@@ -38,6 +39,7 @@ WARP_DLL = Path("src/benchmarks/Warp.Comparison/bin/Release/net10.0/Warp.Compari
 
 DEFAULT_BIFROST_MODES = "default,hosted,cold,strict4,window32"
 DEFAULT_BIFROST_POLICIES = "Fifo,Relaxed,KeyedRelaxed"
+DEFAULT_BIFROST_SERVER_MODES = "default,workflow"
 DEFAULT_EXTERNAL_MODES = "all"
 DEFAULT_DBOS_MODES = "dbos-default,dbos-local-w4,dbos-local-w32,dbos-keyed-local,dbos-keyed-poll10,dbos-workflow"
 DEFAULT_RESTATE_MODES = (
@@ -82,6 +84,8 @@ def inflight_limit(family: str, arm: str, mode: str) -> str:
     """Largest number of jobs the arm can run at once (the matched in-flight window), or 'unbounded'."""
     if family == "Bifrost":
         return {"strict4": "4", "window20": "20", "window32": "32", "window64": "64"}.get(mode, "128")
+    if family == "BifrostServer":
+        return "128"
     if family == "TickerQ":
         return {"tickerq-strict4": "4", "tickerq-w32": "32", "tickerq-w128": "128"}.get(arm, "processor count")
     if family == "Hangfire":
@@ -154,16 +158,19 @@ def calibrate_fsync(engine: str, store_cpus: str, out: Path) -> dict[str, object
 
 def start_pinned_container(engine: str, store_cpus: str, tail_args: list[str], extra_run_args: list[str] | None = None) -> tuple[str, str]:
     """Starts a container pinned to store_cpus via cgroup cpuset or host taskset when rootless cpuset is undelegated."""
+    probe_name = f"bifrost-bench-store-{secrets.token_hex(6)}"
     base = [engine, "run", "-d", "--memory=4g", *(extra_run_args or [])]
-    probe = subprocess.run([*base, f"--cpuset-cpus={store_cpus}", *tail_args], capture_output=True, text=True)
+    probe = subprocess.run([*base, "--name", probe_name, f"--cpuset-cpus={store_cpus}", *tail_args], capture_output=True, text=True)
     if probe.returncode == 0:
         return probe.stdout.strip(), "cgroup-cpuset"
+    subprocess.run([engine, "rm", "-f", "-v", probe_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     if "cpuset" not in probe.stderr:
         raise RuntimeError(f"Container start failed ({probe.returncode}): {probe.stderr.strip()}")
     cpu_count = max(1, len(parse_cpuset(store_cpus)))
     cid = subprocess.check_output([*base, f"--cpus={cpu_count}", *tail_args], text=True).strip()
     pid = subprocess.check_output([engine, "inspect", "--format", "{{.State.Pid}}", cid], text=True).strip()
-    subprocess.run(["taskset", "-apc", store_cpus, pid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    subprocess.run(["taskset", "-pc", store_cpus, pid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    subprocess.run(["taskset", "-apc", store_cpus, pid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     return cid, "host-taskset+cpus-quota"
 
 
@@ -186,6 +193,7 @@ def write_host_json(out: Path, args: argparse.Namespace, tools: dict[str, str], 
         "store_cpus": args.store_cpus,
         "worker_cpus": args.worker_cpus,
         "repeats": args.repeats,
+        "block_cooldown_seconds": args.block_cooldown_seconds,
         "order_seed": args.seed,
         "postgres_settings": POSTGRES_SETTINGS,
         "pg_test_fsync": fsync_calibration,
@@ -290,6 +298,8 @@ def main() -> None:
     parser.add_argument("--depths", default="64,2048,20000", help="Comma-separated backlog sizes.")
     parser.add_argument("--bifrost-modes", default=DEFAULT_BIFROST_MODES, help="Bifrost dispatcher modes (or 'none' to skip).")
     parser.add_argument("--bifrost-policies", default=DEFAULT_BIFROST_POLICIES, help="Bifrost dispatch policies (or 'all').")
+    parser.add_argument("--bifrost-server-modes", default=DEFAULT_BIFROST_SERVER_MODES, help="Bifrost Server HTTP/2 loopback modes ('default,workflow', 'default', 'workflow', or 'none' to skip).")
+    parser.add_argument("--bifrost-server-workflow-depths", default="64,2048", help="Runs per Bifrost Server HTTP/2 workflow cell (or 'none' to skip).")
     parser.add_argument("--external-modes", default=DEFAULT_EXTERNAL_MODES, help="TickerQ / Hangfire modes (or 'none' to skip).")
     parser.add_argument("--restate-modes", default=DEFAULT_RESTATE_MODES, help="Restate modes (or 'none' to skip).")
     parser.add_argument("--dbos-modes", default=DEFAULT_DBOS_MODES, help="DBOS modes (or 'none' to skip). Needs Go 1.26+.")
@@ -305,6 +315,7 @@ def main() -> None:
     parser.add_argument("--latency-rates", default="100,1000,4000", help="Offered jobs/s for the paced-latency workload (or 'none' to skip it).")
     parser.add_argument("--resume-from-round", type=int, default=1, help="Rerun an interrupted session in OUT from this round, keeping the earlier rounds (reuses the recorded seed).")
     parser.add_argument("--latency-seconds", default="20", help="Measured seconds per latency cell, after a 3 s ramp.")
+    parser.add_argument("--block-cooldown-seconds", type=float, default=0.0, help="Idle seconds before each block so consumer NVMe volatile-cache flush budgets recover equally for every engine.")
     args = parser.parse_args()
     resuming = args.resume_from_round > 1
     if resuming:
@@ -332,6 +343,14 @@ def main() -> None:
     bifrost_describe = capture(["git", "describe", "--tags", "--always", "--dirty"], cwd=ROOT)
 
     run_bifrost = args.bifrost_modes.lower() != "none"
+    server_mode_tokens = {m.strip().lower() for m in args.bifrost_server_modes.split(",") if m.strip()}
+    run_bifrost_server_any = "none" not in server_mode_tokens and len(server_mode_tokens) > 0
+    run_bifrost_server_drain = run_bifrost_server_any and ("default" in server_mode_tokens or "drain" in server_mode_tokens or "all" in server_mode_tokens)
+    run_bifrost_server_workflow = (
+        run_bifrost_server_any
+        and args.bifrost_server_workflow_depths.lower() != "none"
+        and ("workflow" in server_mode_tokens or "all" in server_mode_tokens)
+    )
     run_external = args.external_modes.lower() != "none"
     run_restate = args.restate_modes.lower() != "none"
     run_dbos = args.dbos_modes.lower() != "none"
@@ -347,6 +366,10 @@ def main() -> None:
     if run_bifrost_workflow:
         run_build(dotnet, BIFROST_WORKFLOW_PROJ, ROOT, out / "bifrost-workflow-build.log", env)
         bifrost_workflow_dll = HERE / "BifrostWorkflowBench/bin/Release/net10.0/BifrostWorkflowBench.dll"
+    bifrost_server_dll = None
+    if run_bifrost_server_drain or run_bifrost_server_workflow:
+        run_build(dotnet, BIFROST_SERVER_PROJ, ROOT, out / "bifrost-server-build.log", env)
+        bifrost_server_dll = HERE / "BifrostServerBench/bin/Release/net10.0/BifrostServerBench.dll"
 
     external_dll = None
     if run_external or run_restate:
@@ -402,6 +425,10 @@ def main() -> None:
             blocks.append("bifrost")
         if run_bifrost_workflow:
             blocks.append("bifrost-workflow")
+        if run_bifrost_server_drain:
+            blocks.append("bifrost-server")
+        if run_bifrost_server_workflow:
+            blocks.append("bifrost-server-workflow")
         if run_external:
             blocks.append("external")
         if run_dbos:
@@ -413,7 +440,7 @@ def main() -> None:
         run_latency = args.latency_rates.lower() != "none"
         if run_latency:
             # One latency block per engine, shuffled with the drain blocks; each gets its own fresh store.
-            blocks += [f"{b}-latency" for b in ("bifrost", "external", "dbos", "restate") if b in blocks]
+            blocks += [f"{b}-latency" for b in ("bifrost", "bifrost-server", "external", "dbos", "restate") if b in blocks]
             env.update({"BENCH_LATENCY_RATES": args.latency_rates, "BENCH_LATENCY_SECONDS": args.latency_seconds, "BENCH_LATENCY_DIR": str(out / "latency")})
 
         for rnd in range(1, args.repeats + 1):
@@ -428,6 +455,8 @@ def main() -> None:
             print(f"=== round {rnd}/{args.repeats}: {' -> '.join(order)}", flush=True)
             env["BENCH_ROUND"] = str(rnd)
             for block in order:
+                if args.block_cooldown_seconds > 0:
+                    time.sleep(args.block_cooldown_seconds)
                 try:
                     if block == "restate-latency":
                         subprocess.run(
@@ -454,6 +483,24 @@ def main() -> None:
                         elif block == "bifrost-workflow":
                             subprocess.run(
                                 [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, args.bifrost_workflow_depths, str(out / f"bifrost-workflow.r{rnd}.csv")],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "bifrost-server":
+                            subprocess.run(
+                                [*pin, dotnet, str(bifrost_server_dll), pg.conn, "drain", args.depths, str(out / f"bifrost-server.r{rnd}.csv")],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "bifrost-server-workflow":
+                            subprocess.run(
+                                [*pin, dotnet, str(bifrost_server_dll), pg.conn, "workflow", args.bifrost_server_workflow_depths, str(out / f"bifrost-server-workflow.r{rnd}.csv")],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "bifrost-server-latency":
+                            subprocess.run(
+                                [*pin, dotnet, str(bifrost_server_dll), pg.conn, "latency", "64", str(out / f"bifrost-server-latency.r{rnd}.csv")],
                                 check=True,
                                 env=env,
                             )
@@ -491,6 +538,8 @@ def main() -> None:
 
     merge_rounds(out, "bifrost", args.repeats)
     merge_rounds(out, "bifrost-workflow", args.repeats)
+    merge_rounds(out, "bifrost-server", args.repeats)
+    merge_rounds(out, "bifrost-server-workflow", args.repeats)
     merge_rounds(out, "external", args.repeats)
     merge_rounds(out, "dbos", args.repeats)
     merge_rounds(out, "restate", args.repeats)
@@ -764,11 +813,20 @@ def write_unified_csv(out: Path) -> None:
                         "run": r.get("run", "1"),
                     }
                 )
-    for ext_path in (out / "bifrost-workflow.csv", out / "external.csv", out / "restate.csv", out / "dbos.csv"):
+    for ext_path in (
+        out / "bifrost-workflow.csv",
+        out / "bifrost-server.csv",
+        out / "bifrost-server-workflow.csv",
+        out / "external.csv",
+        out / "restate.csv",
+        out / "dbos.csv",
+    ):
         if ext_path.exists():
             with ext_path.open(encoding="utf-8") as f:
                 for r in csv.DictReader(f):
-                    if r["engine"].startswith("Bifrost"):
+                    if r["engine"].startswith("Bifrost-server"):
+                        family = "BifrostServer"
+                    elif r["engine"].startswith("Bifrost"):
                         family = "Bifrost"
                     elif r["engine"].startswith("Hangfire"):
                         family = "Hangfire"

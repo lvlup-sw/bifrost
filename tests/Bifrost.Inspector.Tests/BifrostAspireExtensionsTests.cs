@@ -89,7 +89,7 @@ public sealed class BifrostAspireExtensionsTests
         await Assert.That(envVars[BifrostAspireExtensions.MetersVariable].ToString()!.Split(','))
             .IsEquivalentTo(["Bifrost.Execution", "Bifrost.Dispatch.PostgreSql", "Bifrost.Durable", "Bifrost.Scheduling", "Bifrost.Steps"]);
         await Assert.That(envVars[BifrostAspireExtensions.ActivitySourcesVariable].ToString()!.Split(','))
-            .IsEquivalentTo(["Bifrost.AspNetCore", "Bifrost.Client", "Bifrost.Durable", "Bifrost.Agents.AgentFramework", "Bifrost.Steps"]);
+            .IsEquivalentTo(["Bifrost.AspNetCore", "Bifrost.Client", "Bifrost.Durable", "Bifrost.Agents.AgentFramework", "Bifrost.Steps", "Bifrost.Server", "Bifrost.Server.Sdk"]);
         await Assert.That(envVars["OTEL_DOTNET_EXPERIMENTAL_OTLP_EMIT_EXCEPTION_LOG_ATTRIBUTES"]).IsEqualTo("true");
         await Assert.That(envVars["OTEL_DOTNET_EXPERIMENTAL_OTLP_EMIT_EVENT_LOG_ATTRIBUTES"]).IsEqualTo("true");
         await Assert.That(envVars["OTEL_DOTNET_EXPERIMENTAL_OTLP_RETRY"]).IsEqualTo("in_memory");
@@ -138,5 +138,71 @@ public sealed class BifrostAspireExtensionsTests
 
         var refresh = commands[BifrostAspireExtensions.RefreshHealthCommandName];
         await Assert.That(refresh.DisplayName).IsEqualTo("Refresh Bifrost pool & schedule health");
+    }
+
+    [Test]
+    public async Task AddBifrostServerAndWithBifrostServerWireHttp2PostgresTelemetryAndPublishManifest()
+    {
+        string tempManifestDir = Path.Combine(Path.GetTempPath(), "bifrost_aspire_manifest_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempManifestDir);
+        try
+        {
+            var builder = DistributedApplication.CreateBuilder([
+                "--operation",
+                "publish",
+                "--publisher",
+                "manifest",
+                "--output-path",
+                tempManifestDir,
+            ]);
+
+            var database = builder.AddConnectionString("bifrost-db");
+            var server = builder.AddBifrostServer("bifrost-server", database, endpoints =>
+            {
+                endpoints.Http2Port = 8480;
+                endpoints.HttpPort = 8481;
+            });
+            var handler = builder.AddContainer("order-handler", "ghcr.io/lvlup-sw/order-handler", "v1")
+                .WithHttpEndpoint(targetPort: 8080, name: "http2")
+                .WithEndpoint("http2", ep => ep.Transport = "http2")
+                .WithBifrostServer(server, deploymentId: "orders-v1");
+
+            var serverRpcEndpoint = server.Resource.Annotations.OfType<EndpointAnnotation>().Single(e => e.Name == BifrostServerResource.PrimaryEndpointName);
+            await Assert.That(serverRpcEndpoint.Transport).IsEqualTo("http2");
+            var serverUiEndpoint = server.Resource.Annotations.OfType<EndpointAnnotation>().Single(e => e.Name == BifrostServerResource.ManagementEndpointName);
+            await Assert.That(serverUiEndpoint.Port).IsEqualTo(8481);
+
+            var handlerEnv = new Dictionary<string, object>(StringComparer.Ordinal);
+            var handlerEnvCtx = new EnvironmentCallbackContext(builder.ExecutionContext, handler.Resource, handlerEnv);
+            foreach (var envAnn in handler.Resource.Annotations.OfType<EnvironmentCallbackAnnotation>())
+            {
+                await envAnn.Callback(handlerEnvCtx);
+            }
+
+            await Assert.That(handlerEnv.ContainsKey(BifrostAspireExtensions.ServerUrlVariable)).IsTrue();
+            await Assert.That(handlerEnv.ContainsKey(BifrostAspireExtensions.HandlerAdvertiseUrlVariable)).IsTrue();
+            await Assert.That(handlerEnv[BifrostAspireExtensions.DeploymentIdVariable]).IsEqualTo("orders-v1");
+            await Assert.That(handlerEnv[BifrostAspireExtensions.ActivitySourcesVariable].ToString()!)
+                .Contains("Bifrost.Server,Bifrost.Server.Sdk");
+
+            using var app = builder.Build();
+            await app.RunAsync();
+
+            string manifestPath = Path.Combine(tempManifestDir, "aspire-manifest.json");
+            await Assert.That(File.Exists(manifestPath)).IsTrue();
+            string manifestJson = await File.ReadAllTextAsync(manifestPath);
+            await Assert.That(manifestJson).Contains("\"bifrost-server\"");
+            await Assert.That(manifestJson).Contains("\"order-handler\"");
+            await Assert.That(manifestJson).Contains("\"transport\": \"http2\"");
+            await Assert.That(manifestJson).Contains("BIFROST_POSTGRES_CONNECTION");
+            await Assert.That(manifestJson).Contains("BIFROST_SERVER_URL");
+        }
+        finally
+        {
+            if (Directory.Exists(tempManifestDir))
+            {
+                Directory.Delete(tempManifestDir, recursive: true);
+            }
+        }
     }
 }

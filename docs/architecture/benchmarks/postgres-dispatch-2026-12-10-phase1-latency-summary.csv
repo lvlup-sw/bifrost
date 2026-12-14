@@ -1,0 +1,7 @@
+family,arm,offered_per_s,runs,saturated_runs,achieved_per_s_median,complete_p50_ms_median,complete_p90_ms_median,complete_p99_ms_median,complete_p999_ms_median,complete_max_ms_median,handler_p50_ms_median,handler_p99_ms_median
+Bifrost,Bifrost Fifo,100,5,0,100.008,5.281,7.370,8.000,11.565,18.229,5.030,7.720
+Bifrost,Bifrost Relaxed,100,5,0,99.995,6.548,8.986,10.827,33.485,47.197,6.428,10.614
+Bifrost,Bifrost Fifo,1000,5,0,999.948,6.268,9.088,10.948,13.574,18.434,5.832,10.449
+Bifrost,Bifrost Relaxed,1000,5,0,999.611,20.489,27.759,33.067,73.723,88.397,17.969,27.849
+Bifrost,Bifrost Fifo,4000,5,0,4000.348,5.867,8.516,10.328,30.325,43.075,5.301,9.831
+Bifrost,Bifrost Relaxed,4000,5,0,3998.745,19.282,28.669,74.461,209.809,339.323,18.800,74.129

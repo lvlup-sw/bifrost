@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="BifrostServerStarter.AppHost/BifrostServerStarter.AppHost.csproj" />
+  <Project Path="BifrostServerStarter.Catalog/BifrostServerStarter.Catalog.csproj" />
+  <Project Path="BifrostServerStarter.Server/BifrostServerStarter.Server.csproj" />
+  <Project Path="BifrostServerStarter.Handler/BifrostServerStarter.Handler.csproj" />
+</Solution>

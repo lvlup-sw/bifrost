@@ -94,7 +94,7 @@ All operator mutations act on a run identity `(Tenant, WorkflowName, WorkflowVer
 
 ### 3.1 `pause`
 
-`POST /bifrost/v1/workflows/{scope}:pause` (inputs: `Tenant`, `ExpectedGeneration?`, `Reason`, `Actor`):
+`POST /bifrost/v1/workflows:pause` (inputs: `Tenant`, `WorkflowName`, `WorkflowVersion`, `Scope`, `ExpectedGeneration?`, `Reason`, `Actor`):
 
 1. Acquires the run's PostgreSQL generation lock and verifies `Status` is `Running` or `Waiting` (idempotent `200 OK` if already `Paused` at the matching reason/generation; `409 Conflict` if terminal or `ExpectedGeneration` mismatches).
 2. Increments `Generation`, sets `LifecycleState = Paused`, records an immutable `WorkflowOperatorEvent("Paused", Actor, Reason, PriorGeneration, NewGeneration, Revision)`, and revokes any active allocator lease(s) for the run's open invocations.
@@ -105,7 +105,7 @@ All operator mutations act on a run identity `(Tenant, WorkflowName, WorkflowVer
 
 ### 3.2 `resume --deployment` and `IWorkflowStateUpcaster`
 
-`POST /bifrost/v1/workflows/{scope}:resume` (inputs: `Tenant`, `ExpectedGeneration?`, `TargetDeploymentId?`, `Reason`, `Actor`):
+`POST /bifrost/v1/workflows:resume` (inputs: `Tenant`, `WorkflowName`, `WorkflowVersion`, `Scope`, `ExpectedGeneration?`, `TargetDeploymentId?`, `Reason`, `Actor`):
 
 1. **Same-deployment resume (`TargetDeploymentId == null` or equal to pinned deployment):**
    - Verifies `LifecycleState == Paused`, increments `Generation`, restores `LifecycleState = Active`, and re-stages the suspended node (re-dispatching an interrupted `Dispatch` node under a fresh `InvocationId` while preserving `EffectScope` memos from interrupted sub-steps, or draining buffered signals / due timers via `B2`).
@@ -127,7 +127,7 @@ All operator mutations act on a run identity `(Tenant, WorkflowName, WorkflowVer
 
 ### 3.3 `restart --from-step` over `U-7` snapshots (no code replay)
 
-`POST /bifrost/v1/workflows/{scope}:restart` (inputs: `Tenant`, `FromNode`, `ExpectedGeneration?`, `TargetDeploymentId?`, `ClearMemos = false`, `Reason`, `Actor`):
+`POST /bifrost/v1/workflows:restart` (inputs: `Tenant`, `WorkflowName`, `WorkflowVersion`, `Scope`, `FromNode`, `ExpectedGeneration?`, `TargetDeploymentId?`, `ClearMemos = false`, `Reason`, `Actor`):
 
 1. **Snapshot lookup without replay:** `U-7` makes state immutable, but the durable `WorkflowVisitDocument` does not keep a loop map, and the current-cursor row is overwritten. So `Bifrost.Server` writes its own checkpoint history: one `bifrost_server.workflow_checkpoint` row per revision, with the entry `StateEnvelope`, the `LoopIterations` map and the staged dispatch for that visit. `Bifrost.Server` locates the most recent committed entry snapshot for `FromNode` in the run's history (`404` / `409` if `FromNode` was never visited in this run). No upstream steps are re-executed or replayed through handler code.
 2. **Preservation of approvals and memos by default:**

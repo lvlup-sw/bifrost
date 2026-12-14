@@ -118,6 +118,7 @@ internal static class Program
             {
                 await StartRunsAsync(app.Services, "warm", WarmupRuns);
                 await WaitStepsAsync(connection, WarmupRuns * Steps, TimeSpan.FromMinutes(2));
+                await ExecAsync(connection, "VACUUM ANALYZE");
                 await Task.Delay(TimeSpan.FromMilliseconds(1200));
                 await ExecAsync(monitorConn, "CHECKPOINT");
                 await ExecAsync(monitorConn, "SELECT pg_stat_statements_reset()");
