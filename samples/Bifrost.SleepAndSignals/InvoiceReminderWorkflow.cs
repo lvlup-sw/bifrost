@@ -67,8 +67,7 @@ internal sealed class InvoiceReminderWorkflow : Workflow<InvoiceState>
             retry: Retry.UpTo(3)),
         AwaitSignal(
             "await-payment",
-            ReminderCatalog.PaymentSignal,
-            ReminderCatalog.PaymentContract,
+            ReminderCatalog.PaymentReceived,
             [Binding("invoice.apply-payment")]
             static (s, payment) =>
                 s with { Status = "paid", AmountPaid = s.AmountPaid + payment.Amount },
@@ -106,6 +105,8 @@ internal static partial class ReminderCatalog
     public static Pool Billing { get; } = new("billing") { PerTenantConcurrency = 4 };
 
     public static MessageContract<PaymentReceived> PaymentContract { get; } = new(PaymentSchemaId, 1);
+
+    public static WorkflowSignal<PaymentReceived> PaymentReceived { get; } = new(PaymentSignal, PaymentContract);
 
     /// <summary>Idempotent, so the runner may retry an attempt; the handler memoizes the e-mail it already sent.</summary>
     public static Job<ReminderRequest, ReminderReceipt> SendReminder { get; } =

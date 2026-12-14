@@ -132,10 +132,15 @@ internal static partial class ServiceDeclarationPipeline
             source.Append("namespace ").Append(catalog.ContainingNamespace.ToDisplayString()).Append(";\n");
         }
 
+        var signalType = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Execution.WorkflowSignal`1");
+        var signals = catalog.GetMembers().OfType<IPropertySymbol>()
+            .Where(property => property.Type is INamedTypeSymbol type && AuthoringSymbols.Is(type.OriginalDefinition, signalType))
+            .OrderBy(property => property.Name, StringComparer.Ordinal).ToArray();
+        var signalInterface = signals.Length == 0 ? string.Empty : ", " + SignalReaders;
         var declares = string.Join(" or ", ids.Select(Quoted));
         if (completes)
         {
-            source.Append("partial class @").Append(bindingsClass).Append(" : ").Append(Continuation).Append("IContinuationBindings\n{\n");
+            source.Append("partial class @").Append(bindingsClass).Append(" : ").Append(Continuation).Append("IContinuationBindings").Append(signalInterface).Append("\n{\n");
         }
         else
         {
@@ -143,7 +148,7 @@ internal static partial class ServiceDeclarationPipeline
             source.Append("/// <summary>Invokes the coordinator bindings that <see cref=\"").Append(catalog.Name)
                 .Append("\"/> declared with <c>[Binding]</c>.</summary>\n")
                 .Append("/// <remarks>Pass the JSON options whose resolver covers the state, request and result types the bindings exchange.</remarks>\n")
-                .Append(visibility).Append(" sealed class @").Append(bindingsClass).Append(" : ").Append(Continuation).Append("IContinuationBindings\n{\n");
+                .Append(visibility).Append(" sealed class @").Append(bindingsClass).Append(" : ").Append(Continuation).Append("IContinuationBindings").Append(signalInterface).Append("\n{\n");
         }
 
         source.Append("        private readonly ").Append(Json).Append("JsonSerializerOptions json;\n\n")
@@ -151,7 +156,28 @@ internal static partial class ServiceDeclarationPipeline
             .Append("        /// <param name=\"json\">Options that read and write every application type the bindings exchange.</param>\n")
             .Append("        public @").Append(bindingsClass).Append('(').Append(Json).Append("JsonSerializerOptions json)\n        {\n")
             .Append("            global::System.ArgumentNullException.ThrowIfNull(json);\n")
-            .Append("            this.json = json;\n        }\n\n")
+            .Append("            this.json = json;\n");
+        if (signals.Length != 0)
+        {
+            source.Append("            this.signalReaders = [\n");
+            foreach (var property in signals)
+            {
+                var member = catalog.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ".@" + property.Name;
+                var payload = ((INamedTypeSymbol)property.Type).TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                source.Append("                (").Append(member).Append(".Name, ").Append(member).Append(".Contract.Schema, ")
+                    .Append(member).Append(".Contract.Version, json.GetTypeInfo(typeof(").Append(payload).Append("))),\n");
+            }
+
+            source.Append("            ];\n        }\n\n")
+                .Append("        private readonly ").Append(Immutable).Append("ImmutableArray<").Append(SignalReader).Append("> signalReaders;\n");
+            AppendSignalEnumeration(source, "this.signalReaders");
+        }
+        else
+        {
+            source.Append("        }\n\n");
+        }
+
+        source
             .Append("        /// <summary>Whether this service declares an implementation for the binding id.</summary>\n")
             .Append("        /// <param name=\"id\">The compiled binding id.</param>\n")
             .Append("        /// <returns>True when a generated case invokes the binding.</returns>\n")
@@ -165,7 +191,7 @@ internal static partial class ServiceDeclarationPipeline
             .Append("                default:\n")
             .Append("                    throw new global::System.InvalidOperationException(\"The service declares no binding '\" + binding.Id + \"'.\");\n")
             .Append("            }\n        }\n\n");
-        AppendActivation(source, bindingsClass);
+        AppendActivation(source, bindingsClass, signalInterface);
         AppendConversions(source);
         source.Append(hooks).Append(accessors).Append("}\n");
         var hint = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(service.Graph.ServiceKey));
@@ -399,7 +425,18 @@ internal static partial class ServiceDeclarationPipeline
         };
     }
 
-    private static void AppendActivation(StringBuilder source, string bindingsClass)
+    private const string SignalReader = "(string Name, string Schema, int Version, " + Json + "Serialization.Metadata.JsonTypeInfo Reader)";
+    private const string SignalReaders = "global::System.Collections.Generic.IEnumerable<" + SignalReader + ">";
+
+    private static void AppendSignalEnumeration(StringBuilder source, string target)
+    {
+        source.Append("        global::System.Collections.Generic.IEnumerator<").Append(SignalReader).Append("> ")
+            .Append(SignalReaders).Append(".GetEnumerator() => ((").Append(SignalReaders).Append(")").Append(target).Append(").GetEnumerator();\n")
+            .Append("        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator() => ((")
+            .Append(SignalReaders).Append(")").Append(target).Append(").GetEnumerator();\n\n");
+    }
+
+    private static void AppendActivation(StringBuilder source, string bindingsClass, string signalInterface)
     {
         source.Append("        /// <summary>Binds these implementations to the coordinator executable an activation manifest names.</summary>\n")
             .Append("        /// <param name=\"coordinator\">The compiled coordinator role whose bindings and readers must be implemented.</param>\n")
@@ -419,7 +456,7 @@ internal static partial class ServiceDeclarationPipeline
             .Append(ServiceCompilation).Append("ActivationComponent(binding.Id, digest), artifactDigest),\n")
             .Append("                ").Append(Immutable).Append("ImmutableArray.CreateRange(requirements.SchemaIds, static (schema, digest) => new ")
             .Append(ServiceCompilation).Append("ActivationComponent(schema, digest), artifactDigest));\n        }\n\n")
-            .Append("        private sealed class Activated : ").Append(Continuation).Append("IActivatedContinuationBindings\n        {\n")
+            .Append("        private sealed class Activated : ").Append(Continuation).Append("IActivatedContinuationBindings").Append(signalInterface).Append("\n        {\n")
             .Append("            private readonly ").Append(bindingsClass).Append(" owner;\n\n")
             .Append("            public Activated(").Append(bindingsClass).Append(" owner, string artifactDigest, ")
             .Append(Immutable).Append("ImmutableArray<").Append(ServiceCompilation).Append("ActivationComponent> bindings, ")
@@ -432,7 +469,13 @@ internal static partial class ServiceDeclarationPipeline
             .Append("            public ").Append(Json).Append("JsonElement Invoke(global::Bifrost.Services.BindingReference binding, ")
             .Append(Immutable).Append("ImmutableArray<").Append(Json).Append("JsonElement> arguments, ")
             .Append(Continuation).Append("WorkflowActivationContext context) =>\n")
-            .Append("                this.owner.Invoke(binding, arguments);\n        }\n\n");
+            .Append("                this.owner.Invoke(binding, arguments);\n");
+        if (signalInterface.Length > 0)
+        {
+            AppendSignalEnumeration(source, "this.owner");
+        }
+
+        source.Append("        }\n\n");
     }
 
     private static void AppendConversions(StringBuilder source)

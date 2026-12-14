@@ -308,16 +308,24 @@ internal sealed partial class DeclarationInterpreter
 
             case "AwaitSignal":
             {
-                var signalName = this.Value<string>(this.RequiredServiceArg(call, "signalName"));
+                string signalName;
                 string payloadSchema;
-                if (ServiceArgByName(call, "payloadSchema") is { } payloadSchemaOp)
+                if (ServiceArgByName(call, "signal") is { } signal)
                 {
-                    payloadSchema = this.Value<string>(payloadSchemaOp);
+                    if (signal is not IPropertyReferenceOperation { Instance: null } reference ||
+                        !this.signals.TryGetValue(reference.Property, out var declared))
+                    {
+                        throw Unsupported(signal, "Use a static get-only WorkflowSignal<TPayload> property on this service catalog.");
+                    }
+
+                    (signalName, payloadSchema, _, _) = declared;
                 }
                 else
                 {
-                    var contractCreation = this.ResolveMessageContractCreation(this.RequiredServiceArg(call, "contract"));
-                    payloadSchema = this.ConstructorArg<string>(contractCreation, 0);
+                    signalName = this.Value<string>(this.RequiredServiceArg(call, "signalName"));
+                    payloadSchema = ServiceArgByName(call, "payloadSchema") is { } schema
+                        ? this.Value<string>(schema)
+                        : this.ConstructorArg<string>(this.ResolveMessageContractCreation(this.RequiredServiceArg(call, "contract")), 0);
                 }
 
                 var signaledLabel = this.OptionalServiceString(call, "signaledLabel") ?? "signaled";

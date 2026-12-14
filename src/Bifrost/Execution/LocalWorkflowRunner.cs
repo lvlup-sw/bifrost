@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -294,6 +295,72 @@ public sealed class LocalWorkflowJobs
     }
 }
 
+// Reader metadata belongs to the selected executable, never to the portable graph or an incoming signal.
+internal sealed class WorkflowSignalCatalog
+{
+    private readonly FrozenSet<(VersionedKey Workflow, string Name, string Schema)> waits;
+    private readonly Dictionary<string, (string Schema, int Version, JsonTypeInfo Reader)> readers = new(StringComparer.Ordinal);
+
+    internal WorkflowSignalCatalog(CompiledService service, object bindings)
+    {
+        this.Digest = service.Digest;
+        this.waits = service.Transitions.SelectMany(static table => table.Nodes.Values
+            .Where(static node => node.Kind == NodeKind.Signal && node.Signal is not null)
+            .Select(node => (table.Key, node.Signal!.SignalName, node.Signal.PayloadSchema))).ToFrozenSet();
+
+        if (bindings is IEnumerable<(string Name, string Schema, int Version, JsonTypeInfo Reader)> generated)
+        {
+            foreach (var (name, schema, version, reader) in generated)
+            {
+                this.Add(name, schema, version, reader);
+            }
+        }
+    }
+
+    internal string Digest { get; }
+
+    internal void Add<TPayload>(WorkflowSignal<TPayload> signal, JsonSerializerOptions serializers) =>
+        this.Add(signal.Name, signal.Contract.Schema, signal.Contract.Version, serializers.GetTypeInfo(typeof(TPayload)));
+
+    internal void Validate()
+    {
+        foreach (var (workflow, name, schema) in this.waits)
+        {
+            if (!this.readers.TryGetValue(name, out var entry) || entry.Schema != schema)
+            {
+                throw new InvalidOperationException(
+                    $"Register a reader for signal '{name}' with schema '{schema}' in workflow '{workflow.Name}@{workflow.Version}'.");
+            }
+        }
+    }
+
+    internal bool TryResolve<TPayload>(VersionedKey workflow, WorkflowSignal<TPayload> signal,
+        [NotNullWhen(true)] out JsonTypeInfo<TPayload>? reader)
+    {
+        ArgumentNullException.ThrowIfNull(signal);
+        if (this.waits.Contains((workflow, signal.Name, signal.Contract.Schema)) &&
+            this.readers.TryGetValue(signal.Name, out var entry) &&
+            entry.Schema == signal.Contract.Schema && entry.Version == signal.Contract.Version &&
+            entry.Reader is JsonTypeInfo<TPayload> typed)
+        {
+            reader = typed;
+            return true;
+        }
+
+        reader = null;
+        return false;
+    }
+
+    private void Add(string name, string schema, int version, JsonTypeInfo reader)
+    {
+        if (this.readers.Values.Any(entry => entry.Schema == schema && (entry.Reader.Type != reader.Type || entry.Version != version))
+            || !this.readers.TryAdd(name, (schema, version, reader)))
+        {
+            throw new InvalidOperationException($"Ambiguous payload reader for signal '{name}' and schema '{schema}'.");
+        }
+    }
+}
+
 /// <summary>Executes compiled workflows in-process against a <see cref="LocalDispatcher"/> with parallel fork quiescence and reverse-sequence compensation.</summary>
 public sealed class LocalWorkflowRunner
 {
@@ -414,6 +481,30 @@ public sealed class LocalWorkflowRunner
         return await this.ExecuteTableAsync(table, scope.Tenant, scope.Scope, scope.Generation, initialState.Clone(), tracker, isChild: false, cancellationToken);
     }
 
+    internal Action<JsonElement>? OnRootPosition { get; set; }
+
+    internal Action? UntimedSignalWaiting { get; init; }
+
+    internal ValueTask<WorkflowSignalDisposition> SignalAsync<TPayload>(
+        VersionedKey workflow, LocalWorkflowScope scope, WorkflowSignalCatalog catalog,
+        WorkflowSignal<TPayload> signal, TPayload payload, string deliveryKey, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope.Tenant, nameof(scope));
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope.Scope, nameof(scope));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(scope.Generation, nameof(scope));
+        ArgumentException.ThrowIfNullOrWhiteSpace(deliveryKey);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (catalog.Digest != this.service.Digest || !catalog.TryResolve(workflow, signal, out var reader))
+        {
+            return ValueTask.FromResult(WorkflowSignalDisposition.Conflict);
+        }
+
+        var json = JsonSerializer.SerializeToElement(payload, reader);
+        var mailbox = this.GetMailbox(scope.Tenant, scope.Scope, scope.Generation, signal.Name);
+        return ValueTask.FromResult(mailbox.Deliver(deliveryKey, signal.Contract.Schema, json));
+    }
+
     /// <summary>Delivers a typed external signal to a local workflow scope, consuming an active waiter or buffering early arrivals in FIFO order.</summary>
     public ValueTask<LocalSignalDeliveryResult> DeliverSignalAsync<TPayload>(
         LocalWorkflowScope scope,
@@ -458,7 +549,13 @@ public sealed class LocalWorkflowRunner
         }
 
         var mailbox = this.GetMailbox(tenant, scopeKey, generation, signalName);
-        var disposition = mailbox.Deliver(deliveryId, payloadSchema, payload.Clone());
+        var disposition = mailbox.Deliver(deliveryId, payloadSchema, payload.Clone()) switch
+        {
+            WorkflowSignalDisposition.Buffered => LocalSignalDeliveryDisposition.Buffered,
+            WorkflowSignalDisposition.Consumed => LocalSignalDeliveryDisposition.Consumed,
+            WorkflowSignalDisposition.Duplicate => LocalSignalDeliveryDisposition.Duplicate,
+            _ => throw new InvalidOperationException($"Signal delivery '{deliveryId}' already exists with a different payload or schema."),
+        };
         return ValueTask.FromResult(new LocalSignalDeliveryResult(disposition, signalName, deliveryId));
     }
 
@@ -477,6 +574,11 @@ public sealed class LocalWorkflowRunner
 
         while (node is not null)
         {
+            if (!isChild)
+            {
+                this.OnRootPosition?.Invoke(state);
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
             var definition = table.Nodes[node];
             switch (definition.Kind)
@@ -712,17 +814,17 @@ public sealed class LocalWorkflowRunner
 
         var edge = table.FindEdge(node, kind)
             ?? throw new InvalidOperationException($"Dispatch node '{node}' has no compiled '{kind}' edge.");
-        JsonElement nextState = edge.Function is { } reducer
-            ? (kind == EdgeKind.Success
-                ? this.bindings.Invoke(reducer, [state, resultJson]).Clone()
-                : this.bindings.Invoke(reducer, [state, OutcomePayload(kind, detail)]).Clone())
-            : state.Clone();
-
         bool unhandledFailure = kind == EdgeKind.Failure && edge.Target is null;
         if (unhandledFailure && stopFlag is not null)
         {
             stopFlag.Trip();
         }
+
+        JsonElement nextState = edge.Function is { } reducer
+            ? (kind == EdgeKind.Success
+                ? this.bindings.Invoke(reducer, [state, resultJson]).Clone()
+                : this.bindings.Invoke(reducer, [state, OutcomePayload(kind, detail)]).Clone())
+            : state.Clone();
 
         string? nextNode = stopFlag?.IsTripped == true ? null : edge.Target;
         return (kind, nextState, nextNode, unhandledFailure);
@@ -1023,7 +1125,13 @@ public sealed class LocalWorkflowRunner
         var signal = definition.Signal
             ?? throw new InvalidOperationException($"Signal node '{node}' is missing a compiled signal contract.");
         var mailbox = this.GetMailbox(tenant, scope, generation, signal.SignalName);
-        var entry = await mailbox.WaitAsync(signal.PayloadSchema, definition.Timeout, this.clock, cancellationToken);
+        var wait = mailbox.WaitAsync(signal.PayloadSchema, definition.Timeout, this.clock, cancellationToken);
+        if (!wait.IsCompleted && definition.Timeout is null)
+        {
+            this.UntimedSignalWaiting?.Invoke();
+        }
+
+        var entry = await wait;
         if (entry is not { } delivered)
         {
             var timedOutEdge = table.FindEdge(node, EdgeKind.TimedOut)
@@ -1049,7 +1157,7 @@ public sealed class LocalWorkflowRunner
         private readonly Dictionary<string, Queue<SignalEntry>> buffered = new(StringComparer.Ordinal);
         private readonly List<SignalWaiter> waiters = [];
 
-        public LocalSignalDeliveryDisposition Deliver(string deliveryId, string payloadSchema, JsonElement payload)
+        public WorkflowSignalDisposition Deliver(string deliveryId, string payloadSchema, JsonElement payload)
         {
             SignalWaiter? target = null;
             var incoming = new SignalEntry(deliveryId, payloadSchema, payload);
@@ -1060,10 +1168,10 @@ public sealed class LocalWorkflowRunner
                     if (!StringComparer.Ordinal.Equals(existing.PayloadSchema, payloadSchema)
                         || !JsonElement.DeepEquals(existing.Payload, payload))
                     {
-                        throw new InvalidOperationException($"Signal delivery '{deliveryId}' already exists with a different payload or schema.");
+                        return WorkflowSignalDisposition.Conflict;
                     }
 
-                    return LocalSignalDeliveryDisposition.Duplicate;
+                    return WorkflowSignalDisposition.Duplicate;
                 }
 
                 this.deliveries.Add(deliveryId, incoming);
@@ -1089,11 +1197,11 @@ public sealed class LocalWorkflowRunner
 
             if (target is null)
             {
-                return LocalSignalDeliveryDisposition.Buffered;
+                return WorkflowSignalDisposition.Buffered;
             }
 
             target.Completion.TrySetResult(incoming);
-            return LocalSignalDeliveryDisposition.Consumed;
+            return WorkflowSignalDisposition.Consumed;
         }
 
         public async Task<SignalEntry?> WaitAsync(

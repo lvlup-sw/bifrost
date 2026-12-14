@@ -87,3 +87,87 @@ static Bifrost.Services.Workflow<TState>.Dispatch<TRequest, TResult>(Bifrost.Ser
 static Bifrost.Services.Workflow<TState>.Dispatch<TRequest, TResult>(Bifrost.Services.Routes.Job<TRequest, TResult>! job, System.Func<TState, TRequest>! request, System.Func<TState, System.DateTimeOffset>! deadline, System.Func<TState, TResult, TState>! onSuccess, System.Func<TState, Bifrost.Services.DispatchFailure!, TState>? onFailure = null, System.Func<TState, Bifrost.Services.DispatchCancellation!, TState>? onCancelled = null, System.Func<TState, Bifrost.Services.DispatchSupersession!, TState>? onSuperseded = null, System.Func<TState, Bifrost.Services.DispatchReviewRequired!, TState>? onReviewRequired = null, Bifrost.Services.WorkflowOutcomeTarget<TState>? ifFailed = null, Bifrost.Services.WorkflowOutcomeTarget<TState>? ifCancelled = null, Bifrost.Services.WorkflowOutcomeTarget<TState>? ifSuperseded = null, Bifrost.Services.WorkflowOutcomeTarget<TState>? ifReviewRequired = null, string? successLabel = null, Bifrost.Services.VisitPolicy<TState>? policy = null, Bifrost.Services.RetryPolicy? retry = null) -> Bifrost.Services.WorkflowDispatchItem<TState, TRequest, TResult>!
 Bifrost.Execution.IWorkflowInspectionSource.ReadApprovalsForTenantAsync(string! tenant, bool includeResolved, int maxApprovals, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Bifrost.Execution.WorkflowInspectedApproval!>!>
 Bifrost.Execution.IWorkflowInspectionSource.ReadWorkflowRunsForTenantAsync(string! tenant, Bifrost.Services.VersionedKey! workflow, int maxRuns, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Bifrost.Execution.WorkflowInspectedRun!>!>
+Bifrost.Execution.IWorkflowRunClient
+Bifrost.Execution.IWorkflowRunClient.GetRunAsync<TState>(Bifrost.Contracts.WorkflowHandle<TState>! workflow, Bifrost.Execution.WorkflowRunId! id, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Execution.WorkflowRun<TState>?>
+Bifrost.Execution.IWorkflowRunClient.StartAsync<TState>(Bifrost.Contracts.WorkflowHandle<TState>! workflow, TState initialState, string! deliveryKey, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Execution.WorkflowStartResult<TState>!>
+Bifrost.Execution.WorkflowCancellationResult<TState>
+Bifrost.Execution.WorkflowCancellationResult<TState>.Completed
+Bifrost.Execution.WorkflowCancellationResult<TState>.Completed.Completed(Bifrost.Contracts.WorkflowCompletion<TState>! Completion) -> void
+Bifrost.Execution.WorkflowCancellationResult<TState>.Completed.Completion.get -> Bifrost.Contracts.WorkflowCompletion<TState>!
+Bifrost.Execution.WorkflowCancellationResult<TState>.Completed.Completion.init -> void
+Bifrost.Execution.WorkflowCancellationResult<TState>.Pending
+Bifrost.Execution.WorkflowCancellationResult<TState>.Refused
+Bifrost.Execution.WorkflowCursor
+Bifrost.Execution.WorkflowCursor.RunId.get -> Bifrost.Execution.WorkflowRunId!
+Bifrost.Execution.WorkflowCursor.RunId.init -> void
+Bifrost.Execution.WorkflowCursor.Sequence.get -> long
+Bifrost.Execution.WorkflowCursor.Sequence.init -> void
+Bifrost.Execution.WorkflowCursor.WorkflowCursor(Bifrost.Execution.WorkflowRunId! RunId, long Sequence) -> void
+Bifrost.Execution.WorkflowHistoryGapException
+Bifrost.Execution.WorkflowHistoryGapException.WorkflowHistoryGapException() -> void
+Bifrost.Execution.WorkflowHistoryGapException.WorkflowHistoryGapException(string? message) -> void
+Bifrost.Execution.WorkflowHistoryGapException.WorkflowHistoryGapException(string? message, System.Exception? innerException) -> void
+Bifrost.Execution.WorkflowRun<TState>
+Bifrost.Execution.WorkflowRun<TState>.Id.get -> Bifrost.Execution.WorkflowRunId!
+Bifrost.Execution.WorkflowRun<TState>.WorkflowRun(Bifrost.Execution.WorkflowRunId! id) -> void
+Bifrost.Execution.WorkflowRunId
+Bifrost.Execution.WorkflowRunId.Value.get -> string!
+Bifrost.Execution.WorkflowRunId.Value.init -> void
+Bifrost.Execution.WorkflowRunId.WorkflowRunId(string! Value) -> void
+Bifrost.Execution.WorkflowSignal<TPayload>
+Bifrost.Execution.WorkflowSignal<TPayload>.Contract.get -> Bifrost.Services.Routes.MessageContract<TPayload>!
+Bifrost.Execution.WorkflowSignal<TPayload>.Name.get -> string!
+Bifrost.Execution.WorkflowSignal<TPayload>.WorkflowSignal(string! name, Bifrost.Services.Routes.MessageContract<TPayload>! contract) -> void
+Bifrost.Execution.WorkflowSignalDisposition
+Bifrost.Execution.WorkflowSignalDisposition.Buffered = 0 -> Bifrost.Execution.WorkflowSignalDisposition
+Bifrost.Execution.WorkflowSignalDisposition.Conflict = 4 -> Bifrost.Execution.WorkflowSignalDisposition
+Bifrost.Execution.WorkflowSignalDisposition.Consumed = 1 -> Bifrost.Execution.WorkflowSignalDisposition
+Bifrost.Execution.WorkflowSignalDisposition.Duplicate = 2 -> Bifrost.Execution.WorkflowSignalDisposition
+Bifrost.Execution.WorkflowSignalDisposition.Ignored = 3 -> Bifrost.Execution.WorkflowSignalDisposition
+Bifrost.Execution.WorkflowSnapshot<TState>
+Bifrost.Execution.WorkflowSnapshot<TState>.Completion.get -> Bifrost.Contracts.WorkflowCompletion<TState>?
+Bifrost.Execution.WorkflowSnapshot<TState>.Completion.init -> void
+Bifrost.Execution.WorkflowSnapshot<TState>.State.get -> TState
+Bifrost.Execution.WorkflowSnapshot<TState>.State.init -> void
+Bifrost.Execution.WorkflowSnapshot<TState>.WorkflowSnapshot(TState State, Bifrost.Contracts.WorkflowCompletion<TState>? Completion) -> void
+Bifrost.Execution.WorkflowStartResult<TState>
+Bifrost.Execution.WorkflowStartResult<TState>.Accepted
+Bifrost.Execution.WorkflowStartResult<TState>.Accepted.Accepted(Bifrost.Execution.WorkflowRun<TState>! Run, Bifrost.Contracts.WorkflowStartReceipt! Receipt, bool Replayed) -> void
+Bifrost.Execution.WorkflowStartResult<TState>.Accepted.Receipt.get -> Bifrost.Contracts.WorkflowStartReceipt!
+Bifrost.Execution.WorkflowStartResult<TState>.Accepted.Receipt.init -> void
+Bifrost.Execution.WorkflowStartResult<TState>.Accepted.Replayed.get -> bool
+Bifrost.Execution.WorkflowStartResult<TState>.Accepted.Replayed.init -> void
+Bifrost.Execution.WorkflowStartResult<TState>.Accepted.Run.get -> Bifrost.Execution.WorkflowRun<TState>!
+Bifrost.Execution.WorkflowStartResult<TState>.Accepted.Run.init -> void
+Bifrost.Execution.WorkflowStartResult<TState>.Rejected
+Bifrost.Execution.WorkflowStartResult<TState>.Rejected.Reason.get -> Bifrost.Contracts.JobStartFailure
+Bifrost.Execution.WorkflowStartResult<TState>.Rejected.Reason.init -> void
+Bifrost.Execution.WorkflowStartResult<TState>.Rejected.Rejected(Bifrost.Contracts.JobStartFailure Reason) -> void
+Bifrost.Execution.WorkflowUpdate
+Bifrost.Execution.WorkflowUpdate.Cursor.get -> Bifrost.Execution.WorkflowCursor!
+Bifrost.Execution.WorkflowUpdate.Cursor.init -> void
+Bifrost.Execution.WorkflowUpdate.Kind.get -> string!
+Bifrost.Execution.WorkflowUpdate.Kind.init -> void
+Bifrost.Execution.WorkflowUpdate.Node.get -> string!
+Bifrost.Execution.WorkflowUpdate.Node.init -> void
+Bifrost.Execution.WorkflowUpdate.OccurredAt.get -> System.DateTimeOffset
+Bifrost.Execution.WorkflowUpdate.OccurredAt.init -> void
+Bifrost.Execution.WorkflowUpdate.WorkflowUpdate(Bifrost.Execution.WorkflowCursor! Cursor, string! Kind, string! Node, System.DateTimeOffset OccurredAt) -> void
+static Bifrost.Services.Workflow<TState>.AwaitSignal<TPayload>(string! key, Bifrost.Execution.WorkflowSignal<TPayload>! signal, System.Func<TState, TPayload, TState>! onSignaled, System.TimeSpan? timeout = null, System.Func<TState, TState>? onTimedOut = null, Bifrost.Services.WorkflowFlowBranch<TState>? ifTimedOut = null, string? signaledLabel = null, string? timedOutLabel = null, Bifrost.Services.VisitPolicy<TState>? policy = null) -> Bifrost.Services.WorkflowSignalItem<TState, TPayload>!
+virtual Bifrost.Execution.WorkflowRun<TState>.GetSnapshotAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Execution.WorkflowSnapshot<TState>!>
+virtual Bifrost.Execution.WorkflowRun<TState>.ReadHistoryAsync(Bifrost.Execution.WorkflowCursor? after = null, int limit = 100, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Bifrost.Execution.WorkflowUpdate!>!
+virtual Bifrost.Execution.WorkflowRun<TState>.RequestCancellationAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Execution.WorkflowCancellationResult<TState>!>
+virtual Bifrost.Execution.WorkflowRun<TState>.SignalAsync<TPayload>(Bifrost.Execution.WorkflowSignal<TPayload>! signal, TPayload payload, string! deliveryKey, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Execution.WorkflowSignalDisposition>
+virtual Bifrost.Execution.WorkflowRun<TState>.WaitForCompletionAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.WorkflowCompletion<TState>!>
+virtual Bifrost.Execution.WorkflowRun<TState>.WatchAsync(Bifrost.Execution.WorkflowCursor? after = null, int pageSize = 100, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Bifrost.Execution.WorkflowUpdate!>!
+Bifrost.Execution.IWorkflowRunAccess
+Bifrost.Execution.IWorkflowRunAccess.AuthorizeAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Execution.Continuation.WorkflowRunIdentity! run, Bifrost.Execution.WorkflowRunOperation operation, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+Bifrost.Execution.WorkflowRunOperation
+Bifrost.Execution.WorkflowRunOperation.Cancel = 5 -> Bifrost.Execution.WorkflowRunOperation
+Bifrost.Execution.WorkflowRunOperation.Compensate = 6 -> Bifrost.Execution.WorkflowRunOperation
+Bifrost.Execution.WorkflowRunOperation.Connect = 1 -> Bifrost.Execution.WorkflowRunOperation
+Bifrost.Execution.WorkflowRunOperation.Observe = 3 -> Bifrost.Execution.WorkflowRunOperation
+Bifrost.Execution.WorkflowRunOperation.Read = 2 -> Bifrost.Execution.WorkflowRunOperation
+Bifrost.Execution.WorkflowRunOperation.Signal = 4 -> Bifrost.Execution.WorkflowRunOperation
+Bifrost.Execution.WorkflowRunOperation.Start = 0 -> Bifrost.Execution.WorkflowRunOperation
+Bifrost.Execution.BifrostServiceBuilder.AddLocalWorkflows<TAccess>(Bifrost.Execution.Continuation.IContinuationBindings! bindings, int capacity = 4096) -> Bifrost.Execution.BifrostServiceBuilder!

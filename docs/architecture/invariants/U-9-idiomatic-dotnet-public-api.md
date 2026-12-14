@@ -15,6 +15,12 @@ The audit method and the domains (D1–D11) are in [the API audit design](../../
 
 The release roster (`eng/release/roster.json`) must name every packable project in the solution, which `ReleaseRosterTests` checks, so a tracked surface is also a shipped one.
 
+## Workflow operations
+
+The [shared vocabulary](../../../eng/api/workflow-vocabulary.yml) connects each concept to its receiver, canonical member and return shape. It also lists existing differences with reasons and migration decisions. Keep declarations synchronous under [U-4](U-4-concrete-dsl-nomenclature.md). Use `Async` for asynchronous operations, including streams, and put `cancellationToken` last. Use `Add*` and `Use*` for registration. Standard .NET interface implementations keep their prescribed names.
+
+[WorkflowOperationVocabularyTests](../../../tests/Bifrost.Architecture.Tests/WorkflowOperationVocabularyTests.cs) checks the current symbol inventory on both targets, including extensions and shipped exceptions. [WorkflowVocabularyTests](../../../tests/Bifrost.Architecture.Tests/WorkflowVocabularyTests.cs) verifies the guide comes from the current table. Run `python3 scripts/ci/workflow-vocabulary.py --write` after editing the table. Fast gates and Buildkite both run the complete rendering check through `scripts/ci/quality.sh`. Review admission, transaction ownership, authorization and cancellation semantics using [N5](../api-review-checklist.md#1-naming).
+
 ## Acceptance questions
 
 - Does the diff add a packable project without `PublicAPI/net10.0` and `PublicAPI/net11.0` baselines and a `Microsoft.CodeAnalysis.PublicApiAnalyzers` reference?

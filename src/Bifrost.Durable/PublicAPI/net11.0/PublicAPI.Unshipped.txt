@@ -252,3 +252,32 @@ Bifrost.Durable.Workflow.WorkflowRunSeedDocument.Run.get -> Bifrost.Execution.Co
 Bifrost.Durable.Workflow.WorkflowRunSeedDocument.Run.init -> void
 Bifrost.Durable.Workflow.WorkflowRunSeedDocument.WorkflowRunSeedDocument(System.Guid Id, Bifrost.Execution.Continuation.WorkflowRunIdentity! Run, System.Text.Json.JsonElement InitialState) -> void
 static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostStepExecution(this Wolverine.WolverineOptions! options, System.Action<Bifrost.Durable.Workflow.StepExecutionOptions!>? configure = null) -> Wolverine.WolverineOptions!
+Bifrost.Durable.Workflow.StagedWorkflowStart<TState>
+Bifrost.Durable.Workflow.StagedWorkflowStart<TState>.Accepted
+Bifrost.Durable.Workflow.StagedWorkflowStart<TState>.Accepted.AfterCommitAsync() -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.StagedWorkflowStart<TState>.Accepted.Id.get -> Bifrost.Execution.WorkflowRunId!
+Bifrost.Durable.Workflow.StagedWorkflowStart<TState>.Accepted.Receipt.get -> Bifrost.Contracts.WorkflowStartReceipt!
+Bifrost.Durable.Workflow.StagedWorkflowStart<TState>.Accepted.Replayed.get -> bool
+Bifrost.Durable.Workflow.StagedWorkflowStart<TState>.Rejected
+Bifrost.Durable.Workflow.StagedWorkflowStart<TState>.Rejected.Reason.get -> Bifrost.Contracts.JobStartFailure
+Bifrost.Durable.Workflow.WorkflowStartTransactions
+static Bifrost.Durable.Workflow.WorkflowStartTransactions.StageStartAsync<TState>(this Bifrost.Durable.Workflow.DurableWorkflowClient! client, Bifrost.Contracts.WorkflowHandle<TState>! workflow, TState initialState, string! deliveryKey, Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.StagedWorkflowStart<TState>!>
+Bifrost.Durable.Workflow.PostgresWorkflowBuilder
+Bifrost.Durable.Workflow.PostgresWorkflowBuilder.AddAllRoles<TAccess>(Bifrost.Durable.Workflow.WorkflowDeployment! deployment, Bifrost.Durable.Workflow.DurableDispatchRoutes! routes, Bifrost.Durable.Workflow.Supervisor.SupervisorLimits! limits, Bifrost.Durable.Workflow.Supervisor.SupervisorPollingPolicy! polling, System.Action<Bifrost.Durable.Workflow.DurableWorkflowOptions!>? configure = null) -> Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder!
+Bifrost.Durable.Workflow.PostgresWorkflowBuilder.AddRetainedActivation(Bifrost.Services.Compilation.CompiledService! service, Bifrost.Durable.Workflow.WorkflowDeployment! deployment) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
+Bifrost.Durable.Workflow.WorkflowApplicationRegistration
+Bifrost.Durable.Workflow.WorkflowDeployment
+Bifrost.Durable.Workflow.WorkflowDeployment.AddSignal<TPayload>(Bifrost.Execution.WorkflowSignal<TPayload>! signal) -> Bifrost.Durable.Workflow.WorkflowDeployment!
+Bifrost.Durable.Workflow.WorkflowDeployment.Bindings.get -> Bifrost.Execution.Continuation.IActivatedContinuationBindings!
+Bifrost.Durable.Workflow.WorkflowDeployment.Bindings.init -> void
+Bifrost.Durable.Workflow.WorkflowDeployment.Capabilities.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Durable.Workflow.WorkflowDeployment.Capabilities.init -> void
+Bifrost.Durable.Workflow.WorkflowDeployment.Settings.get -> System.Text.Json.JsonElement
+Bifrost.Durable.Workflow.WorkflowDeployment.Settings.init -> void
+Bifrost.Durable.Workflow.WorkflowDeployment.Workers.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Services.Compilation.ActivatedJobExecutable!>
+Bifrost.Durable.Workflow.WorkflowDeployment.Workers.init -> void
+Bifrost.Durable.Workflow.WorkflowDeployment.WorkflowDeployment() -> void
+static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, Wolverine.WolverineOptions! options, string! connectionString, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
+static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, Wolverine.WolverineOptions! options, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
+static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, Wolverine.WolverineOptions! options, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
+static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, Wolverine.WolverineOptions! options, Npgsql.NpgsqlDataSource! dataSource, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!

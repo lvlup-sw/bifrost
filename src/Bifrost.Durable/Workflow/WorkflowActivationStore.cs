@@ -680,7 +680,47 @@ internal static class WorkflowActivationStore
     {
         Interlocked.Increment(ref loadRunsWithCursorSelectCount);
         var doc = await context.Documents.LoadAsync<WorkflowRunDocument>(runId, cancellationToken);
-        if (doc is null || doc.TerminalOutcome is not null)
+        if (doc is null)
+        {
+            return null;
+        }
+
+        return await OverlayRunCursorOnConnectionAsync(
+            dataSource,
+            store,
+            context.Transaction.Connection!,
+            context.Transaction,
+            schema,
+            doc,
+            cancellationToken);
+    }
+
+    internal static ValueTask<WorkflowRunDocument> OverlayRunCursorOnConnectionAsync(
+        NpgsqlDataSource? dataSource,
+        IDocumentStore? store,
+        NpgsqlConnection connection,
+        NpgsqlTransaction? transaction,
+        WorkflowRunDocument doc,
+        CancellationToken cancellationToken) =>
+        OverlayRunCursorOnConnectionAsync(
+            dataSource,
+            store,
+            connection,
+            transaction,
+            store?.Options?.DatabaseSchemaName ?? string.Empty,
+            doc,
+            cancellationToken);
+
+    private static async ValueTask<WorkflowRunDocument> OverlayRunCursorOnConnectionAsync(
+        NpgsqlDataSource? dataSource,
+        IDocumentStore? store,
+        NpgsqlConnection connection,
+        NpgsqlTransaction? transaction,
+        string schema,
+        WorkflowRunDocument doc,
+        CancellationToken cancellationToken)
+    {
+        if (doc.TerminalOutcome is not null || string.IsNullOrEmpty(schema))
         {
             return doc;
         }
@@ -688,8 +728,8 @@ internal static class WorkflowActivationStore
         bool cursorTableReady = await EnsureCursorTableReadyAsync(
             dataSource,
             store,
-            context.Transaction.Connection!,
-            context.Transaction,
+            connection,
+            transaction,
             schema,
             cancellationToken);
         if (!cursorTableReady)
@@ -703,9 +743,9 @@ internal static class WorkflowActivationStore
              FROM {schema}.workflow_run_cursor
              WHERE id = $1 AND generation = $2
              """,
-            context.Transaction.Connection,
-            context.Transaction);
-        cmd.Parameters.AddWithValue(runId);
+            connection,
+            transaction);
+        cmd.Parameters.AddWithValue(doc.Id);
         cmd.Parameters.AddWithValue(doc.Run.Generation);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))

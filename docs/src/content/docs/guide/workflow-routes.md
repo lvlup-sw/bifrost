@@ -3,6 +3,8 @@ title: "Declare a workflow with a plan or named routes"
 description: "Use C# properties to declare a portable service, then connect its nodes with typed routes."
 ---
 
+For the application that runs a declaration, see [Start, reconnect and observe a workflow](../workflow-consumption/). Declare a versioned `WorkflowSignal<TPayload>` once and pass it to both `AwaitSignal` in the plan and `SignalAsync` on the run.
+
 ## Start with a plan
 
 Import `Bifrost.Services` and `Bifrost.Services.Routes`. Use a collection expression for a sequence with local branches. For a network of shared destinations, see the named routes below. Both compile to the same portable model.
@@ -67,7 +69,7 @@ Compare canonical JSON and graph digests before rollout. Keep the prior coordina
 | New two-visit reminder above | 1 | 0 | 0 | 0 |
 | Three dispatches and silent finish, original control | 4 | 4 | 4 | 0 |
 
-Both concise examples replace a nested policy with one direct retry argument. The full example in `samples/Bifrost.SleepAndSignals` keeps a named method to read the external review code. It uses the existing payment signal name and `MessageContract<PaymentReceived>`. When the combined signal API lands in #545, compare the compiled signal name, payload schema, version, timeout and delivery trace against this example. A waiting invoice cannot establish dispatch-only kernel eligibility. For #528, compare the three-dispatch control with identical route and host settings on both adapters.
+Both concise examples replace a nested policy with one direct retry argument. The full example in `samples/Bifrost.SleepAndSignals` keeps a named method to read the external review code. The workflow and sender share `ReminderCatalog.PaymentReceived`, a `WorkflowSignal<PaymentReceived>` that pairs `billing.payment-received` with the version 1 payload contract. When migrating, verify that the compiled signal name, payload schema, version, timeout and delivery trace stay the same. A waiting invoice cannot establish dispatch-only kernel eligibility. For #528, compare the three-dispatch control with identical route and host settings on both adapters.
 
 ### Keep decisions deterministic
 

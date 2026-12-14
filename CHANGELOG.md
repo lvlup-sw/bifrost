@@ -9,6 +9,13 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Workflow consumption (#545)
+
+- Start or reopen a typed run through `IWorkflowRunClient`. Keep the receipt and replay flag, use the same `WorkflowSignal<TPayload>` for waits and sends, and request cancellation separately from cancelling an observer.
+- Compose local and PostgreSQL hosts with explicit access policies. Use `StageStartAsync` for caller-owned transactions. Existing start APIs remain available.
+- Enable history before admission to watch a durable run. Capture now records a `WorkflowStarted` entry, so consumers must use the returned sequence. Older runs without that marker still support the existing reader.
+- Exercise workflows with typed fakes, bounded virtual time and replay in `Bifrost.Testing`. See the [migration guide](docs/src/content/docs/guide/workflow-consumption.md).
+
 ### Workflow authoring (#546)
 
 - Use static expression lambdas, inferred dispatch keys, reusable plan properties and typed branches in `Workflow<TState>`. Keep explicit occurrence keys for repeated jobs and retain binding IDs for deployed plans. Rebuilding a coordinator can change activation identity even when portable bytes match.

@@ -44,3 +44,29 @@ Bifrost.Testing.ServerLeaseInterruptedException
 Bifrost.Testing.ServerLeaseInterruptedException.Attempt.get -> int
 Bifrost.Testing.ServerLeaseInterruptedException.Checkpoint.get -> Bifrost.Testing.ServerLeaseCheckpoint
 Bifrost.Testing.ServerLeaseInterruptedException.ServerLeaseInterruptedException(Bifrost.Testing.ServerLeaseCheckpoint checkpoint, int attempt) -> void
+Bifrost.Testing.WorkflowHarness<TState>
+Bifrost.Testing.WorkflowHarness<TState>.AddSignal<TPayload>(Bifrost.Execution.WorkflowSignal<TPayload>! signal) -> Bifrost.Testing.WorkflowHarness<TState>!
+Bifrost.Testing.WorkflowHarness<TState>.AdvanceAsync(System.TimeSpan duration, int maxSteps, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Testing.WorkflowHarnessProgress<TState>!>!
+Bifrost.Testing.WorkflowHarness<TState>.Clock.get -> System.TimeProvider!
+Bifrost.Testing.WorkflowHarness<TState>.DecideAsync(Bifrost.Execution.LocalApprovalDecision decision, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Testing.WorkflowHarness<TState>.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Bifrost.Testing.WorkflowHarness<TState>.Fake<TRequest, TResult>(Bifrost.Execution.TypedJob<TRequest, TResult>! job, System.Func<TRequest, Bifrost.Execution.JobAttemptContext!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<TResult>>! handler) -> Bifrost.Testing.WorkflowHarness<TState>!
+Bifrost.Testing.WorkflowHarness<TState>.Fake<TRequest, TResult>(Bifrost.Execution.TypedJob<TRequest, TResult>! job, System.Func<TRequest, TResult>! handler) -> Bifrost.Testing.WorkflowHarness<TState>!
+Bifrost.Testing.WorkflowHarness<TState>.Invocations<TRequest, TResult>(Bifrost.Execution.TypedJob<TRequest, TResult>! job) -> System.Collections.Immutable.ImmutableArray<TRequest>
+Bifrost.Testing.WorkflowHarness<TState>.NextTimer.get -> System.DateTimeOffset?
+Bifrost.Testing.WorkflowHarness<TState>.RestartAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Testing.WorkflowHarness<TState>.RunUntilIdleAsync(int maxSteps, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Testing.WorkflowHarnessProgress<TState>!>!
+Bifrost.Testing.WorkflowHarness<TState>.SignalAsync<TPayload>(Bifrost.Execution.WorkflowSignal<TPayload>! signal, TPayload payload, string! deliveryKey, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Execution.WorkflowSignalDisposition>
+Bifrost.Testing.WorkflowHarness<TState>.WorkflowHarness(Bifrost.Services.Compilation.CompiledService! service, Bifrost.Execution.Continuation.IContinuationBindings! bindings, System.Text.Json.JsonSerializerOptions! serializers, Bifrost.Contracts.WorkflowHandle<TState>! workflow, TState initialState, System.DateTimeOffset start, Bifrost.Execution.LocalWorkflowScope? scope = null) -> void
+Bifrost.Testing.WorkflowHarnessProgress<TState>
+Bifrost.Testing.WorkflowHarnessProgress<TState>.Approval.get -> Bifrost.Execution.LocalApprovalPrompt?
+Bifrost.Testing.WorkflowHarnessProgress<TState>.Approval.init -> void
+Bifrost.Testing.WorkflowHarnessProgress<TState>.BudgetExhausted.get -> bool
+Bifrost.Testing.WorkflowHarnessProgress<TState>.BudgetExhausted.init -> void
+Bifrost.Testing.WorkflowHarnessProgress<TState>.NextTimer.get -> System.DateTimeOffset?
+Bifrost.Testing.WorkflowHarnessProgress<TState>.NextTimer.init -> void
+Bifrost.Testing.WorkflowHarnessProgress<TState>.Result.get -> Bifrost.Execution.LocalWorkflowRunResult<TState>?
+Bifrost.Testing.WorkflowHarnessProgress<TState>.Result.init -> void
+Bifrost.Testing.WorkflowHarnessProgress<TState>.Steps.get -> int
+Bifrost.Testing.WorkflowHarnessProgress<TState>.Steps.init -> void
+Bifrost.Testing.WorkflowHarnessProgress<TState>.WorkflowHarnessProgress(int Steps, bool BudgetExhausted, System.DateTimeOffset? NextTimer, Bifrost.Execution.LocalApprovalPrompt? Approval, Bifrost.Execution.LocalWorkflowRunResult<TState>? Result) -> void

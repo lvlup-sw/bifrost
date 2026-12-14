@@ -12,6 +12,15 @@ For deterministic fault injection, supply an `ITransactionObserver` from Bifrost
 
 The operator from a host registered with `AddBifrostWorkflowEffects` can read a committed decision with `WorkflowEffectJournal.FindDecisionAuditAsync`. Authorize the operator for the exact visit before calling it. The audit returns the evidence captured at the decision revision and the original receipt.
 
+
+## Start and observe an application workflow
+
+Inside the Wolverine host, build from `options.Services.AddBifrost(service, serializers)`, call `UsePostgres(options, connectionString, schemas)` or `UsePostgres(options, dataSource, schemas)`, add retained activations, then call `AddAllRoles<TAccess>(deployment, routes, limits, polling)` and bind each job. When the application owns the data source, call `ApplyBifrostDefaults()` on its `NpgsqlDataSourceBuilder` before building it. Provision storage first and supply an authenticated scoped principal, admission policy, result reader and effect reconciler. Enable `AddWorkflowHistory()` across writers before admission if callers will watch progress.
+
+Resolve `IWorkflowRunClient` per caller. Persist the accepted run ID and reopen it with the original handle in a fresh scope. Keep `DurableWorkflowClient` for staging alongside business writes. After a known commit, call `AfterCommitAsync()` before disposing the transaction or closing the connection. On a lost commit reply, reconcile business writes and retry with the same delivery key.
+
+See the [compiled application example](../../tests/Bifrost.Scenarios/GettingStarted/WorkflowConsumption.cs) and [policy, recovery and observation costs](../../docs/src/content/docs/guide/workflow-consumption.md).
+
 ## Host registration
 
 Call `UseBifrostDurableWorkflow` with the shared PostgreSQL connection and the compiled roles in the host. Register the activation catalog and dispatch routes for a coordinator. Register the pinned result reader for a worker. Select the deployment profile with `AddBifrostHostProfile`.

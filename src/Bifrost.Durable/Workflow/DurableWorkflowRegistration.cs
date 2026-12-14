@@ -566,6 +566,13 @@ public static class DurableWorkflowRegistration
     private static bool UsesWorkflowStorage(IServiceCollection services) =>
         services.Any(service => ReferenceEquals(service.ServiceKey, WorkflowDataSource));
 
+    internal static void UseCallerDataSource(IServiceCollection services, NpgsqlDataSource source)
+    {
+        var assigned = services.Single(service => ReferenceEquals(service.ServiceKey, WorkflowDataSource));
+        services.Remove(assigned);
+        services.AddKeyedSingleton(WorkflowDataSource, source);
+    }
+
     internal static NpgsqlDataSource DataSource(IServiceProvider services) =>
         services.GetRequiredKeyedService<NpgsqlDataSource>(WorkflowDataSource);
 

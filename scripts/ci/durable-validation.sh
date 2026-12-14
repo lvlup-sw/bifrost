@@ -279,7 +279,7 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     echo "--- Verifying C# 15 payment decisions on PostgreSQL"
     dotnet build tests/Bifrost.Durable.Tests -c Release -p:BifrostMultiTarget=true -f net11.0
     dotnet tests/Bifrost.Durable.Tests/bin/Release/net11.0/Bifrost.Durable.Tests.dll \
-      --treenode-filter '/*/*/WorkflowCoordinatorTests/Authoring*'
+      --treenode-filter '/*/*/*/(Authoring*|PublicWorkflowSymbols*|CompiledExtensions*)'
   fi
 
   echo "--- Verifying PostgreSQL runtimes"
