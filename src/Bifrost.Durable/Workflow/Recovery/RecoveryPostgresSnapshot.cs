@@ -46,18 +46,9 @@ internal static partial class RecoveryPostgresSnapshot
         await InitializeReadOnlyAndCheckPositionAsync(connection, snapshot, witness, cancellationToken);
         var definitions = await ReadComponentsAsync(snapshot, witness, cancellationToken);
         var schema = QuoteIdentifier(witness.Enrollment.DocumentSchema);
-        var (visits, directIntents) = await ReadPinnedVisitsAsync(snapshot, schema, definitions, cancellationToken);
-        var coveredActivations = definitions
-            .Where(d => d.Kind == RecoveryReferenceKind.ActivationManifest)
-            .Select(d => (d.Scope, d.Component))
-            .ToHashSet();
-        var coveredWorkerResultSchemas = definitions
-            .Where(d => d.Kind == RecoveryReferenceKind.SchemaReader && d.Component.EndsWith(":result", StringComparison.Ordinal))
-            .Select(d => (d.Scope, ActivationId: d.Component[..d.Component.IndexOf(':', StringComparison.Ordinal)]))
-            .ToHashSet();
+        var visits = await ReadPinnedVisitsAsync(snapshot, schema, definitions, cancellationToken);
         var resultSchemas = ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal);
         var receipts = new List<ResultReceipt>();
-        var runActivations = await ReadRunActivationsAsync(snapshot, schema, cancellationToken);
         await using (var readResults = Command(snapshot, $"SELECT data::text FROM {schema}.mt_doc_workflowresultdocument"))
         await using (var results = await readResults.ExecuteReaderAsync(cancellationToken))
         {
@@ -76,18 +67,10 @@ internal static partial class RecoveryPostgresSnapshot
                     throw new RecoveryAssemblyFailure(diagnostic);
                 }
 
-                if (visits.TryGetValue((address.Tenant, work), out var pin))
-                {
-                    if (pin.Address != address || pin.ActivationId != activationId || pin.ResultSchema != resultSchema)
-                    {
-                        throw new RecoveryAssemblyFailure(diagnostic);
-                    }
-                }
-                else if (!directIntents.TryGetValue((address.Tenant, work), out var directAddr) ||
-                         directAddr != address ||
-                         !runActivations.Contains((address.Tenant, address.Scope, address.Generation, activationId)) ||
-                         !coveredActivations.Contains((address.Tenant, activationId)) ||
-                         !coveredWorkerResultSchemas.Contains((address.Tenant, activationId)))
+                if (!visits.TryGetValue((address.Tenant, work), out var pin)
+                    || pin.Address != address
+                    || pin.ActivationId != activationId
+                    || pin.ResultSchema != resultSchema)
                 {
                     throw new RecoveryAssemblyFailure(diagnostic);
                 }
@@ -142,52 +125,6 @@ internal static partial class RecoveryPostgresSnapshot
         await CheckPositionAsync(snapshot, witness, cancellationToken);
         await snapshot.CommitAsync(cancellationToken);
         return new(definitions, registrations.ToImmutable());
-    }
-
-    /// <summary>
-    /// Reads the activation of each run generation. A result whose visit document was elided is accepted only for the
-    /// activation that its own run generation pinned, so a result cannot move to another covered activation.
-    /// </summary>
-    private static async Task<HashSet<(string Tenant, string Scope, long Generation, string ActivationId)>> ReadRunActivationsAsync(
-        NpgsqlTransaction tx, string schema, CancellationToken cancellationToken)
-    {
-        const string diagnostic = "result-activation-uncovered";
-        var activations = new HashSet<(string, string, long, string)>();
-        await using (var exists = Command(tx, "SELECT to_regclass($1) IS NOT NULL"))
-        {
-            exists.Parameters.AddWithValue($"{schema}.mt_doc_workflowrundocument");
-            if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
-            {
-                return activations;
-            }
-        }
-
-        await using var command = Command(tx, $"SELECT data::text FROM {schema}.mt_doc_workflowrundocument");
-        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
-        while (await rows.ReadAsync(cancellationToken))
-        {
-            using var document = Parse(rows.GetString(0), diagnostic);
-            var run = ReadMember(document.RootElement, "Run", diagnostic, insensitive: true);
-            var activation = ReadMember(run, "ActivationId", diagnostic, insensitive: true);
-            if (activation.ValueKind != JsonValueKind.String)
-            {
-                continue;
-            }
-
-            var generation = ReadMember(run, "Generation", diagnostic, insensitive: true);
-            if (generation.ValueKind != JsonValueKind.Number || !generation.TryGetInt64(out long number))
-            {
-                throw new RecoveryAssemblyFailure(diagnostic);
-            }
-
-            activations.Add((
-                ReadText(run, "Tenant", diagnostic, insensitive: true),
-                ReadText(run, "Scope", diagnostic, insensitive: true),
-                number,
-                activation.GetString()!));
-        }
-
-        return activations;
     }
 
     private static async Task VerifyResultReceiptsAsync(NpgsqlTransaction tx, List<ResultReceipt> receipts, CancellationToken cancellationToken)

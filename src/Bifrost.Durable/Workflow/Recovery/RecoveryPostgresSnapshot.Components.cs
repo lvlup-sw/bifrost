@@ -140,7 +140,7 @@ internal static partial class RecoveryPostgresSnapshot
 
     private sealed record PinnedResult(DispatchAddress Address, string ActivationId, string ResultSchema);
 
-    private static async Task<(Dictionary<(string Tenant, Guid WorkId), PinnedResult> Visits, Dictionary<(string Tenant, Guid WorkId), DispatchAddress> DirectIntents)> ReadPinnedVisitsAsync(
+    private static async Task<Dictionary<(string Tenant, Guid WorkId), PinnedResult>> ReadPinnedVisitsAsync(
         NpgsqlTransaction tx,
         string schema,
         ImmutableArray<RecoveryComponentRequirement> definitions,
@@ -149,19 +149,15 @@ internal static partial class RecoveryPostgresSnapshot
         const string diagnostic = "visit-activation-uncovered";
         var known = definitions.Select(value => (value.Scope, value.Kind, value.Component, value.Sha256)).ToHashSet();
         var intentWorkIds = new Dictionary<(string Tenant, Guid InvocationId), Guid>();
-        var directIntents = new Dictionary<(string Tenant, Guid WorkId), DispatchAddress>();
-        await using (var intentCmd = Command(tx, "SELECT tenant, scope, generation, invocation_id, work_id FROM bifrost_allocation.intent WHERE work_id IS NOT NULL"))
+        await using (var intentCmd = Command(tx, "SELECT tenant, invocation_id, work_id FROM bifrost_allocation.intent WHERE work_id IS NOT NULL"))
         await using (var intentRows = await intentCmd.ExecuteReaderAsync(cancellationToken))
         {
             while (await intentRows.ReadAsync(cancellationToken))
             {
                 string tenant = intentRows.GetString(0);
-                string scope = intentRows.GetString(1);
-                long generation = intentRows.GetInt64(2);
-                Guid invocationId = intentRows.GetGuid(3);
-                Guid workId = intentRows.GetGuid(4);
+                Guid invocationId = intentRows.GetGuid(1);
+                Guid workId = intentRows.GetGuid(2);
                 intentWorkIds[(tenant, invocationId)] = workId;
-                directIntents[(tenant, workId)] = new DispatchAddress(tenant, scope, generation, invocationId);
             }
         }
 
@@ -224,7 +220,7 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
-        return (results, directIntents);
+        return results;
     }
 
     private static DispatchAddress ReadDispatchAddress(JsonElement run, JsonElement invocationOwner, string diagnostic)
