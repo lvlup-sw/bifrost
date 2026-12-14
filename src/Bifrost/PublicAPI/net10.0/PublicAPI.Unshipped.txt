@@ -53,5 +53,37 @@ static Bifrost.Execution.BifrostRegistration.AddBifrostJobClient(this Microsoft.
 *REMOVED*Bifrost.Execution.LocalWorkflowRunner.RunJsonAsync(Bifrost.Services.VersionedKey! workflow, string! tenant, string! scope, System.Text.Json.JsonElement initialState, Bifrost.Execution.PoolWorkClass workClass, long generation = 1, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.LocalWorkflowJsonResult!>!
 *REMOVED*Bifrost.Execution.LocalWorkflowRunner.RunJsonAsync(Bifrost.Services.VersionedKey! workflow, string! tenant, string! scope, System.Text.Json.JsonElement initialState, long generation = 1, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.LocalWorkflowJsonResult!>!
 *REMOVED*static Bifrost.Steps.StepContext.Create(System.Guid workflowId, string! stepName, string! currentPhase) -> Bifrost.Steps.StepContext!
+Bifrost.Services.WorkflowBranchCase<TState, TRoute>
+Bifrost.Services.WorkflowBranchCase<TState, TRoute>.Flow.get -> Bifrost.Services.WorkflowPlan<TState>!
+Bifrost.Services.WorkflowBranchCase<TState, TRoute>.Label.get -> string!
+Bifrost.Services.WorkflowBranchCase<TState, TRoute>.Route.get -> TRoute
+static Bifrost.Services.Workflow<TState>.Branch<TRoute>(string! key, System.Func<TState, TRoute>! selector, System.Collections.Immutable.ImmutableArray<Bifrost.Services.WorkflowBranchCase<TState, TRoute>!> cases, Bifrost.Services.VisitPolicy<TState>? policy = null) -> Bifrost.Services.WorkflowSwitchItem<TState>!
+static Bifrost.Services.Workflow<TState>.When<TRoute>(TRoute route, string! label, Bifrost.Services.WorkflowPlan<TState>! flow) -> Bifrost.Services.WorkflowBranchCase<TState, TRoute>!
+static Bifrost.Services.Workflow<TState>.Scope(string! scope, Bifrost.Services.WorkflowPlan<TState>! fragment) -> Bifrost.Services.WorkflowPlan<TState>!
+Bifrost.Services.Retry
+static Bifrost.Services.Retry.UpTo(int maxAttempts, System.TimeSpan delay = default(System.TimeSpan)) -> Bifrost.Services.RetryPolicy!
+Bifrost.Services.DispatchOutcome<TResult>
+Bifrost.Services.DispatchOutcome<TResult>.Cancelled
+Bifrost.Services.DispatchOutcome<TResult>.Cancelled.Cancellation.get -> Bifrost.Services.DispatchCancellation!
+Bifrost.Services.DispatchOutcome<TResult>.Cancelled.Cancellation.init -> void
+Bifrost.Services.DispatchOutcome<TResult>.Cancelled.Cancelled(Bifrost.Services.DispatchCancellation! Cancellation) -> void
+Bifrost.Services.DispatchOutcome<TResult>.Failed
+Bifrost.Services.DispatchOutcome<TResult>.Failed.Failed(Bifrost.Services.DispatchFailure! Failure) -> void
+Bifrost.Services.DispatchOutcome<TResult>.Failed.Failure.get -> Bifrost.Services.DispatchFailure!
+Bifrost.Services.DispatchOutcome<TResult>.Failed.Failure.init -> void
+Bifrost.Services.DispatchOutcome<TResult>.ReviewRequired
+Bifrost.Services.DispatchOutcome<TResult>.ReviewRequired.Review.get -> Bifrost.Services.DispatchReviewRequired!
+Bifrost.Services.DispatchOutcome<TResult>.ReviewRequired.Review.init -> void
+Bifrost.Services.DispatchOutcome<TResult>.ReviewRequired.ReviewRequired(Bifrost.Services.DispatchReviewRequired! Review) -> void
+Bifrost.Services.DispatchOutcome<TResult>.Succeeded
+Bifrost.Services.DispatchOutcome<TResult>.Succeeded.Result.get -> TResult
+Bifrost.Services.DispatchOutcome<TResult>.Succeeded.Result.init -> void
+Bifrost.Services.DispatchOutcome<TResult>.Succeeded.Succeeded(TResult Result) -> void
+Bifrost.Services.DispatchOutcome<TResult>.Superseded
+Bifrost.Services.DispatchOutcome<TResult>.Superseded.Superseded(Bifrost.Services.DispatchSupersession! Supersession) -> void
+Bifrost.Services.DispatchOutcome<TResult>.Superseded.Supersession.get -> Bifrost.Services.DispatchSupersession!
+Bifrost.Services.DispatchOutcome<TResult>.Superseded.Supersession.init -> void
+static Bifrost.Services.Workflow<TState>.Dispatch<TRequest, TResult>(Bifrost.Services.Routes.Job<TRequest, TResult>! job, System.Func<TState, Bifrost.Services.DispatchOutcome<TResult>!, TState>! reduce, System.Func<TState, TRequest>! request, System.Func<TState, System.DateTimeOffset>! deadline, string? key = null, Bifrost.Services.RetryPolicy? retry = null, Bifrost.Services.WorkflowOutcomeTarget<TState>? ifFailed = null, Bifrost.Services.WorkflowOutcomeTarget<TState>? ifCancelled = null, Bifrost.Services.WorkflowOutcomeTarget<TState>? ifSuperseded = null, Bifrost.Services.WorkflowOutcomeTarget<TState>? ifReviewRequired = null, string? successLabel = null, Bifrost.Services.VisitPolicy<TState>? policy = null) -> Bifrost.Services.WorkflowDispatchItem<TState, TRequest, TResult>!
+static Bifrost.Services.Workflow<TState>.Dispatch<TRequest, TResult>(Bifrost.Services.Routes.Job<TRequest, TResult>! job, System.Func<TState, TRequest>! request, System.Func<TState, System.DateTimeOffset>! deadline, System.Func<TState, TResult, TState>! onSuccess, System.Func<TState, Bifrost.Services.DispatchFailure!, TState>? onFailure = null, System.Func<TState, Bifrost.Services.DispatchCancellation!, TState>? onCancelled = null, System.Func<TState, Bifrost.Services.DispatchSupersession!, TState>? onSuperseded = null, System.Func<TState, Bifrost.Services.DispatchReviewRequired!, TState>? onReviewRequired = null, Bifrost.Services.WorkflowOutcomeTarget<TState>? ifFailed = null, Bifrost.Services.WorkflowOutcomeTarget<TState>? ifCancelled = null, Bifrost.Services.WorkflowOutcomeTarget<TState>? ifSuperseded = null, Bifrost.Services.WorkflowOutcomeTarget<TState>? ifReviewRequired = null, string? successLabel = null, Bifrost.Services.VisitPolicy<TState>? policy = null, Bifrost.Services.RetryPolicy? retry = null) -> Bifrost.Services.WorkflowDispatchItem<TState, TRequest, TResult>!
 Bifrost.Execution.IWorkflowInspectionSource.ReadApprovalsForTenantAsync(string! tenant, bool includeResolved, int maxApprovals, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Bifrost.Execution.WorkflowInspectedApproval!>!>
 Bifrost.Execution.IWorkflowInspectionSource.ReadWorkflowRunsForTenantAsync(string! tenant, Bifrost.Services.VersionedKey! workflow, int maxRuns, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Bifrost.Execution.WorkflowInspectedRun!>!>

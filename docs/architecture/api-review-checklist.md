@@ -19,6 +19,8 @@ Every line has a stable id. A finding cites the id and the baseline line, for ex
 - **D1.3** Do registration extensions live in a Bifrost namespace, not `Microsoft.Extensions.DependencyInjection`? *Source:* D1.
 - **N1** Does the name promise what the member does? A `Use<T>()` that leaves `T` unregistered, or a `Get*` that throws for a supported configuration, breaks the promise even when the signature is fine. *Source:* learned: #441 findings 3 and 11.
 - **N2** The workflow DSL uses domain words, never `Node`, `Edge`, `Vertex` or `Graph` (U-4).
+- **N3** Does a helper construct a plan synchronously? Reserve `Async` for asynchronous runtime operations. Check protected helpers, extension receivers and generated catalog members alongside public types. Use the [workflow vocabulary](../../eng/api/workflow-vocabulary.yml) for both authoring and client API reviews. Extend that file when adding operation rules for #545.
+- **N4** Is a new verb necessary? Use `Step`, `Dispatch`, `Delay`, `AwaitSignal`, `Approve`, `Branch`, `Call` and `Finish` for the corresponding plan actions. Check [4.2](invariants/deterministic-checks.md#check-42-workflow-declaration-names) documents the shipped alternatives and exceptions.
 
 ## 2. Type design
 

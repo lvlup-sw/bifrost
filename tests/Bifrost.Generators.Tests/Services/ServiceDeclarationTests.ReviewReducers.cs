@@ -4,6 +4,9 @@
 // </copyright>
 // =============================================================================
 
+using System.Text.Json;
+using Bifrost.Services;
+
 namespace Bifrost.Generators.Tests.Services;
 
 public sealed partial class ServiceDeclarationTests
@@ -101,5 +104,78 @@ public sealed partial class ServiceDeclarationTests
                 StringComparison.Ordinal);
         var quiet = GenerateWithOutput(new RoleOptions("Coordinator"), [("Shipping.cs", reduced)], out _);
         await Assert.That(quiet.Diagnostics).IsEmpty();
+    }
+
+    private static string OutcomeService(bool combined)
+    {
+        const string methods = """
+            [Binding("ship.reduce")]
+            private static State Reduce(State s, DispatchOutcome<Receipt> outcome) => outcome switch
+            {
+                DispatchOutcome<Receipt>.Succeeded ok => s with { Code = ok.Result.Code },
+                DispatchOutcome<Receipt>.Failed failed => s with { Code = failed.Failure.Code },
+                DispatchOutcome<Receipt>.Cancelled cancelled => s with { Code = cancelled.Cancellation.Reason },
+                DispatchOutcome<Receipt>.Superseded newer => s with { Code = newer.Supersession.Generation == 2 ? "new" : "other" },
+                DispatchOutcome<Receipt>.ReviewRequired review => s with { Code = review.Review.Code },
+                _ => throw new InvalidOperationException(),
+            };
+
+            [Binding("ship.reduce:onSuccess")] private static State Complete(State s, Receipt result) => s with { Code = result.Code };
+            [Binding("ship.reduce:onFailure")] private static State Fail(State s, DispatchFailure result) => s with { Code = result.Code };
+            [Binding("ship.reduce:onCancelled")] private static State Cancel(State s, DispatchCancellation result) => s with { Code = result.Reason };
+            [Binding("ship.reduce:onSuperseded")] private static State Replace(State s, DispatchSupersession result) =>
+                s with { Code = result.Generation == 2 ? "new" : "other" };
+            [Binding("ship.reduce:onReviewRequired")] private static State Review(State s, DispatchReviewRequired result) =>
+                s with { Code = result.Code };
+            [Binding("ship.undo")] private static State Undo(State s, CompensationContext context) => s with { Code = "undone" };
+            """;
+        var handlers = combined
+            ? "reduce: Reduce"
+            : "onSuccess: Complete, onFailure: Fail, onCancelled: Cancel, onSuperseded: Replace, onReviewRequired: Review";
+        return InlineService.Replace("public override WorkflowPlan<State>", methods + "\n    public override WorkflowPlan<State>", StringComparison.Ordinal)
+            .Replace("onSuccess: static (s, receipt) => s with { Code = receipt.Code }",
+                handlers + ", ifFailed: Finish(\"failed\"), policy: new(Compensation: Compensate(\"undo\", Undo))", StringComparison.Ordinal);
+    }
+
+    [Test]
+    public async Task ExhaustiveReducerPreservesTheFiveCallbacksAndCompensation()
+    {
+        var (service, adapter, _, _) = CompileInline(OutcomeService(true));
+        var (expanded, callbacks, _, _) = CompileInline(OutcomeService(false));
+        await Assert.That(service.PortableJson).IsEqualTo(expanded.PortableJson);
+        var table = service.Transitions.Single();
+        var state = JsonSerializer.SerializeToElement(new { id = "p", deadline = DateTimeOffset.UnixEpoch });
+        (EdgeKind Kind, object Payload, string Value, string? Target)[] cases =
+        [
+            (EdgeKind.Success, new { code = "declined" }, "declined", "done"),
+            (EdgeKind.Failure, new { code = "timeout" }, "timeout", "failed"),
+            (EdgeKind.Cancelled, new { reason = "cancel" }, "cancel", null),
+            (EdgeKind.Superseded, new { generation = 2 }, "new", null),
+            (EdgeKind.ReviewRequired, new { code = "reconcile" }, "reconcile", null),
+        ];
+        foreach (var item in cases)
+        {
+            var edge = table.FindEdge("send", item.Kind)!;
+            var payload = JsonSerializer.SerializeToElement(item.Payload);
+            var actual = adapter.Invoke(edge.Function!, [state, payload]);
+            var expected = callbacks.Invoke(edge.Function!, [state, payload]);
+            await Assert.That(actual.GetRawText()).IsEqualTo(expected.GetRawText());
+            await Assert.That(actual.GetProperty("code").GetString()).IsEqualTo(item.Value);
+            await Assert.That(edge.Target).IsEqualTo(item.Target);
+        }
+
+        var undo = table.Nodes["send"].Compensation!.Function!;
+        var context = JsonSerializer.SerializeToElement(new CompensationContext("i", "e"));
+        await Assert.That(adapter.Invoke(undo, [state, context]).GetProperty("code").GetString()).IsEqualTo("undone");
+    }
+
+    [Test]
+    public async Task ExhaustiveReducerRequiresExplicitReviewEvenWithADiscard()
+    {
+        var source = OutcomeService(true).Replace("DispatchOutcome<Receipt>.ReviewRequired review => s with { Code = review.Review.Code },",
+            string.Empty, StringComparison.Ordinal);
+        var failure = Run(source).Diagnostics.Single();
+        await Assert.That(failure.Id).IsEqualTo("BF002");
+        await Assert.That(failure.GetMessage()).Contains("ReviewRequired");
     }
 }

@@ -3,6 +3,7 @@ namespace Bifrost.Contracts.Tests;
 using System.Text;
 using System.Text.Json;
 using global::Bifrost.Contracts;
+using Payments;
 
 public sealed class WireConformanceTests
 {
@@ -263,6 +264,24 @@ public sealed class WireConformanceTests
         var page = new JobOutcomeHistoryV1(1, receipt, overLimit);
         _ = WireJson.Serialize(page with { Entries = overLimit[..JobOutcomeHistoryPaging.MaximumLimit] });
         ExpectJsonException(() => WireJson.Serialize(page), "an oversized outcome history page");
+    }
+
+    [Test]
+    public async Task BusinessDecisionsRemainOpaqueSuccessfulJobResults()
+    {
+        foreach (var value in PaymentUnionTests.Fixture().GetProperty("valid").EnumerateArray())
+        {
+            var result = new JobResultV1(1, new JobKeyV1("checkout", "charge", 1), "tenant-1", "visit-1", "work-1", 1, 1,
+                OutcomeKindV1.Succeeded, "payment.decision.v1", value);
+            var bytes = WireJson.Serialize(result);
+            var replay = WireJson.Deserialize<JobResultV1>(bytes);
+            await Assert.That(replay.Outcome).IsEqualTo(OutcomeKindV1.Succeeded);
+            await Assert.That(replay.ResultSchema).IsEqualTo("payment.decision.v1");
+            await Assert.That(replay.Result.GetRawText()).IsEqualTo(value.GetRawText());
+            var decoded = replay.Result.Deserialize(PaymentJson.Default.PaymentDecision);
+            await Assert.That(JsonSerializer.Serialize(decoded, PaymentJson.Default.PaymentDecision)).IsEqualTo(value.GetRawText());
+            await Assert.That(WireJson.Serialize(replay).SequenceEqual(bytes)).IsTrue();
+        }
     }
 
     private static byte[] RoundTrip<T>(byte[] bytes)

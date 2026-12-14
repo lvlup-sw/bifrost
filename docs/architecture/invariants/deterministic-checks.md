@@ -165,6 +165,23 @@ grep -rinE '\b(graph|node|edge|vertex)\w*' \
 
 Expected: empty.
 
+
+### Check 4.2 Workflow declaration names
+
+[WorkflowVocabularyTests](../../../tests/Bifrost.Architecture.Tests/WorkflowVocabularyTests.cs) reads the shipped and unshipped API files across packages for both targets. It checks protected `Workflow<TState>` helpers, route declarations and extensions on workflow plans and routes. [UnifiedFlowParityTests](../../../tests/Bifrost.Generators.Tests/Services/UnifiedFlowParityTests.cs) compiles positive and negative examples and inspects Roslyn symbols, including generated workflow handles. Runtime operations and ontology vocabulary have separate meanings.
+
+Use the [shared table](../../../eng/api/workflow-vocabulary.yml) for changes to either API. Keep it in the JSON subset of YAML so both checks can read it without extra dependencies. Put the rationale for any new entry here. The table reserves `Branch` for typed choices and `Scope` for repeated fragments. A reservation does not imply a shipped overload.
+
+| Shipped declaration | Purpose |
+| --- | --- |
+| `Switch` and `When` | Ordered predicates with an optional fallback |
+| `Parallel`, `Arm` and `RepeatWhile` | Fan-out and bounded iteration |
+| `Emit`, `Compensate` and `CompensateJob` | Terminal messages and compensation |
+| Route types `Sleep`, `Signal`, `Approval`, `Subworkflow` and `End` | Existing route equivalents of plan helpers `Delay`, `AwaitSignal`, `Approve`, `Call` and `Finish` |
+| `Routes.NodeAttribute`, both arities of `Routes.WorkflowNode`, and `ApprovalReviewContract.Node` | Published route identities and review metadata. Keep these exact names for compatibility. New members still pass the naming check. |
+
+The explicit controls pin the UTF-8 portable digest, three role manifest hashes, coordinator bindings and transition paths. The invoice uses six handwritten occurrence keys, nine binding attributes, nine binding methods and one policy argument. The separate control dispatches the same job under three explicit keys and ends silently. It uses four keys, four attributes, four methods and no policy argument. Only the latter exercises a path without signal or delay checkpoints. Compare execution eligibility separately against the available runtime.
+
 ## U-5: Three-tiered validation, stable diagnostic IDs
 
 ### Check 5.1: Duplicate diagnostic IDs in the authoritative catalog

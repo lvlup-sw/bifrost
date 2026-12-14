@@ -1,3 +1,4 @@
+import { Ajv2020 } from "ajv/dist/2020.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -18,4 +19,40 @@ test("each design-unit document matches the platform build", async () => {
   for (const { path } of [...cases, ...examples]) {
     assert.deepEqual(await packaged(path), await source(path), path);
   }
+});
+
+test("a non-CLR reader validates payment case tags, versions and exact payloads", async () => {
+  const fixture = JSON.parse(await readFile(new URL("./payment-union.json", import.meta.url), "utf8"));
+  const fields = new Map([
+    ["authorized", "authorizationId"],
+    ["declined", "reason"],
+    ["requires-review", "reviewId"],
+  ]);
+  const validate = new Ajv2020().compile({
+    oneOf: [...fields].map(([tag, field]) => ({
+      type: "object",
+      additionalProperties: false,
+      required: ["version", "tag", "schema", "value"],
+      properties: {
+        version: { const: 1 },
+        tag: { const: tag },
+        schema: { const: "payment." + tag + ".v1" },
+        value: {
+          type: "object",
+          additionalProperties: false,
+          required: [field],
+          properties: { [field]: { type: "string", pattern: "\\S" } },
+        },
+      },
+    })),
+  });
+
+  const read = decision => {
+    if (!validate(decision)) throw new Error(JSON.stringify(validate.errors));
+    return decision.value[fields.get(decision.tag)];
+  };
+
+  assert.deepEqual(fixture.valid.map(read), ["auth-1", "insufficient-funds", "review-1"]);
+  assert.equal(read(fixture.retained.decision), "auth-42");
+  for (const invalid of fixture.invalid) assert.throws(() => read(invalid), Error);
 });
