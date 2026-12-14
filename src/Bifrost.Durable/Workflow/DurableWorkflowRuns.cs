@@ -36,7 +36,8 @@ internal sealed class DurableWorkflowRuns(DurableWorkflowClient client, Workflow
     public async ValueTask<WorkflowStartResult<TState>> StartAsync<TState>(WorkflowHandle<TState> workflow, TState initialState,
         string deliveryKey, CancellationToken cancellationToken = default)
     {
-        var result = await client.StartAuthorizedAsync(workflow, initialState, deliveryKey, access, cancellationToken);
+        var result = await client.StartAuthorizedAsync(workflow, initialState, deliveryKey,
+            new StartAudience.Typed(access), serializers, cancellationToken);
         if (result is WorkflowStartResult.Rejected rejected)
         {
             return new WorkflowStartResult<TState>.Rejected(rejected.Reason);
@@ -55,7 +56,13 @@ internal sealed class DurableWorkflowRuns(DurableWorkflowClient client, Workflow
     {
         ArgumentNullException.ThrowIfNull(workflow);
         ArgumentNullException.ThrowIfNull(id);
-        return await access.ResolveAsync(workflow, id, cancellationToken) is { } run ? this.Bind<TState>(id, run) : null;
+        if (await access.ResolveAsync(workflow, id, cancellationToken) is not { } run)
+        {
+            return null;
+        }
+
+        _ = DurableSerializerContracts.Reader<TState>(serializers);
+        return this.Bind<TState>(id, run);
     }
 
     private WorkflowRunOperations<TState> Bind<TState>(WorkflowRunId id, WorkflowRunIdentity run) =>

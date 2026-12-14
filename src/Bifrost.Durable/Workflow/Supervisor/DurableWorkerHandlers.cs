@@ -157,8 +157,8 @@ public sealed class DurableWorkerHandlerBuilder
         }
 
         var typed = new TypedJob<TRequest, TResult>(contract.Key, new(handle.InputSchema), new(handle.ResultSchema));
-        var input = (JsonTypeInfo<TRequest>)this.serializers.GetTypeInfo(typeof(TRequest));
-        var output = (JsonTypeInfo<TResult>)this.serializers.GetTypeInfo(typeof(TResult));
+        var input = DurableSerializerContracts.Reader<TRequest>(this.serializers);
+        var output = DurableSerializerContracts.Reader<TResult>(this.serializers);
         this.registrations.Add((contract.Key, contract.InputSchema, contract.ResultSchema), new HandlerBinding<TRequest, TResult>(typed, input, output, handler, policy, resume));
         return this;
     }

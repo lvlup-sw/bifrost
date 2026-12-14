@@ -281,3 +281,11 @@ static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this
 static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, Wolverine.WolverineOptions! options, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
 static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, Wolverine.WolverineOptions! options, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
 static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, Wolverine.WolverineOptions! options, Npgsql.NpgsqlDataSource! dataSource, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
+Bifrost.Durable.Workflow.ITransactionalWorkflowStartPolicy
+Bifrost.Durable.Workflow.ITransactionalWorkflowStartPolicy.AuthorizeInTransactionAsync(Npgsql.NpgsqlTransaction! transaction, Bifrost.Execution.RemoteJobPrincipal! principal, string! service, Bifrost.Services.VersionedKey! workflow, string! stateSchema, System.Text.Json.JsonElement initialState, string! deliveryKey, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableWorkflowStartGrant!>
+Bifrost.Durable.Workflow.WorkflowDeliveryDocument.AdmissionVersion.get -> int
+Bifrost.Durable.Workflow.WorkflowDeliveryDocument.AdmissionVersion.init -> void
+Bifrost.Durable.Workflow.WorkflowDeliveryDocument.AdmissionReceipt.get -> Bifrost.Contracts.WorkflowStartReceipt?
+Bifrost.Durable.Workflow.WorkflowDeliveryDocument.AdmissionReceipt.init -> void
+Bifrost.Durable.Workflow.WorkflowDeployment.RetainedSignalProof.get -> string?
+Bifrost.Durable.Workflow.WorkflowDeployment.RetainedSignalProof.init -> void

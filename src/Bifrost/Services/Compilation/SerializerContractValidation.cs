@@ -6,6 +6,7 @@
 
 #if !BIFROST_ANALYZER
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -16,10 +17,18 @@ namespace Bifrost.Services.Compilation;
 
 public static partial class HostPreflight
 {
+    private static readonly ConditionalWeakTable<JsonTypeInfo, object> ValidatedContracts = new();
+    private static readonly object ValidatedMarker = new();
+
     /// <summary>Verifies the configured reader graph, including fields exposed only by serializer options.</summary>
     internal static void ValidateSerializerContract(JsonTypeInfo reader)
     {
         ArgumentNullException.ThrowIfNull(reader);
+        if (reader.IsReadOnly && reader.Options.IsReadOnly && ValidatedContracts.TryGetValue(reader, out _))
+        {
+            return;
+        }
+
         var pending = new Queue<(JsonTypeInfo Reader, int Depth)>();
         var visited = new HashSet<JsonTypeInfo>(ReferenceEqualityComparer.Instance);
         pending.Enqueue((reader, 0));
@@ -109,6 +118,11 @@ public static partial class HostPreflight
                     Visit(member.PropertyType);
                 }
             }
+        }
+
+        foreach (var validated in visited)
+        {
+            ValidatedContracts.TryAdd(validated, ValidatedMarker);
         }
     }
 

@@ -21,6 +21,17 @@ Resolve `IWorkflowRunClient` per caller. Persist the accepted run ID and reopen 
 
 See the [compiled application example](../../tests/Bifrost.Scenarios/GettingStarted/WorkflowConsumption.cs) and [policy, recovery and observation costs](../../docs/src/content/docs/guide/workflow-consumption.md).
 
+
+### Replaying a workflow delivery
+
+Keep the delivery key and normalized input when a commit reply is lost. Every attempt checks the start grant again. A typed start also requires Connect for the exact proposed or retained activation. Each external policy decision applies when the callback returns. There is no grant revision in this interface. Bifrost releases the lookup connection before authorization and checks the delivery again under its transaction lock. If it changed, Bifrost releases the lock and repeats authorization, up to three attempts. Persistent contention returns `Conflict`.
+
+The version 1 delivery stores the exact admission receipt in the same transaction as the first transition. A start that waits before dispatch keeps a null `FirstInvocation` on replay even after completion. Scheduled starts use the delivery ID when this field is null.
+
+Before rollout, count legacy deliveries in each document schema. For example, in a read-only Marten query session, load `WorkflowDeliveryDocument` in bounded pages and count rows with a missing receipt or a version other than 1 after deserialization. Drain outstanding producer retries on the original deployment and retain the original activation for live runs. An unprovable receipt returns `Conflict`. Reconcile using the producer's original commit record and run ID. Never assign a replacement delivery key to recover that receipt.
+
+With `StageStartAsync`, implement `ITransactionalWorkflowStartPolicy` to query grants on the caller's read-committed transaction. Ordinary policies that request another connection need spare pool capacity. The caller owns commit, rollback and retry. Invoke `AfterCommitAsync` only after confirming commit. A missed notification leaves the committed outbox available for recovery.
+
 ## Host registration
 
 Call `UseBifrostDurableWorkflow` with the shared PostgreSQL connection and the compiled roles in the host. Register the activation catalog and dispatch routes for a coordinator. Register the pinned result reader for a worker. Select the deployment profile with `AddBifrostHostProfile`.

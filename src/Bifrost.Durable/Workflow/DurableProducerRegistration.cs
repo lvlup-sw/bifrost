@@ -14,6 +14,21 @@ using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow;
 
+internal static class DurableSerializerContracts
+{
+    internal static JsonTypeInfo<T> Reader<T>(JsonSerializerOptions serializers)
+    {
+        if (!serializers.IsReadOnly)
+        {
+            serializers.MakeReadOnly(populateMissingResolver: true);
+        }
+
+        var reader = (JsonTypeInfo<T>)serializers.GetTypeInfo(typeof(T));
+        HostPreflight.ValidateSerializerContract(reader);
+        return reader;
+    }
+}
+
 /// <summary>Enables durable producer operations with application-owned authorization and input metadata.</summary>
 public static class DurableProducerRegistration
 {
@@ -103,8 +118,8 @@ public sealed class DurableJobProducerBuilder
             throw new ArgumentException("The handle does not belong to the durable producer declaration.", nameof(job));
         }
 
-        var input = (JsonTypeInfo<TRequest>)this.builder.Serializers.GetTypeInfo(typeof(TRequest));
-        _ = (JsonTypeInfo<TResult>)this.builder.Serializers.GetTypeInfo(typeof(TResult));
+        var input = DurableSerializerContracts.Reader<TRequest>(this.builder.Serializers);
+        _ = DurableSerializerContracts.Reader<TResult>(this.builder.Serializers);
         this.builder.Services.AddSingleton(RemoteJobInput.Create(job.Key, job.InputSchema, input, validate));
         return this;
     }

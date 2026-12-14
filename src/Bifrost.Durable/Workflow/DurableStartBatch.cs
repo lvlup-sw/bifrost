@@ -33,7 +33,8 @@ internal sealed record ProducerStartBatchRequest(
     WorkflowRunIdentity Run,
     Guid RunDocumentId,
     WorkflowProducerOrigin Origin,
-    CancellationToken CancellationToken);
+    CancellationToken CancellationToken,
+    bool FreshOnly = false);
 
 /// <summary>A settled run's carrier allocator row and the pool its slot returns to.</summary>
 internal readonly record struct CarrierRelease(CompleteLeaseBatchEntry Entry, string Pool);
@@ -215,15 +216,15 @@ internal sealed partial class DurableStartBatch(ILogger<DurableStartBatch>? logg
         }
     }
 
-    public Task<WorkflowStartResult> SubmitAsync(ProducerStartBatchRequest request)
+    public Task<WorkflowStartResult?> SubmitAsync(ProducerStartBatchRequest request)
     {
         if (request.CancellationToken.IsCancellationRequested)
         {
-            return Task.FromCanceled<WorkflowStartResult>(request.CancellationToken);
+            return Task.FromCanceled<WorkflowStartResult?>(request.CancellationToken);
         }
 
         Interlocked.Increment(ref this.activeSubmissions);
-        var reply = new TaskCompletionSource<WorkflowStartResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<WorkflowStartResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = reply.Task.ContinueWith(
             _ => Interlocked.Decrement(ref this.activeSubmissions),
             CancellationToken.None,
@@ -270,6 +271,21 @@ internal sealed partial class DurableStartBatch(ILogger<DurableStartBatch>? logg
             if (r.Delivery == delivery ||
                 (string.Equals(r.Principal.TenantId, tenant, StringComparison.Ordinal) &&
                  string.Equals(r.Scope, scope, StringComparison.Ordinal)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsDeliveryUniqueViolation(Exception error)
+    {
+        for (Exception? current = error; current is not null; current = current.InnerException)
+        {
+            if (current is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } pg &&
+                pg.ConstraintName is { } constraint &&
+                constraint.Contains("workflowdeliverydocument", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -371,6 +387,35 @@ internal sealed partial class DurableStartBatch(ILogger<DurableStartBatch>? logg
                 {
                     splitEntries = entries;
                 }
+                else if (entries.Count == 1 && IsDeliveryUniqueViolation(error))
+                {
+                    try
+                    {
+                        if (first.FreshOnly)
+                        {
+                            entries[0].Reply.SetResult(null);
+                        }
+                        else
+                        {
+                            var fallback = await first.Transactions.ExecuteScopedAsync(
+                                ExecutionTransaction.Request,
+                                first.Delivery,
+                                null,
+                                new(first.Principal.TenantId, first.Scope),
+                                (ctx, ct) => first.Coordinator.StageProducerStartFromBatchFallbackAsync(ctx, first, ct, allowFastScope: false),
+                                batchCt);
+                            entries[0].Reply.SetResult(fallback);
+                        }
+                    }
+                    catch (OperationCanceledException canceled)
+                    {
+                        entries[0].Reply.SetCanceled(canceled.CancellationToken);
+                    }
+                    catch (Exception fallbackError)
+                    {
+                        entries[0].Reply.SetException(fallbackError);
+                    }
+                }
                 else
                 {
                     foreach (var entry in entries)
@@ -444,7 +489,7 @@ internal sealed partial class DurableStartBatch(ILogger<DurableStartBatch>? logg
 
     private sealed class BatchCallerCanceledException() : Exception("A caller canceled before the shared start batch committed.");
 
-    private sealed record Entry(ProducerStartBatchRequest Request, TaskCompletionSource<WorkflowStartResult> Reply);
+    private sealed record Entry(ProducerStartBatchRequest Request, TaskCompletionSource<WorkflowStartResult?> Reply);
 }
 
 public sealed partial class DurableCoordinator
@@ -457,14 +502,14 @@ public sealed partial class DurableCoordinator
         """;
 
     /// <remarks>Release settled carriers before admitting their replacements in the same round trip. The new run supplies the first continuation.</remarks>
-    internal async Task<WorkflowStartResult[]> StageProducerStartBatchInTransactionAsync(
+    internal async Task<WorkflowStartResult?[]> StageProducerStartBatchInTransactionAsync(
         WorkflowTransactionContext context,
         IReadOnlyList<ProducerStartBatchRequest> items,
         CancellationToken token,
         List<CarrierRelease>? releases = null)
     {
         int count = items.Count;
-        var results = new WorkflowStartResult[count];
+        var results = new WorkflowStartResult?[count];
         var acquireInputs = new (string LockKey, string Tenant, string Scope)[count];
         for (int i = 0; i < count; i++)
         {
@@ -491,7 +536,11 @@ public sealed partial class DurableCoordinator
             var req = items[i];
             if (acquiredNows[i] is not { } now)
             {
-                fallbackIndices.Add(i);
+                if (!req.FreshOnly)
+                {
+                    fallbackIndices.Add(i);
+                }
+
                 continue;
             }
 
@@ -500,6 +549,15 @@ public sealed partial class DurableCoordinator
             var cursor = ResolveCursor(execution, execution.Table.Entry, req.State, ImmutableDictionary<string, int>.Empty);
             if (cursor.Node is null)
             {
+                var terminalReceipt = new WorkflowStartReceipt(
+                    req.Run.Tenant,
+                    req.Run.Scope,
+                    req.Run.Generation,
+                    req.Job.Service,
+                    req.Run.Workflow.Name,
+                    req.Run.Workflow.Version,
+                    req.Run.GraphDigest,
+                    req.Run.ActivationId!);
                 var terminalDoc = new WorkflowRunDocument(
                     req.RunDocumentId,
                     req.Run,
@@ -524,10 +582,10 @@ public sealed partial class DurableCoordinator
                 context.Documents.Insert(new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service)
                 {
                     InitialState = req.State.Clone(),
+                    AdmissionVersion = 1,
+                    AdmissionReceipt = terminalReceipt,
                 });
-                results[i] = new WorkflowStartResult.Accepted(
-                    new WorkflowStartReceipt(req.Run.Tenant, req.Run.Scope, req.Run.Generation, req.Job.Service, req.Run.Workflow.Name, req.Run.Workflow.Version, req.Run.GraphDigest, req.Run.ActivationId!),
-                    false);
+                results[i] = new WorkflowStartResult.Accepted(terminalReceipt, false);
                 continue;
             }
 
@@ -636,25 +694,26 @@ public sealed partial class DurableCoordinator
                             admittedAt,
                             transactions.FastPathEnabled ? startedRun : null,
                             leaseExpiresAt: admittedAt + directLeaseDuration);
+                        var directReceipt = new WorkflowStartReceipt(
+                            req.Run.Tenant,
+                            req.Run.Scope,
+                            req.Run.Generation,
+                            req.Job.Service,
+                            req.Run.Workflow.Name,
+                            req.Run.Workflow.Version,
+                            req.Run.GraphDigest,
+                            req.Run.ActivationId!)
+                        {
+                            FirstInvocation = ps.FirstIntent.InvocationId,
+                        };
                         context.Documents.Insert(startedRun);
                         context.Documents.Insert(new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service)
                         {
                             InitialState = req.State.Clone(),
+                            AdmissionVersion = 1,
+                            AdmissionReceipt = directReceipt,
                         });
-                        results[ps.Index] = new WorkflowStartResult.Accepted(
-                            new WorkflowStartReceipt(
-                                req.Run.Tenant,
-                                req.Run.Scope,
-                                req.Run.Generation,
-                                req.Job.Service,
-                                req.Run.Workflow.Name,
-                                req.Run.Workflow.Version,
-                                req.Run.GraphDigest,
-                                req.Run.ActivationId!)
-                            {
-                                FirstInvocation = ps.FirstIntent.InvocationId,
-                            },
-                            false);
+                        results[ps.Index] = new WorkflowStartResult.Accepted(directReceipt, false);
                     }
                 }
             }
@@ -741,27 +800,28 @@ public sealed partial class DurableCoordinator
                     WorkClass = req.Grant.WorkClass,
                 };
 
+                var pendingReceipt = new WorkflowStartReceipt(
+                    req.Run.Tenant,
+                    req.Run.Scope,
+                    req.Run.Generation,
+                    req.Job.Service,
+                    req.Run.Workflow.Name,
+                    req.Run.Workflow.Version,
+                    req.Run.GraphDigest,
+                    req.Run.ActivationId!)
+                {
+                    FirstInvocation = ps.FirstIntent.InvocationId,
+                };
                 context.Documents.Insert(stagedVisit);
                 context.Documents.Insert(startedRun);
                 context.Documents.Insert(new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service)
                 {
                     InitialState = req.State.Clone(),
+                    AdmissionVersion = 1,
+                    AdmissionReceipt = pendingReceipt,
                 });
                 context.StagePoolWake(pool);
-                results[ps.Index] = new WorkflowStartResult.Accepted(
-                    new WorkflowStartReceipt(
-                        req.Run.Tenant,
-                        req.Run.Scope,
-                        req.Run.Generation,
-                        req.Job.Service,
-                        req.Run.Workflow.Name,
-                        req.Run.Workflow.Version,
-                        req.Run.GraphDigest,
-                        req.Run.ActivationId!)
-                    {
-                        FirstInvocation = ps.FirstIntent.InvocationId,
-                    },
-                    false);
+                results[ps.Index] = new WorkflowStartResult.Accepted(pendingReceipt, false);
             }
         }
 
@@ -792,22 +852,7 @@ public sealed partial class DurableCoordinator
             {
                 int idx = fallbackIndices[f];
                 var req = items[idx];
-                results[idx] = await this.StageProducerStartAsync(
-                    context,
-                    req.Principal,
-                    req.Job,
-                    req.Key,
-                    req.StateSchema,
-                    req.State,
-                    req.DeliveryKey,
-                    req.Grant,
-                    req.Delivery,
-                    req.Scope,
-                    req.Activation,
-                    req.Run,
-                    req.RunDocumentId,
-                    req.Origin,
-                    token);
+                results[idx] = await this.StageProducerStartFromBatchFallbackAsync(context, req, token);
             }
         }
 

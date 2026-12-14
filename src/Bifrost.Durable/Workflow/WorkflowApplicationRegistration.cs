@@ -33,6 +33,11 @@ public sealed class WorkflowDeployment
     /// <summary>Gets capabilities explicitly granted by the host.</summary>
     public required ImmutableArray<string> Capabilities { get; init; }
 
+    /// <summary>For a pre-mapping retained activation only, the independently verified identity
+    /// of its original artifacts and signal mapping computed with the current manifest format.</summary>
+    /// <remarks>Obtain this from the archived original deployment. Without evidence, keep the old deployment running.</remarks>
+    public string? RetainedSignalProof { get; init; }
+
     /// <summary>Adds a typed signal reader for a manually compiled catalog.</summary>
     public WorkflowDeployment AddSignal<TPayload>(WorkflowSignal<TPayload> signal)
     {
@@ -41,19 +46,22 @@ public sealed class WorkflowDeployment
         return this;
     }
 
-    internal (WorkflowActivation Activation, WorkflowSignalCatalog Signals) Compile(CompiledService service, JsonSerializerOptions serializers)
+    internal (WorkflowActivation Activation, WorkflowSignalCatalog Signals) Compile(CompiledService service, JsonSerializerOptions serializers, bool retained = false)
     {
         ArgumentNullException.ThrowIfNull(Bindings);
-        var manifest = ActivationManifest.Create(service.Coordinator, service.Worker, Bindings.ArtifactDigest,
-            Bindings.Bindings, Bindings.Readers, Workers, Settings);
+        if (!retained && RetainedSignalProof is not null)
+        {
+            throw new InvalidOperationException("Only a retained deployment can use a legacy signal identity.");
+        }
+
         var readers = new WorkflowSignalCatalog(service, Bindings);
         foreach (var add in this.signals)
         {
             add(readers, serializers);
         }
 
-        readers.Validate();
-        return (new WorkflowActivation(manifest, service.Coordinator, Bindings), readers);
+        var activation = readers.Activate(service, Bindings, Workers, Settings, RetainedSignalProof);
+        return (activation, readers);
     }
 }
 
@@ -189,7 +197,7 @@ public sealed class PostgresWorkflowBuilder
         var compiled = this.builder.Service;
         var serializers = this.builder.Serializers;
         var current = deployment.Compile(compiled, serializers);
-        var older = this.retained.Select(item => (item.Service, item.Deployment, Bound: item.Deployment.Compile(item.Service, serializers))).ToArray();
+        var older = this.retained.Select(item => (item.Service, item.Deployment, Bound: item.Deployment.Compile(item.Service, serializers, retained: true))).ToArray();
         var activations = new WorkflowActivationCatalog(current.Activation, older.Select(item => item.Bound.Activation));
         var catalogs = new Dictionary<string, WorkflowSignalCatalog>(StringComparer.Ordinal)
         {

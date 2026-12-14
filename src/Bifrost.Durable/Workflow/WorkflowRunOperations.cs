@@ -39,7 +39,7 @@ internal sealed class WorkflowRunOperations<TState>(WorkflowRunId id, WorkflowRu
             return new WorkflowCancellationResult<TState>.Completed(terminal);
         }
 
-        return position.Document.Rollback is { Completed: false, FinalOutcome: Services.EdgeKind.Cancelled }
+        return position.Status is WorkflowRunStatus.RollingBack && position.Document.Rollback?.FinalOutcome == Services.EdgeKind.Cancelled
             ? new WorkflowCancellationResult<TState>.Pending()
             : new WorkflowCancellationResult<TState>.Refused();
     }
