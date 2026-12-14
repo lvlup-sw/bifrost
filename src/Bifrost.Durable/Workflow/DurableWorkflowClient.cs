@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 using Bifrost.Contracts;
 using Npgsql;
@@ -26,7 +27,12 @@ public sealed record DurableWorkflowStartGrant(JobStartAccess Access, JsonElemen
 }
 
 /// <summary>Retains the original delivery address across graph, policy and generation changes.</summary>
-public sealed record WorkflowDeliveryDocument(Guid Id, WorkflowRunIdentity Run, string DeliveryKey, string StateSchema, string Service);
+public sealed record WorkflowDeliveryDocument(Guid Id, WorkflowRunIdentity Run, string DeliveryKey, string StateSchema, string Service)
+{
+    /// <summary>The immutable initial state payload captured with this producer delivery.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? InitialState { get; init; }
+}
 
 /// <summary>Immutable producer identity recorded beside the first transition.</summary>
 public sealed record WorkflowProducerOrigin(string DeliveryKey, string StateSchema);
@@ -170,6 +176,39 @@ public sealed partial class DurableCoordinator
         var run = new WorkflowRunIdentity(principal.TenantId, scope, grant.Generation, key, activation.GraphDigest) { ActivationId = activation.Identity };
         var id = WorkflowRunDocument.Key(run);
         var origin = new WorkflowProducerOrigin(deliveryKey, stateSchema);
+        if (transactions.FastPathEnabled &&
+            !transactions.RecordHistoryEnabled &&
+            transactions.BatchDispatchAvailable &&
+            transactions.StartBatch is { } startBatch &&
+            grant.Generation == 1 &&
+            (grant.Scope is null || string.Equals(grant.Scope, deliveryKey, StringComparison.Ordinal)) &&
+            job.Service == activation.Service &&
+            activations.Current.Coordinator.Workflows.Any(flow => flow.Key == key && flow.StateSchema == stateSchema))
+        {
+            return DurableTracing.TraceWorkflowStartAsync(
+                key.Name,
+                key.Version,
+                grant.Generation,
+                delivery,
+                () => startBatch.SubmitAsync(new ProducerStartBatchRequest(
+                    this,
+                    transactions,
+                    principal,
+                    job,
+                    key,
+                    stateSchema,
+                    state,
+                    deliveryKey,
+                    grant,
+                    delivery,
+                    scope,
+                    activation,
+                    run,
+                    id,
+                    origin,
+                    cancellationToken)));
+        }
+
         return DurableTracing.TraceWorkflowStartAsync(
             key.Name,
             key.Version,
@@ -212,25 +251,95 @@ public sealed partial class DurableCoordinator
     // savepoint undoes its SQL, and the staged documents and work are dropped, in this transaction or the caller's. The
     // savepoint is taken before the generation advance, so a refused start also leaves the earlier generation active:
     // its allocations keep their leases and open outcomes, and no supersession is committed without its notice.
+    private const string FastAcquireNewProducerScopeSql = """
+        WITH lock_delivery AS (
+            SELECT pg_advisory_xact_lock(hashtextextended($1, 0))
+        )
+        INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+        SELECT $2, $3, 1 FROM lock_delivery
+        ON CONFLICT (tenant, scope) DO NOTHING
+        RETURNING clock_timestamp()
+        """;
+
     private async Task<WorkflowStartResult> StageProducerStartAsync(
         WorkflowTransactionContext context, RemoteJobPrincipal principal, JobKeyV1 job, VersionedKey key, string stateSchema,
         JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, Guid delivery, string scope,
         ActivationManifest activation, WorkflowRunIdentity run, Guid id, WorkflowProducerOrigin origin, CancellationToken token)
     {
-        await using var deliveryLock = new NpgsqlCommand("select pg_advisory_xact_lock(hashtextextended($1, 0))",
-            context.Transaction.Connection, context.Transaction);
-        deliveryLock.Parameters.AddWithValue($"workflow-delivery-{delivery:N}");
-        await deliveryLock.ExecuteNonQueryAsync(token);
+        bool canUseFastNewScope = transactions.FastPathEnabled
+            && grant.Generation == 1
+            && (grant.Scope is null || string.Equals(grant.Scope, deliveryKey, StringComparison.Ordinal))
+            && job.Service == activation.Service
+            && activations.Current.Coordinator.Workflows.Any(flow => flow.Key == key && flow.StateSchema == stateSchema);
+
+        if (canUseFastNewScope)
+        {
+            const string fastSavepoint = "bifrost_workflow_fast_start";
+            await context.Transaction.SaveAsync(fastSavepoint, token);
+            await using var fastAcquire = new NpgsqlCommand(FastAcquireNewProducerScopeSql, context.Transaction.Connection, context.Transaction);
+            fastAcquire.Parameters.AddWithValue($"workflow-delivery-{delivery:N}");
+            fastAcquire.Parameters.AddWithValue(principal.TenantId);
+            fastAcquire.Parameters.AddWithValue(scope);
+            if (await fastAcquire.ExecuteScalarAsync(token) is DateTime fastNowUtc)
+            {
+                var fastNow = new DateTimeOffset(fastNowUtc);
+                context.RefuseOverloadedVisits = true;
+                DispatchIntent? fastFirst;
+                try
+                {
+                    fastFirst = await this.StartCoreAsync(
+                        context,
+                        id,
+                        run,
+                        state,
+                        WorkflowActivationInputs.Capture(fastNow, grant.Facts),
+                        principal.ActorId,
+                        token,
+                        origin,
+                        new Allocation.GenerationAdvanceResult(true, []),
+                        grant.WorkClass,
+                        skipExistingRunCheck: true);
+                }
+                catch (WorkflowStartOverloadedException) when (!context.SharesStagedWork)
+                {
+                    await context.Transaction.RollbackAsync(fastSavepoint, token);
+                    context.DiscardStagedWork();
+                    return new WorkflowStartResult.Rejected(JobStartFailure.Full);
+                }
+                finally
+                {
+                    context.RefuseOverloadedVisits = false;
+                }
+
+                await context.Transaction.ReleaseAsync(fastSavepoint, token);
+                context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service)
+                {
+                    InitialState = state.Clone(),
+                });
+                return new WorkflowStartResult.Accepted(Receipt(run, job.Service, fastFirst?.InvocationId), false);
+            }
+
+            await context.Transaction.ReleaseAsync(fastSavepoint, token);
+        }
+        else
+        {
+            await using var deliveryLock = new NpgsqlCommand("select pg_advisory_xact_lock(hashtextextended($1, 0))",
+                context.Transaction.Connection, context.Transaction);
+            deliveryLock.Parameters.AddWithValue($"workflow-delivery-{delivery:N}");
+            await deliveryLock.ExecuteNonQueryAsync(token);
+        }
+
         var saved = await context.Documents.LoadAsync<WorkflowDeliveryDocument>(delivery, token);
         if (saved is not null)
         {
             var prior = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(saved.Run), token);
+            bool stateMatches = saved.InitialState is { ValueKind: not JsonValueKind.Undefined } savedInitial
+                ? JsonElement.DeepEquals(savedInitial, state)
+                : prior is not null && await WorkflowActivationStore.MatchesInitialStateAsync(context.Documents, prior, state, token);
             return prior?.ProducerOrigin == origin && saved.Run.Tenant == principal.TenantId && saved.Run.Workflow == key &&
                 saved.Run.Scope == scope && saved.Run.Generation == grant.Generation &&
                 saved.Service == job.Service &&
-                JsonElement.DeepEquals(
-                    JsonSerializer.Deserialize(prior.InitialState, DurableDefaultJsonContext.Default.JsonElement),
-                    state)
+                stateMatches
                 ? new WorkflowStartResult.Accepted(Receipt(saved.Run, saved.Service, prior.FirstInvocation), true)
                 : new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
         }
@@ -260,7 +369,7 @@ public sealed partial class DurableCoordinator
             first = await this.StartCoreAsync(context, id, run, state, WorkflowActivationInputs.Capture(now, facts),
                 principal.ActorId, token, origin, generation, grant.WorkClass);
         }
-        catch (WorkflowStartOverloadedException)
+        catch (WorkflowStartOverloadedException) when (!context.SharesStagedWork)
         {
             await context.Transaction.RollbackAsync(savepoint, token);
             context.DiscardStagedWork();
@@ -272,7 +381,10 @@ public sealed partial class DurableCoordinator
         }
 
         await context.Transaction.ReleaseAsync(savepoint, token);
-        context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service));
+        context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service)
+        {
+            InitialState = state.Clone(),
+        });
         return new WorkflowStartResult.Accepted(Receipt(run, job.Service, first?.InvocationId), false);
     }
 

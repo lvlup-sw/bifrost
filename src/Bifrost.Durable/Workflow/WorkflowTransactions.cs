@@ -35,7 +35,18 @@ public sealed partial class WorkflowTransactions
 
     internal DurableCompletionBatch? CompletionBatch => this.runtime.Services.GetService<DurableCompletionBatch>();
 
+    internal DurableStartBatch? StartBatch => this.runtime.Services.GetService<DurableStartBatch>();
+
+    internal bool RecordHistoryEnabled => this.recordHistory;
+
     internal DurableEagerCoordinatorBridge? EagerBridge => this.runtime.Services.GetService<DurableEagerCoordinatorBridge>();
+
+    internal DirectStepExecutionHub? DirectStepHub => this.runtime.Services.GetService<DirectStepExecutionHub>();
+
+    internal IDurableCompensationEvidence? CompensationEvidence => this.runtime.Services.GetService<IDurableCompensationEvidence>();
+
+    internal bool CanFuseWithObserver =>
+        this.recovery is null && (this.observer is null || this.EagerBridge?.Options.AllowObserverOnFusedContinuation == true);
 
     internal IPoolWakeNotifier? WakeNotifier =>
         this.runtime.Services.GetService<IPoolWakeNotifier>()
@@ -47,13 +58,22 @@ public sealed partial class WorkflowTransactions
     // the option follows supervisor polling: outcomes on a batch pool no longer refill, so only a polling host may batch.
     internal bool BatchDispatchAvailable =>
         this.recovery is null &&
-        (this.EagerBridge?.Options.BatchDispatch ?? this.runtime.Services.GetService<Supervisor.SupervisorPollingPolicy>() is not null);
+        (this.EagerBridge?.Options.BatchDispatch
+            ?? (this.runtime.Services.GetService<Supervisor.SupervisorPollingPolicy>() is not null
+                || (this.runtime.Services.GetService<DirectStepExecutionActive>() is not null
+                    && (this.runtime.Services.GetService<StepExecutionOptions>() is not null
+                        || this.runtime.Services.GetService<ManualSupervisionMarker>() is null))));
 
     internal TimeProvider Clock => this.clock;
 
     internal Supervisor.SupervisorRefillSlot? RefillSlot { get; init; }
 
     internal NpgsqlDataSource DataSource => this.dataSource;
+
+    internal IDocumentStore DocumentStore => this.documents;
+
+    internal IDocumentSession OpenTransactionDocuments(NpgsqlTransaction transaction) =>
+        this.documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
     private readonly IDocumentStore documents;
     private readonly bool recordHistory;
     private readonly IWolverineRuntime runtime;
@@ -188,6 +208,8 @@ public sealed partial class WorkflowTransactions
         List<AdmissionResult>? stagedAdmissions;
         HashSet<string>? stagedPoolWakes;
         List<OutcomeNotification>? stagedOutcomeResumes;
+        List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
+        List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
         await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         await using (var session = this.documents.LightweightSession(
@@ -204,6 +226,11 @@ public sealed partial class WorkflowTransactions
 
             result = await work(context, cancellationToken);
             await context.WriteHistoryAsync(cancellationToken);
+            if (this.FastPathEnabled)
+            {
+                await MartenBatchDocumentWriter.FlushAsync(this.documents, session, transaction, context.TakeStagedRunCursors(), cancellationToken);
+            }
+
             await session.SaveChangesAsync(cancellationToken);
             await context.ObserveWriteAsync("documents", cancellationToken);
             if (incoming is not null)
@@ -245,15 +272,28 @@ public sealed partial class WorkflowTransactions
             stagedAdmissions = context.TakeStagedAdmissions();
             stagedPoolWakes = context.TakeStagedPoolWakes();
             stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
+            stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
+            stagedActivations = context.TakeStagedActivations();
         }
 
-        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes);
+        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations);
         return result;
     }
 
     private async Task CompleteCommittedAsync(ExecutionTransaction step, Guid invocationId, MessageContext outbox,
-        List<AdmissionResult>? stagedAdmissions, HashSet<string>? stagedPoolWakes, List<OutcomeNotification>? stagedOutcomeResumes)
+        List<AdmissionResult>? stagedAdmissions, HashSet<string>? stagedPoolWakes, List<OutcomeNotification>? stagedOutcomeResumes,
+        List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims,
+        List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations = null)
     {
+        if (stagedActivations is not null)
+        {
+            for (int i = 0; i < stagedActivations.Count; i++)
+            {
+                var (ds, schema, activationId) = stagedActivations[i];
+                WorkflowActivationStore.MarkConfirmed(ds, schema, activationId);
+            }
+        }
+
         try
         {
             await outbox.FlushOutgoingMessagesAsync();
@@ -268,6 +308,15 @@ public sealed partial class WorkflowTransactions
             for (int i = 0; i < stagedAdmissions.Count; i++)
             {
                 DurableExecutionTelemetry.RecordAdmission(stagedAdmissions[i]);
+            }
+        }
+
+        if (stagedDirectStepClaims is { Count: > 0 } && this.DirectStepHub is { } directHub)
+        {
+            for (int i = 0; i < stagedDirectStepClaims.Count; i++)
+            {
+                var (pool, claim) = stagedDirectStepClaims[i];
+                directHub.EnqueueCommitted(pool, claim);
             }
         }
 

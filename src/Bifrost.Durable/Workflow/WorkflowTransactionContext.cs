@@ -22,6 +22,9 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     private List<AdmissionResult>? stagedAdmissions;
     private HashSet<string>? stagedPoolWakes;
     private List<OutcomeNotification>? stagedOutcomeResumes;
+    private List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
+    private List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
+    private Dictionary<Guid, WorkflowRunDocument>? stagedRunCursors;
     private readonly ExecutionTransaction step;
     private readonly string invocationId;
     private readonly ITransactionObserver? observer;
@@ -52,6 +55,8 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
 
     // The host grants its pools in batches: outcomes and recorded visits pulse the pool instead of granting a successor.
     internal bool BatchDispatch { get; init; }
+
+    internal List<PendingDirectSuccessor>? BatchDirectLeaseCollector { get; set; }
 
     /// <summary>The active PostgreSQL transaction for immediate Bifrost writes.</summary>
     public NpgsqlTransaction Transaction { get; }
@@ -132,6 +137,22 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     internal void StageEagerOutcomeResume(OutcomeNotification notice) =>
         (this.stagedOutcomeResumes ??= []).Add(notice);
 
+    internal void StageDirectStepClaim(string pool, ClaimedStepVisit claim) =>
+        (this.stagedDirectStepClaims ??= []).Add((pool, claim));
+
+    internal void StageActivationConfirmed(NpgsqlDataSource dataSource, string schema, string activationId) =>
+        (this.stagedActivations ??= []).Add((dataSource, schema, activationId));
+
+    internal void StageRunCursorUpdate(WorkflowRunDocument advanced) =>
+        (this.stagedRunCursors ??= [])[advanced.Id] = advanced;
+
+    internal Dictionary<Guid, WorkflowRunDocument>? TakeStagedRunCursors()
+    {
+        var items = this.stagedRunCursors;
+        this.stagedRunCursors = null;
+        return items;
+    }
+
     internal List<AdmissionResult>? TakeStagedAdmissions()
     {
         var items = this.stagedAdmissions;
@@ -150,6 +171,20 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     {
         var items = this.stagedOutcomeResumes;
         this.stagedOutcomeResumes = null;
+        return items;
+    }
+
+    internal List<(string Pool, ClaimedStepVisit Claim)>? TakeStagedDirectStepClaims()
+    {
+        var items = this.stagedDirectStepClaims;
+        this.stagedDirectStepClaims = null;
+        return items;
+    }
+
+    internal List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? TakeStagedActivations()
+    {
+        var items = this.stagedActivations;
+        this.stagedActivations = null;
         return items;
     }
 
@@ -174,6 +209,10 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     // Set by a typed start so an overloaded first visit refuses the start instead of opening a review case.
     internal bool RefuseOverloadedVisits { get; set; }
 
+    // Set while one transaction stages several producer starts. A refused start then fails the whole transaction, so the
+    // batch splits and retries each start alone, instead of discarding work that other starts staged.
+    internal bool SharesStagedWork { get; set; }
+
     // Drops what a refused start staged after its savepoint, so nothing of it runs when the transaction commits.
     internal void DiscardStagedWork()
     {
@@ -183,6 +222,9 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         this.stagedAdmissions = null;
         this.stagedPoolWakes = null;
         this.stagedOutcomeResumes = null;
+        this.stagedDirectStepClaims = null;
+        this.stagedActivations = null;
+        this.stagedRunCursors = null;
     }
 
     internal void Record(WorkflowRunIdentity run, string kind, string node, DateTimeOffset at, Guid occurrenceId,

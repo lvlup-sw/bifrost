@@ -179,7 +179,7 @@ internal static class Program
         long start = Stopwatch.GetTimestamp();
         while (true)
         {
-            await using var cmd = new NpgsqlCommand($"/* {HarnessTag} */ SELECT count(*) FROM bifrost_allocation.outcome", conn);
+            await using var cmd = new NpgsqlCommand($"/* {HarnessTag} */ SELECT count(*) FROM bifrost_allocation.intent WHERE outcome_kind IS NOT NULL", conn);
             long done = (long)(await cmd.ExecuteScalarAsync())!;
             if (done >= expected)
             {

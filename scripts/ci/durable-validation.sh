@@ -46,8 +46,10 @@ start_service() {
 }
 
 start_postgres() {
-  local destination=$1 image=$2
-  start_service "$destination" 5432 "$image" --env POSTGRES_HOST_AUTH_METHOD=trust
+  local destination=$1 image=$2 container
+  container=$("$engine" run --detach --publish "127.0.0.1::5432" --env POSTGRES_HOST_AUTH_METHOD=trust "$image" -c max_connections=400)
+  containers+=("$container")
+  printf -v "$destination" '%s' "$container"
 }
 
 service_port() {

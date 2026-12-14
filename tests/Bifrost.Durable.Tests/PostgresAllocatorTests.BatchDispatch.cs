@@ -285,8 +285,9 @@ public sealed partial class PostgresAllocatorTests
             SELECT
                 (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1),
                 (SELECT count(*) FROM bifrost_allocation.workflow_key_turn WHERE pool = $1),
-                (SELECT count(*) FROM bifrost_allocation.outcome AS o
-                 JOIN bifrost_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.intent AS i
+                 CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS o
+                 WHERE i.pool = $1 AND i.work_id IS NOT NULL),
                 (SELECT count(*) FROM bifrost_allocation.attempt_event AS a
                  JOIN bifrost_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
                 (SELECT count(*) FROM bifrost_allocation.work_history AS h
@@ -300,12 +301,15 @@ public sealed partial class PostgresAllocatorTests
                  FROM bifrost_allocation.intent AS i WHERE i.pool = $1),
                 (SELECT count(*) FROM bifrost_allocation.intent AS i
                  CROSS JOIN LATERAL bifrost_allocation.read_attempt_journal(i.tenant, i.work_id) AS j
-                 JOIN bifrost_allocation.outcome AS o ON o.tenant = i.tenant AND o.work_id = i.work_id AND o.revision = 1
-                 WHERE i.pool = $1
+                 CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS o
+                 WHERE i.pool = $1 AND o.revision = 1
                    AND ((j.sequence = 1 AND j.attempt = 1 AND j.kind = 1 AND j.recorded_at = i.admitted_at
                          AND j.lease_fingerprint = sha256(uuid_send(o.lease_id)) AND j.outcome_revision IS NULL)
                      OR (j.sequence = 2 AND j.attempt = 1 AND j.kind = 3 AND j.recorded_at = o.recorded_at
-                         AND j.lease_fingerprint IS NULL AND j.outcome_revision = 1)))
+                         AND j.lease_fingerprint IS NULL AND j.outcome_revision = 1))),
+                (SELECT count(*) FROM bifrost_allocation.outcome AS o
+                 JOIN bifrost_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.open_work WHERE pool = $1)
             """, connection);
         census.Parameters.AddWithValue(pool);
         await using var row = await census.ExecuteReaderAsync();
@@ -320,6 +324,8 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(row.GetInt64(7)).IsEqualTo(totalJobs * 3L);
         await Assert.That(row.GetBoolean(8)).IsTrue();
         await Assert.That(row.GetInt64(9)).IsEqualTo(totalJobs * 2L);
+        await Assert.That(row.GetInt64(10)).IsEqualTo(0L);
+        await Assert.That(row.GetInt64(11)).IsEqualTo(0L);
     }
 
     [Test]
@@ -402,8 +408,9 @@ public sealed partial class PostgresAllocatorTests
             SELECT
                 (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1),
                 (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_shard WHERE pool = $1),
-                (SELECT count(*) FROM bifrost_allocation.outcome AS o
-                 JOIN bifrost_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1)
+                (SELECT count(*) FROM bifrost_allocation.intent AS i
+                 CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS o
+                 WHERE i.pool = $1 AND i.work_id IS NOT NULL)
             """, connection);
         verify.Parameters.AddWithValue(pool);
         await using var reader = await verify.ExecuteReaderAsync();

@@ -42,6 +42,9 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000027_ManagedRecovery", "11a60e6bc12cd5c25e3874fc82f3ed6378fe7f4dedb39924e773df8a703be38f"),
                 ("20261204000028_SupervisedLeaseProvenance", "b015b7bf39985ccd91c54bc15c23e20eb30ee845567a860fea44feaae7379c45"),
                 ("20261204000029_ScheduledRetryFreesTenantPlace", "6992597348002ecda874e92619db7a036988c1eeb59106d3cf536a55393f4930"),
+                ("20261204000030_WorkflowPendingDeadlineIndex", "7753b42604b855f4651122f3454e1bc3adfda40b8a526fa0ea03fbe0558ecf7e"),
+                ("20261204000031_ResidentKeyTurns", "7a3fe1b0af47acf20a27748b23d7b90ed78cd55460e121ab15cb8137c28db499"),
+                ("20261204000032_HotCompletionsAndVirtualOutcomes", "d69c07b69238e9c7404ed324b7cb13c1f55733a2bb7e9defd16ab7498cc50019"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
@@ -53,6 +56,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000004_WorkerOccurrence", "23d6a08be87d6daa947022d571613f5e5e07bcf136d491f477e03062765c9510"),
                 ("20261204000005_AttemptStepMemo", "9870459c9be65424b8ed005439bec14ce11d6f54c60c622dcc143db940c7525b"),
                 ("20261204000006_AgentBelief", "d61cf5f0bb5f4335cb0f3345c5b6902bd65974a7a6d554683acbb4801971d8fb"),
+                ("20261204000007_DurableAgentSessions", "86140174abb852ce88982d25c3f0a688681a3074ef8c49d399c5a468b151a21e"),
             ]),
         "scheduler" => new("scheduler", "bifrost_schedule", "811573072998744127", true,
             connection => new Scheduler.SchedulerContext(new DbContextOptionsBuilder<Scheduler.SchedulerContext>()

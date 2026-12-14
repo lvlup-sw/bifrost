@@ -164,13 +164,14 @@ public sealed class DurableDataSourceFactoryTests
         var messages = (IMessageDatabase)host.Services.GetRequiredService<IMessageStore>();
         var settings = new NpgsqlConnectionStringBuilder(workflowSource.ConnectionString);
 
+        await Assert.That(settings.NoResetOnClose).IsTrue();
         await Assert.That(settings.MaxAutoPrepare).IsEqualTo(64);
         await Assert.That(settings.AutoPrepareMinUsages).IsEqualTo(7);
         await Assert.That(seen).IsNotNull();
         await Assert.That(messages.DataSource).IsSameReferenceAs(workflowSource);
     }
 
-    /// <summary>Verifies that auto-prepare settings in the connection string or NoResetOnClose are kept.</summary>
+    /// <summary>Verifies that explicit auto-prepare and NoResetOnClose settings in the connection string are preserved.</summary>
     [Test]
     public async Task UseBifrostWorkflowPostgresql_ConfigureDataSource_PreservesExplicitAndPooledSettings()
     {
@@ -184,10 +185,15 @@ public sealed class DurableDataSourceFactoryTests
         }
 
         var explicitZero = BuiltSettings(SampleConnectionString + ";Max Auto Prepare=0");
-        var pooled = BuiltSettings(SampleConnectionString + ";No Reset On Close=true");
+        var explicitNoReset = BuiltSettings(SampleConnectionString + ";No Reset On Close=true");
+        var explicitReset = BuiltSettings(SampleConnectionString + ";No Reset On Close=false");
 
         await Assert.That(explicitZero.MaxAutoPrepare).IsEqualTo(0);
-        await Assert.That(pooled.MaxAutoPrepare).IsEqualTo(0);
+        await Assert.That(explicitZero.NoResetOnClose).IsTrue();
+        await Assert.That(explicitNoReset.MaxAutoPrepare).IsEqualTo(64);
+        await Assert.That(explicitNoReset.NoResetOnClose).IsTrue();
+        await Assert.That(explicitReset.MaxAutoPrepare).IsEqualTo(64);
+        await Assert.That(explicitReset.NoResetOnClose).IsFalse();
     }
 
     /// <summary>Verifies that the public helper applies the defaults that Bifrost uses on the data sources it builds.</summary>
@@ -196,7 +202,7 @@ public sealed class DurableDataSourceFactoryTests
     [Arguments(";Max Auto Prepare=16", 16, 2)]
     [Arguments(";Auto Prepare Min Usages=5", 64, 5)]
     [Arguments(";Max Auto Prepare=0", 0, 5)]
-    [Arguments(";No Reset On Close=true", 0, 5)]
+    [Arguments(";No Reset On Close=true", 64, 2)]
     public async Task ApplyBifrostDefaults_HostBuilder_MatchesTheBuiltDataSource(string suffix, int maxAutoPrepare, int minUsages)
     {
         var builder = new NpgsqlDataSourceBuilder(SampleConnectionString + suffix);

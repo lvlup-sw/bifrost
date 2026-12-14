@@ -77,6 +77,14 @@ This section removes the last positional strings and same-type pairs from the pu
 - `IIsolatedWorkerLauncher.CallTimeout` (default null) lets a launcher set its own call bound instead of `SupervisorLimits.LauncherCallTimeout`. It must be below half the heartbeat lease; the supervisor refuses a larger value at construction.
 - A job handler can defer its attempt with `throw new JobDeferredException(retryAt, reason)`. The in-process worker closes the launch with nothing held and no attempt spent, and the local workflow runner frees the pool place and runs the step again at `retryAt`. A retry at or past the step deadline fails the step with `DeferredPastDeadline`. An out-of-process worker's `IWorkerIsolationBackend` reports it as `Deferred(retryAt, reason)`; `TrustedWorkerRunner` and its HTTP contract carry it unchanged, including a timed start deferral that the backend returns before acceptance.
 
+### Data source defaults in 4.2.0
+
+- **Behavior change: an explicit `NoResetOnClose=true` no longer turns auto-prepare off.** Before 4.2.0, `ApplyBifrostDefaults` and the connection-string overloads left `MaxAutoPrepare` unset when the connection string set `No Reset On Close=true`. Now they set `MaxAutoPrepare=64` unless the connection string sets `Max Auto Prepare`. A host behind a transaction-pooling proxy, such as PgBouncer in transaction mode, must set `Max Auto Prepare=0` in its connection string.
+- **Behavior change: the pgvector data source does not reset connections by default.** `UsePgVector` sets `NoResetOnClose=true` unless the connection string sets it. A session setting, such as `statement_timeout`, that one borrower sets with `SET` stays on the pooled connection for the next borrower. Use `SET LOCAL` in a transaction, or set `No Reset On Close=false` in the connection string to keep the Npgsql reset.
+- The workflow wake listener uses its own unpooled connection with reset on and no auto-prepare. The host's data-source callback runs once, and the listener is built from the same configured builder.
+- An inline wake handler runs before its grant commits, so it cannot read its own receipt. If it finishes after its lease ends, the result is refused and the work goes back to the queue. Inline and worker handlers share one `WorkerCount` limit.
+- Direct execution keeps routes with an authored retry (`MaxAttempts` above 1) under the attempt supervisor. A handler deferral (`JobDeferredException`) on a direct route releases the lease until the retry time, or fails with `DeferredPastDeadline` at the external deadline.
+
 ### Durable runtime
 
 Managed PostgreSQL recovery (#503):
@@ -90,7 +98,7 @@ Managed PostgreSQL recovery (#503):
 
 Host configuration from the rc.7 consumer report (see the [design](docs/designs/2026-12-10-host-configuration-asks.md)):
 
-- `NpgsqlDataSourceBuilder.ApplyBifrostDefaults()` applies the Npgsql defaults that Bifrost uses on the data sources it builds (auto-prepare 64 statements after 2 uses, unless the connection string sets them or sets `NoResetOnClose`). Call it on a data source that the host builds and passes to the factory overload.
+- `NpgsqlDataSourceBuilder.ApplyBifrostDefaults()` applies the Npgsql defaults that Bifrost uses on the data sources it builds: `NoResetOnClose=true`, and auto-prepare of 64 statements after 2 uses. A value that the connection string sets is kept. Call it on a data source that the host builds and passes to the factory overload. See "Data source defaults in 4.2.0" for the change to an explicit `NoResetOnClose`.
 - `ChangeBifrostPoolOrderingAsync(pool, replacement)` changes the `DurableVirtualPriority` offsets stored for a physical pool. The calling host must declare the replacement on every route of the pool. Only `InteractiveBoost` and `BatchPenalty` can change; FIFO, absolute-priority and `PoolWide` changes are refused. Pending reservations keep their virtual time, and hosts that still declare the old offsets refuse admission to the pool until they are replaced.
 - A gracefully stopping supervisor gives its claims back. It cancels its in-process launches, waits up to five seconds for them, and expires its owned leases so another replica reclaims them on its next poll instead of after the heartbeat lease. If an in-process handler is still running, the leases are kept and lapse as before.
 - `WorkflowPendingLimits.TenantClassWatermarks` applies class fractions to a tenant's pending ceiling. A start whose class is over its fraction of `PerTenant` returns `Rejected(Full)`. Like `ClassWatermarks`, the fractions are not stored, so every dispatcher of a pool must use the same values.

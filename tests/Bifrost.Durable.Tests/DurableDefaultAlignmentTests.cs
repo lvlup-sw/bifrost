@@ -29,12 +29,13 @@ public sealed class DurableDefaultAlignmentTests
 {
     private const string SampleConnectionString = "Host=localhost;Port=5432;Database=bifrost_defaults;Username=postgres;Password=postgres";
 
-    /// <summary>Verifies that omitted auto-prepare settings receive the aligned defaults.</summary>
+    /// <summary>Verifies that omitted auto-prepare and session-reset settings receive the aligned defaults.</summary>
     [Test]
     public async Task ApplyDefaultDataSourceSettings_OmittedAutoPrepare_EnablesAutoPrepareDefaults()
     {
         var applied = DurableWorkflowRegistration.ApplyDefaultDataSourceSettings(SampleConnectionString);
 
+        await Assert.That(applied.NoResetOnClose).IsTrue();
         await Assert.That(applied.MaxAutoPrepare).IsEqualTo(64);
         await Assert.That(applied.AutoPrepareMinUsages).IsEqualTo(2);
     }
@@ -48,20 +49,26 @@ public sealed class DurableDefaultAlignmentTests
         var custom = DurableWorkflowRegistration.ApplyDefaultDataSourceSettings(
             SampleConnectionString + ";MaxAutoPrepare=16;AutoPrepareMinUsages=5");
 
+        await Assert.That(disabled.NoResetOnClose).IsTrue();
         await Assert.That(disabled.MaxAutoPrepare).IsEqualTo(0);
         await Assert.That(custom.MaxAutoPrepare).IsEqualTo(16);
         await Assert.That(custom.AutoPrepareMinUsages).IsEqualTo(5);
     }
 
-    /// <summary>Verifies that NoResetOnClose (transaction-pooled proxies) leaves auto-prepare disabled unless requested.</summary>
+    /// <summary>Verifies that NoResetOnClose and auto-prepare both stay active unless the caller opts out.</summary>
     [Test]
-    public async Task ApplyDefaultDataSourceSettings_NoResetOnClose_LeavesAutoPrepareDisabled()
+    public async Task ApplyDefaultDataSourceSettings_NoResetOnClose_PreservesAutoPrepareAndExplicitResetChoice()
     {
-        var applied = DurableWorkflowRegistration.ApplyDefaultDataSourceSettings(
+        var explicitNoReset = DurableWorkflowRegistration.ApplyDefaultDataSourceSettings(
             SampleConnectionString + ";No Reset On Close=true");
+        var explicitReset = DurableWorkflowRegistration.ApplyDefaultDataSourceSettings(
+            SampleConnectionString + ";No Reset On Close=false");
 
-        await Assert.That(applied.NoResetOnClose).IsTrue();
-        await Assert.That(applied.MaxAutoPrepare).IsEqualTo(0);
+        await Assert.That(explicitNoReset.NoResetOnClose).IsTrue();
+        await Assert.That(explicitNoReset.MaxAutoPrepare).IsEqualTo(64);
+        await Assert.That(explicitNoReset.AutoPrepareMinUsages).IsEqualTo(2);
+        await Assert.That(explicitReset.NoResetOnClose).IsFalse();
+        await Assert.That(explicitReset.MaxAutoPrepare).IsEqualTo(64);
     }
 
     /// <summary>Verifies symmetric queue polling, completion batch defaults, and TypeLoadMode.Static preservation.</summary>

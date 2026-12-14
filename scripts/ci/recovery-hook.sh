@@ -15,7 +15,7 @@ for package in LevelUp.Bifrost.Recovery.Tool LevelUp.Bifrost.Schema LevelUp.Bifr
     sha256sum "$feed/$package.$version.nupkg"
 done
 for tool in LevelUp.Bifrost.Recovery.Tool LevelUp.Bifrost.Schema.Tool; do
-    NUGET_PACKAGES="$run/packages" dotnet tool install "$tool" --version "$version" --source "$feed" --tool-path "$run/tool"
+    NUGET_PACKAGES="$run/packages" dotnet tool install "$tool" --framework net10.0 --version "$version" --source "$feed" --tool-path "$run/tool"
 done
 dotnet build tests/Bifrost.Recovery.Rehearsal -c Release -o "$run/rehearsal"
 # The physical rehearsal runs one inventory fixture against the candidate packages.

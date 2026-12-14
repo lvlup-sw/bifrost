@@ -229,7 +229,7 @@ internal static class DurableActivationExecutionCache
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool MatchesCanonicalManifest(string activationId, string expectedCanonical, string actualManifest)
         {
-            if (ReferenceEquals(expectedCanonical, actualManifest))
+            if (actualManifest.Length == 0 || ReferenceEquals(expectedCanonical, actualManifest))
             {
                 return true;
             }

@@ -25,6 +25,14 @@
       "kind": "symbols"
     },
     {
+      "id": "LevelUp.Bifrost.Agents.AgentFramework.Npgsql",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Agents.AgentFramework.Npgsql",
+      "kind": "symbols"
+    },
+    {
       "id": "LevelUp.Bifrost.AspNetCore",
       "kind": "nuget"
     },

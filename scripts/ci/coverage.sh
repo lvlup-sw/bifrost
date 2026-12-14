@@ -53,6 +53,7 @@ fi
 # and Contracts.Tests runs in the contracts step.
 PROJECTS=(
   tests/Bifrost.Concurrency.Tests/Bifrost.Concurrency.Tests.csproj
+  tests/Bifrost.Agents.AgentFramework.Npgsql.Tests/Bifrost.Agents.AgentFramework.Npgsql.Tests.csproj
   tests/Bifrost.Agents.AgentFramework.Tests/Bifrost.Agents.AgentFramework.Tests.csproj
   tests/Bifrost.Agents.Mcp.Tests/Bifrost.Agents.Mcp.Tests.csproj
   tests/Bifrost.Agents.Tests/Bifrost.Agents.Tests.csproj
@@ -131,7 +132,7 @@ start_postgres() {
   "${as_pg[@]}" "$bin/initdb" -D "$PG_DIR/data" -U postgres --pwfile="$PG_DIR/password" \
     --auth=scram-sha-256 -E UTF8 >/dev/null
   "${as_pg[@]}" "$bin/pg_ctl" -D "$PG_DIR/data" -l "$PG_DIR/server.log" -w \
-    -o "-c listen_addresses=127.0.0.1 -p $PG_PORT -k $PG_DIR" start >/dev/null
+    -o "-c listen_addresses=127.0.0.1 -p $PG_PORT -k $PG_DIR -c max_connections=400" start >/dev/null
   PG_STOP=("${as_pg[@]}" "$bin/pg_ctl" -D "$PG_DIR/data" -m fast stop)
   trap '"${PG_STOP[@]}" >/dev/null || true' EXIT
 
@@ -223,7 +224,7 @@ project_index() {
 SOLO=(Bifrost.Concurrency.Tests Bifrost.Transport.Tests)
 LANE_DURABLE=(Bifrost.Durable.Tests Bifrost.Quartz.Tests Bifrost.Templates.Tests)
 LANE_ROSLYN=(Bifrost.Generators.Tests)
-LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
+LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Npgsql.Tests Bifrost.Agents.AgentFramework.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
   Bifrost.Architecture.Tests Bifrost.Caching.Fusion.Tests Bifrost.Durable.Redis.Tests Bifrost.EnumJson.SourceGeneration.Tests
   Bifrost.Inspector.Tests Bifrost.Infrastructure.Tests Bifrost.Ontology.Embeddings.Tests Bifrost.Rag.Tests Bifrost.Testing.Tests
   Bifrost.WorkerRunner.Docker.Tests Bifrost.WorkerRunner.Testing.Tests)

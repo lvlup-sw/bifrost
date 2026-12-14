@@ -87,12 +87,11 @@ public sealed partial class PostgresAllocatorTests
     }
 
     /// <remarks>
-    /// Two transactions that delete the last rows of one key at the same time each see the other's rows as live until
-    /// it commits. The second retirement must still remove the turn once the first has committed, or idle turns pile
-    /// up and every grant probes them.
+    /// Deleting the last pending rows of an active key keeps its turn resident so subsequent batches do not re-take
+    /// advisory turn locks, and the bounded empty-pool sweep retires the idle turn once no pending or active work remains.
     /// </remarks>
     [Test]
-    public async Task ConcurrentRetirementsOfOneKeyRemoveItsTurn()
+    public async Task ConcurrentRetirementsOfOneKeyKeepItsTurnResidentUntilIdleSweep()
     {
         await using var dataSource = await this.StartAsync();
         await using var connection = await dataSource.OpenConnectionAsync();
@@ -112,6 +111,18 @@ public sealed partial class PostgresAllocatorTests
         await tx2.CommitAsync();
 
         await Assert.That(await PendingOfKeyAsync(connection, pool, "k0")).IsEmpty();
+        await Assert.That(await TurnExistsAsync(connection, pool, "k0")).IsTrue();
+
+        await using (var drain = new PostgresWorkDispatcher(
+            dataSource,
+            pool,
+            limits,
+            (_, _) => ValueTask.FromResult(Success),
+            new PostgresWorkDispatcherOptions { MaxShardSessions = 1 }))
+        {
+            await Assert.That(await drain.DrainAsync()).IsEqualTo(14L);
+        }
+
         await Assert.That(await TurnExistsAsync(connection, pool, "k0")).IsFalse();
     }
 

@@ -76,7 +76,7 @@ public sealed partial class DurableCoordinator
                     return DurablePendingRecovery.Unavailable;
                 }
 
-                var current = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+                var current = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(run), ct);
                 if (current is null || current.Run != run ||
                     (visit.ForkArm is { } arm
                         ? current.CursorId != arm.Fork

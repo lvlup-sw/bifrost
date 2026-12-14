@@ -83,27 +83,7 @@ internal static class RestateBenchRunner
             CultureInfo.InvariantCulture,
             $"agy-restate-{mode.Replace("restate-", string.Empty, StringComparison.Ordinal)}-{jobs}-{Environment.ProcessId}");
 
-        var runArgs = new List<string>
-        {
-            "run",
-            "-d",
-            "--name",
-            containerName,
-            string.IsNullOrEmpty(storeCpuset) ? "--cpus=2" : $"--cpuset-cpus={storeCpuset}",
-            "--memory=4g",
-            "--mount",
-            "type=volume,dst=/restate-data",
-            "--add-host=host.containers.internal:host-gateway",
-        };
-        foreach (string variable in ServerEnvironment(mode))
-        {
-            runArgs.Add("-e");
-            runArgs.Add(variable);
-        }
-
-        runArgs.AddRange(["-p", "127.0.0.1::8080", "-p", "127.0.0.1::9070", "-p", "127.0.0.1::5122", restateImage]);
-        string cid = await ExecCaptureAsync(containerEngine, [.. runArgs], TimeSpan.FromMinutes(2));
-        cid = cid.Trim();
+        string cid = await StartPinnedRestateContainerAsync(containerEngine, containerName, storeCpuset, mode, restateImage);
 
         try
         {
@@ -201,9 +181,17 @@ internal static class RestateBenchRunner
         {
             try
             {
+                await ExecCaptureAsync(containerEngine, ["kill", cid], TimeSpan.FromSeconds(15));
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            try
+            {
                 await ExecCaptureAsync(containerEngine, ["rm", "-f", "-v", cid], TimeSpan.FromSeconds(30));
             }
-            catch
+            catch (InvalidOperationException)
             {
             }
         }
@@ -733,6 +721,89 @@ internal static class RestateBenchRunner
         string first = addresses.First();
         return new Uri(first.Replace("0.0.0.0", "127.0.0.1", StringComparison.Ordinal)
             .Replace("[::]", "127.0.0.1", StringComparison.Ordinal)).Port;
+    }
+
+    /// <summary>
+    /// Starts the Restate container pinned to <paramref name="storeCpuset"/>, falling back to a quota plus host
+    /// <c>taskset</c> when rootless cgroup <c>cpuset</c> delegation is unavailable.
+    /// </summary>
+    private static async Task<string> StartPinnedRestateContainerAsync(
+        string containerEngine,
+        string containerName,
+        string storeCpuset,
+        string mode,
+        string restateImage)
+    {
+        List<string> BuildArgs(string cpuFlag)
+        {
+            var list = new List<string>
+            {
+                "run",
+                "-d",
+                "--name",
+                containerName,
+                cpuFlag,
+                "--memory=4g",
+                "--mount",
+                "type=volume,dst=/restate-data",
+                "--add-host=host.containers.internal:host-gateway",
+            };
+            foreach (string variable in ServerEnvironment(mode))
+            {
+                list.Add("-e");
+                list.Add(variable);
+            }
+
+            list.AddRange(["-p", "127.0.0.1::8080", "-p", "127.0.0.1::9070", "-p", "127.0.0.1::5122", restateImage]);
+            return list;
+        }
+
+        if (string.IsNullOrEmpty(storeCpuset))
+        {
+            return (await ExecCaptureAsync(containerEngine, [.. BuildArgs("--cpus=2")], TimeSpan.FromMinutes(2))).Trim();
+        }
+
+        try
+        {
+            return (await ExecCaptureAsync(containerEngine, [.. BuildArgs($"--cpuset-cpus={storeCpuset}")], TimeSpan.FromMinutes(2))).Trim();
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("cpuset", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                await ExecCaptureAsync(containerEngine, ["rm", "-f", "-v", containerName], TimeSpan.FromSeconds(15));
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            int cpuCount = CountCpus(storeCpuset);
+            string cid = (await ExecCaptureAsync(containerEngine, [.. BuildArgs(string.Create(CultureInfo.InvariantCulture, $"--cpus={cpuCount}"))], TimeSpan.FromMinutes(2))).Trim();
+            string pid = (await ExecCaptureAsync(containerEngine, ["inspect", "--format", "{{.State.Pid}}", cid], TimeSpan.FromSeconds(10))).Trim();
+            await ExecCaptureAsync("taskset", ["-apc", storeCpuset, pid], TimeSpan.FromSeconds(10));
+            return cid;
+        }
+    }
+
+    private static int CountCpus(string cpuset)
+    {
+        int total = 0;
+        foreach (string part in cpuset.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int dash = part.IndexOf('-', StringComparison.Ordinal);
+            if (dash > 0)
+            {
+                int lo = int.Parse(part.AsSpan(0, dash), CultureInfo.InvariantCulture);
+                int hi = int.Parse(part.AsSpan(dash + 1), CultureInfo.InvariantCulture);
+                total += Math.Max(0, hi - lo + 1);
+            }
+            else
+            {
+                total++;
+            }
+        }
+
+        return Math.Max(1, total);
     }
 
     private static async Task<int> ReadMappedPortAsync(string containerEngine, string cid, string portSpec)

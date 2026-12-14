@@ -98,3 +98,128 @@ static Bifrost.Durable.Workflow.Supervisor.DurableWorkerRegistration.AddBifrostD
 *REMOVED*Bifrost.Durable.Workflow.DurableCoordinator.DeliverSignalAsync(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, string! signalName, string! deliveryId, string! payloadSchema, System.Text.Json.JsonElement payload, string? actor = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.DurableSignalDeliveryResult!>!
 *REMOVED*Bifrost.Durable.Workflow.DurableWorkflowClient.SendSignalAsync<TPayload>(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, string! signalName, string! payloadSchema, TPayload payload, string! deliveryKey, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableSignalDeliveryResult!>
 *REMOVED*static Bifrost.Durable.Workflow.Supervisor.DurableWorkerRegistration.AddBifrostDurableWorker(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.WorkerManifest! role, Bifrost.Services.Compilation.ActivationManifest! activation, System.Collections.Generic.IEnumerable<Bifrost.Services.Compilation.ActivatedJobExecutable!>! deployed, System.Text.Json.JsonSerializerOptions! serializers, System.Collections.Generic.IReadOnlySet<string!>? capabilities = null) -> Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder!
+*REMOVED*Bifrost.Durable.Allocation.AllocationLimits.AllocationLimits(int Pool, int PerTenant) -> void
+*REMOVED*Bifrost.Durable.Allocation.DurableClassWatermarks.DurableClassWatermarks(double Batch = 0.9, double Default = 0.95, double Interactive = 1) -> void
+*REMOVED*Bifrost.Durable.Allocation.DurableFairnessLimits.DurableFairnessLimits(int Pending, int Concurrency) -> void
+*REMOVED*Bifrost.Durable.Allocation.WorkflowPendingLimits.WorkflowPendingLimits(int Pool, int PerTenant) -> void
+Bifrost.Durable.Allocation.PostgresWorkDispatcher.StartAndClaimAsync(System.Collections.Generic.IReadOnlyList<Bifrost.Durable.Allocation.AllocationRequest!>! requests, Bifrost.Durable.Allocation.WorkflowPendingLimits pendingLimits, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<int>!
+*REMOVED*Bifrost.Durable.WorkerScalingPolicy.WorkerScalingPolicy(int minWorkers, int maxWorkers, int resourceCapacity, int step = 1, System.TimeSpan? scaleUpAfter = null, System.TimeSpan? idleAfter = null, System.TimeSpan? cooldown = null) -> void
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.HttpIsolatedWorkerLauncher.LookupAsync(System.Guid launchId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.HttpIsolatedWorkerLauncher.StartAsync(Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest! request, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.HttpIsolatedWorkerLauncher.StopAsync(System.Guid launchId, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, Bifrost.Durable.Workflow.Recovery.RecoveryEpoch! epoch, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.HttpIsolatedWorkerLauncher.StopAsync(System.Guid launchId, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.HttpIsolatedWorkerLauncher.StopRetiredAsync(System.Guid launchId, Bifrost.Durable.Workflow.Recovery.RecoveryScope! scope, Bifrost.Durable.Workflow.Recovery.RecoveryEpoch! epoch, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.HttpIsolatedWorkerLauncher.StopRetiredAsync(System.Guid launchId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.IIsolatedWorkerLauncher.LookupAsync(System.Guid launchId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.IIsolatedWorkerLauncher.LookupAsync(System.Guid launchId, string? externalReference, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.IIsolatedWorkerLauncher.StartAsync(Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest! request, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.IIsolatedWorkerLauncher.StopAsync(System.Guid launchId, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, Bifrost.Durable.Workflow.Recovery.RecoveryEpoch! epoch, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.IIsolatedWorkerLauncher.StopAsync(System.Guid launchId, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.IIsolatedWorkerLauncher.StopAsync(System.Guid launchId, string? externalReference, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, Bifrost.Durable.Workflow.Recovery.RecoveryEpoch! epoch, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.IIsolatedWorkerLauncher.StopAsync(System.Guid launchId, string? externalReference, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.IIsolatedWorkerLauncher.StopRetiredAsync(System.Guid launchId, Bifrost.Durable.Workflow.Recovery.RecoveryScope! scope, Bifrost.Durable.Workflow.Recovery.RecoveryEpoch! epoch, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.IIsolatedWorkerLauncher.StopRetiredAsync(System.Guid launchId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.IIsolatedWorkerLauncher.StopRetiredAsync(System.Guid launchId, string? externalReference, Bifrost.Durable.Workflow.Recovery.RecoveryScope! scope, Bifrost.Durable.Workflow.Recovery.RecoveryEpoch! epoch, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.IIsolatedWorkerLauncher.StopRetiredAsync(System.Guid launchId, string? externalReference, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.InProcessWorkerLauncher(Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlers! handlers, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory! scopes, Marten.IDocumentStore? outputs = null, System.TimeProvider? clock = null) -> void
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.LookupAsync(System.Guid launchId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.StartAsync(Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest! request, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.StopAsync(System.Guid launchId, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.StopRetiredAsync(System.Guid launchId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.Runner.TrustedWorkerRunner.LookupAsync(System.Guid launchId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.Runner.TrustedWorkerRunner.StartAsync(Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest! request, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.Runner.TrustedWorkerRunner.StopAsync(System.Guid launchId, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, Bifrost.Durable.Workflow.Recovery.RecoveryEpoch! epoch, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.Runner.TrustedWorkerRunner.StopAsync(System.Guid launchId, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.Runner.TrustedWorkerRunner.StopRetiredAsync(System.Guid launchId, Bifrost.Durable.Workflow.Recovery.RecoveryScope! scope, Bifrost.Durable.Workflow.Recovery.RecoveryEpoch! epoch, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.Runner.TrustedWorkerRunner.StopRetiredAsync(System.Guid launchId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.SupervisorLimits(string! budget, int cpuSlots, int providerPermits, long spendLimit, long launchSpend, int waitSlots, System.TimeSpan externalWait, System.TimeSpan heartbeatLease, System.TimeSpan executionTimeout) -> void
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.SupervisorPollingPolicy.SupervisorPollingPolicy(System.TimeSpan interval, int maxOwned, int scanBatch) -> void
+*REMOVED*static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, string! documentSchema, string! messageSchema, string! queueSchema, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+*REMOVED*static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, string! documentSchema, string! messageSchema, string! queueSchema, System.Action<Bifrost.Durable.Workflow.DurableWorkflowOptions!>! configureWorkflow, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+*REMOVED*static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource, string! documentSchema, string! messageSchema, string! queueSchema, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+*REMOVED*static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource, string! documentSchema, string! messageSchema, string! queueSchema, System.Action<Bifrost.Durable.Workflow.DurableWorkflowOptions!>! configureWorkflow, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+*REMOVED*static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, string! documentSchema, string! messageSchema, string! queueSchema, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+*REMOVED*static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, string! documentSchema, string! messageSchema, string! queueSchema, System.Action<Bifrost.Durable.Workflow.DurableWorkflowOptions!>! configureWorkflow, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+*REMOVED*static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostWorkflowPostgresql(this Wolverine.WolverineOptions! options, string! connectionString, string! documentSchema, string! messageSchema, string! queueSchema, System.Action<Marten.StoreOptions!>? configureDocuments = null) -> Wolverine.WolverineOptions!
+*REMOVED*static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostWorkflowPostgresql(this Wolverine.WolverineOptions! options, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource, string! documentSchema, string! messageSchema, string! queueSchema, System.Action<Marten.StoreOptions!>? configureDocuments = null) -> Wolverine.WolverineOptions!
+*REMOVED*static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostWorkflowPostgresql(this Wolverine.WolverineOptions! options, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, string! documentSchema, string! messageSchema, string! queueSchema, System.Action<Marten.StoreOptions!>? configureDocuments = null) -> Wolverine.WolverineOptions!
+*REMOVED*Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal.ReadHistoryAsync(Bifrost.Services.Scheduling.ScheduleScope! scope, Bifrost.Services.Scheduling.WorkflowOccurrenceStatus? status = null, Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryCursor? after = null, int limit = 100, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryPage!>
+Bifrost.Durable.Workflow.DurableJobRoute.LaunchSpend.get -> long?
+Bifrost.Durable.Workflow.DurableJobRoute.LaunchSpend.init -> void
+Bifrost.Durable.Workflow.DurableWorkflowOptions.FuseContinuationInOutcomeTransaction.get -> bool
+Bifrost.Durable.Workflow.DurableWorkflowOptions.FuseContinuationInOutcomeTransaction.set -> void
+Bifrost.Durable.Workflow.IStepExecutor
+Bifrost.Durable.Workflow.IStepExecutor.ExecuteAsync(Bifrost.Durable.Workflow.StepExecutionRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.StepExecutionOutcome!>
+Bifrost.Durable.Workflow.StepExecutionOptions
+Bifrost.Durable.Workflow.StepExecutionOptions.ExecutionTimeout.get -> System.TimeSpan
+Bifrost.Durable.Workflow.StepExecutionOptions.ExecutionTimeout.set -> void
+Bifrost.Durable.Workflow.StepExecutionOptions.LeaseDuration.get -> System.TimeSpan
+Bifrost.Durable.Workflow.StepExecutionOptions.LeaseDuration.set -> void
+Bifrost.Durable.Workflow.StepExecutionOptions.MaxInFlight.get -> int
+Bifrost.Durable.Workflow.StepExecutionOptions.MaxInFlight.set -> void
+Bifrost.Durable.Workflow.StepExecutionOptions.PollInterval.get -> System.TimeSpan
+Bifrost.Durable.Workflow.StepExecutionOptions.PollInterval.set -> void
+Bifrost.Durable.Workflow.StepExecutionOptions.StepExecutionOptions() -> void
+Bifrost.Durable.Workflow.StepExecutionOutcome
+Bifrost.Durable.Workflow.StepExecutionOutcome.Outcome.get -> Bifrost.Durable.Allocation.AllocationOutcome!
+Bifrost.Durable.Workflow.StepExecutionOutcome.Outcome.init -> void
+Bifrost.Durable.Workflow.StepExecutionOutcome.Result.get -> Bifrost.Durable.Workflow.DurableTypedResult?
+Bifrost.Durable.Workflow.StepExecutionOutcome.Result.init -> void
+Bifrost.Durable.Workflow.StepExecutionOutcome.YieldReason.get -> string?
+Bifrost.Durable.Workflow.StepExecutionOutcome.YieldReason.init -> void
+Bifrost.Durable.Workflow.StepExecutionOutcome.YieldRecheckAt.get -> System.DateTimeOffset?
+Bifrost.Durable.Workflow.StepExecutionOutcome.YieldRecheckAt.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest
+Bifrost.Durable.Workflow.StepExecutionRequest.ActivationId.get -> string!
+Bifrost.Durable.Workflow.StepExecutionRequest.ActivationId.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.Address.get -> Bifrost.Execution.Continuation.DispatchAddress!
+Bifrost.Durable.Workflow.StepExecutionRequest.Address.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.AttemptId.get -> System.Guid
+Bifrost.Durable.Workflow.StepExecutionRequest.AttemptId.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.EffectId.get -> System.Guid
+Bifrost.Durable.Workflow.StepExecutionRequest.EffectId.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.Executable.get -> Bifrost.Services.Compilation.ActivatedJobExecutable!
+Bifrost.Durable.Workflow.StepExecutionRequest.Executable.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.ExecutionDeadline.get -> System.DateTimeOffset
+Bifrost.Durable.Workflow.StepExecutionRequest.ExecutionDeadline.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.ExpectedRunRevision.get -> long?
+Bifrost.Durable.Workflow.StepExecutionRequest.ExpectedRunRevision.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.GraphDigest.get -> string!
+Bifrost.Durable.Workflow.StepExecutionRequest.GraphDigest.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.InputSchema.get -> string!
+Bifrost.Durable.Workflow.StepExecutionRequest.InputSchema.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.InputUtf8.get -> System.ReadOnlyMemory<byte>
+Bifrost.Durable.Workflow.StepExecutionRequest.InputUtf8.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.LeaseId.get -> System.Guid
+Bifrost.Durable.Workflow.StepExecutionRequest.LeaseId.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.OperationKey.get -> string!
+Bifrost.Durable.Workflow.StepExecutionRequest.OperationKey.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.ResultSchema.get -> string!
+Bifrost.Durable.Workflow.StepExecutionRequest.ResultSchema.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.SubmittedWork.get -> Bifrost.Execution.DurableSubmittedWork?
+Bifrost.Durable.Workflow.StepExecutionRequest.SubmittedWork.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.WorkId.get -> System.Guid
+Bifrost.Durable.Workflow.StepExecutionRequest.WorkId.init -> void
+Bifrost.Durable.Workflow.WorkflowActivationDocument
+Bifrost.Durable.Workflow.WorkflowActivationDocument.CanonicalJson.get -> string!
+Bifrost.Durable.Workflow.WorkflowActivationDocument.CanonicalJson.init -> void
+Bifrost.Durable.Workflow.WorkflowActivationDocument.GraphDigest.get -> string!
+Bifrost.Durable.Workflow.WorkflowActivationDocument.GraphDigest.init -> void
+Bifrost.Durable.Workflow.WorkflowActivationDocument.Id.get -> string!
+Bifrost.Durable.Workflow.WorkflowActivationDocument.Id.init -> void
+Bifrost.Durable.Workflow.WorkflowActivationDocument.Service.get -> string!
+Bifrost.Durable.Workflow.WorkflowActivationDocument.Service.init -> void
+Bifrost.Durable.Workflow.WorkflowActivationDocument.WorkflowActivationDocument(string! Id, string! GraphDigest, string! Service, string! CanonicalJson) -> void
+Bifrost.Durable.Workflow.WorkflowDeliveryDocument.InitialState.get -> System.Text.Json.JsonElement?
+Bifrost.Durable.Workflow.WorkflowDeliveryDocument.InitialState.init -> void
+Bifrost.Durable.Workflow.WorkflowResultDocument.Payload.get -> System.Text.Json.JsonElement?
+Bifrost.Durable.Workflow.WorkflowResultDocument.Payload.init -> void
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument.Id.get -> System.Guid
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument.Id.init -> void
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument.InitialState.get -> System.Text.Json.JsonElement
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument.InitialState.init -> void
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument.Run.get -> Bifrost.Execution.Continuation.WorkflowRunIdentity!
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument.Run.init -> void
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument.WorkflowRunSeedDocument(System.Guid Id, Bifrost.Execution.Continuation.WorkflowRunIdentity! Run, System.Text.Json.JsonElement InitialState) -> void
+static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostStepExecution(this Wolverine.WolverineOptions! options, System.Action<Bifrost.Durable.Workflow.StepExecutionOptions!>? configure = null) -> Wolverine.WolverineOptions!

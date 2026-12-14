@@ -268,11 +268,13 @@ public sealed partial class DurableCoordinator
         }
 
         var original = parent.Visit.Intent;
-        var run = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(original.Run), cancellationToken);
+        var run = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(original.Run), cancellationToken);
+        parent = WorkflowActivationStore.ReconcileVisit(parent, observed, run);
         var origin = parent.Origin;
+        string? expectedManifest = origin?.ActivationManifest ?? (run is null || string.IsNullOrEmpty(run.ActivationManifest) ? null : run.ActivationManifest);
         if ((origin is null ? run?.Run != original.Run : run is not null) || original.Executable is null ||
             original.Run.ActivationId is not { } activationId || activations.Find(activationId) is not { } activation ||
-            activation.Manifest.CanonicalJson != (origin?.ActivationManifest ?? run!.ActivationManifest) ||
+            (expectedManifest is not null && activation.Manifest.CanonicalJson != expectedManifest) ||
             !activation.Manifest.Workers.Contains(original.Executable))
         {
             return new(WorkflowWorkRerunStatus.Ineligible);
@@ -454,8 +456,10 @@ public sealed partial class DurableCoordinator
         if (forkRun && run is not null)
         {
             var cursor = parent.StoppedCursor!;
-            context.Documents.Insert(new WorkflowRunDocument(WorkflowRunDocument.Key(target), target, run.Inputs, run.ActivationManifest,
-                cursor.State.GetRawText(), cursor.State, 1, invocation, invocation, original.Node, replacement.CursorId, cursor.LoopIterations)
+            Guid forkRunId = WorkflowRunDocument.Key(target);
+            context.Documents.Insert(new WorkflowRunSeedDocument(forkRunId, target, cursor.State.Clone()));
+            context.Documents.Insert(new WorkflowRunDocument(forkRunId, target, run.Inputs, run.ActivationManifest,
+                string.Empty, cursor.State, 1, invocation, invocation, original.Node, replacement.CursorId, cursor.LoopIterations)
             {
                 IngressActor = run.IngressActor,
             });

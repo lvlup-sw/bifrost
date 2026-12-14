@@ -103,7 +103,7 @@ public sealed partial class DurableCoordinator
                 return false;
             }
 
-            var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var document = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(run), ct);
             var ticket = await context.Documents.LoadAsync<WorkflowApprovalDocument>(cursorId, ct);
             if (document is null || document.Run != run || document.CursorId != cursorId ||
                 ticket is not { Outcome: null, Deadline: { } due } || ticket.Id != cursorId || ticket.Run != document.Run || ticket.Node != document.NextNode ||
@@ -168,7 +168,7 @@ public sealed partial class DurableCoordinator
                 return new(null);
             }
 
-            var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var document = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(run), ct);
             if (document is null || document.Run != run)
             {
                 return new(null);

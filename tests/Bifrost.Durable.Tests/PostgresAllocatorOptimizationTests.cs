@@ -1474,6 +1474,11 @@ public sealed class PostgresAllocatorOptimizationTests
                 return new RowSpec([OidBool], [[EncodeBool(false)]], "SELECT 1");
             }
 
+            if (sql.Contains("sweep_idle_key_turns", StringComparison.Ordinal))
+            {
+                return new RowSpec([OidInt4], [[EncodeInt4(0)]], "SELECT 1");
+            }
+
             if (sql.Contains("SELECT generation FROM bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 return new RowSpec([OidInt8], [[EncodeInt8(this.GenerationValue)]], "SELECT 1");

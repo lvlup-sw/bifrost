@@ -1,6 +1,8 @@
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Hosting;
+using Bifrost.Durable.Workflow;
 
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 using Npgsql;
@@ -65,5 +67,36 @@ public sealed partial class WorkflowCoordinatorTests
             await using var drop = fixture.Database.CreateCommand($"DROP DATABASE IF EXISTS {name} WITH (FORCE)");
             await drop.ExecuteNonQueryAsync();
         }
+    }
+
+    [Test]
+    public async Task DurableWorkflowHostPreparesAllocatorAndCoordinatorStatementsBeforeReadiness()
+    {
+        await using var fixture = await Fixture.StartAsync(
+            listen: true,
+            configureHost: options => options.Services.AddHealthChecks().AddBifrostDurableHealth());
+
+        await using var scope = fixture.OpenEffectScope();
+        var health = await scope.ServiceProvider.GetRequiredService<HealthCheckService>().CheckHealthAsync();
+        await Assert.That(health.Status).IsEqualTo(HealthStatus.Healthy);
+        await Assert.That(health.Entries["bifrost.durable"].Data["listener"]).IsEqualTo("listening");
+
+        var hostDataSource = DurableWorkflowRegistration.DataSource(scope.ServiceProvider);
+        await using var connection = await hostDataSource.OpenConnectionAsync();
+        await using var countPrepared = new NpgsqlCommand(
+            """
+            SELECT
+                count(*) FILTER (WHERE statement LIKE '%bifrost_allocation.%'),
+                count(*) FILTER (WHERE statement LIKE '%workflow_run_cursor%' OR statement LIKE '%mt_doc_workflowrundocument%')
+            FROM pg_prepared_statements
+            """,
+            connection);
+        await using var reader = await countPrepared.ExecuteReaderAsync();
+        await reader.ReadAsync();
+        long allocatorPrepared = reader.GetInt64(0);
+        long coordinatorPrepared = reader.GetInt64(1);
+
+        await Assert.That(allocatorPrepared).IsGreaterThanOrEqualTo(5L);
+        await Assert.That(coordinatorPrepared).IsGreaterThanOrEqualTo(3L);
     }
 }
