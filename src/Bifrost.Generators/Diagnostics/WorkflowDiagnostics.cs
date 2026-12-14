@@ -844,4 +844,16 @@ internal static class WorkflowDiagnostics
         isEnabledByDefault: true,
         description: "A retry policy is bounded so source generation stays bounded. Lower maxAttempts to the documented limit.",
         customTags: WellKnownDiagnosticTags.NotConfigurable);
+
+    /// <summary>
+    /// Duplicate literal attempt stepKey in a single handler scope.
+    /// </summary>
+    public static readonly DiagnosticDescriptor DuplicateAttemptStepKey = new(
+        id: AgwfCodes.DuplicateAttemptStepKey,
+        title: "Duplicate literal attempt stepKey in handler",
+        messageFormat: "Handler '{0}' calls JobAttemptContext.RunAsync with duplicate literal stepKey '{1}'. Give each memoized sub-step in a handler a distinct stepKey so retry replay cannot collide.",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Reusing the same literal stepKey across multiple RunAsync calls in one handler causes the second sub-step to replay the first sub-step's memoized output instead of executing.");
 }
