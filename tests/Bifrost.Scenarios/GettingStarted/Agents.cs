@@ -7,6 +7,7 @@ using Bifrost.Agents.AgentFramework;
 using Bifrost.Steps;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Bifrost.Scenarios.GettingStarted;
 
@@ -37,5 +38,13 @@ internal static class Agents
             name: "invoice-assistant");
         #endregion
         return agent;
+    }
+
+    internal static IServiceCollection RegisterPostgresSessions(IServiceCollection services, string connectionString)
+    {
+        #region agent-session-postgres
+        services.AddPostgresDurableAgentSessionStore(connectionString);
+        #endregion
+        return services;
     }
 }

@@ -2,6 +2,13 @@
 
 PostgreSQL persistence for Microsoft Agent Framework (`Microsoft.Agents.AI`) conversation sessions hosted by `DurableAgentRunner`.
 
+## Getting started
+
+<!-- snippet: agent-session-postgres -->
+```csharp
+services.AddPostgresDurableAgentSessionStore(connectionString);
+```
+
 ## Overview
 
 `PostgresDurableAgentSessionStore` implements `IDurableAgentSessionStore` over `bifrost_effects.agent_session`, part of the versioned `effects` schema managed by `bifrost-schema`:
