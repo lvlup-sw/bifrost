@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -448,6 +449,260 @@ public sealed class ServerDeploymentRegistryTests
             "/bifrost/v1/jobs:start",
             new BomFragmentedJsonContent(JsonSerializer.SerializeToUtf8Bytes(bomJobStart, WireOptions)));
         await Assert.That(bomJobResp.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
+    }
+
+    [Test]
+    public async Task NotifyInvalidationCutsSteadyStateFingerprintProbesByOverNinetyFivePercentWithSmallPoolTtlFallbackAndSyncOnMiss()
+    {
+        string? rawConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        Skip.When(string.IsNullOrEmpty(rawConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = rawConn!;
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        string serviceJson = BuildPortableServiceJson();
+        int v1PostDrainEvaluations = 0;
+        int v2PostDrainEvaluations = 0;
+        int v1Drained = 0;
+
+        await using var workerV1 = await StartSdkWorkerAsync("notify-v1", registry =>
+        {
+            registry
+                .AddPortableServiceJson(serviceJson)
+                .AddRawJobHandler("rollout-job", 1, (_, input, _) => ValueTask.FromResult(input))
+                .AddWorkflowEvaluator("rollout-flow", 1, "orders.state", 1, (item, _) =>
+                {
+                    if (Volatile.Read(ref v1Drained) != 0)
+                    {
+                        Interlocked.Increment(ref v1PostDrainEvaluations);
+                    }
+
+                    return ValueTask.FromResult(new BindingEvaluateResultV1
+                    {
+                        ItemId = item.ItemId,
+                        Succeeded = true,
+                        Continuation = new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = 0,
+                            NextState = item.CurrentState!,
+                            NextNode = null,
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        },
+                    });
+                });
+        });
+
+        await using var workerV2 = await StartSdkWorkerAsync("notify-v2", registry =>
+        {
+            registry
+                .AddPortableServiceJson(serviceJson)
+                .AddRawJobHandler("rollout-job", 1, (_, input, _) => ValueTask.FromResult(input))
+                .AddWorkflowEvaluator("rollout-flow", 1, "orders.state", 1, (item, _) =>
+                {
+                    if (Volatile.Read(ref v1Drained) != 0)
+                    {
+                        Interlocked.Increment(ref v2PostDrainEvaluations);
+                    }
+
+                    return ValueTask.FromResult(new BindingEvaluateResultV1
+                    {
+                        ItemId = item.ItemId,
+                        Succeeded = true,
+                        Continuation = new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = 0,
+                            NextState = item.CurrentState!,
+                            NextNode = null,
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        },
+                    });
+                });
+        });
+
+        await using var replicaA = await StartServerHostAsync(db.ConnectionString);
+        await using var replicaB = await StartServerHostAsync(db.ConnectionString);
+        var regA = replicaA.App.Services.GetRequiredService<ServerDeploymentRegistry>();
+        var regB = replicaB.App.Services.GetRequiredService<ServerDeploymentRegistry>();
+        var runtimeB = replicaB.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+
+        await regA.RegisterDeploymentAsync("tenant-notify", new ServerRegisterDeploymentRequest
+        {
+            DeploymentId = "dep-v1",
+            BaseUri = workerV1.BaseUri,
+        });
+
+        var warm = await regB.TryResolveWorkflowForNewStartAsync(
+            "tenant-notify",
+            "rollout-flow",
+            1,
+            deploymentOverride: null,
+            CancellationToken.None);
+        await Assert.That(warm.Found).IsTrue();
+        await Assert.That(warm.DeploymentId).IsEqualTo("dep-v1");
+
+        long queriesBeforeSteadyBatch = regB.DatabaseSyncQueryCount;
+        const int steadyBatchLookups = 2_048;
+        for (int i = 0; i < steadyBatchLookups; i++)
+        {
+            var resolved = await regB.TryResolveWorkflowForNewStartAsync(
+                "tenant-notify",
+                "rollout-flow",
+                1,
+                deploymentOverride: null,
+                CancellationToken.None);
+            await Assert.That(resolved.Found).IsTrue();
+            await Assert.That(resolved.DeploymentId).IsEqualTo("dep-v1");
+        }
+
+        long steadyBatchQueries = regB.DatabaseSyncQueryCount - queriesBeforeSteadyBatch;
+        await Assert.That(steadyBatchQueries).IsLessThanOrEqualTo(2L);
+
+        await regA.RegisterDeploymentAsync("tenant-notify", new ServerRegisterDeploymentRequest
+        {
+            DeploymentId = "dep-v2",
+            BaseUri = workerV2.BaseUri,
+        });
+        _ = await regA.MarkDrainingAsync("tenant-notify", "dep-v1");
+        Volatile.Write(ref v1Drained, 1);
+
+        using (var pollCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            while (true)
+            {
+                var observed = await regB.TryResolveWorkflowForNewStartAsync(
+                    "tenant-notify",
+                    "rollout-flow",
+                    1,
+                    deploymentOverride: null,
+                    pollCts.Token);
+                if (observed.Found && string.Equals(observed.DeploymentId, "dep-v2", StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                await Task.Yield();
+            }
+        }
+
+        var initEnvelope = MakeEnvelope(
+            "orders.state",
+            1,
+            JsonSerializer.SerializeToElement(new { customerTier = "platinum" }, WireOptions));
+        var postRolloutSnap = await runtimeB.StartWorkflowAsync("tenant-notify", new ServerWorkflowStartRequest
+        {
+            WorkflowName = "rollout-flow",
+            WorkflowVersion = 1,
+            Scope = "notify-cutover-1",
+            InitialState = initEnvelope,
+        });
+        await Assert.That(postRolloutSnap.DeploymentId).IsEqualTo("dep-v2");
+        await Assert.That(Volatile.Read(ref v1PostDrainEvaluations)).IsEqualTo(0);
+        await Assert.That(Volatile.Read(ref v2PostDrainEvaluations)).IsEqualTo(1);
+
+        var smallPoolBuilder = new NpgsqlConnectionStringBuilder(db.ConnectionString)
+        {
+            Pooling = true,
+            MaxPoolSize = 2,
+        };
+        await using var smallDataSource = NpgsqlDataSource.Create(smallPoolBuilder.ConnectionString);
+        var smallEndpoints = new ServerHandlerEndpointRegistry();
+        using var smallHttpClient = new HttpClient(new SocketsHttpHandler { EnableMultipleHttp2Connections = true });
+        await using var smallBindings = new HttpRemoteContinuationBindings(smallHttpClient, smallEndpoints);
+        long syntheticTicks = Stopwatch.GetTimestamp();
+        using var smallReg = new ServerDeploymentRegistry(smallDataSource, smallEndpoints, smallBindings, smallHttpClient)
+        {
+            TimestampProvider = () => Volatile.Read(ref syntheticTicks),
+        };
+
+        await regA.RegisterDeploymentAsync("tenant-small-pool", new ServerRegisterDeploymentRequest
+        {
+            DeploymentId = "small-v1",
+            BaseUri = workerV1.BaseUri,
+        });
+
+        var smallWarm = await smallReg.TryResolveWorkflowForNewStartAsync(
+            "tenant-small-pool",
+            "rollout-flow",
+            1,
+            deploymentOverride: null,
+            CancellationToken.None);
+        await Assert.That(smallWarm.Found).IsTrue();
+        await Assert.That(smallWarm.DeploymentId).IsEqualTo("small-v1");
+
+        long smallQueriesBeforeTtlHits = smallReg.DatabaseSyncQueryCount;
+        for (int i = 0; i < 8; i++)
+        {
+            var ttlHit = await smallReg.TryResolveWorkflowForNewStartAsync(
+                "tenant-small-pool",
+                "rollout-flow",
+                1,
+                deploymentOverride: null,
+                CancellationToken.None);
+            await Assert.That(ttlHit.DeploymentId).IsEqualTo("small-v1");
+        }
+
+        await Assert.That(smallReg.DatabaseSyncQueryCount - smallQueriesBeforeTtlHits).IsEqualTo(0L);
+
+        await regA.RegisterDeploymentAsync("tenant-small-pool", new ServerRegisterDeploymentRequest
+        {
+            DeploymentId = "small-v2",
+            BaseUri = workerV2.BaseUri,
+        });
+
+        var missSync = await smallReg.TryResolveWorkflowForNewStartAsync(
+            "tenant-small-pool",
+            "rollout-flow",
+            1,
+            deploymentOverride: "small-v2",
+            CancellationToken.None);
+        await Assert.That(missSync.Found).IsTrue();
+        await Assert.That(missSync.DeploymentId).IsEqualTo("small-v2");
+
+        _ = await regA.MarkDrainingAsync("tenant-small-pool", "small-v1");
+        Interlocked.Add(ref syntheticTicks, Stopwatch.Frequency);
+
+        var postTtl = await smallReg.TryResolveWorkflowForNewStartAsync(
+            "tenant-small-pool",
+            "rollout-flow",
+            1,
+            deploymentOverride: null,
+            CancellationToken.None);
+        await Assert.That(postTtl.Found).IsTrue();
+        await Assert.That(postTtl.DeploymentId).IsEqualTo("small-v2");
+
+        _ = await regA.MarkDrainingAsync("tenant-small-pool", "small-v2");
+        await smallReg.SyncTenantFromDatabaseAsync("tenant-small-pool", CancellationToken.None);
+
+        await regA.RegisterDeploymentAsync("tenant-small-pool", new ServerRegisterDeploymentRequest
+        {
+            DeploymentId = "small-v3",
+            BaseUri = workerV2.BaseUri,
+        });
+
+        var autoWorkflowSyncOnDrainingCache = await smallReg.TryResolveWorkflowForNewStartAsync(
+            "tenant-small-pool",
+            "rollout-flow",
+            1,
+            deploymentOverride: null,
+            CancellationToken.None);
+        await Assert.That(autoWorkflowSyncOnDrainingCache.Found).IsTrue();
+        await Assert.That(autoWorkflowSyncOnDrainingCache.DeploymentId).IsEqualTo("small-v3");
+
+        _ = await regA.MarkDrainingAsync("tenant-small-pool", "small-v3");
+        await smallReg.SyncTenantFromDatabaseAsync("tenant-small-pool", CancellationToken.None);
+
+        await regA.RegisterDeploymentAsync("tenant-small-pool", new ServerRegisterDeploymentRequest
+        {
+            DeploymentId = "small-v4",
+            BaseUri = workerV2.BaseUri,
+        });
+
+        string? autoJobSyncOnDrainingCache = await smallReg.TryResolveJobDeploymentForNewStartAsync(
+            "tenant-small-pool",
+            "rollout-job",
+            1,
+            deploymentOverride: null,
+            CancellationToken.None);
+        await Assert.That(autoJobSyncOnDrainingCache).IsEqualTo("small-v4");
     }
 
     private static string BuildPortableServiceJson()

@@ -33,11 +33,13 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     internal static readonly IReadOnlyDictionary<string, int> SharedEmptyLoops =
         new Dictionary<string, int>(0, StringComparer.Ordinal).AsReadOnly();
 
-    private static readonly MediaTypeWithQualityHeaderValue NdjsonAcceptHeader = new("application/x-ndjson");
     private static readonly MediaTypeHeaderValue JsonContentTypeHeader = new("application/json");
 
     [ThreadStatic]
     private static Utf8JsonWriter? reusableJsonWriter;
+
+    [ThreadStatic]
+    private static PooledUtf8BufferWriter? reusableStringBufferWriter;
 
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
@@ -206,7 +208,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             deploymentId,
             continuationContext,
             preParsedInput: null,
-            checkSuccessInWorkflowLane: false,
+            checkSuccessInBatch: false,
             attempt: null,
             cancellationToken,
             hydratePriorMemos);
@@ -214,7 +216,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     /// <summary>
     /// Only the workflow runtime may defer a successful completion's permit check. It checks inside
-    /// the fenced lane transition or before applying a fallback. Every other outcome is checked here.
+    /// the fenced kernel lane transition, inside the batched dispatcher completion, or before applying
+    /// a fallback. Every other outcome is checked here.
     /// </summary>
     internal async ValueTask<StepExecutionOutcome> ExecuteCoreInternalAsync(
         StepExecutionRequest request,
@@ -222,7 +225,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         string? deploymentId,
         StepContinuationContextV1? continuationContext,
         JsonElement? preParsedInput,
-        bool checkSuccessInWorkflowLane,
+        bool checkSuccessInBatch,
         AttemptArtifacts? attempt,
         CancellationToken cancellationToken = default,
         bool hydratePriorMemos = false,
@@ -286,10 +289,10 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             Version = HttpVersion.Version20,
             VersionPolicy = HttpVersionPolicy.RequestVersionExact,
         };
-        httpRequest.Headers.Accept.Add(NdjsonAcceptHeader);
+        _ = httpRequest.Headers.TryAddWithoutValidation("Accept", "application/x-ndjson");
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out string? traceparent, out string? tracestate);
 
-        using var pooledBody = new PooledUtf8BufferWriter(4096, returnToPoolOnDispose: false);
+        using var pooledBody = PooledUtf8BufferWriter.Rent(4096, returnToPoolOnDispose: false);
         if (!TryWriteFastStepExecuteRequest(
             pooledBody,
             request,
@@ -562,7 +565,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                             };
 
                         case StepCompletedFrameV1 completed:
-                            if ((!checkSuccessInWorkflowLane || completed.Outcome != StepAttemptOutcomeKindV1.Succeeded) &&
+                            if ((!checkSuccessInBatch || completed.Outcome != StepAttemptOutcomeKindV1.Succeeded) &&
                                 await this.stepStore.HasUnconfirmedExternalEffectsAsync(
                                     request.Address.Tenant,
                                     request.Address.InvocationId,
@@ -732,9 +735,33 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     internal static string SerializeToString<T>(T value, JsonTypeInfo<T> typeInfo)
     {
-        using var pooled = new PooledUtf8BufferWriter(512, returnToPoolOnDispose: true);
-        SerializeToBuffer(pooled, value, typeInfo);
-        return Encoding.UTF8.GetString(pooled.WrittenSpan);
+        PooledUtf8BufferWriter? pooled = reusableStringBufferWriter;
+        reusableStringBufferWriter = null;
+        if (pooled is null)
+        {
+            pooled = new PooledUtf8BufferWriter(512, returnToPoolOnDispose: true);
+        }
+        else
+        {
+            pooled.PrepareForReuse(512, returnToPoolOnDispose: true);
+        }
+
+        try
+        {
+            SerializeToBuffer(pooled, value, typeInfo);
+            return Encoding.UTF8.GetString(pooled.WrittenSpan);
+        }
+        finally
+        {
+            if (pooled.TryParkReusableBuffer(maxRetainedBytes: 16384))
+            {
+                reusableStringBufferWriter = pooled;
+            }
+            else
+            {
+                pooled.Dispose();
+            }
+        }
     }
 
     internal static void WriteLeaseTokenClaimsToBuffer(
@@ -1074,9 +1101,22 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 {
                     writer.WritePropertyName("loopIterations"u8);
                     writer.WriteStartObject();
-                    foreach (var kv in loops)
+                    if (loops.Count > 0)
                     {
-                        writer.WriteNumber(kv.Key, kv.Value);
+                        if (loops is Dictionary<string, int> concreteLoops)
+                        {
+                            foreach (var kv in concreteLoops)
+                            {
+                                writer.WriteNumber(kv.Key, kv.Value);
+                            }
+                        }
+                        else
+                        {
+                            foreach (var kv in loops)
+                            {
+                                writer.WriteNumber(kv.Key, kv.Value);
+                            }
+                        }
                     }
 
                     writer.WriteEndObject();
@@ -2014,6 +2054,10 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             {
                 existingInput.WriteTo(writer);
             }
+            else if (!request.InputUtf8.IsEmpty)
+            {
+                writer.WriteRawValue(request.InputUtf8.Span, skipInputValidation: false);
+            }
             else
             {
                 using var doc = JsonDocument.Parse(request.InputUtf8);
@@ -2046,9 +2090,22 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
                 writer.WritePropertyName("loopIterations"u8);
                 writer.WriteStartObject();
-                foreach (var kv in continuationContext.LoopIterations)
+                if (continuationContext.LoopIterations.Count > 0)
                 {
-                    writer.WriteNumber(kv.Key, kv.Value);
+                    if (continuationContext.LoopIterations is Dictionary<string, int> concreteLoops)
+                    {
+                        foreach (var kv in concreteLoops)
+                        {
+                            writer.WriteNumber(kv.Key, kv.Value);
+                        }
+                    }
+                    else
+                    {
+                        foreach (var kv in continuationContext.LoopIterations)
+                        {
+                            writer.WriteNumber(kv.Key, kv.Value);
+                        }
+                    }
                 }
 
                 writer.WriteEndObject();
@@ -2123,9 +2180,13 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     internal sealed class PooledUtf8BufferWriter : IBufferWriter<byte>, IDisposable
     {
+        [ThreadStatic]
+        private static PooledUtf8BufferWriter? threadCachedInstance;
+
         private byte[]? buffer;
         private int written;
         private bool returnToPoolOnDispose;
+        private bool cacheOnDispose;
 
         public PooledUtf8BufferWriter(int initialCapacity, bool returnToPoolOnDispose = true)
         {
@@ -2133,11 +2194,54 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             this.returnToPoolOnDispose = returnToPoolOnDispose;
         }
 
+        public static PooledUtf8BufferWriter Rent(int initialCapacity, bool returnToPoolOnDispose = true)
+        {
+            PooledUtf8BufferWriter? cached = threadCachedInstance;
+            if (cached is not null)
+            {
+                threadCachedInstance = null;
+                cached.PrepareForReuse(initialCapacity, returnToPoolOnDispose);
+                cached.cacheOnDispose = true;
+                return cached;
+            }
+
+            return new PooledUtf8BufferWriter(initialCapacity, returnToPoolOnDispose)
+            {
+                cacheOnDispose = true,
+            };
+        }
+
         public ReadOnlyMemory<byte> WrittenMemory => this.buffer.AsMemory(0, this.written);
 
         public ReadOnlySpan<byte> WrittenSpan => this.buffer.AsSpan(0, this.written);
 
         public void MarkConfirmedConsumed() => this.returnToPoolOnDispose = true;
+
+        public void PrepareForReuse(int initialCapacity, bool returnToPoolOnDispose)
+        {
+            this.written = 0;
+            this.returnToPoolOnDispose = returnToPoolOnDispose;
+            if (this.buffer is null)
+            {
+                this.buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
+            }
+            else if (this.buffer.Length < initialCapacity)
+            {
+                ArrayPool<byte>.Shared.Return(this.buffer);
+                this.buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
+            }
+        }
+
+        public bool TryParkReusableBuffer(int maxRetainedBytes)
+        {
+            if (this.buffer is { } current && current.Length <= maxRetainedBytes)
+            {
+                this.written = 0;
+                return true;
+            }
+
+            return false;
+        }
 
         public void Advance(int count) => this.written += count;
 
@@ -2155,13 +2259,31 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
         public void Dispose()
         {
+            this.written = 0;
             if (this.buffer is { } rented)
             {
-                this.buffer = null;
                 if (this.returnToPoolOnDispose)
                 {
+                    if (this.cacheOnDispose && rented.Length <= 16384 && threadCachedInstance is null)
+                    {
+                        this.cacheOnDispose = false;
+                        threadCachedInstance = this;
+                        return;
+                    }
+
+                    this.buffer = null;
                     ArrayPool<byte>.Shared.Return(rented);
                 }
+                else
+                {
+                    this.buffer = null;
+                }
+            }
+
+            if (this.cacheOnDispose && threadCachedInstance is null)
+            {
+                this.cacheOnDispose = false;
+                threadCachedInstance = this;
             }
         }
 

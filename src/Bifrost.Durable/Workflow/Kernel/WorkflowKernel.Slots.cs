@@ -15,6 +15,86 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     where TPayload : class
     where TSnapshot : class
 {
+    private int maxObservedDirectSlots;
+
+    private int ObserveDirectSlotCapacity(int availableDirectSlots)
+    {
+        int observed = Volatile.Read(ref this.maxObservedDirectSlots);
+        while (availableDirectSlots > observed)
+        {
+            int previous = Interlocked.CompareExchange(ref this.maxObservedDirectSlots, availableDirectSlots, observed);
+            if (previous == observed)
+            {
+                return availableDirectSlots;
+            }
+
+            observed = previous;
+        }
+
+        return observed;
+    }
+
+    internal bool IsActiveAndQueuedBelowRoundMinimum() =>
+        this.IsActiveAndQueuedBelowRoundMinimum(out _);
+
+    internal bool IsActiveAndQueuedBelowRoundMinimum(out int activeLeases)
+    {
+        activeLeases = 0;
+        int roundMin = LaneRoundMinimumStarts;
+        if (roundMin <= 0)
+        {
+            return false;
+        }
+
+        int freeSlots = this.WorkerPool.AvailableDirectSlots;
+        var allocLimits = this.AllocationLimits;
+        if (freeSlots <= 0 ||
+            allocLimits.Pool <= roundMin ||
+            allocLimits.PerTenant <= roundMin ||
+            this.WorkerPool.HasOverflowPendingWork ||
+            Volatile.Read(ref this.pendingQueuedStarts) > 0)
+        {
+            return false;
+        }
+
+        int capacity = this.ObserveDirectSlotCapacity(freeSlots);
+        activeLeases = Math.Max(0, capacity - freeSlots);
+        if (activeLeases >= roundMin)
+        {
+            return false;
+        }
+
+        int slotQueued;
+        lock (this.workflowPoolSlotGate)
+        {
+            slotQueued = this.workflowStartQueue.Count + this.fusedTerminalQueue.Count;
+        }
+
+        if (activeLeases + slotQueued >= roundMin)
+        {
+            return false;
+        }
+
+        int handoffQueued;
+        lock (this.fusedHandoffGate)
+        {
+            handoffQueued = this.fusedHandoffQueue.Count;
+        }
+
+        if (activeLeases + slotQueued + handoffQueued >= roundMin)
+        {
+            return false;
+        }
+
+        int continuationQueued;
+        lock (this.continuationGate)
+        {
+            continuationQueued = this.continuationQueue.Count;
+        }
+
+        return activeLeases + slotQueued + handoffQueued + continuationQueued < roundMin;
+    }
+
     /// <summary>
     /// Holds a lane back while its queue is still filling, so that one flush carries the waiters that the previous flush
     /// released (#533 DR-5). It returns when the queue has not changed for <see cref="LanePaceQuietMicroseconds"/>, when
@@ -28,7 +108,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     {
         int quiet = LanePaceQuietMicroseconds;
         int seen = queued(this);
-        if (quiet <= 0 || seen == 0 || seen >= MaxGroupCommitBatchSize)
+        if (quiet <= 0 ||
+            seen == 0 ||
+            seen >= MaxGroupCommitBatchSize ||
+            (this.IsActiveAndQueuedBelowRoundMinimum(out int initialActive) && initialActive > 0))
         {
             return;
         }
@@ -40,7 +123,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             await Task.Yield();
             long now = Stopwatch.GetTimestamp();
             int count = queued(this);
-            if (count >= MaxGroupCommitBatchSize)
+            if (count >= MaxGroupCommitBatchSize || this.IsActiveAndQueuedBelowRoundMinimum())
             {
                 return;
             }
@@ -66,7 +149,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     {
         int waitCapUs = this.InProcessStartTargetWaitMicroseconds;
         int target = Math.Min(MaxGroupCommitBatchSize, Volatile.Read(ref this.lastStartBatchCount));
-        if (waitCapUs <= 0 || target <= 1)
+        if (waitCapUs <= 0 || target <= 1 || this.IsActiveAndQueuedBelowRoundMinimum())
         {
             return;
         }
@@ -91,7 +174,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 current = this.workflowStartQueue.Count;
             }
 
-            if (current >= target)
+            if (current >= target || this.IsActiveAndQueuedBelowRoundMinimum())
             {
                 return;
             }
@@ -333,6 +416,11 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 }
 
                 int freeSlots = this.WorkerPool.AvailableDirectSlots;
+                if (freeSlots > 0)
+                {
+                    _ = this.ObserveDirectSlotCapacity(freeSlots);
+                }
+
                 int directBudget = (this.QueueDeniedStarts || freeSlots < 0 || this.WorkerPool.HasOverflowPendingWork || allowOverflowFallback)
                     ? MaxGroupCommitBatchSize
                     : Math.Min(MaxGroupCommitBatchSize, freeSlots + transferableSlots);
@@ -860,6 +948,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
             if (startsCommitted)
             {
+                DateTimeOffset? earliestPureFusedStart = null;
                 for (int i = 0; i < startCount; i++)
                 {
                     var entry = startBatch[i];
@@ -872,6 +961,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     if (!startedTimes[i].HasValue)
                     {
                         continue;
+                    }
+
+                    DateTimeOffset startedAt = startedTimes[i]!.Value;
+                    if (!earliestPureFusedStart.HasValue || startedAt < earliestPureFusedStart.Value)
+                    {
+                        earliestPureFusedStart = startedAt;
                     }
 
                     if (leasedTimes[i] is { } admittedAt)
@@ -902,6 +997,15 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         (isSpilled ??= new bool[startCount])[i] = true;
                         spilledCount++;
                     }
+                }
+
+                if (spilledCount > 0)
+                {
+                    this.RecordNonFusedCheckpointWrite();
+                }
+                else if (earliestPureFusedStart is { } firstFused)
+                {
+                    this.RecordPureFusedStartTimestamp(firstFused);
                 }
             }
 

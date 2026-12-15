@@ -58,9 +58,14 @@ public sealed partial class ServerWorkflowRuntime
     private readonly ConcurrentDictionary<Guid, DispatchedGrantPayload> residentPayloadsByInvocation = new(concurrencyLevel: 64, capacity: 256);
     private readonly Guid[] residentPayloadRing = new Guid[ResidentPayloadRingMask + 1];
     private readonly Lock[] residentRingLocks;
+    internal const string UnadmittedCheckpointWakeKey = "bifrost_unadmitted_checkpoint";
+    private static long nonFusedStagedCheckpointEpoch;
+
     private readonly ConcurrentDictionary<(string Tenant, string WorkflowName, int WorkflowVersion, string Scope), TaskCompletionSource<bool>> attachWaiters = new(concurrencyLevel: 64, capacity: 256);
     private int residentPayloadCursor = -1;
     private int residentPayloadCount;
+
+    internal static long NonFusedStagedCheckpointEpoch => Volatile.Read(ref nonFusedStagedCheckpointEpoch);
 
     /// <summary>Initializes a new instance of the <see cref="ServerWorkflowRuntime"/> class.</summary>
     /// <param name="dataSource">The PostgreSQL workload data source.</param>
@@ -171,6 +176,17 @@ public sealed partial class ServerWorkflowRuntime
             poolSeed.Parameters.AddWithValue(tenantPendingCapacity);
             await poolSeed.ExecuteNonQueryAsync(cancellationToken);
         }
+    }
+
+    internal static PostgresWorkDispatcher CreateCommittedPoolDispatcher(
+        NpgsqlDataSource dataSource,
+        string pool,
+        AllocationLimits limits,
+        Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler,
+        PostgresWorkDispatcherOptions options)
+    {
+        options.RequireCommittedLease = true;
+        return new PostgresWorkDispatcher(dataSource, pool, limits, handler, options);
     }
 
     /// <summary>
@@ -571,9 +587,9 @@ public sealed partial class ServerWorkflowRuntime
         };
 
         object? parsedResult = null;
-        if (outcomeKind == 1 && !string.IsNullOrWhiteSpace(resultRef))
+        if (outcomeKind == 1)
         {
-            using var doc = JsonDocument.Parse(resultRef);
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(resultRef) ? "{}" : resultRef);
             parsedResult = doc.RootElement.Clone();
         }
 
@@ -1251,7 +1267,8 @@ public sealed partial class ServerWorkflowRuntime
             bool workflowStep = string.Equals(currentPayload.Kind, "workflow-step", StringComparison.Ordinal) &&
                 currentPayload.WorkflowName is not null &&
                 currentPayload.WorkflowScope is not null;
-            bool checkSuccessInLane = workflowStep && currentGrant.KernelLease;
+            bool checkSuccessInBatch = !workflowStep && fromDispatcherWorker;
+            bool checkSuccessInLane = (workflowStep && currentGrant.KernelLease) || checkSuccessInBatch;
             attempt.Reset();
             var stepOutcome = await this.stepExecutor.ExecuteCoreInternalAsync(
                 stepRequest,
@@ -1338,7 +1355,11 @@ public sealed partial class ServerWorkflowRuntime
                 this.attemptCounts.TryRemove((currentGrant.Tenant, currentGrant.InvocationId), out _);
             }
 
-            string? resultText = workflowStep ? null : stepOutcome.Result?.Value.GetRawText();
+            string? resultText = workflowStep
+                ? null
+                : stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded
+                    ? FormatStandaloneSucceededResult(stepOutcome.Result)
+                    : null;
 
             if (workflowStep)
             {
@@ -1417,7 +1438,8 @@ public sealed partial class ServerWorkflowRuntime
                     resultText = null;
                 }
             }
-            else if (grant.DirectSingleSlotRunToken is { } directRunToken &&
+            else if (!checkSuccessInBatch &&
+                     grant.DirectSingleSlotRunToken is { } directRunToken &&
                      stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
                      this.directClaimSession is not null &&
                      await this.directClaimSession.TryCompleteSingleSucceededAsync(
@@ -1437,6 +1459,26 @@ public sealed partial class ServerWorkflowRuntime
                 ResultReference: resultText,
                 Reason: stepOutcome.Outcome.Reason);
         }
+    }
+
+    private static string FormatStandaloneSucceededResult(DurableTypedResult? result)
+    {
+        if (result is not { Value: var value })
+        {
+            return "{}";
+        }
+
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            using var enumerator = value.EnumerateObject();
+            if (!enumerator.MoveNext())
+            {
+                return "{}";
+            }
+        }
+
+        string raw = value.GetRawText();
+        return string.IsNullOrWhiteSpace(raw) ? "{}" : raw;
     }
 
     /// <summary>
@@ -2324,14 +2366,35 @@ public sealed partial class ServerWorkflowRuntime
     {
         if (consumedSignalDedupId is null)
         {
-            return await this.kernel.EnqueueContinuationCasCommitAsync(
-                tenant,
-                new WorkflowKernel.Run(workflowName, workflowVersion, scope, deploymentId, graphDigest, expectedGeneration),
-                expectedRevision,
-                this.ValidatedTransition(continuation),
-                requiredWorkId,
-                requiredLeaseId,
-                cancellationToken);
+            bool hasStagedDispatch = continuation.NextDispatch is not null && continuation.NextNode is not null;
+            if (hasStagedDispatch)
+            {
+                Interlocked.Increment(ref nonFusedStagedCheckpointEpoch);
+            }
+
+            try
+            {
+                return await this.kernel.EnqueueContinuationCasCommitAsync(
+                    tenant,
+                    new WorkflowKernel.Run(workflowName, workflowVersion, scope, deploymentId, graphDigest, expectedGeneration),
+                    expectedRevision,
+                    this.ValidatedTransition(continuation),
+                    requiredWorkId,
+                    requiredLeaseId,
+                    cancellationToken);
+            }
+            catch (Exception) when (hasStagedDispatch)
+            {
+                PostgresWakeNotifier.SharedFor(this.dataSource).ScheduleNotify(UnadmittedCheckpointWakeKey);
+                throw;
+            }
+            finally
+            {
+                if (hasStagedDispatch)
+                {
+                    Interlocked.Increment(ref nonFusedStagedCheckpointEpoch);
+                }
+            }
         }
 
         this.ValidateStateEnvelope(continuation.NextState);
@@ -2526,21 +2589,31 @@ public sealed partial class ServerWorkflowRuntime
         StagedDispatchIntentV1? stagedDispatch,
         CancellationToken cancellationToken)
     {
+        if (stagedDispatch is not null)
+        {
+            Interlocked.Increment(ref nonFusedStagedCheckpointEpoch);
+        }
+
         string? stagedJson = stagedDispatch is not null
             ? JsonSerializer.Serialize(stagedDispatch, WireOptions)
             : null;
         await using var cmd = new NpgsqlCommand(
             """
-            INSERT INTO bifrost_server.workflow_checkpoint
-                (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
-            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb)
-            ON CONFLICT (run_id, revision) DO UPDATE
-            SET generation = EXCLUDED.generation,
-                node_key = EXCLUDED.node_key,
-                effect_scope = EXCLUDED.effect_scope,
-                state_envelope = EXCLUDED.state_envelope,
-                loop_iterations = EXCLUDED.loop_iterations,
-                staged_dispatch = EXCLUDED.staged_dispatch
+            WITH upserted AS (
+                INSERT INTO bifrost_server.workflow_checkpoint
+                    (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
+                VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb)
+                ON CONFLICT (run_id, revision) DO UPDATE
+                SET generation = EXCLUDED.generation,
+                    node_key = EXCLUDED.node_key,
+                    effect_scope = EXCLUDED.effect_scope,
+                    state_envelope = EXCLUDED.state_envelope,
+                    loop_iterations = EXCLUDED.loop_iterations,
+                    staged_dispatch = EXCLUDED.staged_dispatch
+                RETURNING (staged_dispatch IS NOT NULL) AS has_staged
+            )
+            SELECT CASE WHEN u.has_staged THEN pg_notify('bifrost_pool_wake', 'bifrost_unadmitted_checkpoint') END
+            FROM upserted AS u
             """,
             tx.Connection,
             tx);
@@ -2553,6 +2626,11 @@ public sealed partial class ServerWorkflowRuntime
         cmd.Parameters.AddWithValue(loopsJson);
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = (object?)stagedJson ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync(cancellationToken);
+
+        if (stagedDispatch is not null)
+        {
+            Interlocked.Increment(ref nonFusedStagedCheckpointEpoch);
+        }
     }
 
     private async Task EnqueueWorkflowDispatchAsync(

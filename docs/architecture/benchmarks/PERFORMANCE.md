@@ -37,6 +37,25 @@ The [optimization plan](../../plans/2026-12-11-postgres-dispatch-optimization.md
 
 For this three-step graph, multiply completed workflows/s by three to report logical steps/s. Use store CPU, statements and WAL per completed workflow to explain throughput. Require <7,500 WAL bytes/workflow and aim for ≤5,000. See the [benchmark protocol](../../../verification/benchmarks/postgres-dispatch/README.md#workloads) for timing and CSV fields.
 
+### Interleaved A/B screening cells and CI SQL/WAL regression guards
+
+`verification/benchmarks/postgres-dispatch/ab.py` runs interleaved A/B screening and certification across low-depth (`64`), medium-depth (`2,048`), and full-backlog (`20,000`) selectors without changing existing `2,048` and `20,000` cell definitions:
+
+| Selector | Driver invocation | Purpose |
+|---|---|---|
+| `emb:64` | `BifrostWorkflowBench <conn> 64` | Low-depth embedded three-step workflow responsiveness |
+| `srv:64` | `BifrostServerBench <conn> workflow 64` | Low-depth HTTP/2 server three-step workflow responsiveness |
+| `srvdrain:64` | `BifrostServerBench <conn> drain 64` | Low-depth HTTP/2 standalone job drain responsiveness |
+| `drain:hosted:KeyedRelaxed:64` | `BifrostBench <conn> hosted KeyedRelaxed 64` | Collapsed single-shard `KeyedRelaxed` responsiveness (`Pool = 128`, `Concurrency = 32`, 8 keys) |
+| `drain:hosted:KeyedRelaxed:20000` | `BifrostBench <conn> hosted KeyedRelaxed 20000` | Multi-shard `KeyedRelaxed` throughput and WAL guard at `20,000` jobs |
+
+Preset names expand to ordered selector lists in `--cells`: `low-depth` (`emb:64,srv:64,srvdrain:64,drain:hosted:KeyedRelaxed:64`), `keyed-guard` (`drain:hosted:KeyedRelaxed:64,drain:hosted:KeyedRelaxed:20000`), `gate` (the `2,048` and `20,000` gate and guard cells), and `post-t2` (all twelve low-depth, gate, and guard cells).
+
+Deterministic integration tests enforce the underlying PostgreSQL invariants on isolated databases in CI before cloud VM runs:
+
+- `PostgresAllocatorOptimizationTests` verifies zero `bifrost_allocation.open_work` and `bifrost_allocation.work_history` tuple writes across sharded `KeyedRelaxed` fast grants, handoffs, completions, and collapsed-to-expanded `PostgresWorkDispatcher` bursts, with `shard_held_work`, `pool_shard`, and `pool_shard_key` active counts returning to zero.
+- `BifrostServerTests` verifies batched standalone external-effect permit fencing (`ReviewRequired` with `UnconfirmedExternalEffectPermit` on unconfirmed permits, zero per-job `bifrost_effects.review_case` `SELECT` probes on clean batches, and `< 900 B/job` steady-state drain WAL) alongside zero `bifrost_server.workflow_run` sequential scans, `>= 0.99` HOT update ratio, and `<= 5%` clean-tenant deployment fingerprint queries during fused workflow runs with periodic recovery sweeps.
+
 ### Azure controls after the kernel rebase
 
 The [workflow recovery comparison](2026-12-12-workflow-recovery.md) passed the relative recovery gate only for embedded at 2,048 runs. At 20,000 runs the temporary combined build reached 1,825 embedded and 2,438 HTTP/2 completed workflows/s. It predates the renewal fix. Both transports remain below target.
