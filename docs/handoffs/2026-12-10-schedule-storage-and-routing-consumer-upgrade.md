@@ -1,7 +1,7 @@
 # Schedule storage, routing and rollback: consumer-upgrade notice
 
 **Date:** 2026-12-10
-**Status:** Prepared for the next release candidate. Requires `LevelUp.Bifrost.Contracts` 0.26.0.
+**Status:** Shipped in 4.1.0-rc.8. Requires `LevelUp.Bifrost.Contracts` 0.26.0.
 **Source:** register gaps S8 to S13 of the 4.1.0-rc.7 consumer host; design [2026-12-10-schedule-storage-and-routing](../designs/2026-12-10-schedule-storage-and-routing.md).
 
 A durable schedule host needs less code. The changes are additive, except that a host which relied on a changed wake interval stopping the host now gets a rescheduled poll. No stored data changes.

@@ -4,7 +4,7 @@ sidebar:
   order: 2
 ---
 
-`IOntologyQuery` is the runtime query surface over a composed `OntologyGraph`. The source generator emits a concrete `OntologyQueryService` that implements every member; agents and dispatcher decorators inject `IOntologyQuery` to ask "what actions are valid here?", "which properties does this action change?", "what would I touch downstream if I edited X?" without re-parsing the ontology at every call site.
+`IOntologyQuery` is the runtime query surface over a composed `OntologyGraph`. The runtime supplies `OntologyQueryService`. Agents and dispatcher decorators inject `IOntologyQuery` to ask "what actions are valid here?", "which properties does this action change?", "what would I touch downstream if I edited X?" without re-parsing the ontology at every call site.
 
 Namespace: `Bifrost.Ontology.Query`. Source: `src/Bifrost.Ontology/Query/IOntologyQuery.cs`.
 

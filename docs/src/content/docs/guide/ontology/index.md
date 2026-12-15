@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-The ontology layer maps your existing C# types into a queryable semantic graph of object types, properties, links, actions, and events. Definitions are validated at compile time by a Roslyn source generator; running code asks the same graph for valid actions, computed-property dependencies, and lifecycle state through `IOntologyQuery`.
+The ontology layer maps your existing C# types into a queryable semantic graph of object types, properties, links, actions, and events. Definitions are validated at compile time by Roslyn analyzers; running code asks the same graph for valid actions, computed-property dependencies, and lifecycle state through `IOntologyQuery`.
 
 This page walks through the three steps you take for any new ontology: define a `DomainOntology`, register it with `AddOntology`, and query it from a service or step.
 
@@ -60,17 +60,17 @@ public sealed class TradingOntology : DomainOntology
 }
 ```
 
-The expression-tree DSL is validated by the source generator. Diagnostics in the AONT001–AONT099 range catch missing keys, broken inverse links, unreachable lifecycle states, and similar errors before your code runs.
+The expression-tree DSL is checked by ontology analyzers. Diagnostics in the AONT001–AONT099 range catch missing keys, broken inverse links, unreachable lifecycle states, and similar errors before your code runs.
 
 :::tip[Typed action contracts]
 `.Requires(...)`, `.RequiresSoft(...)`, and `.Ensures(...)` translate the
 supported expression subset into immutable `ActionPredicate` values. Use their
 `ActionPredicate` overloads for CLR-free or explicit Boolean/link/relation
-formulas. See [Typed action calculus](/reference/action-calculus/) and the
-[3.0 migration guide](/guide/ontology/migration-v3/).
+formulas. See [Typed action calculus](/bifrost/reference/action-calculus/) and the
+[3.0 migration guide](/bifrost/guide/ontology/migration-v3/).
 :::
 
-`Object<T>` / `Interface<T>` stay CLR-generic. The first-class CLR-free path is `ObjectTypeFromDescriptor` / `ApplyDelta` — see [Polyglot Descriptors](/guide/ontology/polyglot-descriptors/).
+`Object<T>` / `Interface<T>` stay CLR-generic. The first-class CLR-free path is `ObjectTypeFromDescriptor` / `ApplyDelta` — see [Polyglot Descriptors](/bifrost/guide/ontology/polyglot-descriptors/).
 
 ### Declare a named object as a property
 
@@ -172,4 +172,4 @@ To materialize the objects themselves, call `_query.GetObjectSet<T>("Position")`
 - [Similarity Search](/bifrost/guide/ontology/similarity-search/) — `ISearchable`, embeddings, and `ExecuteSimilarityAsync`.
 - [Text Chunking](/bifrost/guide/ontology/text-chunking/) — `ITextChunker` and `SentenceBoundaryChunker` for ingestion.
 - [Polyglot Descriptors](/bifrost/guide/ontology/polyglot-descriptors/) — registering descriptors that have no CLR type.
-- [Platform Architecture §4.14](/bifrost/reference/platform-architecture/#414-ontology-layer-bifrostontology) for the full design context.
+- [Ontology API](/bifrost/reference/ontology/) for the full design context.

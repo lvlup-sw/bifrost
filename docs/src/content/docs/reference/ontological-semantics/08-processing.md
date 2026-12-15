@@ -1,4 +1,7 @@
 ---
+pagefind: false
+sidebar:
+  hidden: true
 title: "Chapter 8: Basic Processing in Ontological Semantic Text Analysis"
 source: "Nirenburg, S. & Raskin, V. (2004). Ontological Semantics. MIT Press."
 pdf_pages: "204-256"

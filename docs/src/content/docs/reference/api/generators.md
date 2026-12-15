@@ -4,7 +4,7 @@ title: "Source Generators"
 
 # Source Generators
 
-`Bifrost.Generators` compiles each `[Service]` catalog in the project at build time. It reads the catalog's properties and its workflows' `Define` methods through Roslyn symbols and runs the same graph validator as `ServiceCompiler.Compile`. A portable `.service.json` file passed as an `AdditionalFiles` item takes the same path and yields the same digest for the same definition.
+`Bifrost.Generators` compiles each `[Service]` catalog in the project at build time. It reads the catalog's properties and the workflows’ `Flow` properties or `Define` methods through Roslyn symbols and runs the same graph validator as `ServiceCompiler.Compile`. A portable `.service.json` file passed as an `AdditionalFiles` item takes the same path and yields the same digest for the same definition.
 
 ## What the generator emits
 

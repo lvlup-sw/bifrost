@@ -217,7 +217,7 @@ Validated in `spikes/typespec-contracts/`:
 
 ## Related
 
-- [Strategic Framing](2026-04-18-strategic-framing-exarchos-basileus.md) — product boundaries and contract ownership
+- Strategic Framing (original reference, `2026-04-18-strategic-framing-exarchos-basileus.md`) — product boundaries and contract ownership
 - exarchos#1109 — Cross-cutting constraints
 - basileus#120 — Remote Event Types & Schema Mapping
 - Spike: `spikes/typespec-contracts/`

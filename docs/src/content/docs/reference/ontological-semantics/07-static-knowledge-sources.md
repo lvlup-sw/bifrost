@@ -1,4 +1,7 @@
 ---
+pagefind: false
+sidebar:
+  hidden: true
 title: "Chapter 7: The Static Knowledge Sources: Ontology, Fact Database and Lexicons"
 source: "Nirenburg, S. & Raskin, V. (2004). Ontological Semantics. MIT Press."
 pdf_pages: "155-203"

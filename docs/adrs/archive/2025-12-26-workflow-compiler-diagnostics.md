@@ -492,6 +492,6 @@ Test source texts are defined in `SourceTexts.cs` with clear naming:
 
 ## References
 
-- [Agentic Workflow Library Design](./design.md) - Parent architecture document
-- [Step Deduplication Constraints](./archive/step-deduplication-constraints.md) - AGWF003 context
+- [Agentic Workflow Library Design](../design.md) - Parent architecture document
+- [Step Deduplication Constraints](../../plans/archive/step-deduplication-constraints.md) - AGWF003 context
 - [Roslyn Analyzer Documentation](https://docs.microsoft.com/en-us/dotnet/csharp/roslyn-sdk/tutorials/how-to-write-csharp-analyzer-code-fix)

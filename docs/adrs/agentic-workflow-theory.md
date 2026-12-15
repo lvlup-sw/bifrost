@@ -1,5 +1,7 @@
 # Agentic Workflow Theory: A Formal Framework
 
+> Historical design record. For current APIs and deployment guidance, use the [system index](system-index.md).
+
 > In a deterministic workflow, your code executes a set of instructions. In a **probabilistic workflow**, your code **orchestrates a search for a valid outcome**. This requires "State Engineering" - designing the system so the only possible valid outputs are the ones you want.
 
 ## 1. Introduction: Probabilistic vs Deterministic Workflows

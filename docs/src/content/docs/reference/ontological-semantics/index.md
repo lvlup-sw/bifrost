@@ -1,4 +1,7 @@
 ---
+pagefind: false
+sidebar:
+  hidden: true
 title: "Ontological Semantics — Reference Index"
 source: "Nirenburg, S. & Raskin, V. (2004). Ontological Semantics. MIT Press."
 notice: "Private reference copy -- not for distribution"

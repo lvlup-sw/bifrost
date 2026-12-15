@@ -5,7 +5,7 @@
 **Design:** [`docs/designs/2026-05-16-g1-agent-identity-seam.md`](../designs/2026-05-16-g1-agent-identity-seam.md)
 **Release target:** `LevelUp.Bifrost.Identity.Abstractions 2.7.0-preview.1` + `LevelUp.Bifrost.Generators 2.7.0-preview.1` + `LevelUp.Bifrost 2.7.0-preview.1`
 **Test framework:** TUnit 1.2.11 + Verify.SourceGenerators 2.5.0 + NSubstitute 5.3.0
-**TUnit invocation:** `dotnet test src/Bifrost.Identity.Abstractions.Tests/ -- --treenode-filter "/*/*/*/{TestName}"` (per [feedback_tunit_test_invocation](../../.claude/memory/feedback_tunit_test_invocation.md))
+**TUnit invocation:** `dotnet test src/Bifrost.Identity.Abstractions.Tests/ -- --treenode-filter "/*/*/*/{TestName}"` (per feedback_tunit_test_invocation (original reference, `feedback_tunit_test_invocation.md`))
 
 ## Iron Law
 

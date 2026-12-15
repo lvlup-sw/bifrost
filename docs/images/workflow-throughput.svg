@@ -1,0 +1,111 @@
+<svg viewBox="0 0 1280 418" width="1280" height="418" role="img" aria-labelledby="workflow-throughput-title workflow-throughput-desc" xmlns="http://www.w3.org/2000/svg">
+  <title id="workflow-throughput-title">Three-step workflows per second</title>
+  <desc id="workflow-throughput-desc">Three-step workflows/s at 2,048 and 20,000 runs respectively. Bifrost embedded 6,084.4 and 7,096.5. Bifrost.Server 3,355.2 and 4,273.9. Restate .NET 3,681.5 and 3,573.1. Restate Go 2,209.0 and 1,979.8. DBOS Go 933.5 and 1,670.0.</desc>
+  <style>
+    .paper { fill: #FCF9F4; }
+    .tt { font: 600 20px Georgia, serif; fill: #212E5E; letter-spacing: -0.015em; }
+    .kicker { font: 700 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; letter-spacing: 0.12em; }
+    .hair { stroke: #C9CDE0; stroke-width: 1; }
+    .grid { stroke: rgba(33,46,94,0.08); stroke-width: 0.8; }
+    .axis { stroke: rgba(33,46,94,0.30); stroke-width: 1; }
+    .rl { font: 700 15px "Figtree", ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #212E5E; text-anchor: end; }
+    .rs { font: 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; text-anchor: end; }
+    .tick { font: 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #7A82A3; text-anchor: middle; }
+    .axt { font: 600 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #7A82A3; text-anchor: middle; letter-spacing: 0.12em; }
+    .val { font: 600 13px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .val-f { font: 700 13px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; }
+    .b-focal { fill: #DF752C; stroke: #B85A1C; stroke-width: 1; }
+    .b-tint { fill: rgba(223,117,44,0.14); stroke: #B85A1C; stroke-width: 1.2; }
+    .b-other { fill: rgba(74,84,120,0.12); stroke: #4A5478; stroke-width: 1; }
+    .big { font: 600 40px Georgia, serif; fill: #212E5E; letter-spacing: -0.02em; }
+    .big-acc { font: 600 40px Georgia, serif; fill: #B85A1C; letter-spacing: -0.02em; }
+    .bl { font: 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .src { font: 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .lvlup-body { fill: #2E2438; }
+    .lvlup-shade { fill: #1A1023; }
+    .lvlup-wing { fill: #E45A22; }
+    .lvlup-wing-shade { fill: #C0450C; }
+  </style>
+  <defs>
+    <clipPath id="workflow-throughput-lvlup-body-clip"><path d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/></clipPath>
+    <clipPath id="workflow-throughput-lvlup-underside-zone"><path d="M-8 -8L72 -8L72 72L-8 72ZM-8 72L-8 55L19 28L24 33L24 72Z" clip-rule="evenodd"/></clipPath>
+    <clipPath id="workflow-throughput-lvlup-wing-clip"><path d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/></clipPath>
+  </defs>
+
+  <rect class="paper" width="1280" height="418"/>
+
+  <!-- Masthead: Bifrost mark, title, BIFROST BY LVLUP kicker, lvlup Split-Wing mark -->
+  <g transform="translate(16, 12) scale(0.25)">
+    <rect width="128" height="128" rx="28" fill="#212E5E"/>
+    <path fill="#ED8236" d="M 16.2 47.2 Q 64 31.2 111.8 47.2 Q 114.5 48.1 113.5 50.8 L 111.8 56.6 Q 111.0 59.2 108.3 58.3 Q 64 43.6 19.7 58.3 Q 17.0 59.2 16.2 56.6 L 14.5 50.8 Q 13.5 48.1 16.2 47.2 Z"/>
+    <path fill="#FCF9F4" fill-rule="evenodd" d="M 15 66.5 Q 15 64.2 17.2 63.5 Q 64 48.5 110.8 63.5 Q 113 64.2 113 66.5 L 113 97.5 Q 113 101 109.5 101 L 97.5 101 Q 94.2 101 93.7 97.8 C 89 72, 39 72, 34.3 97.8 Q 33.8 101 30.5 101 L 18.5 101 Q 15 101 15 97.5 Z M 24.5 70.2 Q 34 66.8 44 64.8 L 44 75.5 C 36.2 78.5, 29.5 83.8, 24.5 90.5 Z M 103.5 70.2 Q 94 66.8 84 64.8 L 84 75.5 C 91.8 78.5, 98.5 83.8, 103.5 90.5 Z"/>
+  </g>
+  <text class="tt" x="60" y="35">Three-step workflows per second</text>
+  <text class="kicker" x="1232" y="32" text-anchor="end">BIFROST BY LVLUP</text>
+  <g transform="translate(1242, 16) scale(0.34375)">
+    <path class="lvlup-body" d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/>
+    <path class="lvlup-wing" d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/>
+    <g clip-path="url(#workflow-throughput-lvlup-body-clip)" class="lvlup-shade">
+      <path d="M-8 -8L72 -8L72 72L-8 72ZM3.77 30.77L10.23 37.23Q12 39 13.77 37.23L18.23 32.77Q20 31 20 33.5L20 52.5Q20 55 22.5 55L33.5 55Q36 55 36 52.5L36 42.5Q36 40 34.23 38.23L15.27 19.27Q13.5 17.5 11.73 19.27L3.77 27.23Q2 29 3.77 30.77Z" fill-rule="evenodd" clip-path="url(#workflow-throughput-lvlup-underside-zone)"/>
+      <path d="M12.5 38.5L18.73 32.27Q20.5 30.5 22.27 32.27L22.94 32.94Q24 34 24 35.5L24 46L4 46Z"/>
+    </g>
+    <path class="lvlup-wing-shade" d="M-8 -8L72 -8L72 72L-8 72ZM26.23 4.77L19.77 11.23Q18 13 19.77 14.77L42.23 37.23Q44 39 45.77 37.23L52.23 30.77Q54 29 52.23 27.23L29.77 4.77Q28 3 26.23 4.77Z" fill-rule="evenodd" clip-path="url(#workflow-throughput-lvlup-wing-clip)"/>
+  </g>
+  <line class="hair" x1="16" y1="54" x2="1264" y2="54"/>
+  <text class="kicker" x="274" y="85">2,048 WORKFLOWS</text>
+  <line class="axis" x1="274" y1="102" x2="274" y2="316"/>
+  <text class="tick" x="274" y="338">0</text>
+  <line class="grid" x1="374" y1="102" x2="374" y2="316"/>
+  <text class="tick" x="374" y="338">2k</text>
+  <line class="grid" x1="474" y1="102" x2="474" y2="316"/>
+  <text class="tick" x="474" y="338">4k</text>
+  <line class="grid" x1="574" y1="102" x2="574" y2="316"/>
+  <text class="tick" x="574" y="338">6k</text>
+  <line class="grid" x1="674" y1="102" x2="674" y2="316"/>
+  <text class="tick" x="674" y="338">8k</text>
+  <text class="rl" x="251" y="117">Bifrost embedded</text>
+  <text class="rs" x="251" y="133">Shared kernel, PostgreSQL 16</text>
+  <rect class="b-tint" x="274" y="106" width="304.22" height="26" rx="2"/>
+  <text class="val-f" x="588.22" y="124">6,084.4</text>
+  <text class="rl" x="251" y="162">Bifrost.Server</text>
+  <text class="rs" x="251" y="178">HTTP/2, PostgreSQL 16</text>
+  <rect class="b-focal" x="274" y="151" width="167.76" height="26" rx="2"/>
+  <text class="val-f" x="451.76" y="169">3,355.2</text>
+  <text class="rl" x="251" y="207">Restate .NET</text>
+  <text class="rs" x="251" y="223">1.8.1, RocksDB</text>
+  <rect class="b-other" x="274" y="196" width="184.07" height="26" rx="2"/>
+  <text class="val" x="468.07" y="214">3,681.5</text>
+  <text class="rl" x="251" y="252">Restate Go</text>
+  <text class="rs" x="251" y="268">1.8.1, RocksDB</text>
+  <rect class="b-other" x="274" y="241" width="110.45" height="26" rx="2"/>
+  <text class="val" x="394.45" y="259">2,209.0</text>
+  <text class="rl" x="251" y="297">DBOS Go</text>
+  <text class="rs" x="251" y="313">1.10.0, PostgreSQL 16</text>
+  <rect class="b-other" x="274" y="286" width="46.67" height="26" rx="2"/>
+  <text class="val" x="330.67" y="304">933.5</text>
+  <text class="kicker" x="779" y="85">20,000 WORKFLOWS</text>
+  <line class="axis" x1="779" y1="102" x2="779" y2="316"/>
+  <text class="tick" x="779" y="338">0</text>
+  <line class="grid" x1="879" y1="102" x2="879" y2="316"/>
+  <text class="tick" x="879" y="338">2k</text>
+  <line class="grid" x1="979" y1="102" x2="979" y2="316"/>
+  <text class="tick" x="979" y="338">4k</text>
+  <line class="grid" x1="1079" y1="102" x2="1079" y2="316"/>
+  <text class="tick" x="1079" y="338">6k</text>
+  <line class="grid" x1="1179" y1="102" x2="1179" y2="316"/>
+  <text class="tick" x="1179" y="338">8k</text>
+  <rect class="b-tint" x="779" y="106" width="354.82" height="26" rx="2"/>
+  <text class="val-f" x="1143.82" y="124">7,096.5</text>
+  <rect class="b-focal" x="779" y="151" width="213.69" height="26" rx="2"/>
+  <text class="val-f" x="1002.69" y="169">4,273.9</text>
+  <rect class="b-other" x="779" y="196" width="178.66" height="26" rx="2"/>
+  <text class="val" x="967.66" y="214">3,573.1</text>
+  <rect class="b-other" x="779" y="241" width="98.99" height="26" rx="2"/>
+  <text class="val" x="887.99" y="259">1,979.8</text>
+  <rect class="b-other" x="779" y="286" width="83.5" height="26" rx="2"/>
+  <text class="val" x="872.5" y="304">1,670.0</text>
+  <line class="hair" x1="738" y1="76" x2="738" y2="338"/>
+  <text class="axt" x="733" y="363">COMPLETED WORKFLOWS PER SECOND · HIGHER IS BETTER</text>
+  <line class="hair" x1="16" y1="378" x2="1264" y2="378"/>
+  <text class="src" x="16" y="402">December 14, 2026 · Median of 5 randomized rounds on one host · 2 vCPUs for storage and 2 for workers · Each completion counts all 3 steps</text>
+</svg>

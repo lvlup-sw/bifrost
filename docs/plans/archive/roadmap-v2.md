@@ -586,8 +586,8 @@ Items to address before or during feature work:
 ## References
 
 ### Internal Documentation
-- [Agentic Workflow Library Design](../design.md) - Core DSL design
-- [Agentic Workflow Theory](../theory/bifrost-theory.md) - Formal framework
+- [Agentic Workflow Library Design](../../adrs/design.md) - Core DSL design
+- [Agentic Workflow Theory](../../adrs/agentic-workflow-theory.md) - Formal framework
 
 ### External Documentation
 - [Microsoft Agent Framework Overview](https://learn.microsoft.com/en-us/agent-framework/overview/agent-framework-overview)

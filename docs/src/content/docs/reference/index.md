@@ -2,49 +2,25 @@
 title: "Reference"
 ---
 
-# Reference
+| Question | Reference |
+| --- | --- |
+| Which package belongs in this process? | [Package list](./packages/) |
+| How do I declare a job, schedule or route? | [Route syntax](./workflow-routes/) and [workflow vocabulary](/bifrost/guide/workflow-vocabulary/) |
+| What does the compiler produce? | [Generated artifacts](./api/generators/) and [diagnostics](./diagnostics/) |
+| Which result tells me the run finished? | [Workflow API](./api/workflow/) |
+| How do I inspect a committed decision? | [Durable history](./workflow-history/) |
+| Which workflows use the shared kernel? | [Configuration](./configuration/) |
+| How do I integrate a model? | [Agent sessions](./api/agents/) and [selection](./api/infrastructure/) |
+| How do I query or change a domain object? | [Ontology API](./ontology/), [action calculus](./action-calculus/) and [retrieval](./api/rag/) |
 
-Complete API reference and technical documentation for Bifrost.
+## Upgrade an existing application
 
-## What's in this Section
+Use the [portable builder migration](./portable-fluent-inventory/) for `Service.Create`. For applications with generated sagas, start with [typed step migration](/bifrost/guide/typed-step-plans/). Before replacing a deployment, [check active runs](/bifrost/guide/change-a-workflow/).
 
-The Reference section provides detailed, factual documentation for looking up specific information. Use this section when you:
+## Research and historical records
 
-- Need to check a type signature or method parameters
-- Want to understand what a diagnostic code means
-- Need configuration options for integrations
-- Want to see all available packages and their purposes
+These records preserve earlier designs and terminology. They are separate from the current API reference.
 
-## Quick Links
-
-### Core Documentation
-
-| Topic | Description |
-|-------|-------------|
-| [Packages](/reference/packages) | NuGet package overview, dependencies, and installation scenarios |
-| [Diagnostics](/reference/diagnostics) | AONT ontology diagnostics and AGWF/AGSR workflow analyzer codes |
-| [Ontology](/reference/ontology) | `IOntologyQuery`, `IObjectSetProvider`, `IEmbeddingProvider`, dispatcher, sources, graph versioning, Npgsql |
-| [Typed action calculus](/reference/action-calculus) | Immutable predicates, post-state guarantees, exact sequential proofs, tri-state enforcement, authority, and frames |
-| [Configuration](/reference/configuration) | Wolverine, Marten, and PostgreSQL integration setup |
-| [Phase Enum Persistence](/reference/phase-persistence) | Name vs ordinal storage of the generated `Phase` enum; Newtonsoft is a data-migration risk |
-
-### API Reference
-
-| Package | Contents |
-|---------|----------|
-| [Workflow API](/reference/api/workflow) | `Workflow<TState>`, `IWorkflowStep<TState>`, `StepResult<TState>`, state attributes |
-| [Generators](/reference/api/generators) | Source generator outputs: service graph, role manifests, typed handles, continuation bindings |
-| [Infrastructure](/reference/api/infrastructure) | Thompson Sampling, loop detection, budget guard |
-| [Agents](/reference/api/agents) | `IAgentStep<TState>`, `AgentStepContext`, IChatClient integration |
-| [RAG](/reference/api/rag) | `IVectorSearchAdapter`, `SearchResult`, vector store adapters |
-
-## Reference vs Guide
-
-| Use Reference When | Use Guide When |
-|--------------------|----------------|
-| Looking up a specific type or method | Learning how to build something |
-| Checking diagnostic error codes | Following a step-by-step tutorial |
-| Configuring an integration | Understanding patterns and best practices |
-| Comparing package options | Getting started with the library |
-
-The [Guide](/guide/) provides tutorials and explanations; the Reference provides facts and specifications.
+- [Ontological semantics](./ontological-semantics/) and [ontology-to-tools compilation](./ontology-to-tools-compilation/)
+- [Coordination architecture](./2026-04-18-exarchos-basileus-coordination/) and [query relevance](./2026-04-19-data-shape-query-performance-relevance/)
+- [Source ingestion](./2026-04-19-ingest-ontology-from-source/) and [MCP retrieval design](./2026-04-19-retrieval-composition-for-ontology-mcp/)

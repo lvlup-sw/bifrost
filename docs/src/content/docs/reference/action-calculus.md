@@ -2,10 +2,6 @@
 title: Typed action calculus
 description: Typed predicates, post-state guarantees, composition, behavioral refinement, workflow bindings, derived compensation, and runtime enforcement for ontology actions.
 ---
-:::caution[Written for the retired typed step plans]
-This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
-:::
-
 
 An ontology action is an immutable state-transition contract. Its
 `ActionSubject` gives it a language-neutral owner, hard requirements describe
@@ -15,7 +11,7 @@ therefore prove whether one action may safely follow another instead of parsing
 display strings or assuming that a declared write produces a particular value.
 
 This surface is source-breaking in Bifrost 3.0. See the
-[3.0 migration guide](/guide/ontology/migration-v3/) before upgrading an
+[3.0 migration guide](/bifrost/guide/ontology/migration-v3/) before upgrading an
 existing ontology.
 
 The design deliberately keeps the language restricted so proof remains
@@ -329,43 +325,18 @@ constructor rejects null, empty, or whitespace-only values. The string overload
 `.BoundToWorkflow("publish-position")` remains source compatible and maps to the
 same typed reference.
 
-Each reachable named workflow step occurrence identifies its leaf action with
-`WorkflowActionReference(DomainName, ObjectTypeName, ActionName)` and
-`StepOptions<TState>.Action`:
+Give each reachable action occurrence a stable identity. For example, this property belongs inside a named route declaration. The static `ValidatePosition` binding returns the next `PublishState`.
 
 ```csharp
-[Workflow("publish-position")]
-public static partial class PublishPositionWorkflow
+[Node("validate-position")]
+public Step<PublishState> Validate { get; } = new()
 {
-    public static StepPlan<PublishState> Plan => new()
-    {
-        Steps =
-        [
-            new RunStep<PublishState, ValidatePositionStep>
-            {
-                Options = new() { Action = new WorkflowActionReference("Trading", "Position", "Validate") },
-            },
-            new RunStep<PublishState, WritePositionStep>
-            {
-                Options = new() { Action = new WorkflowActionReference("Trading", "Position", "Write") },
-            },
-            new RunStep<PublishState, NotifyPublicationStep>
-            {
-                Options = new() { Action = new WorkflowActionReference("Trading", "Position", "Notify") },
-            },
-        ],
-    };
-}
+    Run = ValidatePosition,
+    Action = new WorkflowActionReference("Trading", "Position", "Validate"),
+};
 ```
 
-This identity belongs to the occurrence, not the CLR step type. All three names
-are required and ordinal. The closed proof graph is keyed by the occurrence's
-effective phase name, however, so two configured uses that collapse to the same
-phase name cannot claim different actions. Give them distinct CLR step types,
-or distinct instance names on each configured occurrence. For analyzer-visible bindings, construct the
-reference directly from compile-time constant strings; factories, dynamic
-expressions, multiple declarations, and unnamed delegate steps do not provide a
-closed occurrence identity.
+Use `Bifrost.Definitions` for `WorkflowActionReference` and `Bifrost.Services.Routes` for the step. Keep the domain, object type and action names constant. Match their spelling exactly. A repeated operation needs a distinct occurrence key even when it uses the same binding.
 
 The workflow-binding analyzer generalizes refinement across the workflow graph:
 
@@ -538,106 +509,19 @@ retain nested compensation boundaries; and an empty plan is the subject-typed
 rollback identity. Every plan exposes `Frame` as the canonical union of its leaf
 frames. `DeriveParallelRollbackPlan` rejects branches whose aggregate frames
 overlap, or whose frame can change a resource read by another branch's inverse
-contract; shared reads alone remain valid. This is a property of the pure
-function, not of the runtime's failure routing: the saga's post-completion
-failure ingress places an occurrence that completed and was later flagged
-`Failed` into the completed prefix it passes here, so that occurrence's own
-inverse is in the plan. See
-[Durable completed-prefix rollback](#durable-completed-prefix-rollback).
+contract; shared reads alone remain valid.
 
 ### Typed workflow compensation
 
-Name both the forward action and the executable inverse at each step
-occurrence:
+A proof identifies what an inverse must establish. The host still needs executable code. On a typed node, set `Compensation` to a stable key and a static reducer taking state and `CompensationContext`. Supply `InverseAction` when binding the inverse to an ontology action. A reducer changes workflow state. To reverse an external effect, dispatch a compensating job with its own recovery policy.
 
-```csharp
-new RunStep<OrderState, CapturePaymentStep>
-{
-    Options = new()
-    {
-        Action = new WorkflowActionReference("Orders", "Order", "CapturePayment"),
-        Compensation = new StepCompensation<OrderState, RefundPaymentStep>
-        {
-            InverseAction = new WorkflowActionReference("Orders", "Order", "RefundPayment"),
-        },
-    },
-}
-```
-
-The generator resolves both identities from the same merged action catalog. `AGWF044` rejects a missing, ambiguous, dynamic, opaque, or
-semantically different authored inverse. Once a workflow or one of its bound
-action specifications claims rollback, compensability propagates through the
-scope: every rollback-reachable leaf with a non-empty frame must have a proved
-inverse. `AGWF045` rejects the whole scope instead of emitting a partial plan.
-Multiple same-subject action specifications may bind the workflow; each binding
-is proved independently, while the shared inverse program is proved once.
-
-A compensation step without an `InverseAction` supplies runtime behavior only. A workflow must not mix legacy,
-dynamic, and typed compensation into one derived program; such a program fails
-closed rather than running the provable subset.
+The [order export](https://github.com/lvlup-sw/bifrost/blob/main/samples/OrderExport/ExportWorkflows.cs) attaches `new("release-preview", ExportPreparation.ReleasePreview)` to the preview dispatch. The compensation key identifies the reversal independently of the forward operation.
 
 ### Durable completed-prefix rollback
 
-Generated Wolverine sagas first persist a forward-dispatch claim containing
-the execution id and exact compiled occurrence, scope, lane, and journal
-high-water mark. A completion or pre-completion failure must consume that
-claim; topology-shaped messages that were never dispatched cannot claim
-rollback authority. After a forward occurrence completes, its claim becomes a
-completion-journal entry carrying the action and inverse identities plus the
-state needed by the inverse worker. On failure, the generator derives rollback
-from that persisted journal rather than an author-maintained list:
+Use committed outcomes to determine which effects need reversal. If a worker loses the response to an external operation, reconcile the effect before deciding whether to retry or undo it. A request to cancel can race with a successful completion. Inspect the terminal outcome and the destination record before reporting that rollback finished.
 
-- an in-flight failure at `C` after `A ; B` completed runs `B^-1 ; A^-1`; `C`
-  is absent, because it never journaled a completed entry;
-- a post-completion failure at `C` — the reducer flags `Failed` on an
-  occurrence whose journal entry already reads `Completed` — runs
-  `C^-1 ; B^-1 ; A^-1`. The plan reverses every `Completed` entry in the
-  selected scope, and the post-completion failure claim requires and preserves
-  that entry, so the failing occurrence's own inverse is dispatched. Write each
-  inverse to be safe against a forward step that did complete;
-- a failure inside a nested branch or loop iteration unwinds only that concrete
-  inner scope, while a later enclosing failure can include its completed
-  descendant scopes;
-- a fork failure first stops successor dispatch and waits until every lane is
-  terminal before deriving rollback;
-- fork lanes remain parallel in the structural plan, but generated inverse
-  workers fold their state updates serially in reverse completion order because
-  generic workflow state has no sound merge operation. The workflow-binding
-  proof has already established that the lane frames do not interfere.
-
-Inverse completion has a separate message route from forward completion and,
-for saga-document workflows, applies the returned state through the configured
-reducer before the next inverse starts. Each inverse delivery carries a stable
-rollback id that is distinct from its forward execution id and derived from it
-by a map that is injective on the non-empty GUID space — `Guid.Empty` is
-excluded from the domain — for deterministic correlation and completed-delivery
-deduplication.
-Delivery remains at-least-once: inverse implementations that perform external
-effects must either be idempotent or use that rollback id as their durable
-idempotency key. Generated handlers expose it directly as
-`StepContext.RollbackId`, with `StepContext.IsCompensation` distinguishing an
-inverse delivery. `CorrelationId` retains the rollback id's N-format text for
-tracing compatibility, but compensation code should not parse it for identity.
-An inverse failure, an unmatched outcome, or a timeout is never recursively
-compensated or assumed successful: the saga and its journal remain in `Failed`
-for reconciliation. Failure handlers run only after a successful rollback of
-the selected scope.
-
-```csharp
-if (context is { IsCompensation: true, RollbackId: Guid rollbackId })
-{
-    await payments.RefundOnceAsync(rollbackId, state.PaymentId, ct);
-}
-```
-
-Typed derived compensation is restricted to `SagaDocument` persistence in
-3.0. An event-sourced state's consumer-defined `ApplyEvent` method may legally
-pass through an unfamiliar generated rollback-completed event. Bifrost cannot
-therefore prove that `UpdatedState` is folded identically during live handling
-and Marten replay. The source generator reports `AGWF045` for a typed inverse
-program declared with `PersistenceMode.EventSourced`; it does not accept a
-compile-only or no-op `ApplyEvent` method as rollback proof. Legacy untyped
-compensation keeps its existing event-sourced behavior.
+Choose the durable coordinator for child compensation or a dispatch with an attempt timeout. The [local cancellation rules](/bifrost/guide/workflow-consumption/#reuse-one-signal) explain which plans the local host rejects. Compensated dispatches also exclude the [compact embedded execution path](/bifrost/reference/configuration/).
 
 ## TypeSpec and MCP metadata
 
@@ -723,7 +607,7 @@ locals, statically initialized immutable collections, nested `Sequential` calls,
 `ActionCalculus.Sequential` calls. Arbitrary helper methods and mutable
 collections remain runtime checked. Graph freeze is the exact merged-graph
 backstop and reports coverage over concrete executable actions. See the
-[AONT200-series reference](/reference/diagnostics/aont-200-series/) for fixes
+[AONT200-series reference](/bifrost/reference/diagnostics/aont-200-series/) for fixes
 and full ontology messages. See the
-[workflow diagnostic reference](/reference/diagnostics/agwf-agsr/#workflow-binding-diagnostics)
+[workflow diagnostic reference](/bifrost/reference/diagnostics/agwf-agsr/#workflow-binding-diagnostics)
 for the binding-specific remediations.

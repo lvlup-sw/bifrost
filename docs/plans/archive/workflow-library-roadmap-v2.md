@@ -592,9 +592,9 @@ Items to address before or during feature work:
 ## References
 
 ### Internal Documentation
-- [Agentic Workflow Library Design](./bifrost-library.md) - Core DSL design
-- [System Architecture](./system-architecture.md) - Three-tier architecture
-- [Agentic Workflow Theory](../ai-theory/bifrost-theory.md) - Formal framework
+- Agentic Workflow Library Design (original reference, `bifrost-library.md`) - Core DSL design
+- System Architecture (original reference, `system-architecture.md`) - Three-tier architecture
+- [Agentic Workflow Theory](../../adrs/agentic-workflow-theory.md) - Formal framework
 
 ### External Documentation
 - [Microsoft Agent Framework Overview](https://learn.microsoft.com/en-us/agent-framework/overview/agent-framework-overview)

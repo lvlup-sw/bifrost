@@ -5,6 +5,10 @@ sidebar:
   order: 7
 ---
 
+:::note[Version 3 migration]
+Package names and code in this guide describe the 3.0 release. For a current application, use the [package list](/bifrost/reference/packages/) and [ontology guide](/bifrost/guide/ontology/).
+:::
+
 Bifrost 3.0.0-rc.1 is the first release since 2.10.0 (2026-08-07). It folds
 three programs that were planned as 2.11, 2.12, and 2.13 minor releases — and
 never shipped under those labels — into one major pre-release, alongside
@@ -210,7 +214,7 @@ select jsonb_typeof(data->'Phase') as json_type,
 'number'` means ordinal storage: rewrite the stored values (or move the store
 to `EnumStorage.AsString`) before the new build starts. The full procedure and
 the serializer matrix are on
-[Phase Enum Persistence](/reference/phase-persistence/).
+[Phase Enum Persistence](/bifrost/reference/phase-persistence/).
 
 ## 4. Smaller correctness-core API changes
 
@@ -933,8 +937,8 @@ The new workflow diagnostics all have error severity and fail closed:
 | `AGWF044` | An authored compensation is missing a closed inverse identity or disagrees with the mechanically derived inverse. Use the typed compensation overload and correct the reported subject, requirement, guarantee, frame, or authority obligation. |
 | `AGWF045` | A rollback-claimed scope contains a state-changing leaf without a proved inverse, or typed rollback lacks one closed same-subject binding boundary. Make the entire reported scope compensable. |
 
-See the [Workflow API](/reference/api/workflow/#workflow-action-identity) for
-occurrence authoring and [Typed action calculus](/reference/action-calculus/#behavioral-refinement-and-workflow-bindings)
+See the [Workflow API](/bifrost/reference/api/workflow/#workflow-action-identity) for
+occurrence authoring and [Typed action calculus](/bifrost/reference/action-calculus/#behavioral-refinement-and-workflow-bindings)
 for the complete proof rules.
 
 ## 19. Replace authored rollback lists with typed inverse actions
@@ -1126,7 +1130,7 @@ where a transition genuinely cannot be re-applied, a `wolverine_dead_letters` ro
 - If you constructed a `StepContext` by hand (tests, custom hosts), it now requires `ExecutionId`, and `IsCompensation` is no longer settable — set `RollbackId` and `IsCompensation` follows.
 - `Compensate<T>(TimeSpan timeout)` and `Compensate<T>(WorkflowActionReference, TimeSpan timeout)` bound one execution of the inverse step (distinct from `WithTimeout`, which bounds the forward step). A non-positive value is `AGWF021` in the DSL and `ArgumentOutOfRangeException` on `CompensationConfiguration`; omitted, the generated runtime applies a 300-second inverse deadline.
 
-See [Mechanically derived compensation](/reference/action-calculus/#mechanically-derived-compensation)
+See [Mechanically derived compensation](/bifrost/reference/action-calculus/#mechanically-derived-compensation)
 for the runtime and proof contract.
 
 ## 20. Upgrade TypeSpec and workflow wire metadata
@@ -1363,4 +1367,4 @@ Typed action contracts, bindings, and compensation:
 - Run the full solution and documentation builds before deployment.
 
 For the formal contract and exact proof rules, see
-[Typed action calculus](/reference/action-calculus/).
+[Typed action calculus](/bifrost/reference/action-calculus/).

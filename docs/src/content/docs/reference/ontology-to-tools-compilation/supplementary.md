@@ -1,4 +1,7 @@
 ---
+pagefind: false
+sidebar:
+  hidden: true
 title: "Ontology-to-Tools Compilation — Supplementary Information (p.28-47)"
 source: "Zhou, X. et al. (2025). Ontology-to-tools compilation for executable semantic constraint enforcement in LLM agents. arXiv:2602.03439"
 notice: "Reference copy for internal analysis"

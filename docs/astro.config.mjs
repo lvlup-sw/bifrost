@@ -18,6 +18,11 @@ export default defineConfig({
     processor: unified(),
   },
   redirects: {
+    '/examples/iterative-refinement/': '/bifrost/guide/loops/',
+    '/examples/fork-join/': '/bifrost/guide/parallel/',
+    '/examples/branching/': '/bifrost/guide/branching/',
+    '/examples/basic-workflow/': '/bifrost/guide/first-workflow/',
+    '/examples/approval-flow/': '/bifrost/guide/approvals/',
     // The 2.13 migration guide was folded into the 3.0 guide for 3.0.0-rc.1.
     // Astro does not prepend `base` to a redirect target (verified against the
     // built dist/), so the target carries the /bifrost/ prefix explicitly.
@@ -47,15 +52,12 @@ export default defineConfig({
           label: 'Guide',
           items: [
             { autogenerate: { directory: 'guide', collapsed: false } },
-            { label: 'Ontology', items: [{ autogenerate: { directory: 'guide/ontology' } }] },
           ],
         },
         {
           label: 'Reference',
           items: [
             { autogenerate: { directory: 'reference' } },
-            { label: 'Ontology', items: [{ autogenerate: { directory: 'reference/ontology' } }] },
-            { label: 'Diagnostics', items: [{ autogenerate: { directory: 'reference/diagnostics' } }] },
           ],
         },
         { label: 'Examples', items: [{ autogenerate: { directory: 'examples' } }] },

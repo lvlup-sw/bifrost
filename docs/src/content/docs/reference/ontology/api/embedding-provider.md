@@ -51,4 +51,4 @@ services.AddOpenAiEmbeddings(opts =>
 
 `SimilarityExpression.QueryVector` is optional — when null, the provider embeds `QueryText` at execution time; when supplied, the precomputed vector is used directly and `EmbedAsync` is not called. Callers pre-embed when they want to amortize the embedding cost across many similarity calls or when running an offline test that should not hit the network.
 
-`SimilarityExpression.Metric` (`Cosine`, `L2`, `InnerProduct`) selects the distance operator the backend applies to the embedding — see [`PgVectorOptions`](/reference/ontology/npgsql/) for how that maps to a physical pgvector index.
+`SimilarityExpression.Metric` (`Cosine`, `L2`, `InnerProduct`) selects the distance operator the backend applies to the embedding — see [`PgVectorOptions`](/bifrost/reference/ontology/npgsql/) for how that maps to a physical pgvector index.

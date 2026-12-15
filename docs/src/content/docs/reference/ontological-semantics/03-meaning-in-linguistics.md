@@ -1,4 +1,7 @@
 ---
+pagefind: false
+sidebar:
+  hidden: true
 title: "Chapter 3: Ontological Semantics and the Study of Meaning"
 source: "Nirenburg, S. & Raskin, V. (2004). Ontological Semantics. MIT Press."
 pdf_pages: "82-99"
@@ -203,7 +206,7 @@ Semantic compositionality (see, for instance, Partee 1984a) deals with the contr
 Thus, the extension of a simple proposition like **George snores**, denoted (cf. Heim and Kratzer
 1998) as [[George snores]], is defined as a function of [[snores]] called with the argument
 
-[[George]], or [[George snores]] = [[snores]] ([[George]]). If the proposition **George snores** is true (which it is if George, in fact, snores), the formula becomes t = [[snores]] ([[George]]). More generally, for one-place predicates like snore, _t_ = [[predicate]] ([[argument]]. Conflating logical terms with lexical categories, as is customary in formal semantics, we can write _t_ = [[V]]([[PrN]]), where V stands for verb and PrN, for proper noun.
+[[George]], or [[George snores]] = [[snores]] ([[George]]). If the proposition **George snores** is true (which it is if George, in fact, snores), the formula becomes t = [[snores]] ([[George]]). More generally, for one-place predicates like snore, _t_ = [[predicate]] ([[argument]]. Conflating logical terms with lexical categories, as is customary in formal semantics, we can write _t_ = `[[V]]([[PrN]])`, where V stands for verb and PrN, for proper noun.
 
 
 It is precisely this operation of assigning appropriate extensions to the components of a proposition that is described as “...a principle of compositionality, which states that the meaning of a complex expression is determined by the meaning of its constituents and the manner in which they are combined” (Ladusaw 1988:91). Let us see how this program for formal semantics handles the following four central issues on its agenda ( _op.cit_ .: 92): “1. What is the formal characterization of the objects which serve as semantic representations? 2. How do these objects support the equivalence and consequence relations which are its descriptive goal? 3. How are expressions associated with their semantic representations? 4. What are semantic representations? Are they considered to be basically mental objects or real-world objects?”

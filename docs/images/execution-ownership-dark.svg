@@ -1,5 +1,5 @@
 <svg viewBox="0 0 1280 600" width="1280" height="600" role="img" aria-labelledby="eo-dark-title eo-dark-desc" xmlns="http://www.w3.org/2000/svg">
-  <title id="eo-dark-title">How Bifrost runs a job, from submit to commit</title>
+  <title id="eo-dark-title">How embedded Bifrost runs a job, from submit to commit</title>
   <desc id="eo-dark-desc">Read left to right across four stages and three lanes (Callers on top, the Bifrost runtime in the middle, PostgreSQL on the bottom). In Stage 01 (Submit), an on-demand call carries a delivery key and Quartz schedules raise due occurrences, and both enter one bounded pool. In Stage 02 (Admit), admission runs, queues or refuses the job, returns a receipt to the caller, and writes accepted jobs and receipts to PostgreSQL. In Stage 03 (Dispatch and run), a PostgreSQL NOTIFY wakes the pool, the dispatch policy picks the next job, and your typed handler runs it under a lease, then commits run state and outbox messages in one transaction. In Stage 04 (Commit and resume), the outbox resumes the durable workflow, a reviewer sign-off resumes a paused approval, and the workflow sends its next steps back into the same pool as jobs.</desc>
   <style>
     .paper { fill: #1B2550; }
@@ -52,7 +52,7 @@
     <path fill="#ED8236" d="M 16.2 47.2 Q 64 31.2 111.8 47.2 Q 114.5 48.1 113.5 50.8 L 111.8 56.6 Q 111.0 59.2 108.3 58.3 Q 64 43.6 19.7 58.3 Q 17.0 59.2 16.2 56.6 L 14.5 50.8 Q 13.5 48.1 16.2 47.2 Z"/>
     <path fill="#FCF9F4" fill-rule="evenodd" d="M 15 66.5 Q 15 64.2 17.2 63.5 Q 64 48.5 110.8 63.5 Q 113 64.2 113 66.5 L 113 97.5 Q 113 101 109.5 101 L 97.5 101 Q 94.2 101 93.7 97.8 C 89 72, 39 72, 34.3 97.8 Q 33.8 101 30.5 101 L 18.5 101 Q 15 101 15 97.5 Z M 24.5 70.2 Q 34 66.8 44 64.8 L 44 75.5 C 36.2 78.5, 29.5 83.8, 24.5 90.5 Z M 103.5 70.2 Q 94 66.8 84 64.8 L 84 75.5 C 91.8 78.5, 98.5 83.8, 103.5 90.5 Z"/>
   </g>
-  <text class="tt" x="60" y="35">How Bifrost runs a job, from submit to commit</text>
+  <text class="tt" x="60" y="35">How embedded Bifrost runs a job, from submit to commit</text>
   <text class="kicker" x="1232" y="32" text-anchor="end">BIFROST BY LVLUP</text>
   <g transform="translate(1242, 16) scale(0.34375)">
     <path class="lvlup-body" d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/>
@@ -193,12 +193,12 @@
   <path class="ar-sec" d="M196,544 H224"/>
   <text class="lg" x="232" y="548">reply or human step</text>
   <rect class="n-focal" x="412" y="536" width="16" height="16" rx="3"/>
-  <text class="lg" x="436" y="548">pool policy (focal)</text>
+  <text class="lg" x="436" y="548">dispatch policy</text>
   <rect class="n-opt" x="612" y="536" width="16" height="16" rx="3"/>
   <text class="lg" x="636" y="548">optional</text>
   <rect class="n-store" x="732" y="536" width="16" height="16" rx="3"/>
   <text class="lg" x="756" y="548">durable store</text>
   <rect class="zone zone-b" x="892" y="536" width="16" height="16" rx="3"/>
   <text class="lg" x="916" y="548">in process, bounded</text>
-  <text class="lg" x="16" y="576">Read left to right: submit, admit, dispatch and run, then commit. Workflow steps re-enter the same pool, and the outbox resumes the workflow.</text>
+  <text class="lg" x="16" y="576">Embedded execution with the transactional outbox. A workflow can dispatch more jobs to the pool or wait for approval.</text>
 </svg>

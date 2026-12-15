@@ -1,192 +1,36 @@
-# Contributing to Documentation
+# Maintain the Bifrost documentation
 
-Thank you for your interest in improving the Bifrost documentation! This guide will help you get started with local development and submitting changes.
+The [contribution terms](../CONTRIBUTING.md) apply to documentation. The site uses Astro and Starlight. Use Node 22.12 or later and npm.
 
-All documentation pull requests are covered by the Contributor License Agreement (CLA) grant in [CONTRIBUTING.md](../CONTRIBUTING.md#contributor-license-agreement-cla), permitting distribution under Bifrost's BSL 1.1 and Apache-2.0 licenses.
+## Preview a change
 
-## Prerequisites
+From the repository root, run the following commands and open the printed address under `/bifrost/`.
 
-- **Node.js 20+** - Required for VitePress
-- **npm** - Package manager (comes with Node.js)
-- **Git** - Version control
-
-## Local Development
-
-### 1. Clone the Repository
-
-```bash
-git clone https://github.com/lvlup-sw/bifrost.git
-cd bifrost
-```
-
-### 2. Install Dependencies
-
-```bash
+```sh
 cd docs
-npm install
+npm ci
+npm run dev
 ```
 
-### 3. Start Development Server
+Run `npm run build` in the same directory to generate `dist/` and the Pagefind search index. Use `npm run preview` to test that output.
 
-```bash
-npm run docs:dev
-```
+## Pick one home for each fact
 
-This starts the VitePress development server at `http://localhost:5173`. Changes to markdown files will hot-reload automatically.
+| Material | Location |
+| --- | --- |
+| Decisions about when to use a feature | [Learn](src/content/docs/learn/) |
+| A task, its prerequisites and an observable result | [Guide](src/content/docs/guide/) |
+| API semantics, package selection and diagnostics | [Reference](src/content/docs/reference/) |
+| A walkthrough of a checked-in program | [Examples](src/content/docs/examples/) and [sample source](../samples/) |
+| Release, recovery and CI procedures | [Operations](operations/) |
+| Design records, invariants and measurements | [System index](adrs/system-index.md) |
 
-### 4. Build for Production
+Link to the authoritative page when another guide needs the same procedure. Preserve historical decisions and measured data. Put superseded records in their category’s archive. Keep generated diagnostics and workflow vocabulary in sync through their generators.
 
-```bash
-npm run docs:build
-```
+## Verify the published route
 
-The built site will be in `docs/.vitepress/dist/`.
-
-### 5. Preview Production Build
-
-```bash
-npm run docs:preview
-```
-
-## File Structure
-
-```
-docs/
-├── .vitepress/
-│   ├── config.ts        # VitePress configuration
-│   └── theme/           # Custom theme components
-├── public/              # Static assets (images, files)
-├── learn/               # Core concepts and value proposition
-├── guide/               # Step-by-step tutorials
-├── reference/           # API documentation
-├── examples/            # Real-world workflow examples
-├── contributing.md      # This file
-└── index.md             # Homepage
-```
-
-### Content Directories
-
-| Directory | Purpose |
-|-----------|---------|
-| `learn/` | Conceptual content explaining the "why" |
-| `guide/` | Practical tutorials showing the "how" |
-| `reference/` | API documentation and technical specs |
-| `examples/` | Complete, runnable workflow examples |
-
-## Writing Guidelines
-
-### Markdown Conventions
-
-- Use ATX-style headers (`#`, `##`, `###`)
-- Include a title (`# Page Title`) at the top of every page
-- Use fenced code blocks with language identifiers
-
-### Code Examples
-
-Always specify the language for syntax highlighting:
-
-~~~markdown
-```csharp
-// C# code here
-```
-~~~
-
-For shell commands:
-
-~~~markdown
-```bash
-dotnet add package LevelUp.Bifrost
-```
-~~~
-
-### Frontmatter
-
-Each page can have YAML frontmatter for metadata:
-
-```markdown
----
-title: Page Title
-description: Brief description for SEO
----
-
-# Page Title
-```
-
-### Links
-
-Use relative links for internal pages:
-
-```markdown
-[See the guide](../guide/getting-started.md)
-```
-
-### Images
-
-Place images in `docs/public/` and reference them with absolute paths:
-
-```markdown
-![Architecture diagram](/images/architecture.png)
-```
-
-## Style Guidelines
-
-### Voice and Tone
-
-- **Be concise** - Developers prefer scannable content
-- **Use active voice** - "Configure the service" not "The service should be configured"
-- **Be specific** - Include concrete examples, not just abstract concepts
-
-### Structure
-
-- **Lead with value** - Start sections with why it matters
-- **Show, then tell** - Code example first, explanation after
-- **Use progressive disclosure** - Simple case first, advanced options later
-
-### Headings
-
-- Use sentence case for headings
-- Keep headings under 60 characters
-- Make headings descriptive and scannable
-
-## Submitting Changes
-
-### 1. Create a Branch
-
-```bash
-git checkout -b docs/your-topic
-```
-
-Use the `docs/` prefix for documentation-only changes.
-
-### 2. Make Your Changes
-
-Edit the markdown files and verify with the dev server.
-
-### 3. Commit
-
-```bash
-git add .
-git commit -m "docs: describe your change"
-```
-
-Use conventional commit messages:
-- `docs: add guide for branching workflows`
-- `docs: fix broken link in API reference`
-- `docs: improve clarity of quick start`
-
-### 4. Push and Open PR
-
-```bash
-git push origin docs/your-topic
-```
-
-Open a pull request against `main`. Include:
-- What you changed and why
-- Screenshots if adding visual content
-- Link to related issues if applicable
-
-## Questions?
-
-- Open an issue for documentation bugs or suggestions
-- Check existing issues before creating new ones
-- Tag documentation issues with the `documentation` label
+- Give each page a frontmatter title. Starlight renders it as the page heading.
+- Use the site base for absolute links, for example `/bifrost/guide/server/`. Link repository files through GitHub. A path relative to a Markdown source file can resolve differently in the built site.
+- If a page moves, add a redirect in [Astro configuration](astro.config.mjs). Check the old URL and inbound heading links.
+- Run examples from a clean checkout. Distinguish in-memory replay from PostgreSQL recovery. For benchmarks, identify the revision, host, workload, denominator and baseline.
+- Check [package IDs](../eng/release/roster.json), run the affected tests and follow [local CI](operations/local-ci.md).

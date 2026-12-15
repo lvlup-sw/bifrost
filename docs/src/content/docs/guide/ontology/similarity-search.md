@@ -116,4 +116,4 @@ The metric only affects ordering, not the embedding pipeline. Most OpenAI-compat
 
 - [Text Chunking](/bifrost/guide/ontology/text-chunking/) — split source documents before embedding.
 - [Polyglot Descriptors](/bifrost/guide/ontology/polyglot-descriptors/) — register descriptors that span runtimes.
-- [Platform Architecture §4.14](/bifrost/reference/platform-architecture/#414-ontology-layer-bifrostontology) for the surrounding ontology surface.
+- [Ontology API](/bifrost/reference/ontology/) for the surrounding ontology surface.

@@ -4,7 +4,7 @@ sidebar:
   order: 8
 ---
 
-`LevelUp.Bifrost.Ontology.Npgsql` is a PostgreSQL-backed implementation of `IObjectSetProvider` and `IObjectSetWriter`, using the [`pgvector`](https://github.com/pgvector/pgvector) extension for similarity search. Objects are stored as JSONB rows with an optional dense-vector column for similarity queries; reads route through the same `ObjectSetExpression` tree as every other backend.
+`LevelUp.Bifrost.Knowledge.Npgsql` is a PostgreSQL-backed implementation of `IObjectSetProvider` and `IObjectSetWriter`, using the [`pgvector`](https://github.com/pgvector/pgvector) extension for similarity search. Objects are stored as JSONB rows with an optional dense-vector column for similarity queries; reads route through the same `ObjectSetExpression` tree as every other backend.
 
 Namespace: `Bifrost.Ontology.Npgsql`. Source: `src/Bifrost.Ontology.Npgsql/`.
 
@@ -163,6 +163,6 @@ Every join in both tiers is **inner** and the target table is never the `FROM` r
 
 ## Related
 
-- [`IObjectSetProvider` & expressions](/reference/ontology/api/object-set-provider/) — the abstractions this package implements.
-- [`IEmbeddingProvider`](/reference/ontology/api/embedding-provider/) — required for similarity search; the provider injects it at construction time.
-- [Similarity search guide](/guide/ontology/similarity-search/) — task-oriented walkthrough from defining `ISearchable` through running a query.
+- [`IObjectSetProvider` & expressions](/bifrost/reference/ontology/api/object-set-provider/) — the abstractions this package implements.
+- [`IEmbeddingProvider`](/bifrost/reference/ontology/api/embedding-provider/) — required for similarity search; the provider injects it at construction time.
+- [Similarity search guide](/bifrost/guide/ontology/similarity-search/) — task-oriented walkthrough from defining `ISearchable` through running a query.

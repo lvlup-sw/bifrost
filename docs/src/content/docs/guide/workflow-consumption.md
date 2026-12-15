@@ -11,7 +11,7 @@ An invoice number identifies a start attempt across retries. A payment reference
 | --- | --- | --- | --- |
 | Identity and policy | Scoped principal, job start policy and run grants | Scoped principal, durable admission policy and run grants | Server authenticates the caller and owns policy |
 | Start and reconnect | Same registry lifetime only | Reopen after restart with the original activation | Use only operations published by the server |
-| State and control | Latest root node state, typed signals and cancellation | Committed snapshots, signals, cancellation and compensation checks | No new remote run or signal protocol |
+| State and control | Latest root node state, typed signals and cancellation | Committed snapshots, signals, cancellation and compensation checks | Use server ingress for attach, signal and query. See [HTTP/2 handlers](../server/). |
 | History and cost | No durable history. Retained deliveries use bounded memory | Optional writes per recorded event and on-demand reads | No database credentials or direct history reader on the client |
 | Provisioning | Bind handlers and set capacity | Migrate storage, grant role access and supply pins and capacity | Provision the service and client credentials separately |
 
@@ -29,6 +29,8 @@ Resolve missing handlers, readers, grants or routes before serving requests. A r
 To separate workers, keep the explicit role registrations and bind only the worker's pinned handlers. Keep admission, access to workflow storage and signal ingress on the trusted host. A worker cannot manufacture a caller identity. Use the existing server client for remote operations.
 
 ## Admit and reconnect
+
+[Follow the complete invoice example](/bifrost/examples/invoice-payment/) to see both transaction modes and the reconnect path.
 
 1. Resolve `IWorkflowRunClient` in the current caller's scope. Call `StartAsync` with a generated workflow handle, initial state and stable delivery key. Inspect `WorkflowStartResult<TState>.Rejected.Reason` for an expected refusal. Infrastructure failures propagate.
 2. On `Accepted`, keep the original receipt and `Replayed` flag. Admission may precede any work. Store `Run.Id`, never the client, credentials or live run. A replay still requires authorization.
