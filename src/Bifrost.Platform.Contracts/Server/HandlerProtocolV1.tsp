@@ -243,6 +243,102 @@ model StepExecuteRequestV1 {
   continuationContext?: StepContinuationContextV1;
 }
 
+/**
+ * Subsequent continuation command sent by `Bifrost.Server` over an open duplex
+ * `POST /bifrost/v1/steps:session` HTTP/2 stream after `hand_off_lease_v1` commits
+ * and rotates the step lease in PostgreSQL.
+ *
+ * When `currentState` or `loopIterations` is omitted, the worker reuses the
+ * `(nextState, loopIterations)` snapshot it produced on the preceding completed frame's
+ * `SpeculativeContinuationV1`. When `input` is omitted, the worker reuses the
+ * `nextDispatch.request` payload from that same `SpeculativeContinuationV1`.
+ */
+@jsonSchema
+@extension("additionalProperties", true)
+model StepSessionContinueV1 {
+  /** Handler protocol revision (`1.0`). */
+  protocolVersion: "1.0";
+
+  /** Command discriminator (`continue`). */
+  kind: "continue";
+
+  /** Rotated invocation identifier for the successor workflow visit. */
+  @minLength(1)
+  @pattern("\\S")
+  invocationId: string;
+
+  /** Rotated allocator work identifier backing the successor lease. */
+  @minLength(1)
+  @pattern("\\S")
+  workId: string;
+
+  /** Rotated visit effect scope for the successor step. */
+  @minLength(1)
+  @pattern("\\S")
+  effectScope: string;
+
+  /** Newly minted scoped lease token binding `(tenant, invocationId, workId, leaseId, generation, expiresAt)`. */
+  @minLength(1)
+  @pattern("\\S")
+  leaseToken: string;
+
+  /** Fenced workflow generation (`>= 1`). */
+  @minValue(1)
+  generation: int32;
+
+  /** 1-based attempt number for this visit (`1` on first handoff, `> 1` on inline retry). */
+  @minValue(1)
+  attempt: int32;
+
+  /** Target catalog job name for the successor step. */
+  @minLength(1)
+  @pattern("\\S")
+  jobName: string;
+
+  /** Target catalog job version (`>= 1`). */
+  @minValue(1)
+  jobVersion: int32;
+
+  /** Idempotency operation key for the successor step. */
+  @minLength(1)
+  @pattern("\\S")
+  operationKey: string;
+
+  /** ISO-8601 UTC attempt deadline after which the successor lease expires. */
+  @minLength(1)
+  @pattern("\\S")
+  deadlineUtc: string;
+
+  /** Dispatch node key now executing in the workflow transition table. */
+  @minLength(1)
+  @pattern("\\S")
+  currentNode: string;
+
+  /** Committed workflow cursor revision fencing `B1` speculative continuation evaluation. */
+  @minValue(0)
+  expectedRunRevision: int32;
+
+  /** Optional W3C Trace Context `traceparent` header value. */
+  @minLength(1)
+  traceparent?: string;
+
+  /** Optional W3C Trace Context `tracestate` header value. */
+  @minLength(1)
+  tracestate?: string;
+
+  /** Optional explicit step input payload; when omitted, reuses `nextDispatch.request` from the prior frame. */
+  input?: unknown;
+
+  /** Optional explicit workflow state snapshot; when omitted, reuses `nextState` from the prior frame. */
+  currentState?: StateEnvelopeV1;
+
+  /** Optional explicit loop iteration counters; when omitted, reuses `loopIterations` from the prior frame. */
+  loopIterations?: Record<int32>;
+
+  /** Inline prior sub-step memos populated when `attempt > 1`; omitted on first attempt. */
+  memoSnapshot?: HandlerMemoEntryV1[];
+}
+
 /** Retrieval profile pin recorded inside `WorkflowInferenceEvidenceV1`. */
 @jsonSchema
 @extension("additionalProperties", true)
@@ -947,6 +1043,79 @@ model HandlerUpcasterDescriptorV1 {
 }
 
 /**
+ * Optional `B3-lite` zero-hop workflow start descriptor advertised in
+ * `HandlerDiscoveryManifestV1`, enabling `Bifrost.Server` to synthesize the initial
+ * `Revision 0 -> entryNode` `SpeculativeContinuationV1` in-process without a
+ * `POST /bifrost/v1/bindings:evaluate` round trip when `InitialState` matches
+ * `(stateSchemaId, stateSchemaVersion)`.
+ */
+@jsonSchema
+@extension("additionalProperties", true)
+model HandlerWorkflowStartDescriptorV1 {
+  /** Target workflow name. */
+  @minLength(1)
+  @pattern("\\S")
+  workflowName: string;
+
+  /** Target workflow version (`>= 1`). */
+  @minValue(1)
+  workflowVersion: int32;
+
+  /** Expected portable initial state schema identifier (`StateEnvelopeV1.schemaId`). */
+  @minLength(1)
+  @pattern("\\S")
+  stateSchemaId: string;
+
+  /** Expected initial state schema version (`>= 1`); mismatches fall back to `bindings:evaluate`. */
+  @minValue(1)
+  stateSchemaVersion: int32;
+
+  /** Initial `Dispatch` node key entered at revision `1`. */
+  @minLength(1)
+  @pattern("\\S")
+  entryNode: string;
+
+  /** Target catalog job name dispatched by `entryNode`. */
+  @minLength(1)
+  @pattern("\\S")
+  jobName: string;
+
+  /** Target catalog job version (`>= 1`). */
+  @minValue(1)
+  jobVersion: int32;
+
+  /** Portable schema identifier for the projected job input (`TRequest`). */
+  @minLength(1)
+  @pattern("\\S")
+  requestSchemaId: string;
+
+  /** Operation key staged for the initial entry dispatch. */
+  @minLength(1)
+  @pattern("\\S")
+  operationKey: string;
+
+  /** Optional RFC 6901 JSON Pointer projecting `TRequest` from `InitialState.payload` (`""` selects root). */
+  @pattern("^(/([^/~]|~[01])*)*$")
+  inputJsonPointer?: string;
+
+  /** Optional static JSON request payload used when `inputJsonPointer` is omitted. */
+  constantInput?: unknown;
+
+  /** Optional RFC 6901 JSON Pointer extracting a fairness key string from `InitialState.payload`. */
+  @pattern("^(/([^/~]|~[01])*)*$")
+  fairnessKeyJsonPointer?: string;
+
+  /** Optional target worker pool override. */
+  @minLength(1)
+  @pattern("\\S")
+  pool?: string;
+
+  /** Optional default step deadline in seconds from start evaluation (`>= 1`; defaults to 3600). */
+  @minValue(1)
+  defaultDeadlineSeconds?: int32;
+}
+
+/**
  * Discovery manifest returned by a Handler SDK worker (`GET /bifrost/v1/discovery`)
  * when an immutable deployment is registered with `Bifrost.Server` (`B3`).
  */
@@ -977,4 +1146,10 @@ model HandlerDiscoveryManifestV1 {
 
   /** Registered `IWorkflowStateUpcaster` steps available for `resume --deployment` migrations. */
   upcasters: HandlerUpcasterDescriptorV1[];
+
+  /** Optional additive `1.0` transport capabilities supported by this worker (for example, `"fused-step-session.v1"`). */
+  capabilities?: string[];
+
+  /** Optional zero-hop `B3-lite` initial workflow entry descriptors. */
+  workflowStarts?: HandlerWorkflowStartDescriptorV1[];
 }

@@ -66,6 +66,18 @@ public sealed record HandlerDiscoveryManifestV1 : IJsonOnDeserialized, IJsonOnSe
     [JsonRequired]
     public IReadOnlyList<HandlerUpcasterDescriptorV1> Upcasters { get; init; } = default!;
 
+    /// <summary>
+    /// Optional additive `1.0` transport capabilities supported by this worker (for example, `&quot;fused-step-session.v1&quot;`).
+    /// </summary>
+    [JsonPropertyName("capabilities")]
+    public IReadOnlyList<string>? Capabilities { get; init; }
+
+    /// <summary>
+    /// Optional zero-hop `B3-lite` initial workflow entry descriptors.
+    /// </summary>
+    [JsonPropertyName("workflowStarts")]
+    public IReadOnlyList<HandlerWorkflowStartDescriptorV1>? WorkflowStarts { get; init; }
+
     void IJsonOnDeserialized.OnDeserialized() =>
         ValidateRequiredReferences();
 

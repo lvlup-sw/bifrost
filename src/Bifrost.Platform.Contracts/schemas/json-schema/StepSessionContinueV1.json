@@ -1,0 +1,135 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "StepSessionContinueV1.json",
+    "type": "object",
+    "properties": {
+        "protocolVersion": {
+            "type": "string",
+            "const": "1.0",
+            "description": "Handler protocol revision (`1.0`)."
+        },
+        "kind": {
+            "type": "string",
+            "const": "continue",
+            "description": "Command discriminator (`continue`)."
+        },
+        "invocationId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Rotated invocation identifier for the successor workflow visit."
+        },
+        "workId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Rotated allocator work identifier backing the successor lease."
+        },
+        "effectScope": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Rotated visit effect scope for the successor step."
+        },
+        "leaseToken": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Newly minted scoped lease token binding `(tenant, invocationId, workId, leaseId, generation, expiresAt)`."
+        },
+        "generation": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Fenced workflow generation (`>= 1`)."
+        },
+        "attempt": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "1-based attempt number for this visit (`1` on first handoff, `> 1` on inline retry)."
+        },
+        "jobName": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Target catalog job name for the successor step."
+        },
+        "jobVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Target catalog job version (`>= 1`)."
+        },
+        "operationKey": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Idempotency operation key for the successor step."
+        },
+        "deadlineUtc": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "ISO-8601 UTC attempt deadline after which the successor lease expires."
+        },
+        "currentNode": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Dispatch node key now executing in the workflow transition table."
+        },
+        "expectedRunRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Committed workflow cursor revision fencing `B1` speculative continuation evaluation."
+        },
+        "traceparent": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional W3C Trace Context `traceparent` header value."
+        },
+        "tracestate": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional W3C Trace Context `tracestate` header value."
+        },
+        "input": {
+            "description": "Optional explicit step input payload; when omitted, reuses `nextDispatch.request` from the prior frame."
+        },
+        "currentState": {
+            "$ref": "StateEnvelopeV1.json",
+            "description": "Optional explicit workflow state snapshot; when omitted, reuses `nextState` from the prior frame."
+        },
+        "loopIterations": {
+            "$ref": "RecordInt32.json",
+            "description": "Optional explicit loop iteration counters; when omitted, reuses `loopIterations` from the prior frame."
+        },
+        "memoSnapshot": {
+            "type": "array",
+            "items": {
+                "$ref": "HandlerMemoEntryV1.json"
+            },
+            "description": "Inline prior sub-step memos populated when `attempt > 1`; omitted on first attempt."
+        }
+    },
+    "required": [
+        "protocolVersion",
+        "kind",
+        "invocationId",
+        "workId",
+        "effectScope",
+        "leaseToken",
+        "generation",
+        "attempt",
+        "jobName",
+        "jobVersion",
+        "operationKey",
+        "deadlineUtc",
+        "currentNode",
+        "expectedRunRevision"
+    ],
+    "description": "Subsequent continuation command sent by `Bifrost.Server` over an open duplex\n`POST /bifrost/v1/steps:session` HTTP/2 stream after `hand_off_lease_v1` commits\nand rotates the step lease in PostgreSQL.\n\nWhen `currentState` or `loopIterations` is omitted, the worker reuses the\n`(nextState, loopIterations)` snapshot it produced on the preceding completed frame's\n`SpeculativeContinuationV1`. When `input` is omitted, the worker reuses the\n`nextDispatch.request` payload from that same `SpeculativeContinuationV1`.",
+    "additionalProperties": true
+}

@@ -64,6 +64,14 @@ public sealed class HandlerProtocolV1Tests
         await Assert.That(executeRequest.ContinuationContext).IsNotNull();
         await Assert.That(executeRequest.ContinuationContext!.ExpectedRunRevision).IsEqualTo(1);
 
+        var continueCommand = JsonSerializer.Deserialize<StepSessionContinueV1>(
+            root.GetProperty("stepSessionContinue").GetRawText(),
+            options);
+        await Assert.That(continueCommand).IsNotNull();
+        await Assert.That(continueCommand!.Kind).IsEqualTo("continue");
+        await Assert.That(continueCommand.CurrentNode).IsEqualTo("ship-order");
+        await Assert.That(continueCommand.ExpectedRunRevision).IsEqualTo(2);
+
         var frames = JsonSerializer.Deserialize<StepStreamFrameV1[]>(
             root.GetProperty("streamFrames").GetRawText(),
             options);
@@ -124,6 +132,10 @@ public sealed class HandlerProtocolV1Tests
         await Assert.That(discovery).IsNotNull();
         await Assert.That(discovery!.Bindings[0].JsonPointer).IsEqualTo("/customer/tier");
         await Assert.That(discovery.Upcasters[0].ToVersion).IsEqualTo(2);
+        await Assert.That(discovery.Capabilities).IsNotNull();
+        await Assert.That(discovery.Capabilities!).Contains("fused-step-session.v1");
+        await Assert.That(discovery.WorkflowStarts).IsNotNull();
+        await Assert.That(discovery.WorkflowStarts![0].EntryNode).IsEqualTo("charge");
     }
 
     /// <summary>
@@ -154,6 +166,7 @@ public sealed class HandlerProtocolV1Tests
               ["HandlerProtocolSupportWindowV1", fixtures.supportWindow],
               ["StateEnvelopeV1", fixtures.stateEnvelope],
               ["StepExecuteRequestV1", fixtures.stepExecuteRequest],
+              ["StepSessionContinueV1", fixtures.stepSessionContinue],
               ["EffectAuthorizeRequestV1", fixtures.effectAuthorizeRequest],
               ["EffectAuthorizeResponseV1", fixtures.effectAuthorizeResponse],
               ["EffectObserveRequestV1", fixtures.effectObserveRequest],

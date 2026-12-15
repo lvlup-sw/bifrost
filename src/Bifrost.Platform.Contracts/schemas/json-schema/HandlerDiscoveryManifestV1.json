@@ -50,6 +50,20 @@
                 "$ref": "HandlerUpcasterDescriptorV1.json"
             },
             "description": "Registered `IWorkflowStateUpcaster` steps available for `resume --deployment` migrations."
+        },
+        "capabilities": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Optional additive `1.0` transport capabilities supported by this worker (for example, `\"fused-step-session.v1\"`)."
+        },
+        "workflowStarts": {
+            "type": "array",
+            "items": {
+                "$ref": "HandlerWorkflowStartDescriptorV1.json"
+            },
+            "description": "Optional zero-hop `B3-lite` initial workflow entry descriptors."
         }
     },
     "required": [
