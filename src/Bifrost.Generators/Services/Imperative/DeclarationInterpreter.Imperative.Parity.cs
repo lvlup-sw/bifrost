@@ -355,7 +355,6 @@ internal sealed partial class DeclarationInterpreter
                     $"Local '{local.Name}' crosses a durable wait without a persisted slot on '{ictx.StateParameter.Type.Name}'. Store it on a nullable property of the state record in onSuccess.");
             }
 
-            // Substitution reads the slot at the use site. Refuse to project a newer value.
             var body = this.Operation(block);
             var lastRead = body.Descendants().OfType<ILocalReferenceOperation>()
                 .Where(r => AuthoringSymbols.Is(r.Local, local))
@@ -435,7 +434,6 @@ internal sealed partial class DeclarationInterpreter
             }
         }
 
-        // A compatible type alone does not prove that the result was persisted.
         return null;
     }
 
