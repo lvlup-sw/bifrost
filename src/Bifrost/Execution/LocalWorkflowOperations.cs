@@ -49,13 +49,13 @@ public interface IWorkflowRunAccess
 /// <summary>One local activation retains delivery keys for its lifetime. Capacity exhaustion never evicts a live run.</summary>
 internal sealed class LocalWorkflowRegistry(
     CompiledService service, JsonSerializerOptions serializers, IContinuationBindings bindings, WorkflowSignalCatalog signals,
-    LocalWorkflowJobs jobs, LocalDispatcher dispatcher, TimeProvider clock, int capacity) : IDisposable
+    LocalWorkflowJobs jobs, LocalDispatcher dispatcher, TimeProvider clock, int capacity) : IDisposable, IAsyncDisposable
 {
     private readonly Lock gate = new();
     private readonly Dictionary<WorkflowRunIdentity, LocalWorkflowEntry> deliveries = [];
     private readonly Dictionary<WorkflowRunId, LocalWorkflowEntry> runs = [];
     private readonly string activation = Guid.NewGuid().ToString("N");
-    private bool disposed;
+    private Task? shutdown;
 
     internal WorkflowRunIdentity? Identify<TState>(WorkflowHandle<TState> handle, string tenant, string deliveryKey)
     {
@@ -70,7 +70,7 @@ internal sealed class LocalWorkflowRegistry(
     {
         lock (this.gate)
         {
-            ObjectDisposedException.ThrowIf(this.disposed, this);
+            ObjectDisposedException.ThrowIf(this.shutdown is not null, this);
             return this.runs.TryGetValue(id, out var entry) && handle.Equals(entry.Handle) ? entry : null;
         }
     }
@@ -78,13 +78,13 @@ internal sealed class LocalWorkflowRegistry(
     internal WorkflowStartResult<TState> Admit<TState>(WorkflowHandle<TState> handle, WorkflowRunIdentity run,
         TState state, LocalWorkflowClient client, CancellationToken cancellationToken)
     {
-        var reader = (JsonTypeInfo<TState>)serializers.GetTypeInfo(typeof(TState));
+        var reader = this.Reader<TState>();
         var input = JsonSerializer.SerializeToElement(state, reader);
         LocalWorkflowEntry entry;
         bool replay;
         lock (this.gate)
         {
-            ObjectDisposedException.ThrowIf(this.disposed, this);
+            ObjectDisposedException.ThrowIf(this.shutdown is not null, this);
             cancellationToken.ThrowIfCancellationRequested();
             replay = this.deliveries.TryGetValue(run, out var existing);
             if (existing is not null)
@@ -116,24 +116,31 @@ internal sealed class LocalWorkflowRegistry(
     }
 
     internal WorkflowRun<TState> Bind<TState>(LocalWorkflowEntry entry, LocalWorkflowClient client) =>
-        new LocalRun<TState>(entry, client, (JsonTypeInfo<TState>)serializers.GetTypeInfo(typeof(TState)));
+        new LocalRun<TState>(entry, client, this.Reader<TState>());
 
-    public void Dispose()
+    public void Dispose() => _ = this.CloseAsync();
+
+    public ValueTask DisposeAsync() => new(this.CloseAsync());
+
+    private Task CloseAsync()
     {
         lock (this.gate)
         {
-            if (this.disposed)
-            {
-                return;
-            }
-
-            this.disposed = true;
+            this.shutdown ??= Task.WhenAll(this.runs.Values.Select(entry => entry.Lifetime.CloseAsync()));
+            return this.runs.Values.Any(entry => entry.Lifetime.InOperation) ? Task.CompletedTask : this.shutdown;
         }
+    }
 
-        foreach (var entry in this.runs.Values)
+    private JsonTypeInfo<TState> Reader<TState>()
+    {
+        if (!serializers.IsReadOnly)
         {
-            entry.Dispose();
+            serializers.MakeReadOnly();
         }
+
+        var reader = (JsonTypeInfo<TState>)serializers.GetTypeInfo(typeof(TState));
+        HostPreflight.ValidateSerializerContract(reader);
+        return reader;
     }
 }
 
@@ -188,14 +195,21 @@ internal sealed class LocalWorkflowClient(
             : null;
     }
 
-    internal async ValueTask DemandAsync(WorkflowRunIdentity run, WorkflowRunOperation operation, CancellationToken cancellationToken)
+    internal async ValueTask DemandAsync(WorkflowRunIdentity run, WorkflowRunOperation operation, LocalWorkflowLifetime.Lease lease)
     {
-        if (!await this.AllowsAsync(run, operation, cancellationToken))
+        if (!await this.AllowsAsync(run, operation, lease.Token))
         {
             throw new UnauthorizedAccessException("Workflow unavailable.");
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
+        lease.ThrowIfCancellationRequested();
+    }
+
+    internal async ValueTask<bool> AllowsAsync(WorkflowRunIdentity run, WorkflowRunOperation operation, LocalWorkflowLifetime.Lease lease)
+    {
+        bool allowed = await this.AllowsAsync(run, operation, lease.Token);
+        lease.ThrowIfCancellationRequested();
+        return allowed;
     }
 
     private ValueTask<bool> AllowsAsync(WorkflowRunIdentity run, WorkflowRunOperation operation, CancellationToken cancellationToken) =>
@@ -205,17 +219,13 @@ internal sealed class LocalWorkflowClient(
 }
 
 /// <summary>Isolates each run's mailbox and execution lifetime from the caller's DI scope and cancellation token.</summary>
-internal sealed class LocalWorkflowEntry : IDisposable
+internal sealed class LocalWorkflowEntry
 {
-    private readonly Lock positionGate = new();
-    private JsonElement position;
     private readonly LocalWorkflowRunner runner;
     private readonly LocalWorkflowScope scope;
     private readonly WorkflowSignalCatalog signals;
     private readonly int capacity;
-    private readonly SemaphoreSlim gate = new(1, 1);
     private readonly HashSet<(string Name, string Key)> deliveries = [];
-    private readonly CancellationTokenSource stop = new();
 
     internal LocalWorkflowEntry(WorkflowRunIdentity run, object handle, JsonElement initial, LocalWorkflowRunner runner,
         WorkflowSignalCatalog signals, int capacity)
@@ -223,19 +233,13 @@ internal sealed class LocalWorkflowEntry : IDisposable
         this.Identity = run;
         this.Handle = handle;
         this.Initial = initial;
-        this.position = initial;
         this.runner = runner;
-        runner.OnRootPosition = state =>
-        {
-            lock (this.positionGate)
-            {
-                this.position = state;
-            }
-        };
+        this.Lifetime = new(initial);
+        runner.Lifetime = this.Lifetime;
         this.signals = signals;
         this.capacity = capacity;
         this.scope = new() { Tenant = run.Tenant, Scope = run.Scope, Generation = run.Generation };
-        this.Execution = this.ExecuteAsync(this.stop.Token);
+        this.Execution = this.ExecuteAsync();
     }
 
     internal WorkflowRunId Id { get; } = new(Guid.NewGuid().ToString("N"));
@@ -246,27 +250,16 @@ internal sealed class LocalWorkflowEntry : IDisposable
 
     internal JsonElement Initial { get; }
 
-    internal JsonElement Position
-    {
-        get
-        {
-            lock (this.positionGate)
-            {
-                return this.position;
-            }
-        }
-    }
+    internal LocalWorkflowLifetime Lifetime { get; }
 
     internal Task<LocalWorkflowJsonResult> Execution { get; }
-
-    internal Task CancelAsync() => this.stop.CancelAsync();
 
     internal async ValueTask<WorkflowSignalDisposition> SignalAsync<T>(WorkflowSignal<T> signal, T payload,
         string deliveryKey, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(signal);
         ArgumentException.ThrowIfNullOrWhiteSpace(deliveryKey);
-        await this.gate.WaitAsync(cancellationToken);
+        await this.Lifetime.Signals.WaitAsync(cancellationToken);
         try
         {
             var key = (signal.Name, deliveryKey);
@@ -294,28 +287,15 @@ internal sealed class LocalWorkflowEntry : IDisposable
         }
         finally
         {
-            this.gate.Release();
+            this.Lifetime.Signals.Release();
         }
     }
 
-    public void Dispose()
+    private async Task<LocalWorkflowJsonResult> ExecuteAsync()
     {
-        this.stop.Cancel();
-        this.stop.Dispose();
-        this.gate.Dispose();
-    }
-
-    private async Task<LocalWorkflowJsonResult> ExecuteAsync(CancellationToken cancellationToken)
-    {
+        using var execution = this.Lifetime.Enter(default);
         await Task.Yield();
-        try
-        {
-            return await this.runner.RunJsonAsync(this.Identity.Workflow, this.scope, this.Initial, cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return new LocalWorkflowJsonResult(EdgeKind.Cancelled, this.Position, [], false);
-        }
+        return await this.runner.RunJsonAsync(this.Identity.Workflow, this.scope, this.Initial, this.Lifetime.Forward);
     }
 }
 
@@ -325,37 +305,39 @@ internal sealed class LocalRun<TState>(LocalWorkflowEntry entry, LocalWorkflowCl
     public override async ValueTask<WorkflowSignalDisposition> SignalAsync<TPayload>(WorkflowSignal<TPayload> signal,
         TPayload payload, string deliveryKey, CancellationToken cancellationToken = default)
     {
-        await client.DemandAsync(entry.Identity, WorkflowRunOperation.Signal, cancellationToken);
-        return await entry.SignalAsync(signal, payload, deliveryKey, cancellationToken);
+        using var lease = entry.Lifetime.Enter(cancellationToken);
+        await client.DemandAsync(entry.Identity, WorkflowRunOperation.Signal, lease);
+        return await entry.SignalAsync(signal, payload, deliveryKey, lease.Token);
     }
 
     public override async ValueTask<WorkflowSnapshot<TState>> GetSnapshotAsync(CancellationToken cancellationToken = default)
     {
-        await client.DemandAsync(entry.Identity, WorkflowRunOperation.Read, cancellationToken);
+        using var lease = entry.Lifetime.Enter(cancellationToken);
+        await client.DemandAsync(entry.Identity, WorkflowRunOperation.Read, lease);
         if (!entry.Execution.IsCompleted)
         {
-            return new(entry.Position.Deserialize(reader)!, null);
+            return new(entry.Lifetime.Position.Deserialize(reader)!, null);
         }
 
-        var completion = this.Project(await entry.Execution.WaitAsync(cancellationToken));
+        var completion = this.Project(await entry.Execution.WaitAsync(lease.Token));
         return new(completion.State, completion);
     }
 
     public override async ValueTask<WorkflowCompletion<TState>> WaitForCompletionAsync(CancellationToken cancellationToken = default)
     {
-        await client.DemandAsync(entry.Identity, WorkflowRunOperation.Read, cancellationToken);
-        var result = await entry.Execution.WaitAsync(cancellationToken);
-        await client.DemandAsync(entry.Identity, WorkflowRunOperation.Read, cancellationToken);
+        using var lease = entry.Lifetime.Enter(cancellationToken);
+        await client.DemandAsync(entry.Identity, WorkflowRunOperation.Read, lease);
+        var result = await entry.Execution.WaitAsync(lease.Token);
+        await client.DemandAsync(entry.Identity, WorkflowRunOperation.Read, lease);
         return this.Project(result);
     }
 
     public override async ValueTask<WorkflowCancellationResult<TState>> RequestCancellationAsync(CancellationToken cancellationToken = default)
     {
-        await client.DemandAsync(entry.Identity, WorkflowRunOperation.Read, cancellationToken);
-        await client.DemandAsync(entry.Identity, WorkflowRunOperation.Cancel, cancellationToken);
-        if (!entry.Execution.IsCompleted)
+        using var lease = entry.Lifetime.Enter(cancellationToken);
+        if (!await entry.Lifetime.RequestAsync(client, entry.Identity, lease))
         {
-            await entry.CancelAsync();
+            return new WorkflowCancellationResult<TState>.Refused();
         }
 
         if (!entry.Execution.IsCompleted)
@@ -363,8 +345,8 @@ internal sealed class LocalRun<TState>(LocalWorkflowEntry entry, LocalWorkflowCl
             return new WorkflowCancellationResult<TState>.Pending();
         }
 
-        await client.DemandAsync(entry.Identity, WorkflowRunOperation.Read, cancellationToken);
-        return new WorkflowCancellationResult<TState>.Completed(this.Project(await entry.Execution.WaitAsync(cancellationToken)));
+        await client.DemandAsync(entry.Identity, WorkflowRunOperation.Read, lease);
+        return new WorkflowCancellationResult<TState>.Completed(this.Project(await entry.Execution.WaitAsync(lease.Token)));
     }
 
     private WorkflowCompletion<TState> Project(LocalWorkflowJsonResult result)

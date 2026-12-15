@@ -1,3 +1,5 @@
+using Microsoft.Extensions.DependencyInjection;
+
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
@@ -12,7 +14,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task TypedRunCompletionWinsOverLateCancellation(bool success)
     {
         var service = Compile(terminalFirst: true);
-        await using var fixture = await Fixture.StartAsync(service: service);
+        await using var fixture = await Fixture.StartAsync(service: service, configureProducer: services => services.AddWorkflowHistory());
         await using var scope = fixture.OpenEffectScope();
         var client = RunClient(scope.ServiceProvider, Guid.NewGuid().ToString("N"));
         var accepted = (WorkflowStartResult<int>.Accepted)await client.StartAsync(RunHandle(service), 1, "key");
@@ -24,6 +26,19 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(result.Completion).IsEqualTo(await accepted.Run.WaitForCompletionAsync());
         await Assert.That(result.Completion is WorkflowCompletion<int>.Succeeded).IsEqualTo(success);
         await Assert.That(result.Completion is WorkflowCompletion<int>.Failed).IsEqualTo(!success);
+
+        var next = (WorkflowStartResult<int>.Accepted)await client.StartAsync(RunHandle(service), 2, "head-b");
+        await Assert.That(next.Receipt.Generation).IsGreaterThan(accepted.Receipt.Generation);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var connected = RunClient(scope.ServiceProvider, accepted.Receipt.Tenant,
+            observation: scope.ServiceProvider.GetRequiredService<IRunObservation>());
+        var prior = (await connected.GetRunAsync(RunHandle(service), accepted.Run.Id))!;
+        await Assert.That(await accepted.Run.WaitForCompletionAsync(timeout.Token)).IsEqualTo(result.Completion);
+        await Assert.That((await prior.GetSnapshotAsync()).Completion).IsEqualTo(result.Completion);
+        await Assert.That(await prior.RequestCancellationAsync()).IsEqualTo(result);
+        var drained = await CollectUpdatesAsync(prior.WatchAsync(pageSize: 1, cancellationToken: timeout.Token));
+        await Assert.That(drained.Count).IsGreaterThan(0);
+        await Assert.That((await next.Run.GetSnapshotAsync()).Completion).IsNull();
     }
 
     [Test]
@@ -46,6 +61,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(results[0]).IsEqualTo(results[1]);
         await Assert.That(results[0]).IsEqualTo(new WorkflowCancellationResult<int>.Completed(new WorkflowCompletion<int>.Cancelled(1)));
         await Assert.That((await accepted.Run.GetSnapshotAsync()).Completion).IsTypeOf<WorkflowCompletion<int>.Cancelled>();
+        await client.StartAsync(RunHandle(service), 2, "head-b");
+        await Assert.That(await accepted.Run.RequestCancellationAsync()).IsEqualTo(results[0]);
     }
 
     [Test]
@@ -88,6 +105,8 @@ public sealed partial class WorkflowCoordinatorTests
         var undo = (await fixture.ReadVisitAsync(pending.Rollback!.ActiveCompensationInvocationId!.Value))!.Visit.Intent;
         await fixture.Coordinator.ResumeAsync(await CompleteDispatchAsync(fixture, undo, true, 1));
         await Assert.That((await accepted.Run.GetSnapshotAsync()).Completion).IsTypeOf<WorkflowCompletion<int>.Cancelled>();
+        await client.StartAsync(RunHandle(service), 2, "head-b");
+        await Assert.That(await accepted.Run.WaitForCompletionAsync()).IsTypeOf<WorkflowCompletion<int>.Cancelled>();
     }
 
     [Test]

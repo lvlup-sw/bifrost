@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text.Json;
 
 using Bifrost.Execution;
@@ -11,6 +12,8 @@ internal sealed class DurableWorkflowSignalAdapter(
     RemoteJobPrincipal principal,
     IReadOnlyDictionary<string, WorkflowSignalCatalog> catalogs) : IRunSignals
 {
+    private readonly FrozenDictionary<string, WorkflowSignalCatalog> bound = catalogs.ToFrozenDictionary(StringComparer.Ordinal);
+
     private const string PayloadConflict = "The signal delivery identity already exists with a different payload or schema.";
 
     public async ValueTask<WorkflowSignalDisposition> SendAsync<TPayload>(WorkflowRunIdentity run,
@@ -25,8 +28,8 @@ internal sealed class DurableWorkflowSignalAdapter(
             throw new UnauthorizedAccessException("Workflow unavailable.");
         }
 
-        if (run.ActivationId is null || !catalogs.TryGetValue(run.ActivationId, out var catalog) ||
-            catalog.Digest != run.GraphDigest)
+        if (run.ActivationId is null || !this.bound.TryGetValue(run.ActivationId, out var catalog) ||
+            catalog.Digest != run.GraphDigest || !coordinator.MatchesSignalCatalog(run.ActivationId, catalog))
         {
             throw new NotSupportedException("Register the signal catalog for this run's retained activation.");
         }
@@ -61,4 +64,9 @@ internal sealed class DurableWorkflowSignalAdapter(
             return WorkflowSignalDisposition.Conflict;
         }
     }
+}
+
+public sealed partial class DurableCoordinator
+{
+    internal bool MatchesSignalCatalog(string identity, WorkflowSignalCatalog catalog) => catalog.Matches(activations.Find(identity));
 }

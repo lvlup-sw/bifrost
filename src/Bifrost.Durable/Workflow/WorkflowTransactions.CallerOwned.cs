@@ -135,7 +135,7 @@ public sealed partial class WorkflowTransactions
         }
     }
 
-    private void ValidateCallerTransaction(NpgsqlTransaction transaction)
+    internal void ValidateCallerTransaction(NpgsqlTransaction transaction)
     {
         var connection = transaction.Connection
             ?? throw new InvalidOperationException("The caller's transaction has already completed.");

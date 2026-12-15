@@ -53,15 +53,23 @@ the typed requests in attempt order, including retries.
   only when more steps are required for the requested drive.
 - Read `NextTimer` for the next virtual deadline. A null deadline can mean
   the run has finished or is waiting for an external input. Use
-  `DecideAsync` to approve or reject the pending `Approval`.
+  `DecideAsync` to approve, reject or time out the pending `Approval`. A timeout follows the rejected edge.
 - Deliver a typed signal via `SignalAsync(signal, payload, deliveryKey)`.
   Generated bindings provide the reader. For a manually bound signal,
   call `AddSignal(signal)` before driving the run. Delivery before start
   uses the same mailbox as delivery during a wait.
 
-Drive operations sequentially and dispose the harness with `await using`.
+Each compiled dependency has one permit shared across its pools. Call
+`WithDependencyLimit(name, limit)` before driving to set a positive limit.
+
+Drive operations run one at a time. Cancelling a drive stops observation.
+If a handler is still running after cancellation, restart refuses until
+the handler settles. Resume the drive to observe its outcome. Dispose the
+harness with `await using` to cancel and drain handlers.
+
 `RestartAsync` creates a fresh local runner, restores virtual time and
-replays retained test inputs, including recorded job results and failures.
-It checks job requests during replay and avoids issuing completed effects
-again. These records live in memory for the test. Use a PostgreSQL
-integration test to verify actual process recovery and transaction safety.
+replays retained inputs and job outcomes. It checks the order of jobs,
+requests and results. A retry after restart uses the original effect and
+its completed steps, even if a later step failed. These records live in
+memory for the test. Use a PostgreSQL integration test to verify actual
+process recovery and transaction safety.

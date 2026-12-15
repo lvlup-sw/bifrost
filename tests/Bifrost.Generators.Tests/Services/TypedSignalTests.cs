@@ -145,4 +145,87 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(diagnostic.Location.IsInSource).IsTrue();
         await Assert.That(diagnostic.Location.SourceSpan.Length).IsGreaterThan(0);
     }
+
+    [Test]
+    [Arguments("Coordinator")]
+    [Arguments("Dispatcher")]
+    [Arguments("Worker")]
+    public async Task TypedSignalRejectsStaticConstructorReplacementAcrossOwners(string role)
+    {
+        var local = TypedInvoice.Replace("received\", Contract);", "received\", new(\"billing.payment-received.v1\", 1));", StringComparison.Ordinal)
+            + """
+
+            internal static partial class Billing
+            {
+                static Billing() => PaymentReceived = new("billing.payment-received", new("billing.payment-received.v1", 2));
+            }
+            """;
+        var external = TypedInvoice.Replace("received\", Contract);", "received\", External.Shared);", StringComparison.Ordinal)
+            + """
+
+            internal static class External
+            {
+                public static MessageContract<Payment> Shared { get; } = new("billing.payment-received.v1", 1);
+                static External() => Shared = new("billing.payment-received.v1", 2);
+            }
+            """;
+        var field = external.Replace("static MessageContract<Payment> Shared { get; }", "static readonly MessageContract<Payment> Shared", StringComparison.Ordinal);
+        foreach (var (source, message) in new[] { (local, "constructors"), (external, "static constructor"), (field, "get-only contract property") })
+        {
+            var run = RunForRole(role, source);
+            var error = run.Diagnostics.Single(d => d.Id == "BF002");
+            await Assert.That(error.GetMessage()).Contains(message);
+            await Assert.That(error.Location.IsInSource).IsTrue();
+            await Assert.That(run.GeneratedTrees).IsEmpty();
+        }
+    }
+
+    [Test]
+    [Arguments("\"billing.payment-received\"", "\"other-signal\"")]
+    [Arguments("\"billing.payment-received.v1\"", "\"other-schema\"")]
+    [Arguments("\"billing.payment-received.v1\", 1", "\"billing.payment-received.v1\", 2")]
+    public async Task TypedSignalGeneratedDescriptorsRejectRuntimeDrift(string before, string after)
+    {
+        var result = GenerateWithOutput(new RoleOptions("Coordinator"), [("Invoice.cs", TypedInvoice)], out var output);
+        await Assert.That(result.Diagnostics).IsEmpty();
+
+        var authored = output.SyntaxTrees.Single(tree => tree.FilePath == "Invoice.cs");
+        var changed = TypedInvoice.Replace(before, after, StringComparison.Ordinal);
+        var stale = output.ReplaceSyntaxTree(authored, authored.WithChangedText(Microsoft.CodeAnalysis.Text.SourceText.From(changed)));
+        using var stream = new MemoryStream();
+        var emitted = stale.Emit(stream);
+        await Assert.That(emitted.Success).IsTrue().Because(string.Join("\n", emitted.Diagnostics));
+        var type = System.Reflection.Assembly.Load(stream.ToArray()).GetType("BillingContinuationBindings", throwOnError: true)!;
+        var error = await Assert.ThrowsAsync<TargetInvocationException>(() =>
+            Task.FromResult(Activator.CreateInstance(type, JsonSerializerOptions.Web)));
+        await Assert.That(error!.InnerException).IsTypeOf<InvalidOperationException>();
+        await Assert.That(error.InnerException!.Message).Contains("billing.payment-received");
+    }
+
+#if NET11_0_OR_GREATER
+    [Test]
+    [Arguments("Coordinator")]
+    [Arguments("Dispatcher")]
+    [Arguments("Worker")]
+    public async Task TypedSignalOnlyPayloadRejectsUnversionedUnion(string role)
+    {
+        var source = TypedInvoice.Replace("record Payment(decimal Amount);",
+            "record Payment(decimal Amount, Bifrost.Generators.Tests.Services.UnversionedSignal Decision);", StringComparison.Ordinal);
+        var unused = TypedInvoice.Replace("public static Pool Main", """
+            public static WorkflowSignal<Bifrost.Generators.Tests.Services.UnversionedSignal> Unused { get; } = new("unused", new("unused.v1", 1));
+            public static Pool Main
+            """, StringComparison.Ordinal);
+        foreach (var input in new[] { source, unused })
+        {
+            var run = RunForRole(role, input);
+            var error = run.Diagnostics.Single(d => d.Id == "BF119");
+            await Assert.That(error.GetMessage()).Contains("'UnversionedSignal'");
+            await Assert.That(run.GeneratedTrees).IsEmpty();
+        }
+    }
+#endif
 }
+
+#if NET11_0_OR_GREATER
+public union UnversionedSignal(string, int);
+#endif

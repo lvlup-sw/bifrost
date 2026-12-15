@@ -202,7 +202,7 @@ public sealed partial class DurableCoordinator
             async (context, ct) =>
             {
                 var activeGen = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct);
-                if (activeGen is null)
+                if (activeGen is null || activeGen < run.Generation)
                 {
                     return new(false, Reason: "The workflow generation was not found.");
                 }
@@ -368,6 +368,11 @@ public sealed partial class DurableCoordinator
                             return new(false, Reason: "The active forward visit cannot be rolled back while awaiting operator review.");
                         }
                     }
+                }
+
+                if (RunPosition.Classify(document, activeGen, false) is WorkflowRunStatus.Terminal)
+                {
+                    context.Record(document.Run, "OperatorRollbackStarted", document.Run.Workflow.Name, recordedAt, request.DecisionId);
                 }
 
                 var rollback = new WorkflowRollbackState(

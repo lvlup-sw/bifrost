@@ -25,24 +25,29 @@ internal enum RunOperation
 internal delegate ValueTask<bool> AuthorizeRun(RemoteJobPrincipal principal, WorkflowRunIdentity run,
     RunOperation operation, CancellationToken cancellationToken);
 
-internal sealed record RunPosition(WorkflowRunDocument Document, bool Superseded)
+internal sealed record RunPosition(WorkflowRunDocument Document, WorkflowRunStatus Status)
 {
+    internal RunPosition(WorkflowRunDocument document, bool superseded)
+        : this(document, Classify(document, superseded ? checked(document.Run.Generation + 1) : document.Run.Generation, false))
+    {
+    }
+
+    internal static WorkflowRunStatus Classify(WorkflowRunDocument document, long? active, bool reviewing) =>
+        WorkflowRunStatus.Classify(document.Run.Generation, active, document.NextNode, document.CurrentInvocation,
+            document.TerminalOutcome, document.Rollback, reviewing);
+
     internal WorkflowSnapshot<TState> Snapshot<TState>(JsonSerializerOptions serializers)
     {
         var state = Document.State.Deserialize<TState>(serializers)!;
-        WorkflowCompletion<TState>? completion = Superseded
-            ? new WorkflowCompletion<TState>.Superseded(state)
-            : Document.TerminalOutcome switch
+        WorkflowCompletion<TState>? completion = Status is WorkflowRunStatus.Terminal terminal
+            ? terminal.Outcome switch
             {
                 EdgeKind.Superseded => new WorkflowCompletion<TState>.Superseded(state),
                 EdgeKind.Cancelled => new WorkflowCompletion<TState>.Cancelled(state),
                 EdgeKind.Success => new WorkflowCompletion<TState>.Succeeded(state),
-                EdgeKind.ReviewRequired => null,
-                null when Document.NextNode is null && Document.CurrentInvocation is null && Document.Rollback is not { Completed: false }
-                    => new WorkflowCompletion<TState>.Succeeded(state),
-                null => null,
                 var reason => new WorkflowCompletion<TState>.Failed(state, reason.ToString()),
-            };
+            }
+            : null;
         return new(state, completion);
     }
 }
@@ -86,8 +91,7 @@ internal sealed class WorkflowRunAccess(IDocumentStore documents, WorkflowTransa
             return null;
         }
 
-        await using var session = documents.QuerySession();
-        var delivery = await session.LoadAsync<WorkflowDeliveryDocument>(key, cancellationToken);
+        var delivery = await transactions.ReadDocumentAsync<WorkflowDeliveryDocument>(key, cancellationToken);
         if (delivery is null || delivery.Service != handle.Service || delivery.StateSchema != handle.StateSchema ||
             delivery.Run.Workflow != new VersionedKey(handle.Workflow, handle.Version) ||
             !await this.CanConnectAsync(delivery.Run, handle.Service, handle.StateSchema, cancellationToken))
@@ -96,7 +100,7 @@ internal sealed class WorkflowRunAccess(IDocumentStore documents, WorkflowTransa
         }
 
         var run = delivery.Run;
-        var document = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken);
+        var document = await transactions.ReadDocumentAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken);
         return document?.Run == run && document.ProducerOrigin == new WorkflowProducerOrigin(delivery.DeliveryKey, handle.StateSchema) &&
             DurableWorkflowRuns.Identifier(run, handle, delivery.DeliveryKey) == id ? run : null;
     }
@@ -125,6 +129,7 @@ internal sealed class WorkflowRunAccess(IDocumentStore documents, WorkflowTransa
             transaction,
             loaded,
             cancellationToken);
-        return new(document, active > run.Generation);
+        var reviewing = await WorkflowRunStatus.AwaitingReviewAsync(session, document.CurrentInvocation, cancellationToken);
+        return new(document, RunPosition.Classify(document, active, reviewing));
     }
 }

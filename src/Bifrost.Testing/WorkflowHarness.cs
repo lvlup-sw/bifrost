@@ -39,6 +39,10 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
     private TaskCompletionSource<LocalApprovalDecision>? decision;
     private LocalApprovalPrompt? approval;
     private LocalWorkflowRunResult<TState>? result;
+    private readonly SemaphoreSlim transition = new(1, 1);
+    private readonly TaskCompletionSource closing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Dictionary<string, int> permits = new(StringComparer.Ordinal);
+    private readonly WorkflowHarnessReplay history = new();
     private bool draining;
     private bool replaying;
     private bool disposed;
@@ -83,6 +87,21 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
         return this;
     }
 
+    /// <summary>Overrides the default single permit for a compiled dependency across all pools.</summary>
+    public WorkflowHarness<TState> WithDependencyLimit(string dependency, int limit)
+    {
+        this.RequireConfigurable();
+        ArgumentException.ThrowIfNullOrWhiteSpace(dependency);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        if (!this.service.Dispatcher.Jobs.Any(job => job.Dependency == dependency))
+        {
+            throw new ArgumentException("Unknown dependency.", nameof(dependency));
+        }
+
+        this.permits[dependency] = limit;
+        return this;
+    }
+
     /// <summary>Supplies a synchronous test result per attempt.</summary>
     public WorkflowHarness<TState> Fake<TRequest, TResult>(TypedJob<TRequest, TResult> job, Func<TRequest, TResult> handler)
     {
@@ -118,13 +137,14 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
     public Task<WorkflowHarnessProgress<TState>> AdvanceAsync(TimeSpan duration, int maxSteps, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(duration, TimeSpan.Zero);
-        return this.DriveAsync(this.clock.GetUtcNow() + duration, maxSteps, cancellationToken);
+        return this.DriveAsync(duration, maxSteps, cancellationToken);
     }
 
     /// <summary>Delivers a signal, including before the first step, and drains immediately runnable work.</summary>
     public async ValueTask<WorkflowSignalDisposition> SignalAsync<TPayload>(WorkflowSignal<TPayload> signal,
         TPayload payload, string deliveryKey, CancellationToken cancellationToken = default)
     {
+        using var lease = await this.EnterAsync(cancellationToken);
         ArgumentNullException.ThrowIfNull(signal);
         ArgumentException.ThrowIfNullOrWhiteSpace(deliveryKey);
         cancellationToken.ThrowIfCancellationRequested();
@@ -154,15 +174,11 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
     /// <summary>Resolves the pending review and drains immediately runnable work.</summary>
     public async Task DecideAsync(LocalApprovalDecision decision, CancellationToken cancellationToken = default)
     {
+        using var lease = await this.EnterAsync(cancellationToken);
         ObjectDisposedException.ThrowIf(this.disposed, this);
         if (!Enum.IsDefined(decision))
         {
             throw new ArgumentOutOfRangeException(nameof(decision));
-        }
-
-        if (decision == LocalApprovalDecision.TimedOut)
-        {
-            throw new NotSupportedException("Local approvals require an explicit approved or rejected edge.");
         }
 
         await this.FinishInputAsync(cancellationToken);
@@ -178,9 +194,17 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
     /// <summary>Recreates the local runner and replays retained inputs without invoking completed test jobs again.</summary>
     public async Task RestartAsync(CancellationToken cancellationToken = default)
     {
+        using var lease = await this.EnterAsync(cancellationToken);
         ObjectDisposedException.ThrowIf(this.disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
+        if (this.draining && ((this.run is { IsCompleted: false } && !this.paused.Task.IsCompleted) ||
+            !this.dispatcher!.WaitForIdleAsync(CancellationToken.None).IsCompletedSuccessfully))
+        {
+            throw new InvalidOperationException("Finish the outstanding handler before restarting.");
+        }
+
         await this.StopAsync();
+        this.history.Rewind();
         this.lifetime = new();
         this.clock.Reset();
         this.run = null;
@@ -201,17 +225,15 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
             }
         }
 
-        foreach (var job in this.jobs.Values)
-        {
-            job.CheckReplay();
-        }
-
+        this.history.VerifyComplete();
         this.replaying = false;
     }
 
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
+        this.closing.TrySetResult();
+        using var lease = await this.EnterAsync(CancellationToken.None, shutdown: true);
         if (!this.disposed)
         {
             this.disposed = true;
@@ -219,8 +241,27 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
         }
     }
 
-    private async Task<WorkflowHarnessProgress<TState>> DriveAsync(DateTimeOffset? target, int maxSteps, CancellationToken cancellationToken)
+    private async ValueTask<DriverLease> EnterAsync(CancellationToken token, bool shutdown = false)
     {
+        await this.transition.WaitAsync(token);
+        if (!shutdown && this.closing.Task.IsCompleted)
+        {
+            this.transition.Release();
+            throw new ObjectDisposedException(nameof(WorkflowHarness<TState>));
+        }
+
+        return new(this.transition);
+    }
+
+    private readonly record struct DriverLease(SemaphoreSlim Gate) : IDisposable
+    {
+        public void Dispose() => this.Gate.Release();
+    }
+
+    private async Task<WorkflowHarnessProgress<TState>> DriveAsync(TimeSpan? duration, int maxSteps, CancellationToken cancellationToken)
+    {
+        using var lease = await this.EnterAsync(cancellationToken);
+        var target = this.clock.GetUtcNow() + duration;
         ObjectDisposedException.ThrowIf(this.disposed, this);
         ArgumentOutOfRangeException.ThrowIfNegative(maxSteps);
         cancellationToken.ThrowIfCancellationRequested();
@@ -285,8 +326,12 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
     private async Task DrainAsync(CancellationToken cancellationToken)
     {
         this.draining = true;
-        await Task.WhenAny(this.run!, this.paused.Task).WaitAsync(cancellationToken);
-        await this.dispatcher!.WaitForIdleAsync(cancellationToken);
+        await Task.WhenAny(this.run!, this.paused.Task, this.closing.Task).WaitAsync(cancellationToken);
+        ObjectDisposedException.ThrowIf(this.closing.Task.IsCompleted, this);
+        var idle = this.dispatcher!.WaitForIdleAsync(cancellationToken);
+        await Task.WhenAny(idle, this.closing.Task).WaitAsync(cancellationToken);
+        ObjectDisposedException.ThrowIf(this.closing.Task.IsCompleted, this);
+        await idle.WaitAsync(cancellationToken);
         if (this.run is { IsCompleted: true })
         {
             this.result = await this.run.WaitAsync(cancellationToken);
@@ -321,10 +366,19 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
         }
 
         var limits = this.service.Dispatcher.Pools.ToDictionary(pool => pool.Key,
-            pool => new LocalPoolLimits { Pending = pool.Capacity, PendingPerTenant = pool.Capacity, Concurrency = 1 });
+            pool => new LocalPoolLimits
+            {
+                Pending = pool.Capacity,
+                PendingPerTenant = pool.Capacity,
+                Concurrency = 1,
+                DependencyLimits = this.service.Dispatcher.Jobs.Where(job => job.Pool == pool.Key && job.Dependency is not null)
+                    .Select(job => job.Dependency!).Distinct(StringComparer.Ordinal)
+                    .ToDictionary(name => name, name => this.permits.GetValueOrDefault(name, 1), StringComparer.Ordinal),
+            });
         this.dispatcher = new(this.service.Dispatcher, worker.Build(), this.service.Digest, limits, this.clock.Time);
         this.runner = new(this.service, this.bindings, this.dispatcher, adapters, this.clock, this.RequestApprovalAsync)
         {
+            ReplayIdentity = this.history.NextIdentity,
             UntimedSignalWaiting = this.NotifyWaiting,
         };
     }
@@ -365,8 +419,6 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
     private interface IJob
     {
         void Bind(WorkerBindings worker, LocalWorkflowJobs adapters, WorkflowHarness<TState> owner);
-
-        void CheckReplay();
     }
 
     private sealed class TestJob<TRequest, TResult>(TypedJob<TRequest, TResult> job,
@@ -374,30 +426,18 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
     {
         private readonly JsonTypeInfo<TRequest> requestInfo = (JsonTypeInfo<TRequest>)serializers.GetTypeInfo(typeof(TRequest));
         private readonly JsonTypeInfo<TResult> resultInfo = (JsonTypeInfo<TResult>)serializers.GetTypeInfo(typeof(TResult));
-        private readonly List<(JsonElement Request, JsonElement Result, ExceptionDispatchInfo? Error)> attempts = [];
-        private int replayed;
-        private bool mismatch;
+        private readonly System.Collections.Concurrent.ConcurrentQueue<JsonElement> attempts = new();
 
         internal TypedJob<TRequest, TResult> Job => job;
 
         internal ImmutableArray<TRequest> Invocations() =>
-            [.. this.attempts.Select(attempt => attempt.Request.Deserialize(this.requestInfo)!)];
+            [.. this.attempts.Select(attempt => attempt.Deserialize(this.requestInfo)!)];
 
         public void Bind(WorkerBindings worker, LocalWorkflowJobs adapters, WorkflowHarness<TState> owner)
         {
-            this.replayed = 0;
-            this.mismatch = false;
             var contract = owner.service.Worker.Jobs.Single(entry => entry.Key == job.Key);
             worker.Bind(job, contract.Handler.Id, (context, request, token) => this.InvokeAsync(owner, context, request, token));
             adapters.Bind(job, this.requestInfo, this.resultInfo);
-        }
-
-        public void CheckReplay()
-        {
-            if (this.mismatch || this.replayed != this.attempts.Count)
-            {
-                throw new InvalidOperationException($"Restart diverged while replaying '{job.Key.Name}'.");
-            }
         }
 
         private async ValueTask<TResult> InvokeAsync(WorkflowHarness<TState> owner, JobAttemptContext context,
@@ -406,28 +446,30 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
             var input = JsonSerializer.SerializeToElement(request, this.requestInfo);
             if (owner.replaying)
             {
-                if (this.replayed >= this.attempts.Count || !JsonElement.DeepEquals(input, this.attempts[this.replayed].Request))
-                {
-                    this.mismatch = true;
-                    throw new InvalidOperationException("The job input differs from the recorded attempt.");
-                }
-
-                var attempt = this.attempts[this.replayed++];
-                attempt.Error?.Throw();
-                return attempt.Result.Deserialize(this.resultInfo)!;
+                return owner.history.Read(job.Key, input, context, this.resultInfo);
             }
 
+            var pinned = owner.history.Pin(context);
+            TResult result;
             try
             {
-                var result = await handler(request, context, cancellationToken);
-                this.attempts.Add((input, JsonSerializer.SerializeToElement(result, this.resultInfo), null));
-                return result;
+                result = await handler(request, pinned, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception exception)
             {
-                this.attempts.Add((input, default, ExceptionDispatchInfo.Capture(exception)));
+                owner.history.Record(job.Key, input, pinned.EffectId, default, ExceptionDispatchInfo.Capture(exception));
+                this.attempts.Enqueue(input);
                 throw;
             }
+
+            var output = JsonSerializer.SerializeToElement(result, this.resultInfo);
+            owner.history.Record(job.Key, input, pinned.EffectId, output, null);
+            this.attempts.Enqueue(input);
+            return result;
         }
     }
 }

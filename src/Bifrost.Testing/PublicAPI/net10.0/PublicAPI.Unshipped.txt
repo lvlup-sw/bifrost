@@ -57,6 +57,7 @@ Bifrost.Testing.WorkflowHarness<TState>.NextTimer.get -> System.DateTimeOffset?
 Bifrost.Testing.WorkflowHarness<TState>.RestartAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Bifrost.Testing.WorkflowHarness<TState>.RunUntilIdleAsync(int maxSteps, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Testing.WorkflowHarnessProgress<TState>!>!
 Bifrost.Testing.WorkflowHarness<TState>.SignalAsync<TPayload>(Bifrost.Execution.WorkflowSignal<TPayload>! signal, TPayload payload, string! deliveryKey, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Execution.WorkflowSignalDisposition>
+Bifrost.Testing.WorkflowHarness<TState>.WithDependencyLimit(string! dependency, int limit) -> Bifrost.Testing.WorkflowHarness<TState>!
 Bifrost.Testing.WorkflowHarness<TState>.WorkflowHarness(Bifrost.Services.Compilation.CompiledService! service, Bifrost.Execution.Continuation.IContinuationBindings! bindings, System.Text.Json.JsonSerializerOptions! serializers, Bifrost.Contracts.WorkflowHandle<TState>! workflow, TState initialState, System.DateTimeOffset start, Bifrost.Execution.LocalWorkflowScope? scope = null) -> void
 Bifrost.Testing.WorkflowHarnessProgress<TState>
 Bifrost.Testing.WorkflowHarnessProgress<TState>.Approval.get -> Bifrost.Execution.LocalApprovalPrompt?

@@ -21,7 +21,8 @@ internal sealed partial class DeclarationInterpreter
     private bool IsSignal(ITypeSymbol type) =>
         type is INamedTypeSymbol named && this.IsType(named.OriginalDefinition, "Bifrost.Execution.WorkflowSignal`1");
 
-    private void DeclareSignal(IPropertySymbol property)
+    // Both the graph and the generated reader must derive their identity from the same initializer.
+    internal (string Name, string Schema, int Version, ITypeSymbol Payload) ReadSignalDescriptor(IPropertySymbol property)
     {
         if (!this.compilation.IsSymbolAccessibleWithin(property, this.compilation.Assembly))
         {
@@ -39,6 +40,17 @@ internal sealed partial class DeclarationInterpreter
             throw Unsupported(Argument(contract, 1), "Supply a positive signal payload version.");
         }
 
+        if (!this.CanName(payload))
+        {
+            throw Invalid(property, "Use a payload type accessible to the generated signal reader.");
+        }
+
+        return (name, schema, version, payload);
+    }
+
+    private void DeclareSignal(IPropertySymbol property)
+    {
+        var (name, schema, version, payload) = this.ReadSignalDescriptor(property);
         if (this.signals.Values.Any(signal => signal.Name == name))
         {
             throw Invalid(property, $"Declare signal '{name}' once and reuse that catalog property in every wait.");
@@ -51,6 +63,8 @@ internal sealed partial class DeclarationInterpreter
         }
 
         this.signals.Add(property, (name, schema, version, payload));
+
+        this.ContractTypes.Add(("DeclaredSignal", new VersionedKey(name, version)), [payload]);
     }
 
     private bool IsSchedule(ITypeSymbol type) => this.HasType(type, "CatalogSchedule`1") ||

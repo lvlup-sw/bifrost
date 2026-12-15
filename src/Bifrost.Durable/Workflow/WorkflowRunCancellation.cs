@@ -3,13 +3,23 @@ using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
+using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
 
 public sealed partial class DurableCoordinator
 {
-    // RollbackWorkflowAsync also accepts *completed* runs. A consumer cancellation may only win
-    // while the cursor is live, so decide eligibility and advance the existing rollback under one lock.
+    private const string FindOpenInvocationWorkIdSql = """
+        SELECT work_id
+        FROM bifrost_allocation.intent
+        WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4 AND outcome_kind IS NULL
+        LIMIT 1
+        """;
+
+    /// <remarks>
+    /// RollbackWorkflowAsync also accepts completed runs. A consumer cancellation may only win
+    /// while the cursor is live, so decide eligibility and advance the existing rollback under one lock.
+    /// </remarks>
     internal Task<RunPosition> CancelRunAsync(WorkflowRunIdentity run, string actor, bool compensate, CancellationToken cancellationToken)
     {
         var decision = Guid.NewGuid();
@@ -29,10 +39,12 @@ public sealed partial class DurableCoordinator
                     throw new UnauthorizedAccessException("Workflow unavailable.");
                 }
 
-                if (active > run.Generation || current.TerminalOutcome.HasValue || current.NextNode is null ||
+                var reviewing = await WorkflowRunStatus.AwaitingReviewAsync(context.Documents, current.CurrentInvocation, ct);
+                var position = new RunPosition(current, RunPosition.Classify(current, active, reviewing));
+                if (active != run.Generation || position.Status is not WorkflowRunStatus.Open || current.NextNode is null ||
                     current.ParentCallId.HasValue || current.Rollback is not null || (!compensate && HasPendingCompensations(current)))
                 {
-                    return new(current, active > run.Generation);
+                    return position;
                 }
 
                 var now = await DatabaseNowAsync(context, ct);
@@ -40,10 +52,36 @@ public sealed partial class DurableCoordinator
                 if (current.CurrentInvocation is { } invocation)
                 {
                     var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(invocation, ct);
+                    if (visit is null)
+                    {
+                        await using var findWork = new NpgsqlCommand(
+                            FindOpenInvocationWorkIdSql,
+                            context.Transaction.Connection,
+                            context.Transaction);
+                        findWork.Parameters.AddWithValue(run.Tenant);
+                        findWork.Parameters.AddWithValue(run.Scope);
+                        findWork.Parameters.AddWithValue(run.Generation);
+                        findWork.Parameters.AddWithValue(invocation);
+                        if (await findWork.ExecuteScalarAsync(ct) is Guid directWorkId)
+                        {
+                            var reconstructed = await WorkflowActivationStore.TryReconstructDirectVisitAsync(
+                                transactions.DataSource,
+                                context.Transaction,
+                                context.Documents,
+                                transactions.DocumentStore.Options.DatabaseSchemaName,
+                                new DispatchAddress(run.Tenant, run.Scope, run.Generation, invocation),
+                                directWorkId,
+                                activations,
+                                routes,
+                                ct);
+                            visit = reconstructed.Visit;
+                        }
+                    }
+
                     if (visit is null || visit.ForkArm is not null || visit.Visit.Intent.Run != run ||
                         visit.Visit.Intent.CursorId != current.CursorId || visit.Visit.Intent.Node != current.NextNode)
                     {
-                        return new(current, false);
+                        return position;
                     }
 
                     long revision = visit.Visit.LastOutcomeRevision;
@@ -62,7 +100,7 @@ public sealed partial class DurableCoordinator
                         if (stopped is not { Status: OutcomeStatus.Applied, Receipt: { Outcome.Kind: AllocationOutcomeKind.Cancelled } receipt })
                         {
                             await context.Transaction.RollbackAsync(savepoint, ct);
-                            return new(current, false);
+                            return position;
                         }
 
                         await context.Transaction.ReleaseAsync(savepoint, ct);
@@ -70,7 +108,7 @@ public sealed partial class DurableCoordinator
                     }
                     else
                     {
-                        return new(current, false);
+                        return position;
                     }
 
                     context.Documents.Store(visit with
@@ -83,7 +121,7 @@ public sealed partial class DurableCoordinator
                 }
                 else if (execution.Table.Nodes[current.NextNode].Kind is not (NodeKind.Sleep or NodeKind.Signal or NodeKind.Approval))
                 {
-                    return new(current, false);
+                    return position;
                 }
 
                 var cancelling = current with
@@ -94,7 +132,7 @@ public sealed partial class DurableCoordinator
                 context.Record(run, "CancellationRequested", current.NextNode, now, decision);
                 var (saved, _) = await this.AdvanceRollbackAsync(context, cancelling, execution, now, ct,
                     current.CurrentInvocation ?? current.LastTerminalInvocation);
-                return new(saved, false);
+                return new(saved, RunPosition.Classify(saved, active, false));
             }, cancellationToken);
     }
 }

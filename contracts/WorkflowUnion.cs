@@ -7,7 +7,9 @@ namespace Bifrost.Contracts;
 /// <summary>Lets host preflight inspect the actual readers covered by the converter's registered tags and schemas.</summary>
 internal interface IWorkflowUnionReader
 {
-    IEnumerable<JsonTypeInfo> CaseReaders { get; }
+    IEnumerable<(string Tag, string Schema, JsonTypeInfo Reader)> CaseContracts { get; }
+
+    IEnumerable<JsonTypeInfo> CaseReaders => CaseContracts.Select(item => item.Reader);
 }
 
 /// <summary>Encodes a business decision with a stable case tag and schema independent of its CLR representation.</summary>
@@ -19,7 +21,8 @@ public abstract class WorkflowUnionConverter<TUnion> : JsonConverter<TUnion>, IW
     private readonly Dictionary<string, Case> byTag = new(StringComparer.Ordinal);
     private readonly Dictionary<Type, Case> byType = [];
 
-    IEnumerable<JsonTypeInfo> IWorkflowUnionReader.CaseReaders => byTag.Values.Select(item => item.Metadata);
+    IEnumerable<(string Tag, string Schema, JsonTypeInfo Reader)> IWorkflowUnionReader.CaseContracts =>
+        byTag.Values.Select(item => (item.Tag, item.Schema, item.Metadata));
 
     /// <summary>Registers one stable identity and one typed codec per case.</summary>
     /// <param name="unwrap">Extracts the active case, or null for an uninitialized decision.</param>

@@ -132,12 +132,9 @@ public sealed class WorkflowHistoryReader(IDocumentStore documents)
             throw new UnauthorizedAccessException("Workflow unavailable.");
         }
 
-        bool terminal = active[0] > run.Generation || position.TerminalOutcome switch
-        {
-            EdgeKind.ReviewRequired => false,
-            null => position.NextNode is null && position.CurrentInvocation is null && position.Rollback is not { Completed: false },
-            _ => true,
-        };
+        var reviewing = await WorkflowRunStatus.AwaitingReviewAsync(session, position.CurrentInvocation, cancellationToken);
+        bool terminal = WorkflowRunStatus.Classify(run.Generation, active[0], position.NextNode, position.CurrentInvocation,
+            position.TerminalOutcome, position.Rollback, reviewing) is WorkflowRunStatus.Terminal;
 
         var history = session.Query<WorkflowHistoryDocument>().Where(row => row.RunId == runId);
         var first = await history.OrderBy(row => row.Entry.Sequence)
@@ -194,7 +191,8 @@ public static class WorkflowHistoryRegistration
     /// Enable capture on all participating hosts before admission. Typed observation requires a retained start
     /// and throws <see cref="NotSupportedException"/> when capture from admission cannot be established.
     /// Resume after the last processed cursor. Earlier checkpoints may replay updates, so deduplicate by
-    /// run ID and sequence. A missing retained range raises <see cref="WorkflowHistoryGapException"/>.
+    /// run ID and sequence. A watch ends after draining a terminal revision. To see a later operator
+    /// rollback, reconnect with the last processed cursor and read the new snapshot. A missing retained range raises <see cref="WorkflowHistoryGapException"/>.
     /// </remarks>
     public static IServiceCollection AddWorkflowHistory(this IServiceCollection services)
     {

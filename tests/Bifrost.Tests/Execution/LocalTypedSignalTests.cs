@@ -60,6 +60,10 @@ public sealed class LocalTypedSignalTests
         await Assert.That(() => catalog.Add(Payment, new JsonSerializerOptions())).Throws<NotSupportedException>();
         catalog.Add(Payment, JsonSerializerOptions.Web);
         catalog.Validate();
+        await Assert.That(() => catalog.Add(new WorkflowSignal<int>("late", new("payment.v1", 1)), JsonSerializerOptions.Web))
+            .Throws<InvalidOperationException>();
+        await Assert.That(await fixture.Runner.SignalAsync(Reminder, Scope, catalog, Payment, 1, "swap"))
+            .IsEqualTo(WorkflowSignalDisposition.Conflict);
         await Assert.That(() => catalog.Add(new WorkflowSignal<string>("other", new("payment.v1", 1)), JsonSerializerOptions.Web))
             .Throws<InvalidOperationException>();
     }

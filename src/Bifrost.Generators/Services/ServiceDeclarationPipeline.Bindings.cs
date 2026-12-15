@@ -163,17 +163,25 @@ internal static partial class ServiceDeclarationPipeline
             .Append("            this.json = json;\n");
         if (signals.Length != 0)
         {
+            var interpreter = new DeclarationInterpreter(compilation, null, CancellationToken.None);
             source.Append("            this.signalReaders = [\n");
             foreach (var property in signals)
             {
                 var member = catalog.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ".@" + property.Name;
-                var payload = ((INamedTypeSymbol)property.Type).TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                source.Append("                (").Append(member).Append(".Name, ").Append(member).Append(".Contract.Schema, ")
-                    .Append(member).Append(".Contract.Version, json.GetTypeInfo(typeof(").Append(payload).Append("))),\n");
+                var (name, schema, version, payload) = interpreter.ReadSignalDescriptor(property);
+                source.Append("                this.ResolveSignalReader<").Append(payload.ToDisplayString(BindingTypeFormat)).Append(">(")
+                    .Append(member).Append(", ").Append(Quoted(name)).Append(", ").Append(Quoted(schema)).Append(", ")
+                    .Append(version.ToString(CultureInfo.InvariantCulture)).Append("),\n");
             }
 
             source.Append("            ];\n        }\n\n")
-                .Append("        private readonly ").Append(Immutable).Append("ImmutableArray<").Append(SignalReader).Append("> signalReaders;\n");
+                .Append("        private readonly ").Append(Immutable).Append("ImmutableArray<").Append(SignalReader).Append("> signalReaders;\n\n")
+                .Append("        private ").Append(SignalReader).Append(" ResolveSignalReader<TPayload>(")
+                .Append("global::Bifrost.Execution.WorkflowSignal<TPayload> signal, string name, string schema, int version)\n        {\n")
+                .Append("            if (signal is null || signal.Name != name || signal.Contract.Schema != schema || signal.Contract.Version != version)\n")
+                .Append("            {\n                throw new global::System.InvalidOperationException(\"Signal '\" + name + \"' no longer matches its generated contract.\");\n            }\n")
+                .Append("            var reader = (").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<TPayload>)this.json.GetTypeInfo(typeof(TPayload));\n")
+                .Append("            return (name, schema, version, reader);\n        }\n\n");
             AppendSignalEnumeration(source, "this.signalReaders");
         }
         else
