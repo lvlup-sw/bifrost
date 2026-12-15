@@ -9,6 +9,8 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+## [4.1.0-rc.8] - 2026-12-14
+
 ### Workflow consumption (#545)
 
 - Start or reopen a typed run through `IWorkflowRunClient`. Keep the receipt and replay flag, use the same `WorkflowSignal<TPayload>` for waits and sends, and request cancellation separately from cancelling an observer.
@@ -1978,7 +1980,8 @@ First stable release of the Bifrost library for building production-grade agenti
 - Transactional outbox pattern
 - Time-travel debugging via event replay
 
-[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.1.0-rc.7...HEAD
+[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.1.0-rc.8...HEAD
+[4.1.0-rc.8]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.8
 [4.1.0-rc.7]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.7
 [4.1.0-rc.6]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.6
 [4.1.0-rc.5]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.5

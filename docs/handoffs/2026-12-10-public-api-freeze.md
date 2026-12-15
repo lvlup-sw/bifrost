@@ -1,7 +1,7 @@
 # Public API freeze for GA: consumer-upgrade notice
 
 **Date:** 2026-12-10
-**Status:** Ships in 4.1.0. Requires `LevelUp.Bifrost.Contracts` 0.28.0.
+**Status:** Shipped in 4.1.0-rc.8. Requires `LevelUp.Bifrost.Contracts` 0.28.0.
 **Source:** [#449](https://github.com/lvlup-sw/bifrost/issues/449), design `docs/designs/2026-12-10-public-api-freeze.md`
 **Consumers:** basileus, the delivery steward, valkyrie, dynatoi
 
