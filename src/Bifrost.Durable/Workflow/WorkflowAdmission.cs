@@ -125,7 +125,7 @@ public sealed partial class DurableCoordinator
         Guid id = WorkflowRunDocument.Key(request.Proposed);
         var origin = new WorkflowProducerOrigin(deliveryKey, stateSchema);
 
-        if (audience is StartAudience.Receipt &&
+        if (audience is StartAudience.Receipt or StartAudience.Typed &&
             !candidateLoaded &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
             transactions.FastPathEnabled &&
@@ -133,23 +133,40 @@ public sealed partial class DurableCoordinator
             grant.Generation == 1 &&
             (grant.Scope is null || string.Equals(grant.Scope, deliveryKey, StringComparison.Ordinal)))
         {
-            if (!DurableTracing.Source.HasListeners())
+            var kernelResult = !DurableTracing.Source.HasListeners()
+                ? await this.TryStartProducerOnKernelAsync(
+                    kernelService,
+                    request.Principal,
+                    request.Job,
+                    request.Proposed.Workflow,
+                    request.StateSchema,
+                    request.State,
+                    request.DeliveryKey,
+                    request.Grant,
+                    id,
+                    request.Proposed,
+                    cancellationToken)
+                : await DurableTracing.TraceWorkflowStartAsync(
+                    key.Name,
+                    key.Version,
+                    grant.Generation,
+                    request.Delivery,
+                    () => this.TryStartProducerOnKernelAsync(
+                        kernelService,
+                        request.Principal,
+                        request.Job,
+                        request.Proposed.Workflow,
+                        request.StateSchema,
+                        request.State,
+                        request.DeliveryKey,
+                        request.Grant,
+                        id,
+                        request.Proposed,
+                        cancellationToken));
+            if (kernelResult is not null)
             {
-                return await this.StartProducerOnKernelOrFallbackAsync(
-                    kernelService,
-                    request,
-                    cancellationToken);
+                return kernelResult;
             }
-
-            return await DurableTracing.TraceWorkflowStartAsync(
-                key.Name,
-                key.Version,
-                grant.Generation,
-                request.Delivery,
-                () => this.StartProducerOnKernelOrFallbackAsync(
-                    kernelService,
-                    request,
-                    cancellationToken));
         }
 
         if (!candidateLoaded &&
@@ -195,38 +212,6 @@ public sealed partial class DurableCoordinator
             () => transactions.ExecuteScopedAsync<WorkflowStartResult?>(ExecutionTransaction.Request, request.Delivery, null,
                 new RecoveryScope(principal.TenantId, request.Proposed.Scope),
                 (context, token) => this.StageProducerStartAsync(context, authorized, token), cancellationToken));
-    }
-
-    private async Task<WorkflowStartResult> StartProducerOnKernelOrFallbackAsync(
-        EmbeddedWorkflowKernelService kernelService,
-        AdmissionRequest request,
-        CancellationToken cancellationToken)
-    {
-        var kernelResult = await this.TryStartProducerOnKernelAsync(
-            kernelService,
-            request.Principal,
-            request.Job,
-            request.Proposed.Workflow,
-            request.StateSchema,
-            request.State,
-            request.DeliveryKey,
-            request.Grant,
-            WorkflowRunDocument.Key(request.Proposed),
-            request.Proposed,
-            cancellationToken);
-        if (kernelResult is not null)
-        {
-            return kernelResult;
-        }
-
-        var fallback = await transactions.ExecuteScopedAsync<WorkflowStartResult?>(
-            ExecutionTransaction.Request,
-            request.Delivery,
-            null,
-            new RecoveryScope(request.Principal.TenantId, request.Proposed.Scope),
-            (context, token) => this.StageProducerStartAsync(context, new AuthorizedStart.DirectReceipt(request), token),
-            cancellationToken);
-        return fallback ?? new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
     }
 
     internal Task<WorkflowStartResult?> StageProducerStartFromBatchFallbackAsync(

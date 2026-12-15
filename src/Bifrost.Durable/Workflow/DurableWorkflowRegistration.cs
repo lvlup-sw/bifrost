@@ -200,7 +200,10 @@ public static class DurableWorkflowRegistration
         }
 
         useStorage(options);
-        if (configuredWorkflowOptions?.UseWorkflowKernel == true)
+        bool useWorkflowKernel = configuredWorkflowOptions?.UseWorkflowKernel ?? true;
+        if (useWorkflowKernel
+            && roles.Any(role => role.Role == ServiceRole.Dispatcher)
+            && roles.Any(role => role.Role == ServiceRole.Coordinator))
         {
             DurableSchemaPreflight.Register(options.Services, "workflow");
         }
@@ -262,7 +265,7 @@ public static class DurableWorkflowRegistration
             options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
         }
 
-        if (configuredWorkflowOptions?.UseWorkflowKernel == true
+        if (useWorkflowKernel
             && roles.Any(role => role.Role == ServiceRole.Dispatcher)
             && roles.Any(role => role.Role == ServiceRole.Coordinator))
         {

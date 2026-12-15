@@ -882,18 +882,11 @@ public sealed partial class WorkflowCoordinatorTests
                         hosted = [.. hosted, Check(RoleArtifacts.Requirements(retainedService.Dispatcher)), Check(RoleArtifacts.Requirements(retainedService.Worker))];
                     }
 
-                    if (useWorkflowKernel)
-                    {
-                        options.UseBifrostDurableWorkflow(
-                            connection,
-                            new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
-                            workflowOptions => workflowOptions.UseWorkflowKernel = true,
-                            hosted);
-                    }
-                    else
-                    {
-                        options.UseBifrostDurableWorkflow(connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" }, hosted);
-                    }
+                    options.UseBifrostDurableWorkflow(
+                        connection,
+                        new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
+                        workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel,
+                        hosted);
 
                     if (polling is null)
                     {

@@ -16,9 +16,9 @@ public sealed record DurableWorkflowOptions
 
     /// <summary>
     /// Runs qualifying sequential dispatch workflows on the shared PostgreSQL workflow kernel instead of writing Marten
-    /// run, visit, result, and delivery documents.
+    /// run, visit, result, and delivery documents. Defaults to <see langword="true"/>.
     /// </summary>
-    public bool UseWorkflowKernel { get; set; }
+    public bool UseWorkflowKernel { get; set; } = true;
 
     /// <summary>Emits coalesced PostgreSQL <c>pg_notify</c> wakes after committing pending pool reservations for cross-process <see cref="Allocation.PostgresWorkDispatcher"/> consumers.</summary>
     public bool EnableRemotePoolNotify { get; set; }

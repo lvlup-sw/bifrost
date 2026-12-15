@@ -75,7 +75,8 @@ public sealed partial class DurableCoordinator
             job.Service,
             firstIntent?.InvocationId,
             firstCursorId,
-            firstIntent?.OperationKey);
+            firstIntent?.OperationKey,
+            DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey));
         string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
 
         var transition = new EmbeddedKernelTransition(
