@@ -9,9 +9,18 @@
 [![Publish NuGet](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/publish.yml?label=publish)](https://github.com/lvlup-sw/bifrost/actions/workflows/publish.yml)
 [![License: BSL 1.1 / Apache-2.0](https://img.shields.io/badge/License-BSL%201.1%20%2F%20Apache--2.0-007ec6)](LICENSE)
 
-**Bifrost runs durable background jobs and workflows for .NET 10 and .NET 11 on the PostgreSQL you already have.** Start embedded in-process with bounded, tenant-fair job pools, or deploy `LevelUp.Bifrost.Server` over HTTP/2 alongside stateless `LevelUp.Bifrost.Server.Sdk` workers without operating a second storage engine beyond PostgreSQL.
+**Run durable jobs and workflows in .NET 10 or .NET 11 with PostgreSQL.** Limit how much work each tenant can run, pause for a decision, and reconnect after a restart using the saved run ID.
 
-[Read the Bifrost docs](https://lvlup-sw.github.io/bifrost/) · [Explore the live benchmarks](https://bifrost.lvlup.software/)
+[Run the invoice example](docs/src/content/docs/guide/first-workflow.md) · [Read the docs](https://lvlup-sw.github.io/bifrost/) · [Explore the qualification results](https://bifrost.lvlup.software/v4-2)
+
+<a href="https://bifrost.lvlup.software/v4-2">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-snapshot-dark.svg">
+    <img src="docs/images/benchmark-snapshot.svg" alt="Provisional three-step workflows per second for 2,048 runs. Embedded rose from 1,270.8 to 6,138.5 with the kernel enabled. HTTP/2 server rose from 1,472.7 to 3,388.4 compared with v4.2.0." width="960">
+  </picture>
+</a>
+
+[Benchmark conditions and missed targets](#benchmarks)
 
 ## Cap concurrent work with a bounded pool
 
@@ -23,11 +32,13 @@ Send both kinds of work to one bounded pool:
 
 Start in memory, then switch to PostgreSQL when accepted work must survive a restart, without Redis, RabbitMQ, or an orchestrator cluster. If the connection drops after acceptance, the caller resubmits with the same delivery key to recover the original receipt. [Receipt recovery example](tests/bifrost-one-job-smoke/Program.cs)
 
-## How it works
+## Choose a durable host
+
+Run handlers in your application with [embedded PostgreSQL](docs/src/content/docs/reference/configuration.md), or deploy [Bifrost.Server and stateless SDK workers](docs/src/content/docs/guide/server.md) separately. Both keep durable state in PostgreSQL.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/execution-ownership-dark.svg">
-  <img src="docs/images/execution-ownership.svg" alt="On-demand calls and Quartz schedules enter one bounded pool. Admission runs, queues or refuses each job and returns a receipt. A PostgreSQL wake lets the dispatch policy pick the next job, and your typed handler runs it under a lease. Run state and outbox messages commit in one transaction, and the outbox resumes durable workflows, whose steps re-enter the same pool." width="960">
+  <img src="docs/images/execution-ownership.svg" alt="An embedded host runs the coordinator and handler in one process. Bifrost.Server dispatches to SDK workers over HTTP/2. Both store receipts, leases and workflow state in PostgreSQL." width="960">
 </picture>
 
 When a single job grows into a multi-step business process, keep the same runtime:
@@ -208,7 +219,7 @@ Switch the pool to keyed priority to put interactive turns ahead of background s
 
 In the [December 14 qualification run](docs/architecture/benchmarks/2026-12-14-t2-kernel-certification.md), candidate `25fe4c34` completed **6,138.5 embedded** and **3,388.4 HTTP/2 server workflows per second**. These are five-round medians for 2,048 three-step workflows with 64 warmup runs. The embedded host opted into the shared kernel.
 
-Compared with v4.2.0, the rates were 4.830× and 2.301× respectively. The server narrowly missed its 2.31× target. Single-job server WAL exceeded the budget and KeyedRelaxed throughput fell about 17%. See the [raw rounds](docs/architecture/benchmarks/528-t07-t2-gate-ab.csv) and [kernel eligibility](docs/src/content/docs/reference/configuration.md) before applying these provisional results to your workload.
+Compared with v4.2.0, the rates were 4.830× and 2.301× respectively. The server narrowly missed its 2.31× target. The server wrote 920.1 bytes of write-ahead log per job against a 900-byte target. KeyedRelaxed throughput fell about 17%. See the [raw rounds](docs/architecture/benchmarks/528-t07-t2-gate-ab.csv) and [kernel eligibility](docs/src/content/docs/reference/configuration.md) before applying these provisional results to your workload.
 
 ## Licensing
 
