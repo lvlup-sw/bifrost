@@ -210,38 +210,43 @@ public sealed partial class DurableCoordinator
         Guid id = WorkflowRunDocument.Key(request.Proposed);
         var origin = new WorkflowProducerOrigin(deliveryKey, stateSchema);
 
-        if (audience is StartAudience.Typed &&
-            !candidateLoaded &&
-            transactions.EmbeddedKernel is { IsReady: true })
-        {
-            string defaultScope = $"workflow-start-{request.Delivery:N}";
-            string? alternateScope = string.Equals(scope, defaultScope, StringComparison.Ordinal)
-                ? (string.Equals(scope, deliveryKey, StringComparison.Ordinal) ? null : deliveryKey)
-                : defaultScope;
-            if (alternateScope is not null)
-            {
-                var existingAlternate = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
-                    transactions.DataSource,
-                    principal.TenantId,
-                    key.Name,
-                    key.Version,
-                    alternateScope,
-                    cancellationToken);
-                if (existingAlternate?.Origin?.DeliveryId == request.Delivery)
-                {
-                    return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
-                }
-            }
-        }
-
         if (audience is StartAudience.Receipt or StartAudience.Typed &&
             !candidateLoaded &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
             transactions.FastPathEnabled &&
-            !transactions.RecordHistoryEnabled &&
-            grant.Generation == 1 &&
-            (grant.Scope is null || string.Equals(grant.Scope, deliveryKey, StringComparison.Ordinal)))
+            grant.Generation == 1)
         {
+            int currentMode = grant.Scope is null
+                ? 1
+                : (string.Equals(grant.Scope, deliveryKey, StringComparison.Ordinal) ? 2 : 4);
+            if (audience is StartAudience.Typed || currentMode == 4)
+            {
+                int observedModes = await kernelService.ObserveScopeModeAsync(key, currentMode, cancellationToken);
+                if ((observedModes & ~currentMode) != 0 || currentMode == 4)
+                {
+                    if ((observedModes & 8) != 0 &&
+                        await this.ReadDeliveryAsync(principal, job, deliveryKey, cancellationToken) is { } existingDoc &&
+                        existingDoc.Run != request.Proposed)
+                    {
+                        return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+                    }
+
+                    var existingByDelivery = await EmbeddedWorkflowKernelStore.TryReadKernelRunByDeliveryIdAsync(
+                        transactions.DataSource,
+                        transactions.DocumentStore.Options.DatabaseSchemaName,
+                        principal.TenantId,
+                        key.Name,
+                        key.Version,
+                        request.Delivery,
+                        cancellationToken);
+                    if (existingByDelivery is not null &&
+                        !string.Equals(existingByDelivery.Scope, scope, StringComparison.Ordinal))
+                    {
+                        return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+                    }
+                }
+            }
+
             var kernelResult = !DurableTracing.Source.HasListeners()
                 ? await this.TryStartProducerOnKernelAsync(
                     kernelService,
@@ -491,6 +496,21 @@ public sealed partial class DurableCoordinator
             return existingKernelResult;
         }
 
+        var existingKernelDelivery = await EmbeddedWorkflowKernelStore.TryReadKernelRunByDeliveryIdOnConnectionAsync(
+            transactions.DataSource,
+            context.Transaction.Connection!,
+            context.Transaction,
+            transactions.DocumentStore.Options.DatabaseSchemaName,
+            principal.TenantId,
+            key.Name,
+            key.Version,
+            delivery,
+            token);
+        if (existingKernelDelivery is not null)
+        {
+            return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+        }
+
         if (job.Service != activation.Service || !activations.Current.Coordinator.Workflows.Any(flow => flow.Key == key && flow.StateSchema == stateSchema))
         {
             return new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest);
@@ -548,6 +568,7 @@ public sealed partial class DurableCoordinator
             AdmissionVersion = 1,
             AdmissionReceipt = receipt,
         });
+        transactions.EmbeddedKernel?.RecordDocumentScopeMode(key);
         return new WorkflowStartResult.Accepted(receipt, false);
     }
 
