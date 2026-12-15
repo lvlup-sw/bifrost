@@ -180,17 +180,11 @@ public sealed class PostgresWorkflowBuilder
         ArgumentNullException.ThrowIfNull(routes);
         ArgumentNullException.ThrowIfNull(limits);
         ArgumentNullException.ThrowIfNull(polling);
-        Action<DurableWorkflowOptions>? configureWorkflow = null;
-        if (configure is not null)
+        // This host owns both coordinator and dispatcher. Split-role registrations stay opt-in.
+        void ConfigureWorkflow(DurableWorkflowOptions options)
         {
-            var probe = new DurableWorkflowOptions();
-            configure(probe);
-            if (probe.UseWorkflowKernel)
-            {
-                throw new InvalidOperationException("IWorkflowRunClient requires document-backed workflow storage. Leave UseWorkflowKernel false when calling AddAllRoles.");
-            }
-
-            configureWorkflow = configure;
+            options.UseWorkflowKernel = true;
+            configure?.Invoke(options);
         }
 
         var services = this.builder.Services;
@@ -238,46 +232,24 @@ public sealed class PostgresWorkflowBuilder
         HostActivationCheck[] roleChecks = [.. checks];
         if (this.dataSource is { } callerDataSource)
         {
-            if (configureWorkflow is not null)
-            {
-                this.options.UseBifrostDurableWorkflow(_ => callerDataSource, this.schemas, configureWorkflow, roleChecks);
-            }
-            else
-            {
-                this.options.UseBifrostDurableWorkflow(_ => callerDataSource, this.schemas, roleChecks);
-            }
-
+            this.options.UseBifrostDurableWorkflow(_ => callerDataSource, this.schemas, ConfigureWorkflow, roleChecks);
             DurableWorkflowRegistration.UseCallerDataSource(services, callerDataSource);
         }
         else if (this.dataSourceFactory is { } containerFactory)
         {
-            if (configureWorkflow is not null)
-            {
-                this.options.UseBifrostDurableWorkflow(containerFactory, this.schemas, configureWorkflow, roleChecks);
-            }
-            else
-            {
-                this.options.UseBifrostDurableWorkflow(containerFactory, this.schemas, roleChecks);
-            }
-        }
-        else if (this.configureDataSource is { } dataSourceCallback)
-        {
-            if (configureWorkflow is not null)
-            {
-                this.options.UseBifrostDurableWorkflow(this.connectionString!, dataSourceCallback, this.schemas, configureWorkflow, roleChecks);
-            }
-            else
-            {
-                this.options.UseBifrostDurableWorkflow(this.connectionString!, dataSourceCallback, this.schemas, roleChecks);
-            }
-        }
-        else if (configureWorkflow is not null)
-        {
-            this.options.UseBifrostDurableWorkflow(this.connectionString!, this.schemas, configureWorkflow, roleChecks);
+            this.options.UseBifrostDurableWorkflow(containerFactory, this.schemas, ConfigureWorkflow, roleChecks);
         }
         else
         {
-            this.options.UseBifrostDurableWorkflow(this.connectionString!, this.schemas, roleChecks);
+            string connection = DurableWorkflowRegistration.SizeConnectionPool(this.connectionString!, polling.MaxOwned);
+            if (this.configureDataSource is { } dataSourceCallback)
+            {
+                this.options.UseBifrostDurableWorkflow(connection, dataSourceCallback, this.schemas, ConfigureWorkflow, roleChecks);
+            }
+            else
+            {
+                this.options.UseBifrostDurableWorkflow(connection, this.schemas, ConfigureWorkflow, roleChecks);
+            }
         }
 
         this.options.UseBifrostWorkflowSupervisor(polling);

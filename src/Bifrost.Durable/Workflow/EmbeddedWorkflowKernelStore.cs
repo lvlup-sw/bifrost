@@ -148,7 +148,7 @@ internal static class EmbeddedWorkflowKernelStore
          FROM bifrost_server.workflow_run AS wr
         WHERE wr.service_schema = $1
           AND wr.tenant = $2
-          AND wr.scope = $3
+          AND ($3::text IS NULL OR wr.scope = $3)
           AND wr.run_id = $4
         """;
 
@@ -480,7 +480,7 @@ internal static class EmbeddedWorkflowKernelStore
         NpgsqlTransaction? transaction,
         string serviceSchema,
         string tenant,
-        string scope,
+        string? scope,
         Guid runId,
         CancellationToken cancellationToken)
     {
@@ -492,7 +492,7 @@ internal static class EmbeddedWorkflowKernelStore
         await using var cmd = new NpgsqlCommand(ReadKernelRunByRunIdSql, connection, transaction);
         cmd.Parameters.AddWithValue(serviceSchema);
         cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(scope);
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)scope ?? DBNull.Value);
         cmd.Parameters.AddWithValue(runId);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);

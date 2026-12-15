@@ -25,7 +25,10 @@ internal abstract record StartAudience
 
     internal sealed record Receipt : StartAudience;
 
-    internal sealed record Typed(WorkflowRunAccess Access) : StartAudience;
+    internal sealed record Typed(WorkflowRunAccess Access) : StartAudience
+    {
+        internal bool Kernel { get; set; }
+    }
 }
 
 public sealed partial class DurableCoordinator
@@ -59,7 +62,7 @@ public sealed partial class DurableCoordinator
 
         internal sealed record DirectReceipt(AdmissionRequest Start) : AuthorizedStart(Start);
 
-        internal sealed record Observed(AdmissionRequest Start, WorkflowDeliveryDocument? Candidate) : AuthorizedStart(Start);
+        internal sealed record Observed(AdmissionRequest Start, WorkflowDeliveryDocument? Candidate, StartAudience.Typed? Typed = null) : AuthorizedStart(Start);
     }
 
     private AdmissionRequest? PrepareRequest(RemoteJobPrincipal principal, JobKeyV1 job, VersionedKey key, string stateSchema,
@@ -125,31 +128,40 @@ public sealed partial class DurableCoordinator
         Guid id = WorkflowRunDocument.Key(request.Proposed);
         var origin = new WorkflowProducerOrigin(deliveryKey, stateSchema);
 
-        if (audience is StartAudience.Receipt &&
-            !candidateLoaded &&
+        if (!candidateLoaded &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
             transactions.FastPathEnabled &&
             !transactions.RecordHistoryEnabled &&
             grant.Generation == 1 &&
             (grant.Scope is null || string.Equals(grant.Scope, deliveryKey, StringComparison.Ordinal)))
         {
-            if (!DurableTracing.Source.HasListeners())
+            if (audience is StartAudience.Typed consumer)
+            {
+                // Only a fresh insert may use the proposed identity. Replays must go through
+                // the locked admission path and validate the recorded activation.
+                var result = await DurableTracing.TraceWorkflowStartAsync(
+                    key.Name, key.Version, grant.Generation, request.Delivery,
+                    () => this.TryStartProducerOnKernelAsync(kernelService, principal, job, key, stateSchema,
+                        state, deliveryKey, grant, id, request.Proposed, cancellationToken));
+                if (result is not null)
+                {
+                    consumer.Kernel = result is WorkflowStartResult.Accepted;
+                    return result;
+                }
+            }
+            else if (!DurableTracing.Source.HasListeners())
             {
                 return await this.StartProducerOnKernelOrFallbackAsync(
                     kernelService,
                     request,
                     cancellationToken);
             }
-
-            return await DurableTracing.TraceWorkflowStartAsync(
-                key.Name,
-                key.Version,
-                grant.Generation,
-                request.Delivery,
-                () => this.StartProducerOnKernelOrFallbackAsync(
-                    kernelService,
-                    request,
-                    cancellationToken));
+            else
+            {
+                return await DurableTracing.TraceWorkflowStartAsync(
+                    key.Name, key.Version, grant.Generation, request.Delivery,
+                    () => this.StartProducerOnKernelOrFallbackAsync(kernelService, request, cancellationToken));
+            }
         }
 
         if (!candidateLoaded &&
@@ -190,7 +202,7 @@ public sealed partial class DurableCoordinator
 
         AuthorizedStart authorized = audience is StartAudience.Receipt && !candidateLoaded
             ? new AuthorizedStart.DirectReceipt(request)
-            : new AuthorizedStart.Observed(request, candidate);
+            : new AuthorizedStart.Observed(request, candidate, audience as StartAudience.Typed);
         return await DurableTracing.TraceWorkflowStartAsync(key.Name, key.Version, grant.Generation, request.Delivery,
             () => transactions.ExecuteScopedAsync<WorkflowStartResult?>(ExecutionTransaction.Request, request.Delivery, null,
                 new RecoveryScope(principal.TenantId, request.Proposed.Scope),
@@ -394,6 +406,12 @@ public sealed partial class DurableCoordinator
             context, principal, job, key, stateSchema, state, deliveryKey, grant, scope, token);
         if (existingKernelResult is not null)
         {
+            if (authorized is AuthorizedStart.Observed { Typed: { } consumer } &&
+                existingKernelResult is WorkflowStartResult.Accepted)
+            {
+                consumer.Kernel = true;
+            }
+
             return existingKernelResult;
         }
 

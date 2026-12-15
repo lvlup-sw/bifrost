@@ -603,6 +603,20 @@ public static class DurableWorkflowRegistration
         return builder;
     }
 
+    // Size only Bifrost-owned pools. Preserve explicit connection budgets, including the driver default.
+    internal static string SizeConnectionPool(string connectionString, int capacity)
+    {
+        var builder = new NpgsqlConnectionStringBuilder(connectionString);
+        var raw = new DbConnectionStringBuilder { ConnectionString = builder.ConnectionString };
+        if (builder.Pooling && !raw.ContainsKey("Maximum Pool Size") && !raw.ContainsKey("MaxPoolSize")
+            && capacity > builder.MaxPoolSize)
+        {
+            builder.MaxPoolSize = capacity;
+        }
+
+        return builder.ConnectionString;
+    }
+
     internal static NpgsqlConnectionStringBuilder ApplyDefaultDataSourceSettings(string connectionString)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);

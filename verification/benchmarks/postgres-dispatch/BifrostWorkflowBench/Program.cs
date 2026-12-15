@@ -26,7 +26,7 @@ namespace BifrostWorkflowBench;
 /// <summary>
 /// The Bifrost arm of the workflow workload: a generated three-step workflow on the trusted single-host topology the
 /// Durable README documents (in-process worker, supervisor polling, batch dispatch at its default), started through
-/// <see cref="IWorkflowClient"/>.
+/// <see cref="IWorkflowRunClient"/>.
 /// </summary>
 /// <remarks>
 /// Each cell creates a fresh database, starts the host, drains a warm-up of 64 runs, then starts the measured runs from
@@ -42,12 +42,16 @@ internal static class Program
     private const int Steps = 3;
     private static readonly int PollMs = int.TryParse(Environment.GetEnvironmentVariable("BENCH_SUPERVISOR_POLL_MS"), CultureInfo.InvariantCulture, out int ms) ? ms : 10;
 
-    /// <summary>
-    /// When <c>BIFROST_BENCH_WORKFLOW_KERNEL=1</c>, qualifying runs use the shared workflow kernel.
-    /// The product default stays off until the next major release (DR-9).
-    /// </summary>
-    private static readonly bool UseWorkflowKernel =
-        string.Equals(Environment.GetEnvironmentVariable("BIFROST_BENCH_WORKFLOW_KERNEL"), "1", StringComparison.Ordinal);
+    // Unset exercises the public host defaults. Explicit modes are for diagnosis.
+    private static readonly bool? KernelOverride = Environment.GetEnvironmentVariable("BIFROST_BENCH_WORKFLOW_KERNEL") switch
+    {
+        "0" => false,
+        "1" => true,
+        null => null,
+        _ => throw new ArgumentException("BIFROST_BENCH_WORKFLOW_KERNEL must be 0 or 1."),
+    };
+
+    private static bool UseWorkflowKernel => KernelOverride ?? true;
 
     public static async Task Main(string[] args)
     {
@@ -80,27 +84,26 @@ internal static class Program
         await ExecAsync(monitorConn, $"CREATE DATABASE {dbName}");
         try
         {
-            string connection = $"{hostConn};Database={dbName};Application Name=bifrost-worker;Maximum Pool Size=128";
+            string connection = $"{hostConn};Database={dbName};Application Name=bifrost-worker";
             var graph = BenchFlow.CompiledService;
             string digest = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(typeof(Program).Assembly.Location)));
             var bindings = new BenchFlowContinuationBindings(BenchJson.Default.Options).Activate(graph.Coordinator, digest);
-            var activation = ActivationManifest.Create(graph.Coordinator, graph.Worker, digest, bindings.Bindings, bindings.Readers,
-                graph.Worker.Jobs.Select(job => new ActivatedJobExecutable(job.Key, job.Handler.Id, digest, digest, digest, digest)),
-                JsonSerializer.SerializeToElement(new { environment = "benchmark" }));
+            var deployment = new WorkflowDeployment
+            {
+                Bindings = bindings,
+                Workers = [.. graph.Worker.Jobs.Select(job => new ActivatedJobExecutable(job.Key, job.Handler.Id, digest, digest, digest, digest))],
+                Settings = JsonSerializer.SerializeToElement(new { environment = "benchmark" }),
+                Capabilities = [],
+            };
             int capacity = WarmupRuns + runs + 1024;
 
             using var app = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
-                options.Services.AddSingleton(new WorkflowActivationCatalog(new WorkflowActivation(activation, graph.Coordinator, bindings)));
                 options.Services.AddScoped<IDurableWorkflowStartPolicy, AllowAll>();
                 options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "bench-tenant", ActorId = "bench-producer" });
-                options.Services.AddDurableWorkflowStarts(BenchJson.Default.Options);
                 options.Services.AddSingleton<IDurableResultReader>(new NumberReader(digest));
-                options.Services.AddBifrostDurableWorker(graph.Worker, activation, activation.Workers, BenchJson.Default.Options)
-                    .Bind(BenchFlow.Jobs.StepV1, (_, input, _, _) => ValueTask.FromResult(input + 1));
-                options.Services.AddBifrostInProcessWorker();
                 options.Services.AddSingleton<IWorkerEffectReconciler>(new NoEffects());
-                options.Services.AddSingleton(new SupervisorLimits
+                var limits = new SupervisorLimits
                 {
                     Budget = BenchFlow.PoolKey,
                     CpuSlots = Slots,
@@ -111,17 +114,19 @@ internal static class Program
                     ExternalWait = TimeSpan.FromMinutes(1),
                     HeartbeatLease = TimeSpan.FromSeconds(30),
                     ExecutionTimeout = TimeSpan.FromMinutes(5),
-                });
-                options.Services.AddSingleton(new DurableDispatchRoutes([graph.Dispatcher], graph.Dispatcher.Jobs.Select(job =>
-                    new DurableJobRoute(graph.Digest, job.Key, BenchFlow.PoolKey, new() { Pool = Slots, PerTenant = Slots }) { Pending = new() { Pool = capacity, PerTenant = capacity } })));
-                options.UseBifrostDurableWorkflow(
-                    connection,
-                    new DurableWorkflowSchemas { Documents = "bench_docs", Messages = "bench_messages", Queues = "bench_queues" },
-                    workflow => workflow.UseWorkflowKernel = UseWorkflowKernel,
-                    Check(RoleArtifacts.Requirements(graph.Coordinator)),
-                    Check(RoleArtifacts.Requirements(graph.Dispatcher)),
-                    Check(RoleArtifacts.Requirements(graph.Worker)));
-                options.UseBifrostWorkflowSupervisor(new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(PollMs), MaxOwned = Slots, ScanBatch = Slots });
+                };
+                var routes = new DurableDispatchRoutes([graph.Dispatcher], graph.Dispatcher.Jobs.Select(job =>
+                    new DurableJobRoute(graph.Digest, job.Key, BenchFlow.PoolKey, new() { Pool = Slots, PerTenant = Slots })
+                    {
+                        Pending = new() { Pool = capacity, PerTenant = capacity },
+                    }));
+                var schemas = new DurableWorkflowSchemas { Documents = "bench_docs", Messages = "bench_messages", Queues = "bench_queues" };
+                var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(PollMs), MaxOwned = Slots, ScanBatch = Slots };
+                options.Services.AddBifrost(graph, BenchJson.Default.Options)
+                    .UsePostgres(options, connection, schemas)
+                    .AddAllRoles<AllowAll>(deployment, routes, limits, polling,
+                        KernelOverride is { } enabled ? workflow => workflow.UseWorkflowKernel = enabled : null)
+                    .Bind(BenchFlow.Jobs.StepV1, (_, input, _, _) => ValueTask.FromResult(input + 1));
             }).Build();
             await app.Services.MigrateBifrostWorkflowStorageAsync(CancellationToken.None);
             await app.StartAsync();
@@ -194,10 +199,10 @@ internal static class Program
             for (int i = Interlocked.Increment(ref next); i < count; i = Interlocked.Increment(ref next))
             {
                 await using var scope = services.CreateAsyncScope();
-                var client = scope.ServiceProvider.GetRequiredService<IWorkflowClient>();
-                var result = await client.StartWorkflowAsync(BenchFlow.Workflows.ThreeStepsV1, new FlowState(i, deadline, 0),
+                var client = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+                var result = await client.StartAsync(BenchFlow.Workflows.ThreeStepsV1, new FlowState(i, deadline, 0),
                     string.Create(CultureInfo.InvariantCulture, $"{prefix}-{i}"));
-                if (result is WorkflowStartResult.Rejected rejected)
+                if (result is WorkflowStartResult<FlowState>.Rejected rejected)
                 {
                     throw new InvalidOperationException($"Start {prefix}-{i} was rejected: {rejected.Reason}.");
                 }
@@ -339,14 +344,13 @@ internal static class Program
         return (r.GetInt64(0), r.GetInt64(1), r.GetDouble(2), r.GetInt64(3), r.GetInt64(4));
     }
 
-    private static HostActivationCheck Check(RoleRequirements requirements) =>
-        new(requirements, new HostRegistration(HostExecutionMode.Durable, requirements.Bindings, requirements.SchemaIds,
-                requirements.Header.RequiredCapabilities, requirements.Resources), requirements.Header.Role,
-            requirements.Header.GraphDigest, HostConfigurationSource.CSharp("BifrostWorkflowBench/Program.cs", 1), requirements.Header.RoleSchemaVersion);
-
-    /// <summary>Admits every start: the benchmark has one trusted producer.</summary>
-    private sealed class AllowAll : IDurableWorkflowStartPolicy
+    /// <summary>Admits every start from the benchmark producer.</summary>
+    private sealed class AllowAll : IDurableWorkflowStartPolicy, IWorkflowRunAccess
     {
+        public ValueTask<bool> AuthorizeAsync(RemoteJobPrincipal principal, WorkflowRunIdentity run,
+            WorkflowRunOperation operation, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(principal.TenantId == run.Tenant && principal.ActorId == "bench-producer");
+
         public ValueTask<DurableWorkflowStartGrant> AuthorizeAsync(RemoteJobPrincipal principal, string service, VersionedKey workflow,
             string stateSchema, JsonElement initialState, string deliveryKey, CancellationToken cancellationToken)
         {

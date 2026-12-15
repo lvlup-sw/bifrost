@@ -34,6 +34,26 @@ public sealed partial class DurableCoordinator
                     transactions.DocumentStore,
                     WorkflowRunDocument.Key(run),
                     ct);
+                if (current is null && active is { } generation && generation >= run.Generation)
+                {
+                    var schema = transactions.DocumentStore.Options.DatabaseSchemaName;
+                    var tx = context.Transaction;
+                    var key = WorkflowRunDocument.Key(run);
+                    var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunByRunIdAsync(
+                        tx.Connection!, tx, schema, run.Tenant, run.Scope, key, ct);
+                    var kernel = WorkflowRunAccess.KernelPosition(row, run, generation);
+                    if (kernel.Status is WorkflowRunStatus.Open && row?.ActiveWorkId is { } workId)
+                    {
+                        await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(tx, schema, run.Tenant,
+                            run.Workflow.Name, run.Workflow.Version, run.Scope, workId, decision, 0, actor, reason, ct);
+                        row = await EmbeddedWorkflowKernelStore.TryReadKernelRunByRunIdAsync(
+                            tx.Connection!, tx, schema, run.Tenant, run.Scope, key, ct);
+                        return WorkflowRunAccess.KernelPosition(row, run, generation);
+                    }
+
+                    return kernel;
+                }
+
                 if (active is null || active < run.Generation || current is null || current.Run != run)
                 {
                     throw new UnauthorizedAccessException("Workflow unavailable.");

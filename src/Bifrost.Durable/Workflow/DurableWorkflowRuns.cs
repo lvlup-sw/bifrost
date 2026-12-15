@@ -33,11 +33,17 @@ internal sealed class DurableWorkflowRuns(DurableWorkflowClient client, Workflow
         return new($"{delivery:N}{Convert.ToHexStringLower(fingerprint)}");
     }
 
+    // A kernel run has no Marten delivery document. Address it by its primary key and
+    // retain the delivery fingerprint so the handle is bound to this exact admission.
+    internal static WorkflowRunId KernelIdentifier<TState>(WorkflowRunIdentity run, WorkflowHandle<TState> handle, string deliveryKey) =>
+        new($"k{WorkflowRunDocument.Key(run):N}{Identifier(run, handle, deliveryKey).Value}");
+
     public async ValueTask<WorkflowStartResult<TState>> StartAsync<TState>(WorkflowHandle<TState> workflow, TState initialState,
         string deliveryKey, CancellationToken cancellationToken = default)
     {
+        var audience = new StartAudience.Typed(access);
         var result = await client.StartAuthorizedAsync(workflow, initialState, deliveryKey,
-            new StartAudience.Typed(access), serializers, cancellationToken);
+            audience, serializers, cancellationToken);
         if (result is WorkflowStartResult.Rejected rejected)
         {
             return new WorkflowStartResult<TState>.Rejected(rejected.Reason);
@@ -47,7 +53,13 @@ internal sealed class DurableWorkflowRuns(DurableWorkflowClient client, Workflow
         var receipt = accepted.Receipt;
         var run = new WorkflowRunIdentity(receipt.Tenant, receipt.Scope, receipt.Generation,
             new Services.VersionedKey(receipt.Workflow, receipt.Version), receipt.GraphDigest) { ActivationId = receipt.ActivationId };
-        var id = Identifier(run, workflow, deliveryKey);
+        if (audience.Kernel && accepted.Replayed &&
+            !await access.CanConnectAsync(run, workflow.Service, workflow.StateSchema, cancellationToken))
+        {
+            return new WorkflowStartResult<TState>.Rejected(JobStartFailure.NotFound);
+        }
+
+        var id = audience.Kernel ? KernelIdentifier(run, workflow, deliveryKey) : Identifier(run, workflow, deliveryKey);
         return new WorkflowStartResult<TState>.Accepted(this.Bind<TState>(id, run), receipt, accepted.Replayed);
     }
 

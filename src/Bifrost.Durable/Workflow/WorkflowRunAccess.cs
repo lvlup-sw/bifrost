@@ -85,6 +85,24 @@ internal sealed class WorkflowRunAccess(IDocumentStore documents, WorkflowTransa
     internal async ValueTask<WorkflowRunIdentity?> ResolveAsync<TState>(WorkflowHandle<TState> handle, WorkflowRunId id,
         CancellationToken cancellationToken)
     {
+        if (id.Value is { Length: 129 } value && value[0] == 'k' &&
+            Guid.TryParseExact(value.AsSpan(1, 32), "N", out var runKey) &&
+            !string.IsNullOrWhiteSpace(principal.TenantId) && !string.IsNullOrWhiteSpace(principal.ActorId))
+        {
+            await using var connection = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+            var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunByRunIdAsync(
+                connection, null, documents.Options.DatabaseSchemaName, principal.TenantId, null, runKey, cancellationToken);
+            if (row?.Origin is not { } origin || origin.Service != handle.Service || origin.StateSchema != handle.StateSchema ||
+                row.OperationKey is not { } deliveryKey || row.WorkflowName != handle.Workflow || row.WorkflowVersion != handle.Version)
+            {
+                return null;
+            }
+
+            var identity = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(row).Run;
+            return DurableWorkflowRuns.KernelIdentifier(identity, handle, deliveryKey) == id &&
+                await this.CanConnectAsync(identity, handle.Service, handle.StateSchema, cancellationToken) ? identity : null;
+        }
+
         if (id.Value is not { Length: 96 } || !Guid.TryParseExact(id.Value.AsSpan(0, 32), "N", out var key) ||
             string.IsNullOrWhiteSpace(principal.TenantId) || string.IsNullOrWhiteSpace(principal.ActorId))
         {
@@ -105,6 +123,22 @@ internal sealed class WorkflowRunAccess(IDocumentStore documents, WorkflowTransa
             DurableWorkflowRuns.Identifier(run, handle, delivery.DeliveryKey) == id ? run : null;
     }
 
+    internal static RunPosition KernelPosition(StoredKernelRunRow? row, WorkflowRunIdentity run, long active)
+    {
+        if (row is null || EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(row) is not { } snapshot || snapshot.Run != run)
+        {
+            throw new UnauthorizedAccessException("Workflow unavailable.");
+        }
+
+        // A stopped run can retain the staged dispatch for inspection after its slot is released.
+        if (snapshot.TerminalOutcome is not null)
+        {
+            snapshot = snapshot with { CurrentInvocation = null, NextNode = null };
+        }
+
+        return new(snapshot, RunPosition.Classify(snapshot, active, false));
+    }
+
     internal async ValueTask<RunPosition> ReadAsync(WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
         await this.DemandAsync(run, RunOperation.Read, cancellationToken);
@@ -115,9 +149,21 @@ internal sealed class WorkflowRunAccess(IDocumentStore documents, WorkflowTransa
             "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2", connection, transaction);
         generation.Parameters.AddWithValue(run.Tenant);
         generation.Parameters.AddWithValue(run.Scope);
-        if (await generation.ExecuteScalarAsync(cancellationToken) is not long active || active < run.Generation ||
-            await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken) is not { } loaded ||
-            loaded.Run != run)
+        if (await generation.ExecuteScalarAsync(cancellationToken) is not long active || active < run.Generation)
+        {
+            throw new UnauthorizedAccessException("Workflow unavailable.");
+        }
+
+        var key = WorkflowRunDocument.Key(run);
+        var loaded = await session.LoadAsync<WorkflowRunDocument>(key, cancellationToken);
+        if (loaded is null)
+        {
+            var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunByRunIdAsync(
+                connection, transaction, documents.Options.DatabaseSchemaName, run.Tenant, run.Scope, key, cancellationToken);
+            return KernelPosition(row, run, active);
+        }
+
+        if (loaded.Run != run)
         {
             throw new UnauthorizedAccessException("Workflow unavailable.");
         }
