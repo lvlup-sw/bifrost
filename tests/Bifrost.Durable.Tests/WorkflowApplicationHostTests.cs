@@ -547,6 +547,9 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(compReplay.Run.Id).IsEqualTo(compensatedId);
                 await Assert.That(compReplay.Receipt).IsEqualTo(compensatedReceipt);
 
+                var compConflict = (WorkflowStartResult<int>.Rejected)await freshClient.StartAsync(compensatedHandle, 999, "comp-1", ct);
+                await Assert.That(compConflict.Reason).IsEqualTo(JobStartFailure.Conflict);
+
                 await replacementHost.StopAsync(ct);
             }
         }
