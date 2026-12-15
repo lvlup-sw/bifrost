@@ -313,6 +313,9 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowForkDocument>();
         options.Schema.For<WorkflowChildCallDocument>();
         options.Schema.For<WorkflowChildTerminalDocument>();
+        options.Schema.For<WorkflowChildWait>().Index(wait => wait.ParentId);
+        options.Schema.For<WorkflowChildConsumption>();
+        options.Schema.For<WorkflowChildSequence>();
         options.Schema.For<WorkflowApprovalDocument>();
         options.Schema.For<WorkflowSleepDocument>();
         options.Schema.For<WorkflowSignalCursorDocument>();

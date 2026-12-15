@@ -22,6 +22,7 @@ namespace Bifrost.Durable.Workflow;
 internal sealed partial class DurableWebJsonContext : JsonSerializerContext;
 
 [JsonSourceGenerationOptions]
+[JsonSerializable(typeof(Allocation.CapacityDeployment))]
 [JsonSerializable(typeof(WorkerInferenceProvenance))]
 [JsonSerializable(typeof(InferenceProofPayload))]
 [JsonSerializable(typeof(EffectDecisionFingerprintPayload))]

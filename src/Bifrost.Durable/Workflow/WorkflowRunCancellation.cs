@@ -147,6 +147,12 @@ public sealed partial class DurableCoordinator
                         PendingReserved = false,
                     });
                 }
+                else if (execution.Table.Nodes[current.NextNode].Subworkflow?.MaxOutstanding is not null)
+                {
+                    var draining = await DrainChildWaitAsync(context, current,
+                        new(decision, reason, actor, EdgeKind.Cancelled), now, ct);
+                    return new(draining, RunPosition.Classify(draining, active, false));
+                }
                 else if (execution.Table.Nodes[current.NextNode].Kind is not (NodeKind.Sleep or NodeKind.Signal or NodeKind.Approval))
                 {
                     return position;

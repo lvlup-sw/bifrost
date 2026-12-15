@@ -4,7 +4,12 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Execution;
+using Bifrost.Durable.Allocation;
+
 namespace Bifrost.Durable;
+
+internal readonly record struct CapacityLane(string Tenant, string Key, string? Provider, long Slots, long Active, long Due);
 
 /// <summary>Computes the maximum simultaneous starts allowed by overlapping tenant and dependency capacities.</summary>
 internal sealed class DependencyDemand
@@ -15,6 +20,69 @@ internal sealed class DependencyDemand
     private readonly Node _sink = new();
     private readonly Dictionary<string, Node> _tenants = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Node> _keys = new(StringComparer.Ordinal);
+
+    private List<Node>? _capacityNodes;
+
+    // An unused protected slot has an edge only to its owner. Unreserved slots can
+    // reach any eligible tenant. A nested reservation bypasses both shared edges.
+    internal WorkerDemand Measure(AllocationLimits limits, int concurrency, List<CapacityLane> rows, CancellationToken token)
+    {
+        var policy = limits.Capacity!;
+        var plan = new CapacityPlan(policy, limits.Pool, limits.PerTenant, limits.FairnessKey?.Concurrency);
+        bool protect = policy.Mode == CapacityMode.Protected;
+        long active = rows.Sum(item => item.Active);
+        long due = rows.Sum(item => item.Due);
+        var common = new Node();
+        _capacityNodes = [common];
+        var byTenant = rows.ToLookup(row => row.Tenant);
+        var keys = policy.Shares.Where(item => item.Key is not null).ToLookup(item => item.Tenant);
+        long reserved = 0;
+        foreach (var tenant in policy.Shares.Select(item => item.Tenant).Concat(byTenant.Select(group => group.Key)).Distinct())
+        {
+            var uses = byTenant[tenant];
+            var byKey = uses.ToLookup(item => item.Key);
+            var occupied = uses.Sum(item => item.Active);
+            long nested = protect ? keys[tenant].Sum(item => Math.Max(0, item.Floor - byKey[item.Key!].Sum(row => row.Active))) : 0;
+            long needed = protect ? Math.Max(nested, plan.Floor(tenant) - occupied) : 0;
+            reserved += needed;
+            var owner = new Node();
+            _tenants.Add(tenant, owner);
+            var free = Math.Max(0, Math.Min(concurrency, plan.Ceiling(tenant)) - occupied);
+            Connect(common, owner, Math.Max(0, free - needed));
+            Connect(_source, owner, Math.Max(0, Math.Min(free, needed) - nested));
+            foreach (var group in byKey)
+            {
+                long held = group.Sum(row => row.Active);
+                long owed = protect ? Math.Max(0, plan.Floor(tenant, group.Key) - held) : 0;
+                var lane = new Node();
+                _capacityNodes.Add(lane);
+                Connect(_source, lane, owed);
+                Connect(owner, lane, Math.Max(0, plan.KeyCeiling(tenant, group.Key) - held - owed));
+                foreach (var row in group)
+                {
+                    if (row.Due == 0) continue;
+                    if (row.Provider is not { } provider)
+                    {
+                        Connect(lane, _sink, row.Due);
+                        continue;
+                    }
+
+                    if (!_keys.TryGetValue(provider, out var resource))
+                    {
+                        resource = new Node();
+                        _keys.Add(provider, resource);
+                        Connect(resource, _sink, row.Slots);
+                    }
+
+                    Connect(lane, resource, row.Due);
+                }
+            }
+        }
+
+        Connect(_source, common, Math.Max(0, limits.Pool - active - reserved));
+        long runnable = MaximumStarts(token);
+        return new(active, runnable, due - runnable);
+    }
 
     internal void Add(string tenant, string key, long tenantSlots, long keySlots, long due)
     {
@@ -103,6 +171,8 @@ internal sealed class DependencyDemand
             node.Reset();
         }
 
+        if (_capacityNodes is not null)
+            foreach (var node in _capacityNodes) node.Reset();
         _sink.Reset();
         _source.Reset();
         _source.Level = 0;

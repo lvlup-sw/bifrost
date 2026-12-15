@@ -305,7 +305,7 @@ public sealed class LocalWorkflowJobs
 }
 
 /// <summary>Executes compiled workflows in-process against a <see cref="LocalDispatcher"/> with parallel fork quiescence and reverse-sequence compensation.</summary>
-public sealed class LocalWorkflowRunner
+public sealed partial class LocalWorkflowRunner
 {
     private readonly CompiledService service;
     private readonly IContinuationBindings bindings;
@@ -565,6 +565,7 @@ public sealed class LocalWorkflowRunner
         CancellationToken cancellationToken)
     {
         string? node = table.Entry;
+        long childVisit = 0;
         var iterations = ImmutableDictionary<string, int>.Empty;
 
         while (node is not null)
@@ -624,6 +625,14 @@ public sealed class LocalWorkflowRunner
                     if (!this.tables.TryGetValue(sub.Workflow, out var childTable))
                     {
                         throw new InvalidOperationException($"Child workflow '{sub.Workflow.Name}@{sub.Workflow.Version}' is not compiled in this service.");
+                    }
+
+                    if (sub.MaxOutstanding is { } limit)
+                    {
+                        state = await this.ExecuteFirstChildrenAsync(sub, childTable, limit, tenant, scope, generation, node,
+                            ++childVisit, state, tracker.WorkClass, isChild, cancellationToken);
+                        node = table.FindEdge(node, EdgeKind.Next)?.Target;
+                        break;
                     }
 
                     JsonElement childInput = this.bindings.Invoke(sub.Input!, [state]).Clone();

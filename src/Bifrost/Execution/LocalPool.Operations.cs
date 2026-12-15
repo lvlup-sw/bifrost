@@ -63,6 +63,12 @@ internal sealed partial class LocalPool
     internal void ResumeOperations(LocalDependency? only = null)
     {
         if (this.aborting || this.parkedOperations is null) return;
+        if (this.guarantees is not null)
+        {
+            if (only is not null && this.parkedOperations.ContainsKey(only)) this.SelectWork();
+            return;
+        }
+
         var available = this.stopped ? Math.Max(1, this.concurrencyTarget) : this.concurrencyTarget;
         if (only is not null)
         {

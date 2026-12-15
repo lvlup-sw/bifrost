@@ -252,7 +252,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             if (resolvedRoutes.GetBatchLimits(pool) is not { } allocLimits ||
                 resolvedRoutes.GetUniformPendingLimits(pool) is not { } pendingLimits ||
-                allocLimits.FirstInFirstOut ||
+                allocLimits.Capacity is not null || allocLimits.FirstInFirstOut ||
                 allocLimits.RelaxedPriority is not null ||
                 allocLimits.FairnessKey is not null ||
                 allocLimits.VirtualPriority is not null ||

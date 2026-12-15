@@ -301,6 +301,13 @@ public static class RoleArtifacts
         {
             foreach (var node in flow.Nodes)
             {
+                if (node?.Subworkflow?.MaxOutstanding is { } limit &&
+                    (limit is < 1 or > 128 || manifest.Header.RequiredCapabilities.IsDefault ||
+                        !manifest.Header.RequiredCapabilities.Contains(SubworkflowDefinition.Capability)))
+                {
+                    return false;
+                }
+
                 if (node?.Emit is not { } emission)
                 {
                     continue;
@@ -649,6 +656,12 @@ public static class RoleArtifacts
             graph.Jobs.Any(job => job.Batch is not null) && !capabilities.Contains(BatchPolicy.Capability))
         {
             capabilities = capabilities.Add(BatchPolicy.Capability).Sort(StringComparer.Ordinal);
+        }
+
+        if (role == ServiceRole.Coordinator && graph.Workflows.Any(w => w.Nodes.Any(n => n.Subworkflow?.MaxOutstanding is not null)) &&
+            !capabilities.Contains(SubworkflowDefinition.Capability))
+        {
+            capabilities = capabilities.Add(SubworkflowDefinition.Capability).Sort(StringComparer.Ordinal);
         }
 
         return new RoleManifestHeader(schema, schema, role, graph.ServiceKey, digest, capabilities, graph.Imports);

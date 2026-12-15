@@ -228,6 +228,19 @@ public sealed class Signal<TState, TPayload>(string signalName, string payloadSc
     public Func<TState, TState>? OnTimedOut { get; init; }
 }
 
+/// <summary>Starts bounded children of an included definition, folds one eligible outcome and selects again until drained.</summary>
+public sealed class AwaitFirstChild<TState, TChild, TWorkflow> : WorkflowNode<TState> where TWorkflow : WorkflowDefinition<TChild>
+{
+    /// <summary>Maximum number of unconsumed children, from 1 through 128.</summary>
+    public required int MaxOutstanding { get; init; }
+
+    /// <summary>Computes starts and eligible keys from immutable parent state. Cancellation stops new starts and drains existing children.</summary>
+    public required Func<TState, ChildSelection<TChild>> Select { get; init; }
+
+    /// <summary>Folds a terminal child into parent state without cancelling siblings.</summary>
+    public required Func<TState, ChildCompletion<TChild>, TState> OnFirst { get; init; }
+}
+
 /// <summary>Calls the included child workflow and folds its completed state into the parent.</summary>
 public sealed class Subworkflow<TState, TChild, TWorkflow> : WorkflowNode<TState> where TWorkflow : WorkflowDefinition<TChild>
 {

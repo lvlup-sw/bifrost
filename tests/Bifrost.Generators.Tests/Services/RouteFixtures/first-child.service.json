@@ -1,0 +1,23 @@
+{
+  "serviceKey": "children",
+  "formatVersion": 1,
+  "pools": [], "jobs": [], "schedules": [],
+  "workflows": [
+    {
+      "key": { "name": "child", "version": 1 }, "stateSchema": "input.v1",
+      "entry": "done", "nodes": [{ "key": "done", "kind": "End", "edges": [], "joinSources": [] }]
+    },
+    {
+      "key": { "name": "parent", "version": 1 }, "stateSchema": "count.v1",
+      "entry": "wait", "nodes": [{
+        "key": "wait", "kind": "Subworkflow", "joinSources": [],
+        "edges": [{ "kind": "Next", "label": "next" }],
+        "subworkflow": {
+          "workflow": { "name": "child", "version": 1 }, "maxOutstanding": 2,
+          "input": { "id": "select", "inputSchemas": ["count.v1"], "outputSchema": "child-selection.v1.input.v1" },
+          "completion": { "id": "reduce", "inputSchemas": ["count.v1", "child-completion.v1.input.v1"], "outputSchema": "count.v1" }
+        }
+      }]
+    }
+  ]
+}

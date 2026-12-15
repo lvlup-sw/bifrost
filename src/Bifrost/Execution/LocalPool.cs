@@ -46,7 +46,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     private readonly bool fastEligible =
         ordering is PoolOrdering.FirstInFirstOut or PoolOrdering.TenantRotationRelaxedPriority &&
         dependencies.Count == 0 && limits.OperationQuotas is not { Count: > 0 } &&
-        limits.Observation is null &&
+        limits.Capacity is null && limits.Observation is null &&
         limits.TerminalHistoryCapacity == 0 &&
         limits.FairnessKey is null &&
         limits.Autoscaling is null &&
@@ -884,6 +884,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     {
         ArgumentOutOfRangeException.ThrowIfNegative(target);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(target, limits.Concurrency);
+        ArgumentOutOfRangeException.ThrowIfLessThan(target, this.guarantees?.Minimum ?? 0);
         using (this.EnterPool())
         {
             if (this.stopped)
@@ -899,7 +900,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     {
         using (this.EnterPool())
         {
-            if (this.stopped || this.concurrencyTarget == 0 || this.Observer?.TryRetireWorker(workerId) != true)
+            if (this.stopped || this.concurrencyTarget <= (this.guarantees?.Minimum ?? 0) || this.Observer?.TryRetireWorker(workerId) != true)
             {
                 return false;
             }
@@ -1155,10 +1156,21 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         bool hasSelected = false;
         int available = this.stopped ? Math.Max(1, this.concurrencyTarget) : this.concurrencyTarget;
         if (this.parkedOperations is { Count: > 0 }) this.ResumeOperations();
-        while (this.active < available && this.turns.First is { } first)
+        while (this.active < available)
         {
-            var tenant = first.Value;
-            var key = tenant.ReadyKeys.First!.Value;
+            TenantQueue? tenant;
+            KeyQueue? key;
+            if (this.guarantees is not null)
+            {
+                if (!this.TryCapacityTurn(available, out tenant, out key)) break;
+            }
+            else
+            {
+                if (this.turns.First is not { } first) break;
+                tenant = first.Value;
+                key = tenant.ReadyKeys.First!.Value;
+            }
+
             if (ordering is PoolOrdering.FirstInFirstOut or PoolOrdering.PoolWidePriority &&
                 (this.turns.Count > 1 || tenant.ReadyKeys.Count > 1))
             {
@@ -1236,10 +1248,21 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         DequeueTurn? next = null;
         int available = this.stopped ? Math.Max(1, this.concurrencyTarget) : this.concurrencyTarget;
         if (this.parkedOperations is { Count: > 0 }) this.ResumeOperations();
-        while (this.active < available && this.turns.First is { } first)
+        while (this.active < available)
         {
-            var tenant = first.Value;
-            var key = tenant.ReadyKeys.First!.Value;
+            TenantQueue? tenant;
+            KeyQueue? key;
+            if (this.guarantees is not null)
+            {
+                if (!this.TryCapacityTurn(available, out tenant, out key)) break;
+            }
+            else
+            {
+                if (this.turns.First is not { } first) break;
+                tenant = first.Value;
+                key = tenant.ReadyKeys.First!.Value;
+            }
+
             if (ordering is PoolOrdering.FirstInFirstOut or PoolOrdering.PoolWidePriority &&
                 (this.turns.Count > 1 || tenant.ReadyKeys.Count > 1))
             {

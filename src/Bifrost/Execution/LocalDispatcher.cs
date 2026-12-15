@@ -628,6 +628,15 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             throw new ArgumentException("Fairness-key limits must be positive and within the tenant limits.", nameof(limits));
         }
 
+        if (configured.Capacity is { } policy)
+        {
+            if (pool.Ordering != PoolOrdering.TenantRotation)
+                throw new ArgumentException("Tenant capacity requires exact tenant rotation.", nameof(limits));
+            var plan = new CapacityPlan(policy, configured.Concurrency, pool.PerTenantConcurrency, configured.FairnessKey?.Concurrency);
+            if (configured.Autoscaling?.MinimumConcurrency < plan.Minimum)
+                throw new ArgumentException("Autoscaling cannot reduce the pool below its guarantees.", nameof(limits));
+        }
+
         configured.Autoscaling?.Validate(configured.Concurrency);
         return configured;
     }

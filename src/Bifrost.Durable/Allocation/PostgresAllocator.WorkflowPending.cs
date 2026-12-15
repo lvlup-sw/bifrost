@@ -250,7 +250,8 @@ public sealed partial class PostgresAllocator
     private const string ReserveWorkflowPendingSql = """
         INSERT INTO bifrost_allocation.workflow_pending
             (tenant, invocation_id, pool, priority, virtual_time, dispatch_key, dispatch_stripe, dispatch_rank, dispatch_scope, dispatch_generation, dispatch_deadline)
-        SELECT $1, $2, $3, $4, v.vt, $11, $12, coalesce(v.vt, -$4::bigint), $13, $14, $15
+        SELECT $1, $2, $3, $4, CASE WHEN $16 THEN (EXTRACT(EPOCH FROM statement_timestamp()) * 1000000)::bigint ELSE v.vt END,
+               $11, $12, coalesce(v.vt, -$4::bigint), $13, $14, $15
         FROM (SELECT CASE WHEN $9 THEN (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint + $10::bigint END AS vt) AS v
         WHERE (SELECT count(*) FROM (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool = $3 LIMIT $5) AS c1) < $5
             AND (SELECT count(*) FROM (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool = $3 AND tenant = $1 LIMIT $6) AS c2) < $6
@@ -292,7 +293,7 @@ public sealed partial class PostgresAllocator
         """;
 
     private const string FenceSelectedWinnerMinimalSql = """
-        SELECT i.deadline, i.fairness_key
+        SELECT i.deadline, i.fairness_key, p.dispatch_rank
         FROM bifrost_allocation.generation AS g
         JOIN bifrost_allocation.intent AS i ON i.tenant = g.tenant AND i.scope = g.scope AND i.generation = g.generation
         JOIN bifrost_allocation.workflow_pending AS p ON p.tenant = i.tenant AND p.invocation_id = i.invocation_id
@@ -903,6 +904,7 @@ public sealed partial class PostgresAllocator
         AddTextParam(reserve, request.Scope);
         AddLongParam(reserve, request.Generation);
         AddTimestampParam(reserve, request.Deadline);
+        AddBoolParam(reserve, limits.Capacity is not null);
         if (await reserve.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
             await transaction.RollbackAsync(savepoint, cancellationToken);
@@ -961,9 +963,17 @@ public sealed partial class PostgresAllocator
 
     private static async Task<PoolRotationCursor> CheckWorkflowTopologyAsync(
         NpgsqlTransaction transaction, string pool, RelaxedDispatchTopology? topology, string orderingIdentity,
-        CancellationToken cancellationToken, bool lockPool = false, DurableFairnessLimits? fairness = null)
+        CancellationToken cancellationToken) =>
+        await ReadWorkflowTopologyAsync(transaction, pool, topology, orderingIdentity, cancellationToken, lockPool: false)
+        ?? throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
+
+    private static async Task<PoolRotationCursor?> ReadWorkflowTopologyAsync(
+        NpgsqlTransaction transaction, string pool, RelaxedDispatchTopology? topology, string orderingIdentity,
+        CancellationToken cancellationToken, bool lockPool, DurableFairnessLimits? fairness = null, bool skipBusyPool = false)
     {
-        await using var check = Command(transaction, lockPool ? CheckWorkflowTopologyLockedSql : CheckWorkflowTopologyUnlockedSql);
+        var sql = !lockPool ? CheckWorkflowTopologyUnlockedSql :
+            skipBusyPool ? CheckWorkflowTopologyLockedSql + " SKIP LOCKED" : CheckWorkflowTopologyLockedSql;
+        await using var check = Command(transaction, sql);
         AddTextParam(check, pool);
         AddIntParam(check, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion);
         AddIntParam(check, topology?.SizingInput ?? 0);
@@ -977,10 +987,7 @@ public sealed partial class PostgresAllocator
         }
 
         await using var reader = await check.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
-        }
+        if (!await reader.ReadAsync(cancellationToken)) return null;
 
         string? lastTenant = await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetString(0);
         return new(lastTenant, reader.GetInt64(1));
@@ -1023,7 +1030,7 @@ public sealed partial class PostgresAllocator
         bool includeFacts,
         Func<DispatchAddress, PendingIntentFacts, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize,
         CancellationToken cancellationToken,
-        int? poolCeiling)
+        int? poolCeiling, Action<long>? captureRank = null, bool skipBusyPool = false)
     {
         ValidateLimits(limits);
         var topology = limits.RelaxedPriority?.Bind();
@@ -1033,8 +1040,13 @@ public sealed partial class PostgresAllocator
             return (null, new(AdmissionStatus.Full));
         }
 
-        var cursor = await CheckWorkflowTopologyAsync(transaction, pool, topology, limits.OrderingIdentity,
-            cancellationToken, lockPool: true, limits.FairnessKey);
+        if (await ReadWorkflowTopologyAsync(transaction, pool, topology, limits.OrderingIdentity,
+            cancellationToken, lockPool: true, limits.FairnessKey, skipBusyPool) is not { } cursor)
+        {
+            if (skipBusyPool) return (null, new(AdmissionStatus.Full));
+            throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
+        }
+
         var winner = await SelectNextWorkflowAsync(transaction, pool, limits, topology, cursor, cancellationToken);
         if (winner is null)
         {
@@ -1059,6 +1071,7 @@ public sealed partial class PostgresAllocator
 
             deadline = AsUtc(row.GetDateTime(0));
             key = await row.IsDBNullAsync(1, cancellationToken) ? null : row.GetString(1);
+            captureRank?.Invoke(row.GetInt64(2));
             if (includeFacts)
             {
                 string intentPool = row.GetString(2);
@@ -1120,6 +1133,7 @@ public sealed partial class PostgresAllocator
         NpgsqlTransaction transaction, string pool, AllocationLimits limits, RelaxedDispatchTopology? topology,
         PoolRotationCursor cursor, CancellationToken cancellationToken, GrantTarget? expected = null)
     {
+        if (limits.Capacity is not null) return SelectCapacityAsync(transaction, pool, limits, cursor, cancellationToken);
         if (limits.FirstInFirstOut || limits.VirtualPriority?.PoolWide == true)
         {
             return SelectGlobalWorkflowAsync(transaction, pool, limits, cancellationToken, expected);

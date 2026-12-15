@@ -173,7 +173,7 @@ internal sealed class DirectStepExecutionHub
         }
 
         var limits = visit.Route.Limits;
-        if (limits.RelaxedPriority is not null ||
+        if (limits.Capacity is not null || limits.RelaxedPriority is not null ||
             limits.FairnessKey is not null ||
             limits.VirtualPriority is not null ||
             limits.MaximumAdmissionWindow is not null)

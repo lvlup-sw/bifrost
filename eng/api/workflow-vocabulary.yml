@@ -22,6 +22,12 @@
       "returns": "Synchronous route or destination"
     },
     {
+      "concept": "Select one eligible child outcome",
+      "receiver": "Routes.AwaitFirstChild<TState, TChild, TWorkflow>",
+      "members": ["MaxOutstanding", "Select", "OnFirst"],
+      "returns": "Synchronous selection and parent state reduction"
+    },
+    {
       "concept": "Select a workflow by its declared name",
       "receiver": "Generated catalog",
       "members": ["<WorkflowName>"],

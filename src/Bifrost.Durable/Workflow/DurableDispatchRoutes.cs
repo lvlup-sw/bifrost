@@ -378,6 +378,10 @@ public sealed class DurableDispatchRoutes
 
         foreach (var physical in this.routes.Values.GroupBy(route => route.Pool, StringComparer.Ordinal))
         {
+            if (physical.Any(route => route.Limits.Capacity is not null) &&
+                physical.Select(route => route.Limits.OrderingIdentity).Distinct(StringComparer.Ordinal).Skip(1).Any())
+                throw new ArgumentException("A physical pool must use a single capacity revision and roster.", nameof(routes));
+
             if (physical.Select(route => route.Limits.MaximumAdmissionWindow).Distinct().Skip(1).Any())
                 throw new ArgumentException("Routes sharing a physical pool must agree on the maximum admission window.", nameof(routes));
 
