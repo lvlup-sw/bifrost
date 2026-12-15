@@ -37,6 +37,8 @@ internal sealed partial class DeclarationInterpreter
         internal IReadOnlyDictionary<TextSpan, ImmutableArray<ILocalSymbol>> LiveAtSuspensions { get; } = liveAtSuspensions;
 
         internal Dictionary<ILocalSymbol, IInvocationOperation> SignalLocals { get; } = new(SymbolEqualityComparer.Default);
+
+        internal Dictionary<ILocalSymbol, IPropertySymbol> PersistedSlots { get; } = new(SymbolEqualityComparer.Default);
     }
 
     private bool TryFindDurableBody(
@@ -147,6 +149,7 @@ internal sealed partial class DeclarationInterpreter
 
         var ctx = new ServiceFlowContext(type, serviceKey, flow);
         var ictx = new ImperativeContext(ctx, body, body.Parameters[0], body.Parameters[1], live);
+        this.BindCrossWaitLocalSlots(block, ictx);
 
         var entry = this.LowerImperativeStatements(block.Statements, continuation: null, ictx);
         if (entry is null)
@@ -172,11 +175,16 @@ internal sealed partial class DeclarationInterpreter
         {
             var statement = statements[i];
 
-            // Detect `var outcome = await workflow.WaitForSignalAsync(...)` paired with the next statement
-            // (`return outcome.Received switch { ... }` or `if (outcome.Received) ... else ...`).
             if (i > 0 && this.TryLowerPairedSignalWait(statements[i - 1], statement, next, ictx, out var signalEntry))
             {
                 next = signalEntry;
+                i--;
+                continue;
+            }
+
+            if (i > 0 && this.TryLowerPairedDispatchOutcome(statements[i - 1], statement, next, ictx, out var dispatchEntry))
+            {
+                next = dispatchEntry;
                 i--;
                 continue;
             }
@@ -260,21 +268,34 @@ internal sealed partial class DeclarationInterpreter
             case "Emit":
             {
                 var key = this.Value<string>(this.RequiredServiceArg(call, "key"));
-                var schema = this.Value<string>(this.RequiredServiceArg(call, "messageSchema"));
-                var version = this.Value<int>(this.RequiredServiceArg(call, "messageVersion"));
                 stateArg = this.RequiredServiceArg(call, "state");
-                var messageArg = this.RequiredServiceArg(call, "message");
                 this.RecordOccurrence(ctx, key, nodeLocation);
                 this.locations[$"workflows/{ctx.Flow.Key.Name}:{ctx.Flow.Key.Version}/nodes/{key}"] = nodeLocation;
                 this.RecordNodeLocation(ctx.Flow.Key, key, nodeLocation);
-                var projection = this.LowerImperativeExpressionBinding(
-                    ictx,
-                    key,
-                    "emit",
-                    messageArg,
-                    schema,
-                    [(ictx.StateParameter.Name, ictx.StateParameter.Type)],
-                    [state]);
+
+                string schema;
+                int version;
+                BindingReference projection;
+                if (ServiceArgByName(call, "contract") is not null)
+                {
+                    (schema, version) = this.ResolveServiceEmitContract(call);
+                    projection = this.FlowBinding(ctx, key, "emit", this.RequiredServiceArg(call, "emit"), schema, state, TerminalEmission.ReceiptSchema);
+                }
+                else
+                {
+                    schema = this.Value<string>(this.RequiredServiceArg(call, "messageSchema"));
+                    version = this.Value<int>(this.RequiredServiceArg(call, "messageVersion"));
+                    var messageArg = this.RequiredServiceArg(call, "message");
+                    projection = this.LowerImperativeExpressionBinding(
+                        ictx,
+                        key,
+                        "emit",
+                        messageArg,
+                        schema,
+                        [(ictx.StateParameter.Name, ictx.StateParameter.Type)],
+                        [state]);
+                }
+
                 var node = new NodeDefinition(key, NodeKind.End, [])
                 {
                     Emit = new(projection, version),
@@ -295,7 +316,6 @@ internal sealed partial class DeclarationInterpreter
     {
         var op = Unwrap(this.Operation(stmt.Expression));
 
-        // state = workflow.Step(key, nextState, policy?)
         if (op is ISimpleAssignmentOperation assign &&
             assign.Target is IParameterReferenceOperation paramRef &&
             AuthoringSymbols.Is(paramRef.Parameter, ictx.StateParameter))
@@ -358,10 +378,27 @@ internal sealed partial class DeclarationInterpreter
                 this.RecordOccurrence(ctx, key, nodeLocation);
                 this.locations[$"workflows/{ctx.Flow.Key.Name}:{ctx.Flow.Key.Version}/nodes/{key}"] = nodeLocation;
                 this.RecordNodeLocation(ctx.Flow.Key, key, nodeLocation);
-                var duration = this.Value<TimeSpan>(this.RequiredServiceArg(call, "delay"));
-                var node = new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, "next", continuation)], Timeout: duration);
-                node = this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state);
-                ctx.Nodes.Add(node with { Timeout = duration });
+                var delayArg = this.RequiredServiceArg(call, "delay");
+                if (this.TryEvaluateConstantTimeSpan(delayArg, out var duration))
+                {
+                    var node = new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, "next", continuation)], Timeout: duration);
+                    node = this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state);
+                    ctx.Nodes.Add(node with { Timeout = duration });
+                }
+                else
+                {
+                    var durationBinding = this.LowerImperativeExpressionBinding(
+                        ictx,
+                        key,
+                        "duration",
+                        delayArg,
+                        PlatformSchemas.Duration,
+                        [(ictx.StateParameter.Name, ictx.StateParameter.Type)],
+                        [state]);
+                    var node = new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, "next", continuation)], Function: durationBinding);
+                    ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state));
+                }
+
                 return key;
             }
 
@@ -468,11 +505,23 @@ internal sealed partial class DeclarationInterpreter
         }
         else
         {
-            // Default identity state reducer when onSuccess is omitted.
             success = this.RegisterIdentityReducer(ictx, key, "onSuccess", state, job.Result.Id, call);
         }
 
-        var dispatch = new DispatchDefinition(job.Key, request, null, deadline);
+        BindingReference? operationKey = null;
+        if (ServiceArgByName(call, "operationKey") is { } opKeyArg && !IsNullConstant(opKeyArg))
+        {
+            operationKey = this.LowerImperativeExpressionBinding(
+                ictx,
+                key,
+                "operationKey",
+                opKeyArg,
+                PlatformSchemas.OperationKey,
+                [(ictx.StateParameter.Name, ictx.StateParameter.Type)],
+                [state]);
+        }
+
+        var dispatch = new DispatchDefinition(job.Key, request, operationKey, deadline);
         var explicitEdges = new List<EdgeDefinition>
         {
             new(EdgeKind.Success, "success", continuation, Function: success),
@@ -574,7 +623,6 @@ internal sealed partial class DeclarationInterpreter
         BindingReference onSignaled;
         BindingReference? onTimedOut = null;
 
-        // Case 1: `return outcome.Received switch { true => workflow.Finish(...), false => workflow.Finish(...) };`
         if (branchStatement is ReturnStatementSyntax { Expression: SwitchExpressionSyntax switchExpr })
         {
             if (!this.IsSignalReceivedAccess(switchExpr.GoverningExpression, localSymbol) ||
@@ -619,12 +667,9 @@ internal sealed partial class DeclarationInterpreter
                     ictx, key, "onTimedOut", falseStateArg!, state,
                     [(ictx.StateParameter.Name, ictx.StateParameter.Type)], [state]);
         }
-        // Case 2: `if (outcome.Received) { ... } else { ... }` (supports arbitrary chaining, including a 2nd WaitForSignalAsync!)
         else if (branchStatement is IfStatementSyntax ifStmt &&
                  this.IsSignalReceivedAccess(ifStmt.Condition, localSymbol))
         {
-            // Extract optional leading `state = workflow.Step(...)` or terminal reducer on the received arm
-            // so `onSignaled` receives the payload cleanly; otherwise bind identity on `onSignaled`.
             (signaledTarget, onSignaled) = this.LowerSignalArm(
                 ifStmt.Statement, continuation, ictx, key, "onSignaled", state, payloadSchema, localSymbol, payloadType);
 
@@ -689,7 +734,6 @@ internal sealed partial class DeclarationInterpreter
             return (target, reducer);
         }
 
-        // Check if the first statement is `state = <expr using outcome.Value>` (a reducer step for the received payload).
         if (statements.Count > 0 &&
             statements[0] is ExpressionStatementSyntax firstExpr &&
             Unwrap(this.Operation(firstExpr.Expression)) is ISimpleAssignmentOperation assign &&
@@ -747,7 +791,6 @@ internal sealed partial class DeclarationInterpreter
         var state = ctx.Flow.State.Id;
         var conditionOp = Unwrap(this.Operation(ifStmt.Condition));
 
-        // Case 1: `if (await workflow.ApproveAsync(key, permission, timeout?, policy?)) { ... } else { ... }`
         if (conditionOp is IAwaitOperation awaitOp)
         {
             var call = this.RequireContextInvocation(awaitOp.Operation, ictx);
@@ -769,6 +812,11 @@ internal sealed partial class DeclarationInterpreter
                 timeout = this.Value<TimeSpan>(timeoutArg);
             }
 
+            if (ServiceArgByName(call, "review") is { } reviewOp && !IsNullConstant(reviewOp))
+            {
+                this.ReadServiceApprovalReview(ctx, key, grant, reviewOp);
+            }
+
             var approvedTarget = this.LowerImperativeStatement(ifStmt.Statement, continuation, ictx);
             var rejectedTarget = ifStmt.Else is { Statement: { } elseStmt }
                 ? this.LowerImperativeStatement(elseStmt, continuation, ictx)
@@ -788,7 +836,6 @@ internal sealed partial class DeclarationInterpreter
             return key;
         }
 
-        // Case 2: `if (workflow.Decide(key, condition)) { ... } else { ... }`
         if (conditionOp is IInvocationOperation decideCall &&
             this.IsWorkflowContextCall(decideCall, ictx) &&
             decideCall.TargetMethod.Name == "Decide")
@@ -1073,12 +1120,13 @@ internal sealed partial class DeclarationInterpreter
 
         foreach (var armElement in armElements)
         {
-            var target = Unwrap(armElement) is IDelegateCreationOperation dc ? dc.Target : Unwrap(armElement);
+            var (explicitLabel, armBodyOp) = this.UnwrapParallelArm(armElement, ictx);
+            var target = Unwrap(armBodyOp) is IDelegateCreationOperation dc ? dc.Target : Unwrap(armBodyOp);
             if (target is not IAnonymousFunctionOperation lambda ||
                 lambda.Syntax is not LambdaExpressionSyntax { Block: { } armBlock } ||
                 lambda.Symbol.Parameters.Length != 2)
             {
-                throw Unsupported(armElement, "Pass an async block lambda `(w, s) => { ... return s; }` for each ParallelAsync arm.");
+                throw Unsupported(armElement, "Pass an async block lambda `(w, s) => { ... return s; }` or `workflow.Arm(\"label\", ...)` for each ParallelAsync arm.");
             }
 
             var armStatements = armBlock.Statements.ToList();
@@ -1099,7 +1147,7 @@ internal sealed partial class DeclarationInterpreter
             var beforeCount = ctx.Nodes.Count;
             var armEntry = this.LowerImperativeStatements(armStatements, continuation: joinKey, armCtx)
                 ?? throw Unsupported(armElement, "Each ParallelAsync arm must produce an entry node.");
-            forkEdges.Add(new(EdgeKind.Next, armEntry, armEntry));
+            forkEdges.Add(new(EdgeKind.Next, explicitLabel ?? armEntry, armEntry));
 
             for (var index = beforeCount; index < ctx.Nodes.Count; index++)
             {
@@ -1112,14 +1160,16 @@ internal sealed partial class DeclarationInterpreter
             }
         }
 
-        ctx.Nodes.Add(new NodeDefinition(forkKey, NodeKind.Fork, [.. forkEdges]));
+        var forkNode = new NodeDefinition(forkKey, NodeKind.Fork, [.. forkEdges]);
+        ctx.Nodes.Add(this.ApplyServicePolicies(forkNode, call, ctx.Flow.Key, ctx.WorkflowType, state));
         var merge = this.FlowBinding(ctx, joinKey, "merge", this.RequiredServiceArg(call, "merge"), state, state, PlatformSchemas.JoinArms);
-        ctx.Nodes.Add(new NodeDefinition(
+        var joinNode = new NodeDefinition(
             joinKey,
             NodeKind.Join,
             [new(EdgeKind.Next, "next", continuation)],
             Function: merge,
-            JoinSources: [.. joinSources]));
+            JoinSources: [.. joinSources]);
+        ctx.Nodes.Add(this.ApplyVisitPolicy(joinNode, ServiceArgByName(call, "joinPolicy"), ctx.Flow.Key, ctx.WorkflowType, state));
         return forkKey;
     }
 
@@ -1169,8 +1219,6 @@ internal sealed partial class DeclarationInterpreter
     {
         var unwrapped = Unwrap(expression);
 
-        // If the expression is a direct call to a static [Binding] method like `InvoiceBindings.Balance(state)`,
-        // preserve the named binding symbol and its exact binding ID for 1:1 graph-digest parity.
         if (unwrapped is IInvocationOperation call &&
             call.TargetMethod is { IsStatic: true, MethodKind: MethodKind.Ordinary } method &&
             call.Arguments.Length == parameters.Length &&
@@ -1215,7 +1263,6 @@ internal sealed partial class DeclarationInterpreter
     {
         var unwrapped = Unwrap(expression);
 
-        // Preserve named [Binding] call like `InvoiceBindings.Paid(state, payment.Value)`.
         if (unwrapped is IInvocationOperation call &&
             call.TargetMethod is { IsStatic: true, MethodKind: MethodKind.Ordinary } method &&
             call.Arguments.Length == 2 &&
@@ -1304,6 +1351,22 @@ internal sealed partial class DeclarationInterpreter
                 [],
                 Symbol: signalLocal,
                 Constant: "payload");
+        }
+
+        if (op is ILocalReferenceOperation localRef && ictx.PersistedSlots.TryGetValue(localRef.Local, out var slotProp))
+        {
+            var stateNode = new CheckedInlineExpression.Node(
+                OperationKind.ParameterReference,
+                ictx.StateParameter.Type,
+                [],
+                Symbol: ictx.StateParameter,
+                Constant: ictx.StateParameter.Name);
+            return new CheckedInlineExpression.Node(
+                OperationKind.PropertyReference,
+                slotProp.Type,
+                [stateNode],
+                Symbol: slotProp,
+                SuppressNullableWarning: slotProp.NullableAnnotation == NullableAnnotation.Annotated);
         }
 
         return null;

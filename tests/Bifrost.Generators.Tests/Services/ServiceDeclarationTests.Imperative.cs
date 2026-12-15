@@ -552,7 +552,7 @@ public sealed partial class ServiceDeclarationTests
         const string source = """
             #nullable enable
             using System;
-            using System.Collections.Generic;
+            using System.Collections.Immutable;
             using Bifrost.Services;
             using Bifrost.Services.Routes;
 
@@ -590,8 +590,8 @@ public sealed partial class ServiceDeclarationTests
             public sealed class ParentFlow : IWorkflow<ParentState>
             {
                 [Binding("parent.merge")]
-                public static ParentState Merge(ParentState state, IReadOnlyList<JoinedWorkflowArm<ParentState>> arms) =>
-                    state with { Sum = arms.Count };
+                public static ParentState Merge(ParentState state, ImmutableArray<JoinedWorkflowArm<ParentState>> arms) =>
+                    state with { Sum = arms.Length };
 
                 [Binding("parent.review")]
                 public static ParentState Review(ParentState state, DispatchReviewRequired review) => state;
@@ -634,5 +634,381 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(artifacts).Contains("Subworkflow");
         await Assert.That(artifacts).Contains("Fork");
         await Assert.That(artifacts).Contains("Join");
+    }
+
+    [Test]
+    public async Task ImperativeDispatchOutcomeAsyncRedirectsReviewRequiredAndSupportsOperationKey()
+    {
+        const string source = """
+            #nullable enable
+            using System;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace RedirectFixtures;
+
+            public sealed record Order(string Id, DateTimeOffset Deadline, string Status = "new");
+
+            [Service("orders")]
+            [IncludesWorkflow<PayFlow>]
+            public static partial class OrderCatalog
+            {
+                public static Pool Pool { get; } = new("orders");
+                public static Job<string, string> Charge { get; } = new("charge", 1)
+                {
+                    InputSchema = "durable.value",
+                    ResultSchema = "durable.value",
+                    Pool = Pool,
+                    HandlerKey = "orders.charge",
+                    Recovery = JobRecovery.Idempotent,
+                };
+            }
+
+            public sealed class PayFlow : IWorkflow<Order>
+            {
+                [DurableBody("pay", 1, "order.v1")]
+                private static async WorkflowTask<Order> ExecuteAsync(WorkflowContext<Order> workflow, Order state)
+                {
+                    var outcome = await workflow.DispatchOutcomeAsync(
+                        "charge",
+                        OrderCatalog.Charge,
+                        state.Id,
+                        state.Deadline,
+                        operationKey: new OperationKey(state.Id));
+
+                    switch (outcome)
+                    {
+                        case DispatchOutcome<string>.Succeeded ok:
+                            state = state with { Status = ok.Result };
+                            break;
+                        case DispatchOutcome<string>.ReviewRequired:
+                            if (await workflow.ApproveAsync("manual-review", "billing.review", TimeSpan.FromDays(1)))
+                            {
+                                return workflow.Finish("approved-after-review", state with { Status = "approved" });
+                            }
+                            else
+                            {
+                                return workflow.Finish("rejected-after-review", state with { Status = "rejected" });
+                            }
+                        case DispatchOutcome<string>.Failed:
+                            return workflow.Finish("failed", state with { Status = "failed" });
+                    }
+
+                    return workflow.Finish("paid", state);
+                }
+            }
+            """;
+
+        var result = RunForRole("Coordinator", source);
+        await Assert.That(result.Diagnostics).IsEmpty();
+        var artifacts = Artifacts(result);
+        await Assert.That(artifacts).Contains("operationKey");
+        await Assert.That(artifacts).Contains("manual-review");
+        await Assert.That(artifacts).Contains("ReviewRequired");
+    }
+
+    [Test]
+    public async Task ImperativeCrossWaitLiveLocalRewritesToPersistedStateSlot()
+    {
+        const string source = """
+            #nullable enable
+            using System;
+            using Bifrost.Execution;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace CrossWaitFixtures;
+
+            public sealed record Receipt(string MessageId);
+            public sealed record Invoice(int Balance, DateTimeOffset Deadline, Receipt? Receipt = null, string? CollectionId = null, string Status = "issued");
+
+            [Service("billing")]
+            [IncludesWorkflow<Reminder>]
+            public static partial class Billing
+            {
+                public static Pool Pool { get; } = new("billing");
+                public static Job<int, Receipt> Send { get; } = new("send", 1)
+                {
+                    InputSchema = "durable.value",
+                    ResultSchema = "reminder.receipt.v1",
+                    Pool = Pool,
+                    HandlerKey = "billing.send",
+                    Recovery = JobRecovery.Idempotent,
+                };
+                public static WorkflowSignal<int> Payment { get; } = new("payment", new("durable.value", 1));
+            }
+
+            public sealed class Reminder : IWorkflow<Invoice>
+            {
+                [DurableBody("reminder", 1, "invoice.v1")]
+                private static async WorkflowTask<Invoice> ExecuteAsync(WorkflowContext<Invoice> workflow, Invoice state)
+                {
+                    var receipt = await workflow.DispatchAsync(
+                        "send",
+                        Billing.Send,
+                        state.Balance,
+                        state.Deadline,
+                        onSuccess: static (s, r) => s with { Receipt = r, Status = "reminded" },
+                        onReviewRequired: static (s, _) => s with { Status = "review" });
+
+                    var payment = await workflow.WaitForSignalAsync("payment", Billing.Payment, TimeSpan.FromDays(7));
+                    return payment.Received switch
+                    {
+                        true => workflow.Finish("settled", state with { Balance = state.Balance - payment.Value, Receipt = null, Status = "paid" }),
+                        false => workflow.Finish("unpaid", state with { CollectionId = receipt.MessageId, Receipt = null, Status = "overdue" }),
+                    };
+                }
+            }
+            """;
+
+        var result = RunForRole("Coordinator", source);
+        await Assert.That(result.Diagnostics).IsEmpty();
+        var allGenerated = string.Join("\n", result.GeneratedTrees.Select(t => t.ToString()));
+        await Assert.That(allGenerated).Contains("@Receipt)!");
+    }
+
+    [Test]
+    public async Task ImperativeCrossWaitLiveLocalWithoutStateSlotReportsBf123()
+    {
+        const string source = """
+            #nullable enable
+            using System;
+            using Bifrost.Execution;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace UnmappedCrossWaitFixtures;
+
+            public sealed record Receipt(string MessageId);
+            public sealed record Invoice(int Balance, DateTimeOffset Deadline, string? CollectionId = null);
+
+            [Service("billing")]
+            [IncludesWorkflow<Reminder>]
+            public static partial class Billing
+            {
+                public static Pool Pool { get; } = new("billing");
+                public static Job<int, Receipt> Send { get; } = new("send", 1)
+                {
+                    InputSchema = "durable.value",
+                    ResultSchema = "reminder.receipt.v1",
+                    Pool = Pool,
+                    HandlerKey = "billing.send",
+                    Recovery = JobRecovery.Idempotent,
+                };
+                public static WorkflowSignal<int> Payment { get; } = new("payment", new("durable.value", 1));
+            }
+
+            public sealed class Reminder : IWorkflow<Invoice>
+            {
+                [DurableBody("reminder", 1, "invoice.v1")]
+                private static async WorkflowTask<Invoice> ExecuteAsync(WorkflowContext<Invoice> workflow, Invoice state)
+                {
+                    var receipt = await workflow.DispatchAsync("send", Billing.Send, state.Balance, state.Deadline);
+                    var payment = await workflow.WaitForSignalAsync("payment", Billing.Payment, TimeSpan.FromDays(7));
+                    return payment.Received switch
+                    {
+                        true => workflow.Finish("settled", state),
+                        false => workflow.Finish("unpaid", state with { CollectionId = receipt.MessageId }),
+                    };
+                }
+            }
+            """;
+
+        var result = RunForRole("Coordinator", source);
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "BF123")).IsTrue();
+    }
+
+    [Test]
+    public async Task ImperativeDynamicDelayMatchesDeclarativeDynamicDelay()
+    {
+        const string shared = """
+            #nullable enable
+            using System;
+            using Bifrost.Services;
+
+            namespace DynamicDelayFixtures;
+
+            public sealed record WaitState(int Seconds);
+
+            [Service("waiter")]
+            [IncludesWorkflow<WaitFlow>]
+            public static partial class WaitCatalog;
+            """;
+
+        const string declarative = shared + """
+            [Workflow("wait", 1, "wait.v1")]
+            public sealed class WaitFlow : Workflow<WaitState>
+            {
+                public override WorkflowPlan<WaitState> Flow =>
+                [
+                    Delay("backoff", static s => TimeSpan.FromSeconds(s.Seconds)),
+                    Finish("done"),
+                ];
+            }
+            """;
+
+        const string imperative = shared + """
+            public sealed class WaitFlow : IWorkflow<WaitState>
+            {
+                [DurableBody("wait", 1, "wait.v1")]
+                private static async WorkflowTask<WaitState> ExecuteAsync(WorkflowContext<WaitState> workflow, WaitState state)
+                {
+                    await workflow.DelayAsync("backoff", TimeSpan.FromSeconds(state.Seconds));
+                    return workflow.Finish("done", state);
+                }
+            }
+            """;
+
+        var dec = RunForRole("Coordinator", declarative);
+        var imp = RunForRole("Coordinator", imperative);
+        await Assert.That(dec.Diagnostics).IsEmpty();
+        await Assert.That(imp.Diagnostics).IsEmpty();
+        await Assert.That(Artifacts(imp)).IsEqualTo(Artifacts(dec));
+    }
+
+    [Test]
+    public async Task ImperativeEmitWithMessageContractAndReceiptMatchesDeclarativeEmit()
+    {
+        const string shared = """
+            #nullable enable
+            using System;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace EmitFixtures;
+
+            public sealed record OrderState(string Id);
+            public sealed record OrderDone(string Id, string Workflow);
+
+            [Service("orders")]
+            [IncludesWorkflow<EmitFlow>]
+            public static partial class OrderCatalog
+            {
+                public static MessageContract<OrderDone> Completed { get; } = new("order.completed", 1);
+            }
+            """;
+
+        const string declarative = shared + """
+            [Workflow("emit-flow", 1, "order.v1")]
+            public sealed class EmitFlow : Workflow<OrderState>
+            {
+                public override WorkflowPlan<OrderState> Flow =>
+                [
+                    Emit("done", OrderCatalog.Completed, static (s, receipt) => new OrderDone(s.Id, receipt.Workflow.Name)),
+                ];
+            }
+            """;
+
+        const string imperative = shared + """
+            public sealed class EmitFlow : IWorkflow<OrderState>
+            {
+                [DurableBody("emit-flow", 1, "order.v1")]
+                private static async WorkflowTask<OrderState> ExecuteAsync(WorkflowContext<OrderState> workflow, OrderState state)
+                {
+                    return workflow.Emit("done", OrderCatalog.Completed, static (s, receipt) => new OrderDone(s.Id, receipt.Workflow.Name), state);
+                }
+            }
+            """;
+
+        var dec = RunForRole("Coordinator", declarative);
+        var imp = RunForRole("Coordinator", imperative);
+        await Assert.That(dec.Diagnostics).IsEmpty();
+        await Assert.That(imp.Diagnostics).IsEmpty();
+        await Assert.That(Artifacts(imp)).IsEqualTo(Artifacts(dec));
+    }
+
+    [Test]
+    public async Task ImperativeParallelAsyncWithLabeledArmsAndJoinPolicyMatchesDeclarativeParallel()
+    {
+        const string shared = """
+            #nullable enable
+            using System;
+            using System.Collections.Immutable;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace ParallelParityFixtures;
+
+            public sealed record WorkState(int Id, int Total, DateTimeOffset Deadline);
+
+            [Service("par")]
+            [IncludesWorkflow<ParFlow>]
+            public static partial class ParCatalog
+            {
+                public static Pool Pool { get; } = new("par");
+                public static Job<int, int> Work { get; } = new("work", 1)
+                {
+                    InputSchema = "durable.value",
+                    ResultSchema = "durable.value",
+                    Pool = Pool,
+                    HandlerKey = "par.work",
+                    Recovery = JobRecovery.Idempotent,
+                };
+            }
+
+            public static class ParBindings
+            {
+                [Binding("par.in")] public static int In(WorkState s) => s.Id;
+                [Binding("par.dl")] public static DateTimeOffset Dl(WorkState s) => s.Deadline;
+                [Binding("par.ok")] public static WorkState Ok(WorkState s, int r) => s with { Total = r };
+                [Binding("par.rev")] public static WorkState Rev(WorkState s, DispatchReviewRequired r) => s;
+                [Binding("par.merge")] public static WorkState Merge(WorkState s, ImmutableArray<JoinedWorkflowArm<WorkState>> arms) => s with { Total = arms.Length };
+            }
+            """;
+
+        const string declarative = shared + """
+            [Workflow("par-flow", 1, "work.v1")]
+            public sealed class ParFlow : Workflow<WorkState>
+            {
+                public override WorkflowPlan<WorkState> Flow =>
+                [
+                    Parallel(
+                        "fanout",
+                        "fanin",
+                        [
+                            Arm("arm-a", [Dispatch("left", ParCatalog.Work, ParBindings.In, ParBindings.Dl, ParBindings.Ok, onReviewRequired: ParBindings.Rev)]),
+                            Arm("arm-b", [Dispatch("right", ParCatalog.Work, ParBindings.In, ParBindings.Dl, ParBindings.Ok, onReviewRequired: ParBindings.Rev)]),
+                        ],
+                        ParBindings.Merge,
+                        joinPolicy: new(Diagnostic: "join.diag")),
+                    Finish("done"),
+                ];
+            }
+            """;
+
+        const string imperative = shared + """
+            public sealed class ParFlow : IWorkflow<WorkState>
+            {
+                [DurableBody("par-flow", 1, "work.v1")]
+                private static async WorkflowTask<WorkState> ExecuteAsync(WorkflowContext<WorkState> workflow, WorkState state)
+                {
+                    await workflow.ParallelAsync(
+                        "fanout",
+                        "fanin",
+                        ParBindings.Merge,
+                        joinPolicy: new(Diagnostic: "join.diag"),
+                        arms:
+                        [
+                            workflow.Arm("arm-a", async (w, s) =>
+                            {
+                                await w.DispatchAsync("left", ParCatalog.Work, ParBindings.In(s), ParBindings.Dl(s), onSuccess: ParBindings.Ok, onReviewRequired: ParBindings.Rev);
+                                return s;
+                            }),
+                            workflow.Arm("arm-b", async (w, s) =>
+                            {
+                                await w.DispatchAsync("right", ParCatalog.Work, ParBindings.In(s), ParBindings.Dl(s), onSuccess: ParBindings.Ok, onReviewRequired: ParBindings.Rev);
+                                return s;
+                            }),
+                        ]);
+                    return workflow.Finish("done", state);
+                }
+            }
+            """;
+
+        var dec = RunForRole("Coordinator", declarative);
+        var imp = RunForRole("Coordinator", imperative);
+        await Assert.That(dec.Diagnostics).IsEmpty();
+        await Assert.That(imp.Diagnostics).IsEmpty();
+        await Assert.That(Artifacts(imp)).IsEqualTo(Artifacts(dec));
     }
 }

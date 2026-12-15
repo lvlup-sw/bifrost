@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using Bifrost.Execution;
 using Bifrost.Services.Routes;
@@ -51,6 +52,7 @@ public sealed class WorkflowContext<TState>
     /// <param name="onSuperseded">Optional reducer invoked when the dispatch is superseded.</param>
     /// <param name="onReviewRequired">Optional reducer invoked when the dispatch requires operator review.</param>
     /// <param name="outcomes">Optional grouped non-success reducers.</param>
+    /// <param name="operationKey">Optional deterministic operation key projected from workflow state.</param>
     /// <param name="policy">Optional visit-level retry, timeout, or compensation policy.</param>
     /// <returns>Never returns; lowered at compile time.</returns>
     public ValueTask<TResult> DispatchAsync<TRequest, TResult>(
@@ -64,6 +66,7 @@ public sealed class WorkflowContext<TState>
         Func<TState, DispatchSupersession, TState>? onSuperseded = null,
         Func<TState, DispatchReviewRequired, TState>? onReviewRequired = null,
         DispatchOutcomeHandlers<TState>? outcomes = null,
+        OperationKey? operationKey = null,
         VisitPolicy<TState>? policy = null) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
@@ -79,6 +82,7 @@ public sealed class WorkflowContext<TState>
     /// <param name="onSuperseded">Optional reducer invoked when the dispatch is superseded.</param>
     /// <param name="onReviewRequired">Optional reducer invoked when the dispatch requires operator review.</param>
     /// <param name="outcomes">Optional grouped non-success reducers.</param>
+    /// <param name="operationKey">Optional deterministic operation key projected from workflow state.</param>
     /// <param name="policy">Optional visit-level retry, timeout, or compensation policy.</param>
     /// <returns>Never returns; lowered at compile time.</returns>
     public ValueTask<TResult> DispatchAsync<TRequest, TResult>(
@@ -91,6 +95,43 @@ public sealed class WorkflowContext<TState>
         Func<TState, DispatchSupersession, TState>? onSuperseded = null,
         Func<TState, DispatchReviewRequired, TState>? onReviewRequired = null,
         DispatchOutcomeHandlers<TState>? outcomes = null,
+        OperationKey? operationKey = null,
+        VisitPolicy<TState>? policy = null) =>
+        throw WorkflowTaskMethodBuilder<TState>.Forbidden();
+
+    /// <summary>Declares a typed catalog job dispatch whose full <see cref="DispatchOutcome{TResult}"/> can be switched on to redirect non-success outcomes.</summary>
+    /// <typeparam name="TRequest">The job request payload type.</typeparam>
+    /// <typeparam name="TResult">The job result payload type.</typeparam>
+    /// <param name="key">The stable portable operation key.</param>
+    /// <param name="job">The catalog job descriptor.</param>
+    /// <param name="input">The job input projected from workflow state.</param>
+    /// <param name="deadline">The admission deadline projected from workflow state.</param>
+    /// <param name="operationKey">Optional deterministic operation key projected from workflow state.</param>
+    /// <param name="policy">Optional visit-level retry, timeout, or compensation policy.</param>
+    /// <returns>Never returns; lowered at compile time.</returns>
+    public ValueTask<DispatchOutcome<TResult>> DispatchOutcomeAsync<TRequest, TResult>(
+        string key,
+        Job<TRequest, TResult> job,
+        TRequest input,
+        DateTimeOffset deadline,
+        OperationKey? operationKey = null,
+        VisitPolicy<TState>? policy = null) =>
+        throw WorkflowTaskMethodBuilder<TState>.Forbidden();
+
+    /// <summary>Declares a single-occurrence typed catalog job dispatch whose full <see cref="DispatchOutcome{TResult}"/> can be switched on to redirect non-success outcomes.</summary>
+    /// <typeparam name="TRequest">The job request payload type.</typeparam>
+    /// <typeparam name="TResult">The job result payload type.</typeparam>
+    /// <param name="job">The catalog job descriptor.</param>
+    /// <param name="input">The job input projected from workflow state.</param>
+    /// <param name="deadline">The admission deadline projected from workflow state.</param>
+    /// <param name="operationKey">Optional deterministic operation key projected from workflow state.</param>
+    /// <param name="policy">Optional visit-level retry, timeout, or compensation policy.</param>
+    /// <returns>Never returns; lowered at compile time.</returns>
+    public ValueTask<DispatchOutcome<TResult>> DispatchOutcomeAsync<TRequest, TResult>(
+        Job<TRequest, TResult> job,
+        TRequest input,
+        DateTimeOffset deadline,
+        OperationKey? operationKey = null,
         VisitPolicy<TState>? policy = null) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
@@ -112,12 +153,14 @@ public sealed class WorkflowContext<TState>
     /// <param name="key">The stable portable operation key.</param>
     /// <param name="permission">The required approval permission identifier.</param>
     /// <param name="timeout">Optional approval timeout duration.</param>
+    /// <param name="review">Optional structured approval review metadata contract.</param>
     /// <param name="policy">Optional visit-level policy.</param>
     /// <returns>Never returns; lowered at compile time.</returns>
     public ValueTask<bool> ApproveAsync(
         string key,
         string permission,
         TimeSpan? timeout = null,
+        ApprovalReview? review = null,
         VisitPolicy<TState>? policy = null) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
@@ -175,6 +218,15 @@ public sealed class WorkflowContext<TState>
         where TWorkflow : IWorkflow<TChild> =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
+    /// <summary>Creates a labeled arm for <see cref="ParallelAsync(string, string, Func{TState, ImmutableArray{JoinedWorkflowArm{TState}}, TState}, VisitPolicy{TState}?, VisitPolicy{TState}?, ParallelArm{TState}[])"/>.</summary>
+    /// <param name="label">The stable fork edge label.</param>
+    /// <param name="body">The arm body.</param>
+    /// <returns>A labeled <see cref="ParallelArm{TState}"/>.</returns>
+    public ParallelArm<TState> Arm(
+        string label,
+        Func<WorkflowContext<TState>, TState, WorkflowTask<TState>> body) =>
+        new(label, body);
+
     /// <summary>Declares a parallel fork/join over fixed-arity durable arms.</summary>
     /// <param name="forkKey">The stable portable fork node key.</param>
     /// <param name="joinKey">The stable portable join node key.</param>
@@ -184,8 +236,25 @@ public sealed class WorkflowContext<TState>
     public ValueTask ParallelAsync(
         string forkKey,
         string joinKey,
-        Func<TState, IReadOnlyList<JoinedWorkflowArm<TState>>, TState> merge,
+        Func<TState, ImmutableArray<JoinedWorkflowArm<TState>>, TState> merge,
         params Func<WorkflowContext<TState>, TState, WorkflowTask<TState>>[] arms) =>
+        throw WorkflowTaskMethodBuilder<TState>.Forbidden();
+
+    /// <summary>Declares a parallel fork/join over explicitly labeled durable arms with optional fork and join policies.</summary>
+    /// <param name="forkKey">The stable portable fork node key.</param>
+    /// <param name="joinKey">The stable portable join node key.</param>
+    /// <param name="merge">The reducer merging all completed arm states.</param>
+    /// <param name="policy">Optional visit-level policy applied to the fork node.</param>
+    /// <param name="joinPolicy">Optional visit-level policy applied to the join node.</param>
+    /// <param name="arms">The labeled parallel arms.</param>
+    /// <returns>Never returns; lowered at compile time.</returns>
+    public ValueTask ParallelAsync(
+        string forkKey,
+        string joinKey,
+        Func<TState, ImmutableArray<JoinedWorkflowArm<TState>>, TState> merge,
+        VisitPolicy<TState>? policy = null,
+        VisitPolicy<TState>? joinPolicy = null,
+        params ParallelArm<TState>[] arms) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
     /// <summary>Marks the unreachable default arm of an exhaustive closed enum switch.</summary>
@@ -215,6 +284,22 @@ public sealed class WorkflowContext<TState>
         string messageSchema,
         int messageVersion,
         TMessage message,
+        TState state,
+        VisitPolicy<TState>? policy = null) =>
+        throw WorkflowTaskMethodBuilder<TState>.Forbidden();
+
+    /// <summary>Declares a named terminal completion state that emits a portable outgoing message from state and completion receipt.</summary>
+    /// <typeparam name="TMessage">The outgoing message type.</typeparam>
+    /// <param name="key">The stable terminal node key.</param>
+    /// <param name="contract">The portable outgoing message contract.</param>
+    /// <param name="emit">The projection building the outgoing message from workflow state and completion receipt.</param>
+    /// <param name="state">The final immutable workflow state.</param>
+    /// <param name="policy">Optional visit-level policy.</param>
+    /// <returns>Never returns; lowered at compile time.</returns>
+    public TState Emit<TMessage>(
+        string key,
+        MessageContract<TMessage> contract,
+        Func<TState, CompletionReceipt, TMessage> emit,
         TState state,
         VisitPolicy<TState>? policy = null) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
