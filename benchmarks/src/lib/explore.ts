@@ -269,7 +269,7 @@ export function explore(section: HTMLElement) {
     ctx.fillText(batch + ' · ' + section.querySelector('.caption')!.textContent, 32, 94, chart.width);
     ctx.drawImage(chart, 32, 110);
     ctx.fillText(
-      'bifrost.lvlup.software  /  14 December 2026  /  Five randomized rounds',
+      'bifrost.lvlup.software  /  15 December 2026  /  Five randomized rounds',
       32,
       image.height - 20,
       chart.width,
