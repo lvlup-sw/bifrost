@@ -1,0 +1,638 @@
+// =============================================================================
+// <copyright file="ServiceDeclarationTests.Imperative.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+namespace Bifrost.Generators.Tests.Services;
+
+public sealed partial class ServiceDeclarationTests
+{
+    private const string SharedInvoiceHeader = """
+        #nullable enable
+        using System;
+        using Bifrost.Execution;
+        using Bifrost.Services;
+        using Bifrost.Services.Routes;
+
+        namespace ImperativeFixtures;
+
+        public sealed record Invoice(int Balance, DateTimeOffset Deadline, string Status = "issued", string? ReceiptId = null);
+        public sealed record Receipt(string MessageId);
+
+        [Service("billing")]
+        [IncludesWorkflow<Reminder>]
+        public static partial class Billing
+        {
+            public static Pool BillingPool { get; } = new("billing");
+
+            public static Job<int, Receipt> Send { get; } = new("send", 1)
+            {
+                InputSchema = "durable.value",
+                ResultSchema = "reminder.receipt.v1",
+                Pool = BillingPool,
+                HandlerKey = "billing.send",
+                Recovery = JobRecovery.Idempotent,
+            };
+
+            public static WorkflowSignal<int> Payment { get; } = new("payment", new("durable.value", 1));
+        }
+
+        public static class InvoiceBindings
+        {
+            [Binding("invoice.balance")]
+            public static int Balance(Invoice state) => state.Balance;
+
+            [Binding("invoice.deadline")]
+            public static DateTimeOffset Deadline(Invoice state) => state.Deadline;
+
+            [Binding("invoice.sent")]
+            public static Invoice Sent(Invoice state, Receipt receipt) => state with { ReceiptId = receipt.MessageId, Status = "reminded" };
+
+            [Binding("invoice.failed")]
+            public static Invoice Failed(Invoice state, DispatchFailure failure) => state with { Status = "failed" };
+
+            [Binding("invoice.cancelled")]
+            public static Invoice Cancelled(Invoice state, DispatchCancellation cancellation) => state with { Status = "cancelled" };
+
+            [Binding("invoice.superseded")]
+            public static Invoice Superseded(Invoice state, DispatchSupersession supersession) => state with { Status = "superseded" };
+
+            [Binding("invoice.review")]
+            public static Invoice Review(Invoice state, DispatchReviewRequired review) => state with { Status = "review" };
+
+            [Binding("invoice.paid")]
+            public static Invoice Paid(Invoice state, int payment) =>
+                state with { Balance = state.Balance - payment, Status = "paid", ReceiptId = null };
+
+            [Binding("invoice.overdue")]
+            public static Invoice Overdue(Invoice state) =>
+                state with { Status = "overdue", ReceiptId = null };
+        }
+        """;
+
+    private const string DeclarativeInvoice = SharedInvoiceHeader + """
+        [Workflow("reminder", 1, "invoice.receipt.v1")]
+        public sealed class Reminder : Workflow<Invoice>
+        {
+            public override WorkflowPlan<Invoice> Flow =>
+            [
+                Delay("grace", TimeSpan.FromDays(3)),
+                Dispatch("send", Billing.Send, InvoiceBindings.Balance, InvoiceBindings.Deadline, InvoiceBindings.Sent,
+                    onFailure: InvoiceBindings.Failed, onCancelled: InvoiceBindings.Cancelled,
+                    onSuperseded: InvoiceBindings.Superseded, onReviewRequired: InvoiceBindings.Review,
+                    policy: new(Retry: new RetryPolicy(3, TimeSpan.Zero))),
+                AwaitSignal("payment", Billing.Payment, InvoiceBindings.Paid,
+                    timeout: TimeSpan.FromDays(7), onTimedOut: InvoiceBindings.Overdue,
+                    ifTimedOut: [Finish("unpaid")]),
+                Finish("settled"),
+            ];
+        }
+        """;
+
+    private const string ImperativeInvoice = SharedInvoiceHeader + """
+        public sealed class Reminder : IWorkflow<Invoice>
+        {
+            [DurableBody("reminder", 1, "invoice.receipt.v1")]
+            private static async WorkflowTask<Invoice> ExecuteAsync(WorkflowContext<Invoice> workflow, Invoice state)
+            {
+                await workflow.DelayAsync("grace", TimeSpan.FromDays(3));
+                await workflow.DispatchAsync("send", Billing.Send,
+                    InvoiceBindings.Balance(state), InvoiceBindings.Deadline(state),
+                    onSuccess: InvoiceBindings.Sent,
+                    onFailure: InvoiceBindings.Failed,
+                    onCancelled: InvoiceBindings.Cancelled,
+                    onSuperseded: InvoiceBindings.Superseded,
+                    onReviewRequired: InvoiceBindings.Review,
+                    policy: new(Retry: new RetryPolicy(3, TimeSpan.Zero)));
+
+                var payment = await workflow.WaitForSignalAsync("payment", Billing.Payment, TimeSpan.FromDays(7));
+                return payment.Received switch
+                {
+                    true => workflow.Finish("settled", InvoiceBindings.Paid(state, payment.Value)),
+                    false => workflow.Finish("unpaid", InvoiceBindings.Overdue(state)),
+                };
+            }
+        }
+        """;
+
+    [Test]
+    [Arguments("Coordinator")]
+    [Arguments("Dispatcher")]
+    [Arguments("Worker")]
+    public async Task ImperativeInvoiceMatchesDeclarativeCompiledRoleOutput(string role)
+    {
+        var declarative = RunForRole(role, DeclarativeInvoice);
+        var imperative = RunForRole(role, ImperativeInvoice);
+
+        await Assert.That(declarative.Diagnostics).IsEmpty();
+        await Assert.That(imperative.Diagnostics).IsEmpty();
+        await Assert.That(Artifacts(imperative)).IsEqualTo(Artifacts(declarative));
+    }
+
+    [Test]
+    [Arguments("Coordinator")]
+    [Arguments("Dispatcher")]
+    [Arguments("Worker")]
+    public async Task ImperativeOrderWithRouteAndApprovalMatchesDeclarativeCompiledRoleOutput(string role)
+    {
+        const string shared = """
+            #nullable enable
+            using System;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace OrderFixtures;
+
+            public enum Decision { Accept, Decline, Review }
+
+            public sealed record Order(int Id, DateTimeOffset Deadline, Decision Outcome = Decision.Accept, string Status = "new");
+
+            [Service("orders")]
+            [IncludesWorkflow<Pay>]
+            public static partial class OrderCatalog
+            {
+                public static Pool Pool { get; } = new("orders");
+
+                public static Job<int, Decision> Charge { get; } = new("charge", 1)
+                {
+                    InputSchema = "durable.value",
+                    ResultSchema = "order.decision.v1",
+                    Pool = Pool,
+                    HandlerKey = "orders.charge",
+                    Recovery = JobRecovery.Idempotent,
+                };
+            }
+
+            public static class OrderBindings
+            {
+                [Binding("order.id")] public static int Id(Order state) => state.Id;
+                [Binding("order.deadline")] public static DateTimeOffset Deadline(Order state) => state.Deadline;
+                [Binding("order.charged")] public static Order Charged(Order state, Decision decision) => state with { Outcome = decision };
+                [Binding("order.approved")] public static Order Approved(Order state) => state with { Status = "approved" };
+                [Binding("order.declined")] public static Order Declined(Order state) => state with { Status = "declined" };
+                [Binding("order.manual")] public static Order Manual(Order state) => state with { Status = "manual" };
+                [Binding("order.rejected")] public static Order Rejected(Order state) => state with { Status = "rejected" };
+                [Binding("order.operator-review")] public static Order OperatorReview(Order state, DispatchReviewRequired review) => state with { Status = "operator-review" };
+                public static Decision Choose(Order state) => state.Outcome;
+            }
+            """;
+
+        const string declarative = shared + """
+            [Workflow("pay", 1, "order.v1")]
+            public sealed class Pay : Workflow<Order>
+            {
+                public override WorkflowPlan<Order> Flow =>
+                [
+                    Dispatch("charge", OrderCatalog.Charge, OrderBindings.Id, OrderBindings.Deadline, OrderBindings.Charged,
+                        onReviewRequired: OrderBindings.OperatorReview,
+                        policy: new(Retry: new RetryPolicy(3, TimeSpan.Zero))),
+                    Branch("decision", OrderBindings.Choose,
+                    [
+                        When(Decision.Accept, "authorized", [Step("approve", OrderBindings.Approved), Finish("paid")]),
+                        When(Decision.Decline, "declined", [Step("refuse", OrderBindings.Declined), Finish("refused")]),
+                        When(Decision.Review, "requires-review",
+                        [
+                            Step("refer", OrderBindings.Manual),
+                            Approve("review", "billing.review", timeout: TimeSpan.FromDays(1),
+                                onRejectedOrTimedOut: [Step("reject", OrderBindings.Rejected), Finish("no")]),
+                            Step("accept", OrderBindings.Approved),
+                            Finish("yes"),
+                        ]),
+                    ]),
+                ];
+            }
+            """;
+
+        const string imperative = shared + """
+            public sealed class Pay : IWorkflow<Order>
+            {
+                [DurableBody("pay", 1, "order.v1")]
+                private static async WorkflowTask<Order> ExecuteAsync(WorkflowContext<Order> workflow, Order state)
+                {
+                    await workflow.DispatchAsync("charge", OrderCatalog.Charge,
+                        OrderBindings.Id(state), OrderBindings.Deadline(state),
+                        onSuccess: OrderBindings.Charged,
+                        onReviewRequired: OrderBindings.OperatorReview,
+                        policy: new(Retry: new RetryPolicy(3, TimeSpan.Zero)));
+
+                    switch (workflow.Route("decision", OrderBindings.Choose(state)))
+                    {
+                        case Decision.Accept:
+                            workflow.Label("authorized");
+                            state = workflow.Step("approve", OrderBindings.Approved(state));
+                            return workflow.Finish("paid", state);
+                        case Decision.Decline:
+                            workflow.Label("declined");
+                            state = workflow.Step("refuse", OrderBindings.Declined(state));
+                            return workflow.Finish("refused", state);
+                        case Decision.Review:
+                            workflow.Label("requires-review");
+                            state = workflow.Step("refer", OrderBindings.Manual(state));
+                            if (await workflow.ApproveAsync("review", "billing.review", TimeSpan.FromDays(1)))
+                            {
+                                state = workflow.Step("accept", OrderBindings.Approved(state));
+                                return workflow.Finish("yes", state);
+                            }
+                            else
+                            {
+                                state = workflow.Step("reject", OrderBindings.Rejected(state));
+                                return workflow.Finish("no", state);
+                            }
+                        default:
+                            return workflow.Unreachable();
+                    }
+                }
+            }
+            """;
+
+        var decResult = RunForRole(role, declarative);
+        var impResult = RunForRole(role, imperative);
+
+        await Assert.That(decResult.Diagnostics).IsEmpty();
+        await Assert.That(impResult.Diagnostics).IsEmpty();
+        await Assert.That(Artifacts(impResult)).IsEqualTo(Artifacts(decResult));
+    }
+
+    [Test]
+    public async Task ImperativeInlineExpressionsAndOutcomeHandlersCompileWithoutBindingClass()
+    {
+        const string source = """
+            #nullable enable
+            using System;
+            using Bifrost.Execution;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace InlineImperative;
+
+            public sealed record Invoice(int Balance, DateTimeOffset Deadline, string Status = "issued", string? ReceiptId = null);
+            public sealed record Receipt(string MessageId);
+
+            [Service("billing")]
+            [IncludesWorkflow<Reminder>]
+            public static partial class Billing
+            {
+                public static Pool BillingPool { get; } = new("billing");
+
+                public static Job<int, Receipt> Send { get; } = new("send", 1)
+                {
+                    InputSchema = "durable.value",
+                    ResultSchema = "reminder.receipt.v1",
+                    Pool = BillingPool,
+                    HandlerKey = "billing.send",
+                    Recovery = JobRecovery.Idempotent,
+                };
+
+                public static WorkflowSignal<int> Payment { get; } = new("payment", new("durable.value", 1));
+            }
+
+            public sealed class Reminder : IWorkflow<Invoice>
+            {
+                private static DispatchOutcomeHandlers<Invoice> DefaultOutcomes { get; } = new(
+                    OnFailure: static (s, _) => s with { Status = "failed" },
+                    OnCancelled: static (s, _) => s with { Status = "cancelled" },
+                    OnReviewRequired: static (s, _) => s with { Status = "review" });
+
+                [DurableBody("reminder", 1, "invoice.receipt.v1")]
+                private static async WorkflowTask<Invoice> ExecuteAsync(WorkflowContext<Invoice> workflow, Invoice state)
+                {
+                    await workflow.DelayAsync("grace", TimeSpan.FromDays(3));
+                    await workflow.DispatchAsync(Billing.Send,
+                        state.Balance, state.Deadline,
+                        onSuccess: static (s, r) => s with { ReceiptId = r.MessageId, Status = "reminded" },
+                        outcomes: DefaultOutcomes,
+                        policy: new(Retry: new RetryPolicy(3, TimeSpan.Zero)));
+
+                    var payment = await workflow.WaitForSignalAsync("payment", Billing.Payment, TimeSpan.FromDays(7));
+                    return payment.Received switch
+                    {
+                        true => workflow.Finish("settled", state with { Balance = state.Balance - payment.Value, Status = "paid", ReceiptId = null }),
+                        false => workflow.Finish("unpaid", state with { Status = "overdue", ReceiptId = null }),
+                    };
+                }
+            }
+            """;
+
+        var result = RunForRole("Coordinator", source);
+        await Assert.That(result.Diagnostics).IsEmpty();
+        var allGenerated = string.Join("\n", result.GeneratedTrees.Select(t => t.ToString()));
+        await Assert.That(allGenerated).Contains("Inline0");
+    }
+
+    [Test]
+    public async Task ImperativeChainedSecondSignalWaitCompilesCleanly()
+    {
+        const string source = """
+            #nullable enable
+            using System;
+            using Bifrost.Execution;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace SecondReminder;
+
+            public sealed record Invoice(int Balance, DateTimeOffset Deadline, string Status = "issued", string? ReceiptId = null);
+            public sealed record Receipt(string MessageId);
+
+            [Service("billing")]
+            [IncludesWorkflow<TwoReminders>]
+            public static partial class Billing
+            {
+                public static Pool BillingPool { get; } = new("billing");
+
+                public static Job<int, Receipt> Send { get; } = new("send", 1)
+                {
+                    InputSchema = "durable.value",
+                    ResultSchema = "reminder.receipt.v1",
+                    Pool = BillingPool,
+                    HandlerKey = "billing.send",
+                    Recovery = JobRecovery.Idempotent,
+                };
+
+                public static WorkflowSignal<int> Payment { get; } = new("payment", new("durable.value", 1));
+            }
+
+            public sealed class TwoReminders : IWorkflow<Invoice>
+            {
+                private static DispatchOutcomeHandlers<Invoice> DefaultOutcomes { get; } = new(
+                    OnReviewRequired: static (s, _) => s with { Status = "review" });
+
+                [DurableBody("two-reminders", 1, "invoice.receipt.v1")]
+                private static async WorkflowTask<Invoice> ExecuteAsync(WorkflowContext<Invoice> workflow, Invoice state)
+                {
+                    await workflow.DelayAsync("grace1", TimeSpan.FromDays(3));
+                    await workflow.DispatchAsync("send1", Billing.Send,
+                        state.Balance, state.Deadline,
+                        onSuccess: static (s, r) => s with { ReceiptId = r.MessageId, Status = "reminded-1" },
+                        outcomes: DefaultOutcomes);
+
+                    var first = await workflow.WaitForSignalAsync("payment1", Billing.Payment, TimeSpan.FromDays(7));
+                    if (first.Received)
+                    {
+                        return workflow.Finish("settled1", state with { Balance = state.Balance - first.Value, Status = "paid", ReceiptId = null });
+                    }
+                    else
+                    {
+                        await workflow.DelayAsync("grace2", TimeSpan.FromDays(2));
+                        await workflow.DispatchAsync("send2", Billing.Send,
+                            state.Balance, state.Deadline,
+                            onSuccess: static (s, r) => s with { ReceiptId = r.MessageId, Status = "reminded-2" },
+                            outcomes: DefaultOutcomes);
+
+                        var second = await workflow.WaitForSignalAsync("payment2", Billing.Payment, TimeSpan.FromDays(7));
+                        return second.Received switch
+                        {
+                            true => workflow.Finish("settled2", state with { Balance = state.Balance - second.Value, Status = "paid", ReceiptId = null }),
+                            false => workflow.Finish("unpaid", state with { Status = "overdue", ReceiptId = null }),
+                        };
+                    }
+                }
+            }
+            """;
+
+        var result = RunForRole("Coordinator", source);
+        await Assert.That(result.Diagnostics).IsEmpty();
+        var generated = Artifacts(result);
+        await Assert.That(generated).Contains("payment1");
+        await Assert.That(generated).Contains("payment2");
+    }
+
+    [Test]
+    public async Task ImperativeAmbientClockReportsBf125()
+    {
+        const string source = SharedInvoiceHeader + """
+            public sealed class Reminder : IWorkflow<Invoice>
+            {
+                [DurableBody("reminder", 1, "invoice.receipt.v1")]
+                private static async WorkflowTask<Invoice> ExecuteAsync(WorkflowContext<Invoice> workflow, Invoice state)
+                {
+                    await workflow.DispatchAsync("send", Billing.Send,
+                        state.Balance, DateTimeOffset.UtcNow,
+                        onSuccess: InvoiceBindings.Sent);
+                    return workflow.Finish("done", state);
+                }
+            }
+            """;
+
+        var result = RunForRole("Coordinator", source);
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "BF125")).IsTrue();
+    }
+
+    [Test]
+    public async Task ImperativeTryCatchReportsBf126()
+    {
+        const string source = SharedInvoiceHeader + """
+            public sealed class Reminder : IWorkflow<Invoice>
+            {
+                [DurableBody("reminder", 1, "invoice.receipt.v1")]
+                private static async WorkflowTask<Invoice> ExecuteAsync(WorkflowContext<Invoice> workflow, Invoice state)
+                {
+                    try
+                    {
+                        await workflow.DelayAsync("grace", TimeSpan.FromDays(1));
+                    }
+                    catch (Exception)
+                    {
+                    }
+                    return workflow.Finish("done", state);
+                }
+            }
+            """;
+
+        var result = RunForRole("Coordinator", source);
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "BF126")).IsTrue();
+    }
+
+    [Test]
+    public async Task ImperativeRepeatedInferredDispatchKeyReportsBf115()
+    {
+        const string source = SharedInvoiceHeader + """
+            public sealed class Reminder : IWorkflow<Invoice>
+            {
+                [DurableBody("reminder", 1, "invoice.receipt.v1")]
+                private static async WorkflowTask<Invoice> ExecuteAsync(WorkflowContext<Invoice> workflow, Invoice state)
+                {
+                    await workflow.DispatchAsync(Billing.Send, state.Balance, state.Deadline, onSuccess: InvoiceBindings.Sent);
+                    await workflow.DispatchAsync(Billing.Send, state.Balance, state.Deadline, onSuccess: InvoiceBindings.Sent);
+                    return workflow.Finish("done", state);
+                }
+            }
+            """;
+
+        var result = RunForRole("Coordinator", source);
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "BF115")).IsTrue();
+    }
+
+    [Test]
+    public async Task ImperativeBoundedLoopMatchesDeclarativeRepeatWhile()
+    {
+        const string shared = """
+            #nullable enable
+            using System;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace LoopFixtures;
+
+            public sealed record PollState(int Attempts, DateTimeOffset Deadline);
+
+            [Service("poller")]
+            [IncludesWorkflow<Poller>]
+            public static partial class PollerCatalog
+            {
+                public static Pool Pool { get; } = new("poller");
+                public static Job<int, int> Check { get; } = new("check", 1)
+                {
+                    InputSchema = "durable.value",
+                    ResultSchema = "durable.value",
+                    Pool = Pool,
+                    HandlerKey = "poller.check",
+                    Recovery = JobRecovery.Idempotent,
+                };
+            }
+
+            public static class PollBindings
+            {
+                [Binding("poll.more")] public static bool More(PollState s) => s.Attempts < 3;
+                [Binding("poll.input")] public static int Input(PollState s) => s.Attempts;
+                [Binding("poll.deadline")] public static DateTimeOffset Deadline(PollState s) => s.Deadline;
+                [Binding("poll.apply")] public static PollState Apply(PollState s, int next) => s with { Attempts = next };
+                [Binding("poll.review")] public static PollState Review(PollState s, DispatchReviewRequired r) => s;
+            }
+            """;
+
+        const string declarative = shared + """
+            [Workflow("poll", 1, "poll.v1")]
+            public sealed class Poller : Workflow<PollState>
+            {
+                public override WorkflowPlan<PollState> Flow =>
+                [
+                    RepeatWhile("loop", 3, PollBindings.More,
+                    [
+                        Delay("backoff", TimeSpan.FromSeconds(5)),
+                        Dispatch("check", PollerCatalog.Check, PollBindings.Input, PollBindings.Deadline, PollBindings.Apply,
+                            onReviewRequired: PollBindings.Review),
+                    ]),
+                    Finish("done"),
+                ];
+            }
+            """;
+
+        const string imperative = shared + """
+            public sealed class Poller : IWorkflow<PollState>
+            {
+                [DurableBody("poll", 1, "poll.v1")]
+                private static async WorkflowTask<PollState> ExecuteAsync(WorkflowContext<PollState> workflow, PollState state)
+                {
+                    while (workflow.ContinueLoop("loop", 3, PollBindings.More(state)))
+                    {
+                        await workflow.DelayAsync("backoff", TimeSpan.FromSeconds(5));
+                        await workflow.DispatchAsync("check", PollerCatalog.Check,
+                            PollBindings.Input(state), PollBindings.Deadline(state),
+                            onSuccess: PollBindings.Apply,
+                            onReviewRequired: PollBindings.Review);
+                    }
+
+                    return workflow.Finish("done", state);
+                }
+            }
+            """;
+
+        var dec = RunForRole("Coordinator", declarative);
+        var imp = RunForRole("Coordinator", imperative);
+        await Assert.That(dec.Diagnostics).IsEmpty();
+        await Assert.That(imp.Diagnostics).IsEmpty();
+        await Assert.That(Artifacts(imp)).IsEqualTo(Artifacts(dec));
+    }
+
+    [Test]
+    public async Task ImperativeCallAsyncAndParallelAsyncCompileCleanly()
+    {
+        const string source = """
+            #nullable enable
+            using System;
+            using System.Collections.Generic;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace StructuredFixtures;
+
+            public sealed record ParentState(int Id, int Sum, DateTimeOffset Deadline);
+            public sealed record ChildState(int Value);
+
+            [Service("structured")]
+            [IncludesWorkflow<ChildFlow>]
+            [IncludesWorkflow<ParentFlow>]
+            public static partial class StructuredCatalog
+            {
+                public static Pool Pool { get; } = new("structured");
+                public static Job<int, int> Work { get; } = new("work", 1)
+                {
+                    InputSchema = "durable.value",
+                    ResultSchema = "durable.value",
+                    Pool = Pool,
+                    HandlerKey = "structured.work",
+                    Recovery = JobRecovery.Idempotent,
+                };
+            }
+
+            public sealed class ChildFlow : IWorkflow<ChildState>
+            {
+                [DurableBody("child", 1, "child.v1")]
+                private static async WorkflowTask<ChildState> ExecuteAsync(WorkflowContext<ChildState> workflow, ChildState state)
+                {
+                    await workflow.DelayAsync("pause", TimeSpan.FromSeconds(1));
+                    return workflow.Finish("child-done", state);
+                }
+            }
+
+            public sealed class ParentFlow : IWorkflow<ParentState>
+            {
+                [Binding("parent.merge")]
+                public static ParentState Merge(ParentState state, IReadOnlyList<JoinedWorkflowArm<ParentState>> arms) =>
+                    state with { Sum = arms.Count };
+
+                [Binding("parent.review")]
+                public static ParentState Review(ParentState state, DispatchReviewRequired review) => state;
+
+                [DurableBody("parent", 1, "parent.v1")]
+                private static async WorkflowTask<ParentState> ExecuteAsync(WorkflowContext<ParentState> workflow, ParentState state)
+                {
+                    await workflow.CallAsync<ChildState, ChildFlow>(
+                        "run-child",
+                        new ChildState(state.Id),
+                        onCompleted: static (s, c) => s with { Sum = c.Value });
+
+                    await workflow.ParallelAsync(
+                        "fanout",
+                        "fanin",
+                        Merge,
+                        async (w, s) =>
+                        {
+                            await w.DispatchAsync("left", StructuredCatalog.Work, s.Id, s.Deadline,
+                                onSuccess: static (st, r) => st with { Sum = r },
+                                onReviewRequired: Review);
+                            return s;
+                        },
+                        async (w, s) =>
+                        {
+                            await w.DispatchAsync("right", StructuredCatalog.Work, s.Id, s.Deadline,
+                                onSuccess: static (st, r) => st with { Sum = r },
+                                onReviewRequired: Review);
+                            return s;
+                        });
+
+                    return workflow.Finish("done", state);
+                }
+            }
+            """;
+
+        var result = RunForRole("Coordinator", source);
+        await Assert.That(result.Diagnostics).IsEmpty();
+        var artifacts = Artifacts(result);
+        await Assert.That(artifacts).Contains("Subworkflow");
+        await Assert.That(artifacts).Contains("Fork");
+        await Assert.That(artifacts).Contains("Join");
+    }
+}

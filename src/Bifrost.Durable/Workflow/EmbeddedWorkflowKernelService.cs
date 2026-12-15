@@ -403,6 +403,23 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
                     break;
 
+                case NodeKind.Step:
+                    if (node.Compensation is not null || node.Retry is { MaxAttempts: > 1 })
+                    {
+                        return ineligible;
+                    }
+
+                    foreach (var edge in node.Edges)
+                    {
+                        if (edge?.Target is { } target && visited.Add(target))
+                        {
+                            queue.Enqueue(target);
+                        }
+                    }
+
+                    break;
+
+                case NodeKind.Branch:
                 case NodeKind.Loop:
                     foreach (var edge in node.Edges)
                     {

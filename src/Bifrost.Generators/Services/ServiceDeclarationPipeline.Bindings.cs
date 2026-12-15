@@ -79,16 +79,16 @@ internal static partial class ServiceDeclarationPipeline
                 null => new BindingCall(null, false, "no [Binding] method in this compilation declares it"),
                 _ => throw new InvalidOperationException(),
             };
-            var count = method?.Parameters.Length ?? (required.TryGetValue(id, out var reference) ? reference.InputSchemas.Length : 0);
+            var count = method?.ParameterTypes.Length ?? (required.TryGetValue(id, out var reference) ? reference.InputSchemas.Length : 0);
             cases.Append("                case ").Append(Quoted(id)).Append(":\n")
                 .Append("                    Expect(binding, arguments, ").Append(count.ToString(CultureInfo.InvariantCulture)).Append(");\n");
             if (target.Callee is { } callee)
             {
-                var arguments = method!.Parameters.Select((parameter, position) =>
+                var arguments = method!.ParameterTypes.Select((parameterType, position) =>
                 {
                     if (position != 1 || !outcomeCases.TryGetValue(id, out var outcome))
                     {
-                        return ReadArgument(parameter.Type, position, id);
+                        return ReadArgument(parameterType, position, id);
                     }
 
                     var payload = outcome.InstanceConstructors.Single(c => c.DeclaredAccessibility == Accessibility.Public).Parameters[0].Type;
