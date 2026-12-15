@@ -220,6 +220,22 @@ public sealed partial class PostgresAllocator
         FROM bifrost_allocation.handoff_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         """;
 
+    /// <summary>Computes one shard's share of pool-wide fairness key concurrency when expanded across <paramref name="shardCount"/> shards.</summary>
+    internal static int GetRelaxedShardKeyCapacity(int poolKeyCapacity, int shardIndex, int shardCount)
+    {
+        if (poolKeyCapacity <= 0)
+        {
+            return 0;
+        }
+
+        if (shardCount <= 1)
+        {
+            return poolKeyCapacity;
+        }
+
+        return Math.Max(1, (poolKeyCapacity / shardCount) + (shardIndex < (poolKeyCapacity % shardCount) ? 1 : 0));
+    }
+
     /// <summary>Grants up to <paramref name="maxCount"/> eligible workflow reservations in policy order.</summary>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
     /// <param name="pool">Execution pool.</param>
