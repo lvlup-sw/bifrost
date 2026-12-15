@@ -42,6 +42,9 @@ public sealed partial class WorkflowCoordinatorTests
         var quota = new DurableDependencyQuota { MaximumConcurrent = 2, Burst = 8, StartsPerSecond = 10 };
         var capacity = new TenantCapacityPolicy(1, CapacityMode.Elastic, 1, [new("hot", 1, 2), new("returning", 1, 2)]);
         var sends = new ConcurrentQueue<(string Tenant, BatchRequest<int> Batch, TimeSpan At)>();
+        var pair = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ownerSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var third = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var watch = Stopwatch.StartNew();
         var hot = new RemoteJobPrincipal { TenantId = "hot", ActorId = "producer" };
@@ -82,7 +85,7 @@ public sealed partial class WorkflowCoordinatorTests
         try
         {
             await Assert.That(await store.FlushBatchesAsync(8, ct)).IsEqualTo(3);
-            await WaitUntilAsync(() => sends.Count == 2);
+            await pair.Task.WaitAsync(ct);
             var restored = watch.Elapsed;
             await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
             await using var connection = await source.OpenConnectionAsync(ct);
@@ -108,19 +111,21 @@ public sealed partial class WorkflowCoordinatorTests
 
             var releasedAt = watch.Elapsed;
             release.SetResult();
-            await WaitUntilAsync(() => sends.Count >= 3);
+            await third.Task.WaitAsync(ct);
             var returned = sends.ElementAt(2);
             await Assert.That(returned.Tenant).IsEqualTo(returning.TenantId);
             foreach (var (owner, id, value) in tickets)
             {
-                JobResultV1? result;
-                while ((result = await store.GetResultAsync(owner, handle.Key, id, ct)) is null)
+                JobResultV1? result = null;
+                await host.WaitForAsync("settled batch member", async () =>
                 {
+                    result = await store.GetResultAsync(owner, handle.Key, id, ct);
+                    if (result is not null) return id;
                     await store.FlushBatchesAsync(8, ct);
-                    await Task.Delay(25, ct);
-                }
+                    return null;
+                }, ct);
 
-                await Assert.That(result.Result.GetInt32()).IsEqualTo(value * 10);
+                await Assert.That(result?.Result.GetInt32()).IsEqualTo(value * 10);
                 var other = owner == hot ? returning : hot;
                 await Assert.That(await store.GetResultAsync(other, handle.Key, id, ct)).IsNull();
             }
@@ -165,11 +170,6 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That((await graphs.ReadRunAsync(run))!.State.GetInt32()).IsEqualTo(213);
         }
 
-        async Task WaitUntilAsync(Func<bool> condition)
-        {
-            while (!condition()) await Task.Delay(20, ct);
-        }
-
         async ValueTask<ImmutableArray<BatchOutcome<int>>> RunBatchAsync(IServiceProvider provider, BatchRequest<int> batch,
             JobAttemptContext attempt, CancellationToken token)
         {
@@ -179,9 +179,12 @@ public sealed partial class WorkflowCoordinatorTests
                 await attempt.RunAsync("import", dependency, FixtureFairnessJson.Default.Int32, async cancellation =>
                 {
                     sends.Enqueue((attempt.Tenant, batch, watch.Elapsed));
+                    if (sends.Count >= 2) pair.TrySetResult();
+                    if (sends.Count >= 3) third.TrySetResult();
+                    if (attempt.Tenant == returning.TenantId) ownerSent.TrySetResult();
                     if (attempt.Tenant == hot.TenantId && batch.Members.Any(m => m.Input == 1)) await release.Task.WaitAsync(cancellation);
                     if (attempt.Tenant == hot.TenantId && batch.Members.Any(m => m.Input == 3))
-                        await WaitUntilAsync(() => sends.Any(row => row.Tenant == returning.TenantId));
+                        await ownerSent.Task.WaitAsync(cancellation);
                     return batch.Members.Length;
                 }, Schema, token);
             }

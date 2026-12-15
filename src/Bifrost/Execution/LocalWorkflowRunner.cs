@@ -630,7 +630,7 @@ public sealed partial class LocalWorkflowRunner
                     if (sub.MaxOutstanding is { } limit)
                     {
                         state = await this.ExecuteFirstChildrenAsync(sub, childTable, limit, tenant, scope, generation, node,
-                            ++childVisit, state, tracker.WorkClass, cancellationToken);
+                            ++childVisit, state, tracker.WorkClass, isChild, cancellationToken);
                         node = table.FindEdge(node, EdgeKind.Next)?.Target;
                         break;
                     }

@@ -73,8 +73,9 @@ public sealed partial class PostgresAllocator
             throw new InvalidOperationException("The pool has a different capacity revision.");
 
         await using var apply = Command(transaction, """
-            UPDATE bifrost_allocation.pool SET virtual_policy = $2
-            WHERE pool = $1 AND active_count = 0 AND coalesce(fairness_concurrency, 0) = $3 AND coalesce(fairness_pending, 0) = $4
+            UPDATE bifrost_allocation.pool
+            SET virtual_policy = $2, fairness_concurrency = nullif($3, 0), fairness_pending = nullif($4, 0)
+            WHERE pool = $1 AND active_count = 0
               AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool = $1)
               AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.open_work WHERE pool = $1)
             """, pool, replacement.OrderingIdentity, replacement.FairnessKey?.Concurrency ?? 0, replacement.FairnessKey?.Pending ?? 0);

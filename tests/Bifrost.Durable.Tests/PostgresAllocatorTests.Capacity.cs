@@ -28,7 +28,7 @@ public sealed partial class PostgresAllocatorTests
             {
                 var id = Guid.NewGuid();
                 var request = new AllocationRequest(tenant, pool, 1, id, pool, id.ToString("N"), "{}", due);
-                var status = await this.allocator.RecordWorkflowIntentAsync(tx, request, pending, 0, limits);
+                var status = await this.allocator.RecordWorkflowIntentAsync(tx, request, pending, 7, limits);
                 if (status != IntentStatus.Recorded) throw new InvalidOperationException(status.ToString());
             }
 
@@ -40,6 +40,7 @@ public sealed partial class PostgresAllocatorTests
             this.allocator.GrantBatchAsync(right, pool, slots, limits, lease));
         var hot = batches.SelectMany(batch => batch).ToArray();
         await Assert.That(hot.Length).IsEqualTo(mode == CapacityMode.Protected ? slots - 2 : slots);
+        await Assert.That(hot.All(grant => grant.Rank == -7)).IsTrue();
         await Assert.That(hot.Select(item => item.WorkId).Distinct().Count()).IsEqualTo(hot.Length);
         await Enqueue("C", 3);
         await Enqueue("B", 2);
@@ -74,7 +75,11 @@ public sealed partial class PostgresAllocatorTests
         {
             Pool = 4, PerTenant = 4, Capacity = policy, FairnessKey = new() { Concurrency = 3, Pending = 16 },
         };
-        var next = limits with { Capacity = policy with { Revision = 2, Mode = CapacityMode.Protected } };
+        var next = limits with
+        {
+            Capacity = policy with { Revision = 2, Mode = CapacityMode.Protected },
+            FairnessKey = new() { Concurrency = 2, Pending = 12 },
+        };
         var pending = new WorkflowPendingLimits { Pool = 32, PerTenant = 16 };
         await InTransactionAsync(connection, async tx =>
         {
@@ -132,6 +137,8 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That(after!.Revision).IsEqualTo(2);
             await Assert.That(after.Running).IsZero();
             await Assert.That(after.Waiting).IsZero();
+            var fresh = request with { InvocationId = Guid.NewGuid(), OperationKey = "after-change" };
+            await Assert.That(await this.allocator.RecordWorkflowIntentAsync(tx, fresh, pending, 0, next)).IsEqualTo(IntentStatus.Recorded);
             return true;
         });
     }

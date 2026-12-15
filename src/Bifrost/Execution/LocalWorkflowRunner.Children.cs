@@ -10,13 +10,14 @@ public sealed partial class LocalWorkflowRunner
 {
     private async Task<JsonElement> ExecuteFirstChildrenAsync(
         SubworkflowDefinition link, WorkflowTransitionTable table, int limit, string tenant, string scope, long generation,
-        string node, long visit, JsonElement state, PoolWorkClass workClass, CancellationToken token)
+        string node, long visit, JsonElement state, PoolWorkClass workClass, bool isChild, CancellationToken token)
     {
         var owner = ChildSelectionRules.Id(Guid.Empty,
             FormattableString.Invariant($"{tenant.Length}:{tenant}:{scope.Length}:{scope}:{generation}:{node}:{visit}"));
         var active = new Dictionary<string, Task<ChildCompletion<JsonElement>>>(StringComparer.Ordinal);
         var ready = new List<string>();
         var queue = Channel.CreateBounded<string>(limit);
+        using var children = CancellationTokenSource.CreateLinkedTokenSource(token);
         long occurrence = 0;
         try
         {
@@ -41,13 +42,20 @@ public sealed partial class LocalWorkflowRunner
 
                 string key = ready[index];
                 ready.RemoveAt(index);
-                active.Remove(key, out var winner);
-                state = ChildSelectionRules.Fold(this.bindings, link, state, await winner!);
+                var winner = active[key];
+                active.Remove(key);
+                state = ChildSelectionRules.Fold(this.bindings, link, state, await winner);
+                if (!isChild && this.Lifetime is { } lifetime) lifetime.Position = state;
             }
         }
         finally
         {
-            await Task.WhenAll(active.Values);
+            if (active.Count != 0)
+            {
+                await children.CancelAsync();
+                Task drain = Task.WhenAll(active.Values);
+                await drain.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
         }
 
         async Task<ChildCompletion<JsonElement>> ExecuteAsync(ChildStart<JsonElement> start, Guid call)
@@ -55,7 +63,7 @@ public sealed partial class LocalWorkflowRunner
             try
             {
                 var result = await this.ExecuteTableAsync(table, tenant, $"bifrost-child:{call:N}", 1,
-                    start.Input, new VisitTracker(workClass), isChild: true, token);
+                    start.Input, new VisitTracker(workClass), isChild: true, children.Token);
                 return new(start.Key, call, result.Outcome, result.State);
             }
             finally

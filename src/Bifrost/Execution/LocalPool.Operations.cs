@@ -62,7 +62,13 @@ internal sealed partial class LocalPool
     // Every participating pool and supplier shares the same gate. Reserve both or neither.
     internal void ResumeOperations(LocalDependency? only = null)
     {
-        if (this.aborting || this.guarantees is not null || this.parkedOperations is null) return;
+        if (this.aborting || this.parkedOperations is null) return;
+        if (this.guarantees is not null)
+        {
+            if (only is not null && this.parkedOperations.ContainsKey(only)) this.SelectWork();
+            return;
+        }
+
         var available = this.stopped ? Math.Max(1, this.concurrencyTarget) : this.concurrencyTarget;
         if (only is not null)
         {

@@ -293,7 +293,7 @@ public sealed partial class PostgresAllocator
         """;
 
     private const string FenceSelectedWinnerMinimalSql = """
-        SELECT i.deadline, i.fairness_key
+        SELECT i.deadline, i.fairness_key, p.dispatch_rank
         FROM bifrost_allocation.generation AS g
         JOIN bifrost_allocation.intent AS i ON i.tenant = g.tenant AND i.scope = g.scope AND i.generation = g.generation
         JOIN bifrost_allocation.workflow_pending AS p ON p.tenant = i.tenant AND p.invocation_id = i.invocation_id
@@ -1025,7 +1025,7 @@ public sealed partial class PostgresAllocator
         bool includeFacts,
         Func<DispatchAddress, PendingIntentFacts, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize,
         CancellationToken cancellationToken,
-        int? poolCeiling)
+        int? poolCeiling, Action<long>? captureRank = null)
     {
         ValidateLimits(limits);
         var topology = limits.RelaxedPriority?.Bind();
@@ -1061,6 +1061,7 @@ public sealed partial class PostgresAllocator
 
             deadline = AsUtc(row.GetDateTime(0));
             key = await row.IsDBNullAsync(1, cancellationToken) ? null : row.GetString(1);
+            captureRank?.Invoke(row.GetInt64(2));
             if (includeFacts)
             {
                 string intentPool = row.GetString(2);

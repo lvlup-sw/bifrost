@@ -26,13 +26,19 @@ internal sealed partial class LocalPool
             LinkedListNode<ParkedOperation>? resume = null;
             if (this.parkedOperations is { } waits)
             {
-                for (var node = waits.First; node is not null; node = node.Next)
+                foreach (var pair in waits)
                 {
-                    var wait = node.Value;
-                    int rank = snapshot.Rank(wait.Tenant.Name, wait.Key.Name);
-                    if (rank <= best || !wait.Resource.IsAvailable) continue;
-                    resume = node;
-                    best = rank;
+                    if (!pair.Key.CanResume) continue;
+                    for (var node = pair.Value.First; node is not null; node = node.Next)
+                    {
+                        var wait = node.Value;
+                        int rank = snapshot.Rank(wait.Tenant.Name, wait.Key.Name);
+                        if (rank <= best) continue;
+                        resume = node;
+                        best = rank;
+                        if (best == 1) break;
+                    }
+
                     if (best == 1) break;
                 }
             }
