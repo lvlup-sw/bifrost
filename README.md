@@ -16,7 +16,7 @@
 <a href="https://bifrost.lvlup.software/v4-2">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/workflow-throughput-dark.svg">
-  <img src="docs/images/workflow-throughput.svg" alt="Three-step workflows per second compared with v4.2.0. Embedded went from 1,270.8 to 6,138.5 (4.83×). HTTP/2 server went from 1,472.7 to 3,388.4 (2.30×)." width="960">
+  <img src="docs/images/workflow-throughput.svg" alt="Three-step workflows/s at 2,048 and 20,000 runs respectively. Bifrost embedded 6,084.4 and 7,096.5. Bifrost.Server 3,355.2 and 4,273.9. Restate .NET 3,681.5 and 3,573.1. Restate Go 2,209.0 and 1,979.8. DBOS Go 933.5 and 1,670.0." width="960">
 </picture>
 </a>
 
@@ -93,7 +93,9 @@ Switch the pool to keyed priority to put interactive turns ahead of background s
 
 ### Workflow throughput
 
-In the [comparison with v4.2.0](docs/architecture/benchmarks/528-t07-t2-gate-ab.csv), Bifrost completed **6,138.5 three-step workflows/s embedded** and **3,388.4/s over HTTP/2**. That’s 4.83× and 2.30× the respective baselines. Each round ran 2,048 workflows after 64 warmups. The embedded host enabled the [shared kernel](docs/src/content/docs/reference/configuration.md).
+At 20,000 three-step workflows, **Bifrost.Server completed 4,273.9 workflows/s** over HTTP/2. Restate .NET completed **3,573.1/s**, Restate Go **1,979.8/s** and DBOS Go **1,670.0/s**. Bifrost.Server varied from 2,073.4 to 4,343.6/s across the five rounds.
+
+At 2,048 workflows, Restate .NET led Bifrost.Server by 3,681.5 to 3,355.2 workflows/s. Embedded Bifrost led both sizes with the [shared kernel](docs/src/content/docs/reference/configuration.md) enabled. [Workflow results](docs/architecture/benchmarks/postgres-dispatch-2026-12-14-t2-summary.csv)
 
 ### Job throughput
 
@@ -108,14 +110,14 @@ In the [20,000-job comparison](docs/architecture/benchmarks/postgres-dispatch-20
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/job-latency-dark.svg">
-  <img src="docs/images/job-latency.svg" alt="Bifrost.Server p99 at 100, 1,000 and 4,000 jobs/s was 6.93, 10.17 and 52.35 ms. Restate .NET recorded 6.03, 10.44 and 129.70 ms." width="960">
+  <img src="docs/images/job-latency.svg" alt="Job p99 in milliseconds at 100, 1,000 and 4,000 jobs/s. Bifrost.Server 6.93, 10.17, 52.35. Restate .NET 6.03, 10.44, 129.70. DBOS Go 1,020.02, 1,081.56, 1,581.67." width="960">
 </picture>
 
-At [1,000 jobs/s over HTTP/2](docs/architecture/benchmarks/postgres-dispatch-2026-12-14-t2-latency-summary.csv), Bifrost.Server completed jobs in **5.92 ms at p50** and **10.17 ms at p99**, measured from the scheduled arrival to durable completion. Restate had lower p99 at 100 jobs/s. At 4,000 jobs/s, Bifrost.Server reached 52.35 ms against Restate’s 129.70 ms.
+At [1,000 jobs/s](docs/architecture/benchmarks/postgres-dispatch-2026-12-14-t2-latency-summary.csv), p99 latency was **10.17 ms for Bifrost.Server**, **10.44 ms for Restate .NET** and **1,081.56 ms for DBOS Go**. Restate had the lowest p99 at 100 jobs/s. Bifrost.Server had the lowest at 1,000 and 4,000 jobs/s.
 
 ### Test conditions
 
-All three benchmarks report five-round medians from December 14, 2026 at `25fe4c34`. The server fell just short of its 2.31× workflow target. Its single-job WAL usage was 920.1 bytes against a 900-byte target, and embedded KeyedRelaxed throughput fell 17% from v4.2.0. [Method and full results](docs/architecture/benchmarks/2026-12-14-t2-kernel-certification.md)
+All three comparisons use five-round medians from December 14, 2026. The harness randomized engine order on one Azure FX8mds v2 host with two CPUs for storage and two for workers. Bifrost (`25fe4c34`) and DBOS Go 1.10.0 used PostgreSQL 16. Restate 1.8.1 used RocksDB. [Throughput rounds](docs/architecture/benchmarks/postgres-dispatch-2026-12-14-t2-unified.csv) · [Latency rounds](docs/architecture/benchmarks/postgres-dispatch-2026-12-14-t2-latency.csv)
 
 ## Licensing
 

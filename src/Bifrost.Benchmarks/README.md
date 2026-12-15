@@ -10,7 +10,7 @@ Running without arguments opens the interactive picker. Use the same runtime, ma
 
 ## Choose the evidence
 
-- [Shared kernel benchmarks](../../docs/architecture/benchmarks/2026-12-14-t2-kernel-certification.md) compares the candidate with v4.2.0 and the stack base. Use the comparison CSV for the 64-warmup medians.
+- [Multi-engine measurements](../../docs/architecture/benchmarks/postgres-dispatch-2026-12-14-t2-summary.csv) include Bifrost, Restate and DBOS. Use completed workflows per second for three-step runs and jobs per second for individual jobs.
 - [PostgreSQL dispatch comparison](../../docs/architecture/benchmarks/postgres-dispatch-comparison.md) documents the multi-engine method. A separate session has its own rates, even on the same host.
 - [Dashboard operations](../../docs/operations/benchmarks-ci.md) explains normalization, build checks and deployment.
 - [Runner source](Program.cs) lists the supported probes and historical rendering commands.

@@ -17,5 +17,5 @@ Start with the [application guides](../src/content/docs/guide/index.md) to build
 
 - Check the [architecture invariants](../architecture/invariants/README.md) and [architecture tests](../../tests/Bifrost.Architecture.Tests/).
 - Review [wire contracts](../../src/Bifrost.Platform.Contracts/), [generated diagnostics](../diagnostics/agwf.md) and the [API checklist](../architecture/api-review-checklist.md).
-- Run [local CI](../operations/local-ci.md). Use the [benchmark report](../architecture/benchmarks/2026-12-14-t2-kernel-certification.md) for the measured candidate and the [benchmark runbook](../operations/benchmarks-ci.md) for publication.
+- Run [local CI](../operations/local-ci.md). Use the [benchmark report](https://bifrost.lvlup.software/v4-2) for comparisons with Restate and DBOS and the [benchmark runbook](../operations/benchmarks-ci.md) for publication.
 - Check the [release roster](../../eng/release/roster.json) and [release procedure](../operations/service-release.md). For package selection, use the [package reference](../src/content/docs/reference/packages.md).

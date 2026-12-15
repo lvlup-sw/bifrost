@@ -3,12 +3,11 @@ import Layout from '../layouts/Layout.astro';
 import LatencyDots from '../components/LatencyDots.astro';
 import RankedBars from '../components/RankedBars.astro';
 import type { RankedBar } from '../components/RankedBars.astro';
-import gateCsv from '../../../docs/architecture/benchmarks/528-t07-t2-gate-ab.csv?raw';
 import comparisonCsv from '../../../docs/architecture/benchmarks/postgres-dispatch-2026-12-14-t2-summary.csv?raw';
 import latencyCsv from '../../../docs/architecture/benchmarks/postgres-dispatch-2026-12-14-t2-latency-summary.csv?raw';
 
 const source = 'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/';
-// These three harness exports contain simple, unquoted fields.
+// These harness exports contain simple, unquoted fields.
 function readRows(csv: string) {
   const [header, ...lines] = csv.trim().split(/\r?\n/);
   const keys = header.split(',');
@@ -22,32 +21,35 @@ function metric(value: string) {
   if (!value || !Number.isFinite(Number(value))) throw new Error('Missing T2 measurement');
   return Number(value);
 }
-const gate = readRows(gateCsv);
-function median(cell: string, arm: string, key = 'drain_per_s') {
-  const rows = gate.filter(r => r.cell === cell && r.arm === arm);
-  if (rows.length !== 5 || new Set(rows.map(r => r.round)).size !== 5 ||
-      rows.some(r => r.qualified !== 'True' || r.exit !== '0')) throw new Error('Incomplete gate: ' + cell);
-  return rows.map(r => metric(r[key])).sort((a,b) => a-b)[2];
-}
 const format = (n: number) => n.toLocaleString('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1});
-const results = [
-  ['Embedded · 2,048 runs', 'emb:2048'], ['Server · 2,048 runs', 'srv:2048'],
-  ['Embedded · 20,000 runs', 'emb:20000'], ['Server · 20,000 runs', 'srv:20000'],
-  ['Server · 20,000 jobs', 'srvdrain:20000'],
-  ...['Fifo','Relaxed','KeyedRelaxed'].map(policy => [policy + ' · 20,000 jobs', 'drain:hosted:' + policy + ':20000']),
-].map(([name, cell]) => ({
-  name, baseline: median(cell,'v420'), candidate: median(cell,'cand'), wal: median(cell,'cand','wal_b_per_job'),
-}));
+const engines: Record<string, [string, string]> = {
+  'Bifrost Fifo': ['Bifrost FIFO', 'Embedded'],
+  'Bifrost Relaxed': ['Bifrost Relaxed', 'Embedded'],
+  'Bifrost KeyedRelaxed': ['Bifrost KeyedRelaxed', 'Embedded'],
+  'bifrost-workflow': ['Bifrost embedded', 'Shared kernel'],
+  'bifrost-server-workflow': ['Bifrost.Server', 'HTTP/2'],
+  'bifrost-server': ['Bifrost.Server', 'HTTP/2'],
+  'bifrost-server-keyed': ['Bifrost.Server', 'HTTP/2'],
+  'restate-workflow': ['Restate .NET', '1.8.1'],
+  'restate-default': ['Restate .NET', '1.8.1'],
+  'restate-keyed-rules': ['Restate .NET', '1.8.1 · rules'],
+  'restate-go-workflow': ['Restate Go', '1.8.1'],
+  'restate-go-default': ['Restate Go', '1.8.1'],
+  'dbos-workflow': ['DBOS Go', '1.10.0'],
+  'dbos-default': ['DBOS Go', '1.10.0'],
+  'dbos-keyed-local': ['DBOS Go', '1.10.0 · local limits'],
+};
 const comparison = readRows(comparisonCsv);
 function bars(size: number, arms: string[]): RankedBar[] {
   return arms.map((arm): RankedBar => {
     const row = comparison.find(r => r.arm === arm && Number(r.jobs) === size);
     if (row?.runs !== '5') throw new Error('Incomplete comparison: ' + arm);
-    const value = metric(row.drain_per_s_median);
+    const [name, note] = engines[arm];
+    const value = metric(arm.endsWith('-workflow') ? row.completed_workflows_per_s_median : row.drain_per_s_median);
     const min = metric(row.drain_per_s_min);
     const max = metric(row.drain_per_s_max);
     return {
-      name: arm, note: row.mode, value, min, max, label: format(value),
+      name, note, value, min, max, label: format(value),
       title: format(min) + ' – ' + format(max),
       kind: arm.includes('server') ? 'server' : /^bifrost/i.test(arm) ? 'embedded' : 'rival',
     };
@@ -57,53 +59,43 @@ const workflows = ['bifrost-workflow','bifrost-server-workflow','restate-workflo
 const latency = readRows(latencyCsv);
 const groups = [100,1000,4000].map(offered => ({
   offered,
-  arms: ['bifrost-server','restate-latency'].map(id => {
+  arms: [['bifrost-server', 'Bifrost.Server'], ['restate-latency', 'Restate .NET'], ['dbos-latency', 'DBOS Go']].map(([id, name]) => {
     const row = latency.find(r => r.arm === id && Number(r.offered_per_s) === offered);
     if (row?.runs !== '5' || row.saturated_runs !== '0') throw new Error('Invalid latency sample: ' + id);
-    return { id, name: id === 'bifrost-server' ? 'Bifrost.Server' : 'Restate',
+    return { id, name,
       kind: id === 'bifrost-server' ? 'server' as const : 'rival' as const,
       p50: metric(row.complete_p50_ms_median), p99: metric(row.complete_p99_ms_median) };
   }),
 }));
-const server = groups[1].arms[0];
+const workflowCharts = [2048, 20000].map(size => ({ size, rows: bars(size, workflows) }));
+const workflowMax = Math.max(...workflowCharts.flatMap(chart => chart.rows.map(row => row.max ?? row.value)));
 ---
-<Layout title="Bifrost workflow benchmarks" description="December 14 benchmarks against v4.2.0 and separate same-host comparisons with Restate and DBOS.">
+<Layout title="Bifrost, Restate and DBOS benchmarks" description="Compare three-step workflows, job throughput and completion latency on the same host.">
   <div class="v42">
     <section class="page-intro">
-      <h1>How fast can Bifrost finish a three-step workflow?</h1>
-      <p>On December 14, 2026, we tested the shared workflow kernel at commit <code>25fe4c34</code>
-      against v4.2.0. We ran five interleaved rounds with 64 warmup runs.
-      The embedded host opted into the kernel. It remains off by default.</p>
-      <div class="kpis">
-        {results.slice(0,2).map(row => <div class="kpi"><b>{format(row.candidate)}/s</b><span>{row.name} · {(row.candidate / row.baseline).toFixed(3)}× baseline</span></div>)}
-        <div class="kpi"><b>{server.p99} ms</b><span>Server p99 at 1,000 jobs/s in the open-loop test</span></div>
-      </div>
+      <h1>Bifrost, Restate and DBOS</h1>
+      <p>We ran five rounds in randomized order on one Azure FX8mds v2 host on December 14, 2026.
+      Storage used two CPUs and workers used two more. Bifrost <code>25fe4c34</code> and DBOS Go used PostgreSQL 16.
+      Restate used RocksDB. The embedded Bifrost host enabled the shared workflow kernel.</p>
     </section>
     <section class="panel">
-      <h2>Throughput against v4.2.0</h2>
-      <p>Each rate counts completed workflows or individual jobs per second. The last column gives PostgreSQL write-ahead log bytes per completion. All values are medians.</p>
-      <div class="table-scroll">
-        <table>
-          <thead><tr><th>Workload</th>{['v4.2.0','25fe4c34','Ratio','WAL (B)'].map(label => <th class="num">{label}</th>)}</tr></thead>
-          <tbody>{results.map(row => <tr><th scope="row">{row.name}</th>
-            <td class="num">{format(row.baseline)}</td><td class="num">{format(row.candidate)}</td>
-            <td class="num">{(row.candidate/row.baseline).toFixed(3)}×</td><td class="num">{format(row.wal)}</td></tr>)}</tbody>
-        </table>
-      </div>
-      <p>Embedded passed both targets at 2,048 runs with {median('emb:2048','cand','stmts_per_job').toFixed(3)} SQL statements per run.
-      Server beat the 5,400-byte workflow budget but narrowly missed the 2.31× rate target.
-      Single-job server WAL exceeded 900 bytes per job. KeyedRelaxed lost about 17% against v4.2.0, beyond the 3% allowance.</p>
-      <a href={source+'528-t07-t2-gate-ab.csv'}>Raw benchmark rounds</a> · <a href={source+'2026-12-14-t2-kernel-certification.md'}>Targets, host settings and warm runs</a>
+      <h2>Three-step workflows per second</h2>
+      <p>Each bar counts finished workflows. Whiskers show the slowest and fastest rounds around the median.
+      Both charts use the same scale.</p>
+      {workflowCharts.map(({ size, rows }) => (
+        <div>
+          <h3>{size.toLocaleString('en-US')} workflows</h3>
+          <RankedBars rows={rows} scaleMax={workflowMax} />
+        </div>
+      ))}
+      <p>Bifrost embedded led at both sizes. Restate .NET led Bifrost.Server at 2,048 runs.
+      At 20,000 runs Bifrost.Server had the higher median, but its fastest round exceeded twice its slowest.</p>
+      <a href={source+'postgres-dispatch-2026-12-14-t2-unified.csv'}>Individual rounds</a>
     </section>
     <section class="panel">
-      <h2>Separate multi-engine test</h2>
-      <p>We randomized engine order over five rounds on the same Azure FX8mds v2 host.
-      Storage used two CPUs and workers used two more. Bifrost used PostgreSQL 16 with synchronous commit.
-      Solid orange marks HTTP/2, stripes mark embedded Bifrost and gray marks other engines.
-      Bars show median completions per second. Whiskers span all five rounds.</p>
-      { [2048,20000].map(size => <div><h3>{size.toLocaleString('en-US')} three-step workflows</h3><RankedBars rows={bars(size,workflows)} /></div>) }
-      <p>Restate .NET led Bifrost.Server at 2,048 runs. At 20,000 runs the server median was higher, but its fastest round exceeded twice its slowest.</p>
-      <h3>20,000 individual jobs</h3>
+      <h2>Durable jobs per second</h2>
+      <p>Each engine drained 20,000 jobs. The second chart shows how throughput changes when the engines enforce keyed limits.</p>
+      <h3>Unkeyed jobs</h3>
       <RankedBars rows={bars(20000,['Bifrost Fifo','Bifrost Relaxed','bifrost-server','restate-default','restate-go-default','dbos-default'])}/>
       <h3>20,000 jobs with keyed limits</h3>
       <RankedBars rows={bars(20000,['Bifrost KeyedRelaxed','bifrost-server-keyed','restate-keyed-rules','dbos-keyed-local'])}/>
@@ -111,12 +103,12 @@ const server = groups[1].arms[0];
       <a href={source+'postgres-dispatch-2026-12-14-t2-summary.csv'}>Rates, CPU and storage measurements</a>
     </section>
     <section class="panel">
-      <h2>HTTP/2 latency under steady arrivals</h2>
+      <h2>Job latency under steady arrivals</h2>
       <p>Each line connects p50 to p99 on a logarithmic scale, from due time to durable completion.
-      Neither engine saturated in these rounds. At 1,000 jobs/s the server met both targets with {server.p50} ms p50 and {server.p99} ms p99.
-      At 4,000 jobs/s its p99 rose from 33.763 ms on v4.2.0 to {groups[2].arms[0].p99} ms.</p>
+      All three engines kept up with arrivals. Restate .NET had the lowest p99 at 100 jobs/s.
+      Bifrost.Server had the lowest at 1,000 and 4,000 jobs/s.</p>
       <LatencyDots groups={groups}/>
-      <a href={source+'postgres-dispatch-2026-12-14-t2-latency-summary.csv'}>Latency data</a> · <a href={source+'postgres-dispatch-2026-12-14-t2-v420-latency-summary.csv'}>Baseline</a>
+      <a href={source+'postgres-dispatch-2026-12-14-t2-latency-summary.csv'}>Latency data</a>
     </section>
   </div>
 </Layout>
@@ -139,71 +131,10 @@ const server = groups[1].arms[0];
     color: var(--muted);
   }
 
-  .kpis {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
-    gap: 0.75rem;
-    margin-top: 1.5rem;
-  }
-
-  .kpi {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 0.9rem 1rem;
-  }
-
-  .kpi b {
-    display: block;
-    font-family: var(--font-mono);
-    font-size: clamp(1.5rem, 3vw, 2rem);
-    color: var(--ember);
-    white-space: nowrap;
-  }
-
-  .kpi span {
-    font-size: 0.875rem;
-    color: var(--muted);
-  }
-
   .panel h2 {
     margin: 0;
     font-size: 1.2rem;
     font-weight: 800;
     letter-spacing: -0.02em;
   }
-
-  .panel .panel-subtitle {
-    margin: 0.25rem 0 1rem;
-    max-width: 85ch;
-  }
-
-  .table-scroll {
-    overflow-x: auto;
-  }
-
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.875rem;
-  }
-
-  th,
-  td {
-    padding: 0.55rem 0.6rem;
-    border-bottom: 1px solid var(--border);
-    text-align: left;
-  }
-
-  th {
-    color: var(--muted);
-    font-weight: 600;
-  }
-
-  .num {
-    text-align: right;
-    font-family: var(--font-mono);
-    white-space: nowrap;
-  }
-
 </style>

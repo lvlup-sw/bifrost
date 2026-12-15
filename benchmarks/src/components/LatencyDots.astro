@@ -23,7 +23,7 @@ const { groups } = Astro.props;
 const width = 900;
 const rowHeight = 30;
 const left = 230;
-const right = 60;
+const right = 80;
 const top = 8;
 const rows = groups.flatMap((group, groupIndex) =>
   group.arms.map((arm, armIndex) => ({ group, arm, first: armIndex === 0, groupIndex })),
@@ -33,7 +33,7 @@ const all = rows.flatMap((row) => [row.arm.p50, row.arm.p99]);
 const low = Math.log10(Math.min(...all) * 0.8);
 const high = Math.log10(Math.max(...all) * 1.25);
 const x = (ms: number) => left + ((Math.log10(ms) - low) / (high - low)) * (width - left - right);
-const ticks = [5, 10, 20, 50, 100].filter((tick) => Math.log10(tick) >= low && Math.log10(tick) <= high);
+const ticks = [5, 10, 20, 50, 100, 200, 500, 1000].filter((tick) => Math.log10(tick) >= low && Math.log10(tick) <= high);
 const rate = new Intl.NumberFormat('en-US');
 ---
 

@@ -15,4 +15,4 @@ Use `IJobClient` for individual jobs. The [typed workflow client](/bifrost/guide
 
 ## Compare performance
 
-Measure your mix of jobs, waits and payloads. A closed-loop drain measures how fast a backlog clears. An open-loop test measures latency while new requests keep arriving. Check saturation before comparing percentiles. The [benchmark report](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/2026-12-14-t2-kernel-certification.md) separates single-job rates from three-step workflow completions.
+Measure your mix of jobs, waits and payloads. A closed-loop drain measures how fast a backlog clears. An open-loop test measures latency while new requests keep arriving. Check saturation before comparing percentiles. The [benchmark report](https://bifrost.lvlup.software/v4-2) separates single-job rates from three-step workflow completions.
