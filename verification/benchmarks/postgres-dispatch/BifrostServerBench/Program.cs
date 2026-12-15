@@ -898,7 +898,7 @@ internal static class Program
             Pool = PoolWindow,
             PerTenant = PoolWindow,
             FairnessKey = new() { Pending = PendingCapacity, Concurrency = KeyConcurrency },
-            RelaxedPriority = new(4, 16),
+            RelaxedPriority = new(2, 16),
         };
         var original = services.Single(d => d.ServiceType == typeof(PostgresWorkDispatcher) && Equals(d.ServiceKey, "default"));
         services.Remove(original);
@@ -915,6 +915,7 @@ internal static class Program
                 {
                     WorkerCount = 64,
                     PrefetchPerWorker = 1,
+                    MaxShardSessions = 2,
                     LeaseDuration = TimeSpan.FromSeconds(30),
                     RequireCommittedLease = true,
                     WakeNotifier = provider.GetRequiredService<IPoolWakeNotifier>(),

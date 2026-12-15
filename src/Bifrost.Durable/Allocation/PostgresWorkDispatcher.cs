@@ -2759,10 +2759,18 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     bool blockedOwner = fallback && collapseOwner && sessionCollapsed && currentShardOpen == 0 &&
                         grantBuffer.Count == 0 && (this.options.PollDelay > TimeSpan.Zero ||
                         await session.PoolHasPendingAsync(CancellationToken.None));
+                    bool collapsedDrainedAll = false;
                     if (blockedOwner)
                     {
                         epochBefore = Interlocked.Increment(ref state.ActivityEpoch);
                         Expand();
+                    }
+                    else if (collapseOwner &&
+                             sessionCollapsed &&
+                             (grantBuffer.Count >= expandYield || currentShardOpen + grantBuffer.Count >= shardWindow) &&
+                             !await session.PoolHasPendingAsync(CancellationToken.None))
+                    {
+                        collapsedDrainedAll = true;
                     }
                     else
                     {
@@ -2778,7 +2786,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         }
 
                         long epochAfterGrant = Interlocked.Increment(ref state.ActivityEpoch);
-                        bool shortGrant = grantedItems.Length < reserved;
+                        bool shortGrant = grantedItems.Length < reserved || collapsedDrainedAll;
                         shortProbeEpoch = shortGrant ? epochAfterGrant : -1L;
                         shortProbeWakeEpoch = !stopWhenDrained && shortGrant && this.wakeNotifier is not null
                             ? wakeEpoch
