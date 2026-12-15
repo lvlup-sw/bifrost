@@ -46,6 +46,91 @@ public sealed partial class DurableCoordinator
         CancellationToken token) => transactions.ReadDocumentAsync<WorkflowDeliveryDocument>(
             DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey), token);
 
+    internal async ValueTask<(WorkflowStartReceipt Receipt, JsonElement InitialState)?> ReadDeliveryInitialStateAsync(
+        RemoteJobPrincipal principal,
+        JobKeyV1 job,
+        VersionedKey key,
+        string stateSchema,
+        string deliveryKey,
+        NpgsqlTransaction? transaction,
+        CancellationToken cancellationToken)
+    {
+        var deliveryId = DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey);
+        await using var session = transaction is not null
+            ? transactions.OpenTransactionDocuments(transaction)
+            : transactions.DocumentStore.QuerySession();
+
+        var saved = await session.LoadAsync<WorkflowDeliveryDocument>(deliveryId, cancellationToken);
+        if (saved is not null)
+        {
+            if (saved.AdmissionVersion != 1 ||
+                saved.AdmissionReceipt is not { } original ||
+                saved.Id != deliveryId ||
+                saved.DeliveryKey != deliveryKey ||
+                saved.StateSchema != stateSchema ||
+                saved.Service != job.Service ||
+                saved.Run.Tenant != principal.TenantId ||
+                saved.Run.Workflow != key ||
+                original != Receipt(saved.Run, saved.Service, original.FirstInvocation))
+            {
+                return null;
+            }
+
+            if (saved.InitialState is { ValueKind: not JsonValueKind.Undefined } savedInitial)
+            {
+                return (original, savedInitial.Clone());
+            }
+
+            var prior = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(saved.Run), cancellationToken);
+            if (prior is null || prior.Run != saved.Run)
+            {
+                return null;
+            }
+
+            if (!string.IsNullOrEmpty(prior.InitialState))
+            {
+                return (original, JsonSerializer.Deserialize(prior.InitialState, DurableDefaultJsonContext.Default.JsonElement).Clone());
+            }
+
+            var seed = await session.LoadAsync<WorkflowRunSeedDocument>(prior.Id, cancellationToken);
+            return seed is not null ? (original, seed.InitialState.Clone()) : null;
+        }
+
+        var kernelRow = transaction is not null
+            ? await EmbeddedWorkflowKernelStore.TryReadKernelRunByDeliveryIdOnConnectionAsync(
+                transactions.DataSource,
+                transaction.Connection!,
+                transaction,
+                transactions.DocumentStore.Options.DatabaseSchemaName,
+                principal.TenantId,
+                key.Name,
+                key.Version,
+                deliveryId,
+                cancellationToken)
+            : await EmbeddedWorkflowKernelStore.TryReadKernelRunByDeliveryIdAsync(
+                transactions.DataSource,
+                transactions.DocumentStore.Options.DatabaseSchemaName,
+                principal.TenantId,
+                key.Name,
+                key.Version,
+                deliveryId,
+                cancellationToken);
+        if (kernelRow is null ||
+            kernelRow.Origin is not { } kernelOrigin ||
+            kernelOrigin.Service != job.Service ||
+            kernelOrigin.StateSchema != stateSchema ||
+            kernelOrigin.DeliveryId != deliveryId ||
+            string.IsNullOrEmpty(kernelRow.InitialStateJson))
+        {
+            return null;
+        }
+
+        var kernelSnapshot = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+        var kernelReceipt = Receipt(kernelSnapshot.Run, kernelOrigin.Service, kernelOrigin.FirstInvocationId);
+        var kernelInitial = JsonSerializer.Deserialize(kernelRow.InitialStateJson, DurableDefaultJsonContext.Default.JsonElement).Clone();
+        return (kernelReceipt, kernelInitial);
+    }
+
     private sealed record AdmissionRequest(RemoteJobPrincipal Principal, JobKeyV1 Job, string StateSchema,
         JsonElement State, string DeliveryKey, DurableWorkflowStartGrant Grant, Guid Delivery, WorkflowRunIdentity Proposed);
 

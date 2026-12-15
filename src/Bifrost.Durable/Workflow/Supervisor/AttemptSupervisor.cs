@@ -30,6 +30,7 @@ public sealed class AttemptSupervisor
     private readonly DurableInferenceCompletion? inference;
     private readonly IsolatedInferenceArtifactReader? inferenceArtifact;
     private readonly TimeSpan launcherTimeout;
+    private readonly TimeSpan verificationTimeout;
 
     /// <summary>Composes a trusted supervisor with verified launch and result adapters.</summary>
     public AttemptSupervisor(WorkflowTransactions transactions, PostgresAllocator allocator, IDocumentStore documents,
@@ -51,6 +52,7 @@ public sealed class AttemptSupervisor
         ArgumentNullException.ThrowIfNull(limits);
         limits.Validated();
         this.launcherTimeout = limits.EffectiveLauncherCallTimeout;
+        this.verificationTimeout = limits.EffectiveVerificationTimeout;
         if (limits.TenantProviderPermits is { } tenantPermits)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(tenantPermits, 1);
@@ -87,9 +89,14 @@ public sealed class AttemptSupervisor
             throw new InvalidOperationException("The runner must enforce the current launch authority and pinned worker identity.");
         }
 
+        ValidateVerificationTimeout(this.artifacts, limits.HeartbeatLease);
         foreach (var runner in runners)
         {
             ValidateCallTimeout(runner, limits.HeartbeatLease);
+            if (runner is IWorkerArtifactVerifier runnerVerifier)
+            {
+                ValidateVerificationTimeout(runnerVerifier, limits.HeartbeatLease);
+            }
         }
     }
 
@@ -328,7 +335,10 @@ public sealed class AttemptSupervisor
             case IsolatedWorkerState.Unknown when started:
                 return new(SupervisorDisposition.Waiting, launch.Id);
             case IsolatedWorkerState.Unknown:
-                return await this.store.RecheckUnknownAsync(claim, launch.Id, seen.RecheckAt, cancellationToken)
+                var knownFallback = launch.ExternalReference is not null
+                    ? this.LauncherFor(launch).KnownJobUnknownRecheckInterval
+                    : null;
+                return await this.store.RecheckUnknownAsync(claim, launch.Id, seen.RecheckAt, cancellationToken, knownFallback)
                     ? new(SupervisorDisposition.ScheduledRecheck, launch.Id)
                     : new(SupervisorDisposition.Waiting, launch.Id);
         }
@@ -346,10 +356,23 @@ public sealed class AttemptSupervisor
 
         var request = launch.Request;
         var artifact = seen.Artifact;
-        bool verified = seen.RecoveryEpoch == request.RecoveryEpoch && request.RecoveryEpoch == this.recovery?.Epoch &&
+        bool preconditionsValid = seen.RecoveryEpoch == request.RecoveryEpoch && request.RecoveryEpoch == this.recovery?.Epoch &&
             seen.ActivationId == request.ActivationId && seen.ExecutableDigest == request.Executable.ArtifactDigest &&
-            artifact is not null && IsValidArtifact(artifact) && this.IsValidResult(request, seen.Result) &&
-            await this.VerifierFor(launch).VerifyAsync(request, artifact, seen.Result, cancellationToken);
+            artifact is not null && IsValidArtifact(artifact) && this.IsValidResult(request, seen.Result);
+        bool verified = false;
+        if (preconditionsValid)
+        {
+            var artifactVerified = await this.VerifyArtifactBoundedAsync(launch, artifact!, seen.Result, cancellationToken);
+            if (artifactVerified is null)
+            {
+                return await this.store.RecheckUnknownAsync(claim, launch.Id, null, cancellationToken)
+                    ? new(SupervisorDisposition.ScheduledRecheck, launch.Id)
+                    : new(SupervisorDisposition.Waiting, launch.Id);
+            }
+
+            verified = artifactVerified.Value;
+        }
+
         WorkerInferenceCandidate? candidate = null;
         if (verified && this.RequiresInference(launch))
         {
@@ -694,6 +717,62 @@ public sealed class AttemptSupervisor
         {
             throw new ArgumentOutOfRangeException(nameof(launcher), timeout,
                 $"The CallTimeout of launcher {launcher.GetType().Name} ({timeout}) must be at least one microsecond and less than half of HeartbeatLease ({heartbeatLease}).");
+        }
+
+        if (launcher.KnownJobUnknownRecheckInterval is { } interval && interval < TimeSpan.FromMicroseconds(1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(launcher), interval,
+                $"The KnownJobUnknownRecheckInterval of launcher {launcher.GetType().Name} ({interval}) must be at least one microsecond.");
+        }
+    }
+
+    private static void ValidateVerificationTimeout(IWorkerArtifactVerifier verifier, TimeSpan heartbeatLease)
+    {
+        if (verifier.VerificationTimeout is { } timeout && (timeout < TimeSpan.FromMicroseconds(1) || timeout >= heartbeatLease / 2))
+        {
+            throw new ArgumentOutOfRangeException(nameof(verifier), timeout,
+                $"The VerificationTimeout of verifier {verifier.GetType().Name} ({timeout}) must be at least one microsecond and less than half of HeartbeatLease ({heartbeatLease}).");
+        }
+    }
+
+    private async ValueTask<bool?> VerifyArtifactBoundedAsync(
+        WorkflowSupervisorLaunch launch,
+        WorkerResultArtifact artifact,
+        JsonElement result,
+        CancellationToken cancellationToken)
+    {
+        var verifier = this.VerifierFor(launch);
+        var timeout = verifier.VerificationTimeout ?? this.verificationTimeout;
+        var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        bounded.CancelAfter(timeout);
+        Task<bool>? running = null;
+        try
+        {
+            running = verifier.VerifyAsync(launch.Request, artifact, result, bounded.Token).AsTask();
+            return await running.WaitAsync(bounded.Token);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error) when (error is not RecoveryGateException)
+        {
+            return null;
+        }
+        finally
+        {
+            if (running is null || running.IsCompleted)
+            {
+                bounded.Dispose();
+            }
+            else
+            {
+                _ = running.ContinueWith(static (abandoned, state) =>
+                {
+                    _ = abandoned.Exception;
+                    ((CancellationTokenSource)state!).Dispose();
+                }, bounded, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
         }
     }
 

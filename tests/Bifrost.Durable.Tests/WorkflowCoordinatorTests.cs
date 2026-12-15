@@ -724,7 +724,7 @@ public sealed partial class WorkflowCoordinatorTests
             Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customBindings = null,
             bool productionFastPath = false, Func<int, JobAttemptContext, CancellationToken, ValueTask<int>>? inProcessWorker = null,
             Func<DurableJobRoute, DurableJobRoute>? configureRoute = null, CompiledService? retainedService = null,
-            bool useWorkflowKernel = false)
+            bool useWorkflowKernel = false, bool validateScopes = false)
         {
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
@@ -739,7 +739,13 @@ public sealed partial class WorkflowCoordinatorTests
                 workerInference ?? JsonSerializer.SerializeToElement(new { }));
             var catalog = new WorkflowActivationCatalog(new WorkflowActivation(activation, compiled.Coordinator, bindings), retained is null ? [] : [retained]);
             var fault = new FaultObserver();
-            var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
+            var hostBuilder = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders());
+            if (validateScopes)
+            {
+                hostBuilder = hostBuilder.UseDefaultServiceProvider(o => o.ValidateScopes = true);
+            }
+
+            var host = hostBuilder.UseWolverine(options =>
             {
                 configureProducer?.Invoke(options.Services);
                 if (!productionFastPath)

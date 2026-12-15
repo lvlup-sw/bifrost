@@ -4,6 +4,7 @@ using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Execution.Scheduling;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -370,6 +371,122 @@ public sealed class WorkflowHarnessTests
         await harness.RestartAsync();
         await Assert.That((await harness.RunUntilIdleAsync(0)).Result!.State).IsEqualTo(33);
         await Assert.That(effects).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task EquivalentTypedJobsReturnInvocationsAndRejectMismatches()
+    {
+        var registered = new TypedJob<string, int>(Send.Key, new("request.v1"), new("receipt.v1"));
+        var equivalentHandle = new TypedJob<string, int>(Send.Key, new("request.v1"), new("receipt.v1"));
+        int attempts = 0;
+
+        await using var harness = Create(backoff: true).Fake(registered, (request, _, _) =>
+            ++attempts == 1
+                ? throw new InvalidOperationException("transient")
+                : ValueTask.FromResult(12));
+
+        var progress = await harness.RunUntilIdleAsync(32);
+        await Assert.That(progress.Result!.Outcome).IsEqualTo(EdgeKind.TimedOut);
+
+        var control = harness.Invocations(registered);
+        var equivalent = harness.Invocations(equivalentHandle);
+        await Assert.That(control.Length).IsEqualTo(2);
+        await Assert.That(equivalent.SequenceEqual(control)).IsTrue();
+
+        var wrongName = new TypedJob<string, int>(new("other", 1), new("request.v1"), new("receipt.v1"));
+        var wrongVersion = new TypedJob<string, int>(new("send", 2), new("request.v1"), new("receipt.v1"));
+        var wrongInputSchema = new TypedJob<string, int>(Send.Key, new("request.v2"), new("receipt.v1"));
+        var wrongOutputSchema = new TypedJob<string, int>(Send.Key, new("request.v1"), new("receipt.v2"));
+        var wrongClrType = new TypedJob<int, int>(Send.Key, new("request.v1"), new("receipt.v1"));
+
+        await Assert.That(() => harness.Invocations(wrongName)).Throws<ArgumentException>();
+        await Assert.That(() => harness.Invocations(wrongVersion)).Throws<ArgumentException>();
+        await Assert.That(() => harness.Invocations(wrongInputSchema)).Throws<ArgumentException>();
+        await Assert.That(() => harness.Invocations(wrongOutputSchema)).Throws<ArgumentException>();
+        await Assert.That(() => harness.Invocations(wrongClrType)).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task CatalogWithUnrelatedCalendarRunsUnderVirtualTimeWithGeneratedOrExplicitBindings()
+    {
+        var schedule = new ScheduleDefinition(
+            "daily-other",
+            1,
+            Other.Key,
+            CadenceDefinition.Every(TimeSpan.FromHours(24)),
+            "UTC",
+            MissedOccurrencePolicy.Coalesce,
+            null,
+            new BindingReference("daily-input", [PlatformSchemas.Occurrence], "request.v1"));
+        var scheduledServiceKey = "billing-scheduled-" + Guid.NewGuid().ToString("N");
+        var compilation = ServiceCompiler.Compile(new ServiceDefinition(
+            scheduledServiceKey,
+            1,
+            [new PoolDefinition("main", PoolOrdering.TenantRotation, 4, 1, 1, 4)],
+            [
+                new JobDefinition(Send.Key, "main", "request.v1", "receipt.v1", JobRecovery.Idempotent, null, null,
+                    new("send", ["request.v1"], "receipt.v1")),
+                new JobDefinition(Other.Key, "main", "request.v1", "receipt.v1", JobRecovery.Idempotent, null, null,
+                    new("secondary", ["request.v1"], "receipt.v1")),
+            ],
+            [
+                new(new("reminder", 1), "invoice.v1", "start",
+                [
+                    new NodeDefinition("start", NodeKind.Sleep, [new(EdgeKind.Next, "next", "send")], Timeout: TimeSpan.FromDays(3)),
+                    new NodeDefinition("send", NodeKind.Dispatch,
+                        [
+                            new(EdgeKind.Success, "success", "done", new("sent", ["invoice.v1", "receipt.v1"], "invoice.v1")),
+                            new(EdgeKind.Failure, "failure"), new(EdgeKind.Cancelled, "cancelled"),
+                            new(EdgeKind.Superseded, "superseded"), new(EdgeKind.ReviewRequired, "review"),
+                        ],
+                        Dispatch: new(Send.Key, new("request", ["invoice.v1"], "request.v1"), null,
+                            new("deadline", ["invoice.v1"], PlatformSchemas.Instant))),
+                    new NodeDefinition("done", NodeKind.End, []),
+                ]),
+            ],
+            [schedule],
+            [],
+            [],
+            [])
+        { NormalizationVersion = 2 });
+        var service = compilation.Service ?? throw new InvalidOperationException(string.Join("\n", compilation.Diagnostics));
+        var scheduledHandle = new WorkflowHandle<int>(scheduledServiceKey, "reminder", 1, "invoice.v1");
+        var explicitBindings = new LocalScheduleBindings(
+            service.Dispatcher,
+            [LocalScheduleBinding.Create("daily-other", "daily-input", Other, _ => "daily-run")]);
+
+        await using (var explicitHarness = new WorkflowHarness<int>(service, new Bindings(null, null), JsonSerializerOptions.Web, scheduledHandle, 10, Start)
+            .WithSchedules(explicitBindings)
+            .Fake(Send, _ => 42)
+            .Fake(Other, _ => 99))
+        {
+            var result = await explicitHarness.RunUntilIdleAsync(16);
+            await Assert.That(result.Result!.Outcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That(result.Result.State).IsEqualTo(42);
+            await Assert.That(explicitHarness.Invocations(Send).Length).IsEqualTo(1);
+            await Assert.That(explicitHarness.Invocations(Other)).IsEmpty();
+        }
+
+        LocalScheduleBindings.RegisterGenerated(scheduledServiceKey, (compiled, _) =>
+            new LocalScheduleBindings(
+                compiled.Dispatcher,
+                [LocalScheduleBinding.Create("daily-other", "daily-input", Other, _ => "daily-run")]));
+
+        await using (var generatedHarness = new WorkflowHarness<int>(service, new Bindings(null, null), JsonSerializerOptions.Web, scheduledHandle, 10, Start)
+            .Fake(Send, _ => 42)
+            .Fake(Other, _ => 99))
+        {
+            var result = await generatedHarness.RunUntilIdleAsync(16);
+            await Assert.That(result.Result!.Outcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That(result.Result.State).IsEqualTo(42);
+            await Assert.That(generatedHarness.Invocations(Other)).IsEmpty();
+        }
+
+        await using (var missingFakeHarness = new WorkflowHarness<int>(service, new Bindings(null, null), JsonSerializerOptions.Web, scheduledHandle, 10, Start)
+            .Fake(Send, _ => 42))
+        {
+            await Assert.That(async () => await missingFakeHarness.RunUntilIdleAsync(4)).Throws<InvalidOperationException>();
+        }
     }
 
     private static WorkflowHarness<int> Create(bool review = false, bool timed = true, bool backoff = false, string? dependency = null, Func<bool>? project = null, bool shared = false, Action<string>? fork = null, bool rollback = false)

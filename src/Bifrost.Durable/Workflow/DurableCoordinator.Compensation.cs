@@ -456,7 +456,20 @@ public sealed partial class DurableCoordinator
         }
 
         string effectId = string.Empty;
-        if (compensationEvidence is not null)
+        if (compensationEvidence is ScopedCompensationEvidenceProvider scopedEvidence)
+        {
+            var (registered, verified) = await scopedEvidence.ResolveAndFindAsync(context.Transaction, outcome.Notification, cancellationToken);
+            if (registered)
+            {
+                if (string.IsNullOrWhiteSpace(verified))
+                {
+                    return run;
+                }
+
+                effectId = verified;
+            }
+        }
+        else if (compensationEvidence is not null)
         {
             var verified = await compensationEvidence.FindAppliedEffectAsync(context.Transaction, outcome.Notification, cancellationToken);
             if (string.IsNullOrWhiteSpace(verified))

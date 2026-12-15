@@ -264,6 +264,159 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(runner.CountFor(intent.Address)).IsEqualTo(1);
     }
 
+    [Test]
+    public async Task KnownJobLookupTimeoutPreservesConfiguredIntervalAndClampsToDeadline()
+    {
+        var runner = new SupervisorRunner
+        {
+            LoseResponse = false,
+            CallTimeout = TimeSpan.FromMilliseconds(200),
+            KnownJobUnknownRecheckInterval = TimeSpan.FromMinutes(2),
+        };
+        var limits = NewSupervisorLimits() with
+        {
+            ExternalWait = TimeSpan.FromMinutes(10),
+            ExecutionTimeout = TimeSpan.FromMinutes(10),
+        };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits);
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var launch = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+
+        var gateWithoutRef = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Interpose = (call, _, _) => call == "lookup" ? gateWithoutRef.Task : Task.CompletedTask;
+        try
+        {
+            var beforeNoRef = DateTimeOffset.UtcNow;
+            var noRefResult = await supervisor.AdvanceAsync(claim);
+            await Assert.That(noRefResult.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+            var noRefDelay = await RecheckAtAsync(fixture, claim) - beforeNoRef;
+            await Assert.That(noRefDelay).IsLessThan(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            gateWithoutRef.TrySetResult();
+            runner.Interpose = null;
+        }
+
+        claim = await ReclaimAsync(fixture, supervisor, claim);
+        runner.ReportedReference = "agency-job-42";
+        runner.Wait(launch, DateTimeOffset.UtcNow.AddMinutes(2));
+        var waiting = await supervisor.AdvanceAsync(claim);
+        await Assert.That(waiting.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+        claim = await ReclaimAsync(fixture, supervisor, claim);
+
+        var gateWithRef = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Interpose = (call, _, _) => call == "lookup" ? gateWithRef.Task : Task.CompletedTask;
+        try
+        {
+            var beforeKnown = DateTimeOffset.UtcNow;
+            var knownResult = await supervisor.AdvanceAsync(claim);
+            await Assert.That(knownResult.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+            await Assert.That(await supervisor.ClaimAsync(claim.Address, claim.WorkId)).IsNull();
+            var knownDelay = await RecheckAtAsync(fixture, claim) - beforeKnown;
+            await Assert.That(knownDelay).IsGreaterThanOrEqualTo(TimeSpan.FromMinutes(2) - TimeSpan.FromSeconds(2));
+            await Assert.That(knownDelay).IsLessThan(TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(5));
+            var launchDoc = await fixture.ReadSupervisorLaunchAsync(launch);
+            await Assert.That(launchDoc.GetProperty("ExternalReference").GetString()).IsEqualTo("agency-job-42");
+            await Assert.That(launchDoc.GetProperty("UnknownCount").GetInt32()).IsEqualTo(1);
+        }
+        finally
+        {
+            gateWithRef.TrySetResult();
+            runner.Interpose = null;
+        }
+
+        claim = await ReclaimAsync(fixture, supervisor, claim);
+        runner.Succeed(launch, 27);
+        var committed = await supervisor.AdvanceAsync(claim);
+        await Assert.That(committed.Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await Assert.That((await fixture.ReadSupervisorLaunchAsync(launch)).GetProperty("UnknownCount").GetInt32()).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task HungOrTransientArtifactVerificationIsBoundedAndRepeatableWithoutRecreating()
+    {
+        var runner = new SupervisorRunner
+        {
+            LoseResponse = false,
+            CallTimeout = TimeSpan.FromMilliseconds(200),
+            VerificationTimeout = TimeSpan.FromMilliseconds(200),
+        };
+        var limits = NewSupervisorLimits() with
+        {
+            LauncherCallTimeout = TimeSpan.FromMilliseconds(200),
+            VerificationTimeout = TimeSpan.FromMilliseconds(200),
+        };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits);
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var launch = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        runner.Succeed(launch, 27);
+
+        var releaseVerify = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool registeredAfterTimeout = false;
+        runner.VerifyInterpose = async (_, token) =>
+        {
+            await releaseVerify.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            using var registration = token.Register(() => { });
+            registeredAfterTimeout = true;
+        };
+        try
+        {
+            var timedOut = await supervisor.AdvanceAsync(claim).WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.That(timedOut.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+            await Assert.That(await supervisor.ClaimAsync(claim.Address, claim.WorkId)).IsNull();
+            await Assert.That(await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)).IsNull();
+        }
+        finally
+        {
+            releaseVerify.TrySetResult();
+            runner.VerifyInterpose = null;
+        }
+
+        await fixture.WaitForAsync("abandoned verify callback completes", () =>
+            Task.FromResult(Volatile.Read(ref registeredAfterTimeout) ? launch : (Guid?)null));
+
+        claim = await ReclaimAsync(fixture, supervisor, claim);
+        runner.VerifyInterpose = (_, _) => throw new HttpRequestException("artifact store unavailable");
+        var transient = await supervisor.AdvanceAsync(claim);
+        await Assert.That(transient.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+        await Assert.That(runner.StartCount).IsEqualTo(1);
+        runner.VerifyInterpose = null;
+
+        claim = await ReclaimAsync(fixture, supervisor, claim);
+        using (var cancelCts = new CancellationTokenSource())
+        {
+            runner.VerifyInterpose = (_, ct) =>
+            {
+                cancelCts.Cancel();
+                ct.ThrowIfCancellationRequested();
+                return Task.CompletedTask;
+            };
+            await Assert.That(async () => await supervisor.AdvanceAsync(claim, cancelCts.Token))
+                .Throws<OperationCanceledException>();
+            runner.VerifyInterpose = null;
+        }
+
+        var succeeded = await supervisor.AdvanceAsync(claim);
+        await Assert.That(succeeded.Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await Assert.That(runner.StartCount).IsEqualTo(1);
+        var outcome = await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1);
+        await Assert.That(outcome!.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
+
+        var secondClaim = await StartSupervisedAsync(fixture);
+        var secondLaunch = (await supervisor.AdvanceAsync(secondClaim)).LaunchId!.Value;
+        runner.Succeed(secondLaunch, 27);
+        runner.ForceVerifyFalse = true;
+        var rejected = await supervisor.AdvanceAsync(secondClaim);
+        await Assert.That(rejected.Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        var rejectedOutcome = await fixture.FindOutcomeAsync(secondClaim.Address.Tenant, secondClaim.WorkId, 1);
+        await Assert.That(rejectedOutcome!.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.ReviewRequired);
+    }
+
     private static async Task<DateTimeOffset> RecheckAtAsync(Fixture fixture, SupervisedClaim claim) =>
         new((DateTime)(await fixture.ExecuteEffectFixtureSqlAsync(
             "SELECT external_recheck_at FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id = $2",

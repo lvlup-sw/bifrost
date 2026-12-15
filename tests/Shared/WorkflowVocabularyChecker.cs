@@ -196,7 +196,7 @@ internal sealed class WorkflowVocabularyChecker(JsonNode rules)
             var ns = argument.Name switch
             {
                 "WorkflowCompletion" => "Bifrost.Contracts",
-                "StagedWorkflowStart" => "Bifrost.Durable.Workflow",
+                "StagedWorkflowStart" or "DurableWorkflowDeliveryRecord" => "Bifrost.Durable.Workflow",
                 _ => "Bifrost.Execution",
             };
             if (argument.ContainingNamespace.ToDisplayString() != ns)

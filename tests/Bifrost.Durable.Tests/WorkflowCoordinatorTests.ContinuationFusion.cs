@@ -5,6 +5,7 @@
 // =============================================================================
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -70,6 +71,161 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(outgoingCount).IsEqualTo(0L);
         await Assert.That(outcomeQueueCount).IsEqualTo(0L);
         await Assert.That(admitQueueCount).IsEqualTo(0L);
+    }
+
+    [Test]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    [Arguments(false, false)]
+    public async Task CoLocatedFusedContinuationWithValidateScopesCompletesOrdinaryWork(bool keepDefaultEvidence, bool registerScopedOverride)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct = timeout.Token;
+        int executedSteps = 0;
+
+        await using var fixture = await Fixture.StartAsync(
+            productionFastPath: true,
+            validateScopes: true,
+            exactEvidence: true,
+            supervisedLimits: NewSupervisorLimits(),
+            polling: new SupervisorPollingPolicy
+            {
+                Interval = TimeSpan.FromMilliseconds(15),
+                MaxOwned = 8,
+                ScanBatch = 16,
+            },
+            effects: true,
+            effectPlan: new FixtureRerunEffectPlan(),
+            configureHost: !keepDefaultEvidence
+                ? options => options.Services.RemoveAll<IDurableCompensationEvidence>()
+                : null,
+            configureProducer: registerScopedOverride
+                ? services => services.AddScoped<IDurableCompensationEvidence, TrackingScopedCompensationEvidence>()
+                : null,
+            inProcessWorker: (input, _, _) =>
+            {
+                Interlocked.Increment(ref executedSteps);
+                return ValueTask.FromResult(input + 5);
+            });
+
+        var run = fixture.NewRun();
+        await fixture.Coordinator.StartAsync(run, Json(10), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+
+        await fixture.WaitForAsync("validated-scopes fused two-step completion", async () =>
+        {
+            await using var query = fixture.Documents.QuerySession();
+            var doc = await query.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            return doc?.TerminalOutcome == EdgeKind.Success ? doc.LastTerminalInvocation : null;
+        });
+
+        await Assert.That(Volatile.Read(ref executedSteps)).IsEqualTo(2);
+
+        string schemaPrefix = fixture.Documents.Options.DatabaseSchemaName[..^3];
+        long outgoingCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+            $"SELECT count(*) FROM {schemaPrefix}msg.wolverine_outgoing_envelopes"))!;
+        long outcomeQueueCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+            $"SELECT count(*) FROM {schemaPrefix}queue.wolverine_queue_bifrost_workflow_outcome"))!;
+        long admitQueueCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+            $"SELECT count(*) FROM {schemaPrefix}queue.wolverine_queue_bifrost_workflow_admit"))!;
+
+        await Assert.That(outgoingCount).IsEqualTo(0L);
+        await Assert.That(outcomeQueueCount).IsEqualTo(0L);
+        await Assert.That(admitQueueCount).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task ScopedCompensationEvidenceIsolatesAndDisposesParallelScopes()
+    {
+        var tracker = new ScopeEvidenceTracker();
+        var services = new ServiceCollection();
+        services.AddSingleton(tracker);
+        services.AddScoped<IDurableCompensationEvidence, ParallelTrackingCompensationEvidence>();
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+
+        var evidenceProvider = new ScopedCompensationEvidenceProvider(provider);
+        var notice = new OutcomeNotification(
+            new DispatchAddress("t1", "s1", 1, Guid.NewGuid()),
+            Guid.NewGuid(),
+            1);
+
+        var t1 = evidenceProvider.ResolveAndFindAsync(null!, notice, CancellationToken.None).AsTask();
+        var t2 = evidenceProvider.ResolveAndFindAsync(null!, notice, CancellationToken.None).AsTask();
+        await tracker.BothEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        tracker.Release.SetResult();
+        var results = await Task.WhenAll(t1, t2);
+
+        await Assert.That(results[0].Registered).IsTrue();
+        await Assert.That(results[1].Registered).IsTrue();
+        await Assert.That(results[0].EffectId).IsNotEqualTo(results[1].EffectId);
+        await Assert.That(tracker.CreatedCount).IsEqualTo(2);
+        await Assert.That(tracker.DisposedCount).IsEqualTo(2);
+    }
+
+    private sealed class ScopeEvidenceTracker
+    {
+        private int created;
+        private int entered;
+        private int disposed;
+
+        public TaskCompletionSource BothEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int CreatedCount => Volatile.Read(ref this.created);
+
+        public int DisposedCount => Volatile.Read(ref this.disposed);
+
+        public int NextId() => Interlocked.Increment(ref this.created);
+
+        public async Task WaitPairAsync()
+        {
+            if (Interlocked.Increment(ref this.entered) == 2)
+            {
+                this.BothEntered.TrySetResult();
+            }
+
+            await this.Release.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        public void RecordDisposed() => Interlocked.Increment(ref this.disposed);
+    }
+
+    private sealed class ParallelTrackingCompensationEvidence(ScopeEvidenceTracker tracker) : IDurableCompensationEvidence, IDisposable
+    {
+        private readonly int id = tracker.NextId();
+        private bool disposed;
+
+        public async ValueTask<string?> FindAppliedEffectAsync(
+            NpgsqlTransaction transaction,
+            OutcomeNotification proof,
+            CancellationToken cancellationToken)
+        {
+            ObjectDisposedException.ThrowIf(this.disposed, this);
+            await tracker.WaitPairAsync();
+            return $"effect-{this.id}";
+        }
+
+        public void Dispose()
+        {
+            this.disposed = true;
+            tracker.RecordDisposed();
+        }
+    }
+
+    private sealed class TrackingScopedCompensationEvidence : IDurableCompensationEvidence, IDisposable
+    {
+        public bool Disposed { get; private set; }
+
+        public ValueTask<string?> FindAppliedEffectAsync(
+            NpgsqlTransaction transaction,
+            OutcomeNotification proof,
+            CancellationToken cancellationToken)
+        {
+            ObjectDisposedException.ThrowIf(this.Disposed, this);
+            return ValueTask.FromResult<string?>(null);
+        }
+
+        public void Dispose() => this.Disposed = true;
     }
 
     /// <summary>

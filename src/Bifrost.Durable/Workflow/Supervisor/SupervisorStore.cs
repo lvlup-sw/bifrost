@@ -587,7 +587,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
     /// after a backoff that doubles from one second to a minute for consecutive unknown observations. The look never passes the
     /// launch's execution or external deadline, where the normal deadline handling takes over.
     /// </summary>
-    internal Task<bool> RecheckUnknownAsync(SupervisedClaim claim, Guid launchId, DateTimeOffset? requested, CancellationToken cancellationToken) =>
+    internal Task<bool> RecheckUnknownAsync(SupervisedClaim claim, Guid launchId, DateTimeOffset? requested, CancellationToken cancellationToken,
+        TimeSpan? fallbackInterval = null) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
         {
             var now = await RenewAsync(context, claim, null, cancellationToken);
@@ -597,7 +598,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 return false;
             }
 
-            var at = requested ?? now!.Value + UnknownBackoff(launch.UnknownCount);
+            var at = requested ?? (now!.Value + (fallbackInterval ?? UnknownBackoff(launch.UnknownCount)));
             if (at > launch.Request.ExecutionDeadline) at = launch.Request.ExecutionDeadline;
             if (launch.ExternalDeadline is { } external && at > external) at = external;
             if (at <= now || !await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction, claim.Address.Tenant,
