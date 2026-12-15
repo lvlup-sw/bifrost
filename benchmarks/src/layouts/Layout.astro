@@ -6,7 +6,7 @@ interface Props {
 
 const {
   title = 'Bifrost benchmarks',
-  description = 'Bifrost drains durable jobs 2.1x faster than Restate and 33x faster than Hangfire on plain PostgreSQL, with fsync on and matched limits for every engine.',
+  description = 'Compare Bifrost, Restate and DBOS on completed workflows per second, durable job throughput and completion latency.',
 } = Astro.props;
 ---
 
@@ -17,7 +17,7 @@ const {
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
-    <meta name="theme-color" content="#130e19" />
+    <meta name="theme-color" content="#10172c" />
     <link rel="icon" type="image/svg+xml" href="/brand/bifrost-small.svg" />
     <script is:inline>
       (() => {
@@ -49,12 +49,10 @@ const {
           <span class="brand-pill">BENCHMARKS</span>
         </div>
         <nav class="header-nav" aria-label="Primary navigation">
-          <a href="/#all-results">Results</a>
-          <a href="/#pacing">Pacing</a>
+          <a href="/#workflows">Workflows</a>
+          <a href="/#jobs">Jobs</a>
+          <a href="/#latency">Latency</a>
           <a href="/#method">Method</a>
-          <a href="/v4-2">Workflows</a>
-          <a href="https://lvlup-sw.github.io/bifrost/" target="_blank" rel="noreferrer">Docs</a>
-          <a href="https://github.com/lvlup-sw/bifrost" target="_blank" rel="noreferrer">GitHub</a>
           <button id="theme-toggle" type="button" class="theme-btn" aria-label="Toggle color theme">
             Theme
           </button>
@@ -143,8 +141,8 @@ const {
     --surface: #ffffff;
     --surface-subtle: #f2ece2;
     --border: #e2dbd0;
-    --text: #2e2438;
-    --muted: #5c4f6b;
+    --text: #202e58;
+    --muted: #515d7b;
     --accent: #212e5e;
     --ember: #e45a22;
     --accent-soft: rgba(33, 46, 94, 0.09);
@@ -161,12 +159,12 @@ const {
 
   :root[data-theme='dark'] {
     color-scheme: dark;
-    --bg: #130e19;
-    --surface: #231c2a;
-    --surface-subtle: #2e2438;
-    --border: #463854;
+    --bg: #10172c;
+    --surface: #19233d;
+    --surface-subtle: #253353;
+    --border: #394669;
     --text: #faf7f2;
-    --muted: #ada1ba;
+    --muted: #bac6e4;
     --accent: #7b9bff;
     --ember: #ed8236;
     --accent-soft: rgba(123, 155, 255, 0.14);
@@ -227,7 +225,7 @@ const {
   }
 
   .container {
-    width: min(1280px, calc(100% - 2rem));
+    width: min(1120px, calc(100% - 2rem));
     margin-inline: auto;
   }
 
@@ -485,6 +483,7 @@ const {
   }
 
   .footer-links {
+    flex-wrap: wrap;
     display: flex;
     gap: 1rem;
     font-family: var(--font-mono);
@@ -498,5 +497,15 @@ const {
 
   .footer-links a:hover {
     color: var(--ember);
+  }
+  html { scroll-padding-top: 5rem; }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+  }
+  @media (max-width: 720px) {
+    .header-inner { gap: .6rem; }
+    .header-nav { width: 100%; justify-content: space-between; gap: .35rem; }
+    .theme-btn { position: absolute; top: .75rem; right: 1rem; }
+    html { scroll-padding-top: 7rem; }
   }
 </style>
