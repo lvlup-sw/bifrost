@@ -1,9 +1,7 @@
 # Remit project configuration. Remit settles agent work against an approved design;
 # see the "Remit governance" section of the project instructions for how threads use it.
-
-# TreatWarningsAsErrors makes the build the analyzer gate (AGWF/AONT/BF diagnostics, PublicAPI, CA rules).
-typecheck: dotnet build bifrost.slnx
-test: dotnet test --solution bifrost.slnx
+# Only bifrost-specific settings live here. Remit detects the .NET test projects, runs one leg per
+# project, selects the projects that a task reaches, and sets the timeouts.
 
 artifacts:
   # Dated design records already live here (CLAUDE.md, Documentation Index).
@@ -15,18 +13,11 @@ invariants:
     - { path: .exarchos/invariants.md, tier: user }
 
 verification:
-  tests:
-    globs:
-      - tests/**/*Tests.cs
-      - tests/**/*Tests.*.cs
-    probe:
-      # --solution is required on the .NET 10 SDK, and Microsoft.Testing.Platform takes no file filter.
-      command: dotnet test --solution bifrost.slnx
-      files: none
+  # Start the pinned PostgreSQL, scheduler and RESP services. Their connection variables go to every test leg.
+  setup: bash scripts/ci/test-services.sh
   # This list replaces the detected checks and runs in order.
   staticAnalysis:
+    # TreatWarningsAsErrors makes the build the analyzer gate (AGWF/AONT/BF diagnostics, PublicAPI, CA rules).
     build: dotnet build bifrost.slnx
     # Conventions and quality gates: the Buildkite steps that dotnet build does not cover.
     gates: bash scripts/ci/fast-gates.sh
-  integration:
-    command: dotnet test --solution bifrost.slnx
