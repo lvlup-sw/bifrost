@@ -188,7 +188,7 @@ public static class DurableWorkflowRegistration
         }
 
         var preconfiguredWorkflowOptions = options.Services
-            .LastOrDefault(descriptor => descriptor.ServiceType == typeof(DurableWorkflowOptions))
+            .LastOrDefault(descriptor => !descriptor.IsKeyedService && descriptor.ServiceType == typeof(DurableWorkflowOptions))
             ?.ImplementationInstance as DurableWorkflowOptions;
         DurableWorkflowOptions? configuredWorkflowOptions = preconfiguredWorkflowOptions;
         if (configureWorkflow is not null)
