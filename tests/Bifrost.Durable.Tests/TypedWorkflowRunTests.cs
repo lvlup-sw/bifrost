@@ -6,6 +6,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
 using Marten;
@@ -449,5 +450,69 @@ public sealed partial class WorkflowCoordinatorTests
         public ValueTask<bool> AuthorizeAsync(RemoteJobPrincipal principal, WorkflowRunIdentity run,
             WorkflowRunOperation operation, CancellationToken cancellationToken) =>
             ValueTask.FromResult(toggle.IsAllowed() && principal.TenantId == run.Tenant && principal.ActorId == "author");
+    }
+
+    [Test]
+    public async Task TypedKernelMode4ConcurrentStartsFenceSameDeliveryAcrossDistinctScopes()
+    {
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
+        var ct = timeout.Token;
+        string prefix = "p" + Guid.NewGuid().ToString("N");
+        string tenant = Guid.NewGuid().ToString("N");
+        string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        var service = CompileThreeStepWorkflow();
+        var handle = RunHandle(service);
+        var deployment = Deployment(service);
+        var routes = new DurableDispatchRoutes([service.Dispatcher],
+            [.. service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, prefix, new AllocationLimits { Pool = 4, PerTenant = 4 }))]);
+        var schemas = new DurableWorkflowSchemas { Documents = prefix + "doc", Messages = prefix + "msg", Queues = prefix + "queue" };
+        int scopeCounter = 0;
+
+        try
+        {
+            using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
+            {
+                options.Services.AddSingleton<IDurableWorkflowStartPolicy>(
+                    new ScopePerDeliveryPolicy(_ => $"custom-scope-{Interlocked.Increment(ref scopeCounter)}"));
+                options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
+                options.Services.AddSingleton<IDurableResultReader>((FixtureBindings)deployment.Bindings);
+                options.Services.AddSingleton<IWorkerEffectReconciler>(new SupervisorRunner());
+                options.Services.AddWorkflowHistory();
+                options.Services.AddBifrost(service, FixtureFairnessJson.Default.Options)
+                    .UsePostgres(options, connectionString, schemas)
+                    .AddAllRoles<DynamicRunGrants>(
+                        deployment,
+                        routes,
+                        NewSupervisorLimits(),
+                        new() { Interval = TimeSpan.FromMilliseconds(25), MaxOwned = 4, ScanBatch = 4 },
+                        configure: o => o.UseWorkflowKernel = true)
+                    .Bind(HostJob(service), (_, input, _, _) => ValueTask.FromResult(input + 10));
+                options.Services.AddSingleton(new DynamicGrantToggle(static () => true));
+            }).Build();
+
+            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await host.StartAsync(ct);
+
+            var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(async _ =>
+            {
+                await using var scope = host.Services.CreateAsyncScope();
+                var client = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+                return await client.StartAsync(handle, 10, "shared-delivery-key", ct);
+            }));
+
+            int accepted = results.Count(static r => r is WorkflowStartResult<int>.Accepted);
+            int conflicts = results.Count(static r => r is WorkflowStartResult<int>.Rejected { Reason: JobStartFailure.Conflict });
+            await Assert.That(accepted).IsEqualTo(1);
+            await Assert.That(conflicts).IsEqualTo(5);
+
+            var winner = results.OfType<WorkflowStartResult<int>.Accepted>().Single();
+            await Assert.That(await winner.Run.WaitForCompletionAsync(ct)).IsEqualTo(new WorkflowCompletion<int>.Succeeded(40));
+
+            await host.StopAsync(ct);
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(prefix);
+        }
     }
 }

@@ -180,14 +180,17 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private readonly Dictionary<string, TenantCleanSyncState> tenantCleanSync = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> tenantLastSyncedTicks = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim syncConnGate = new(1, 1);
+    private readonly Lock wakeScopeGate = new();
     private PostgresWakeNotifier.ListenerScope wakeListenerScope;
-    private int wakeScopeState;
+    private bool wakeScopeAcquired;
     private NpgsqlConnection? retainedSyncConn;
     private NpgsqlCommand? retainedFingerprintCmd;
     private NpgsqlParameter<string>? retainedTenantParam;
     private int disposed;
     private long endpointRebuildCount;
     private long databaseSyncQueryCount;
+
+    internal Func<long> TimestampProvider { get; set; } = Stopwatch.GetTimestamp;
 
     /// <summary>Initializes a new instance of the <see cref="ServerDeploymentRegistry"/> class.</summary>
     /// <param name="dataSource">The PostgreSQL data source.</param>
@@ -650,10 +653,21 @@ public sealed class ServerDeploymentRegistry : IDisposable
             this.tenantLastSyncedTicks.Clear();
         }
 
-        if (Interlocked.Exchange(ref this.wakeScopeState, 2) == 1)
+        PostgresWakeNotifier.ListenerScope scopeToRelease = default;
+        bool hasScopeToRelease = false;
+        lock (this.wakeScopeGate)
         {
-            var scopeToRelease = this.wakeListenerScope;
-            this.wakeListenerScope = default;
+            if (this.wakeScopeAcquired)
+            {
+                scopeToRelease = this.wakeListenerScope;
+                this.wakeListenerScope = default;
+                this.wakeScopeAcquired = false;
+                hasScopeToRelease = true;
+            }
+        }
+
+        if (hasScopeToRelease)
+        {
             _ = scopeToRelease.DisposeAsync().AsTask();
         }
 
@@ -863,7 +877,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
             Volatile.Read(ref this.disposed) == 0 &&
             await this.TryVerifyUnchangedTenantFingerprintAsync(tenant, expectedFingerprint))
         {
-            long verifiedTicks = Stopwatch.GetTimestamp();
+            long verifiedTicks = this.TimestampProvider();
             lock (this.routingGate)
             {
                 this.RecordCompletedTenantSyncLocked(
@@ -982,7 +996,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         if (loadedAllMissing)
         {
             long snapshotFingerprint = (rowCount << 48) ^ xorHash;
-            long syncedTicks = Stopwatch.GetTimestamp();
+            long syncedTicks = this.TimestampProvider();
             lock (this.routingGate)
             {
                 this.tenantDbFingerprints[tenant] = snapshotFingerprint;
@@ -1790,7 +1804,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
             }
 
             return this.tenantLastSyncedTicks.TryGetValue(tenant, out long lastTicks) &&
-                Stopwatch.GetElapsedTime(lastTicks) < SmallPoolFallbackTtl;
+                Stopwatch.GetElapsedTime(lastTicks, this.TimestampProvider()) < SmallPoolFallbackTtl;
         }
     }
 
@@ -1863,15 +1877,17 @@ public sealed class ServerDeploymentRegistry : IDisposable
             return;
         }
 
-        if (Interlocked.CompareExchange(ref this.wakeScopeState, 1, 0) == 0)
+        lock (this.wakeScopeGate)
         {
-            this.wakeListenerScope = this.wakeNotifier.AcquireScope();
-            if (Volatile.Read(ref this.disposed) != 0 && Interlocked.Exchange(ref this.wakeScopeState, 2) == 1)
+            if (Volatile.Read(ref this.disposed) != 0)
             {
-                var scopeToRelease = this.wakeListenerScope;
-                this.wakeListenerScope = default;
-                await scopeToRelease.DisposeAsync();
                 return;
+            }
+
+            if (!this.wakeScopeAcquired)
+            {
+                this.wakeListenerScope = this.wakeNotifier.AcquireScope();
+                this.wakeScopeAcquired = true;
             }
         }
 

@@ -518,11 +518,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         if (this.isReady)
         {
             var token = this.executionCts?.Token ?? CancellationToken.None;
-            foreach (string poolName in this.poolKernels.Keys)
-            {
-                string targetPool = poolName;
-                _ = Task.Run(() => this.SweepPoolAsync(targetPool, reclaimExpired: false, token), CancellationToken.None);
-            }
+            _ = Task.Run(() => this.SweepAllPoolsAsync(reclaimExpired: false, token), CancellationToken.None);
         }
     }
 
@@ -650,20 +646,32 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     private async Task SweepAllPoolsAsync(bool reclaimExpired, CancellationToken cancellationToken)
     {
-        await this.sweepGate.WaitAsync(cancellationToken);
+        try
+        {
+            await this.sweepGate.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
         try
         {
             foreach (var poolKernel in this.poolKernels.Values)
             {
-                await this.SweepSinglePoolCoreAsync(poolKernel, reclaimExpired, cancellationToken);
+                try
+                {
+                    await this.SweepSinglePoolCoreAsync(poolKernel, reclaimExpired, cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception error)
+                {
+                    LogKernelSweepFailure(logger, poolKernel.PoolName, error);
+                }
             }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception error)
-        {
-            LogKernelSweepFailure(logger, "*", error);
         }
         finally
         {

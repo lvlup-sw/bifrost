@@ -1369,6 +1369,8 @@ public sealed partial class BifrostServerTests
             var replayReceipt = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
                 await replayResp.Content.ReadAsStreamAsync(),
                 WireOptions))!;
+            await Assert.That(replayReceipt.Status).IsEqualTo("Succeeded");
+            await Assert.That(replayReceipt.Result is JsonElement { ValueKind: JsonValueKind.Object } replayEl && !replayEl.EnumerateObject().MoveNext()).IsTrue();
             voidInvocationId = replayReceipt.InvocationId;
             voidWorkId = replayReceipt.WorkId;
         }
@@ -1489,6 +1491,7 @@ public sealed partial class BifrostServerTests
         async Task<(double StmtsPerJob, double WalBytesPerJob, int ReviewCaseProbes)> MeasureSeededDrainAsync(string cellPrefix, int jobCount)
         {
             isHarness.Value = true;
+            string startLsn;
             await using (var prepConn = new NpgsqlConnection(harnessConnString))
             {
                 await prepConn.OpenAsync();
@@ -1551,33 +1554,20 @@ public sealed partial class BifrostServerTests
                     await analyzeCmd.ExecuteNonQueryAsync();
                 }
 
+                await using (var lsnCmd = new NpgsqlCommand("SELECT pg_current_wal_insert_lsn()::text", prepConn, seedTx))
+                {
+                    startLsn = (string)(await lsnCmd.ExecuteScalarAsync())!;
+                }
+
+                Interlocked.Exchange(ref serverStatements, 0);
+                Interlocked.Exchange(ref perJobReviewCaseProbes, 0);
+                Volatile.Write(ref countingActive, 1);
+
+                await PostgresWakeNotifier.NotifyInTransactionAsync(seedTx, "default");
                 await seedTx.CommitAsync();
             }
 
-            Interlocked.Exchange(ref serverStatements, 0);
-            Interlocked.Exchange(ref perJobReviewCaseProbes, 0);
-
-            string startLsn;
-            await using (var lsnConn = new NpgsqlConnection(harnessConnString))
-            {
-                await lsnConn.OpenAsync();
-                await using (var startCmd = new NpgsqlCommand("SELECT pg_current_wal_lsn()::text", lsnConn))
-                {
-                    startLsn = (string)(await startCmd.ExecuteScalarAsync())!;
-                }
-
-                Volatile.Write(ref countingActive, 1);
-                isHarness.Value = false;
-
-                isHarness.Value = true;
-                await using (var wakeTx = await lsnConn.BeginTransactionAsync())
-                {
-                    await PostgresWakeNotifier.NotifyInTransactionAsync(wakeTx, "default");
-                    await wakeTx.CommitAsync();
-                }
-
-                isHarness.Value = false;
-            }
+            isHarness.Value = false;
 
             completedTarget += jobCount;
             await WaitForDispatcherCompletedCountAsync(dispatcher, completedTarget, TimeSpan.FromSeconds(60));
@@ -1852,6 +1842,8 @@ public sealed partial class BifrostServerTests
                 await vacCmd.ExecuteNonQueryAsync();
             }
 
+            long pgStatReviewBefore;
+            string startLsn;
             await using (var seedTx = await harnessConn.BeginTransactionAsync())
             {
                 await using (var seedCmd = new NpgsqlCommand(
@@ -1889,26 +1881,22 @@ public sealed partial class BifrostServerTests
                     await analyzeCmd.ExecuteNonQueryAsync();
                 }
 
+                await using (var baselineConn = new NpgsqlConnection(harnessConnString))
+                {
+                    await baselineConn.OpenAsync();
+                    pgStatReviewBefore = hasPgStatStatements
+                        ? await ReadPgStatQueryCallsMatchingAsync(baselineConn, databaseName, "%FROM bifrost_effects.review_case%")
+                        : 0L;
+                    await using var lsnCmd = new NpgsqlCommand("SELECT pg_current_wal_insert_lsn()::text", baselineConn);
+                    startLsn = (string)(await lsnCmd.ExecuteScalarAsync())!;
+                }
+
+                Interlocked.Exchange(ref reviewCaseProbes, 0);
+                Interlocked.Exchange(ref totalDrainStatements, 0);
+                Volatile.Write(ref countingActive, 1);
+
+                await PostgresWakeNotifier.NotifyInTransactionAsync(seedTx, "default");
                 await seedTx.CommitAsync();
-            }
-
-            long pgStatReviewBefore = hasPgStatStatements
-                ? await ReadPgStatQueryCallsMatchingAsync(harnessConn, databaseName, "%FROM bifrost_effects.review_case%")
-                : 0L;
-            string startLsn;
-            await using (var lsnCmd = new NpgsqlCommand("SELECT pg_current_wal_lsn()::text", harnessConn))
-            {
-                startLsn = (string)(await lsnCmd.ExecuteScalarAsync())!;
-            }
-
-            Interlocked.Exchange(ref reviewCaseProbes, 0);
-            Interlocked.Exchange(ref totalDrainStatements, 0);
-            Volatile.Write(ref countingActive, 1);
-
-            await using (var wakeTx = await harnessConn.BeginTransactionAsync())
-            {
-                await PostgresWakeNotifier.NotifyInTransactionAsync(wakeTx, "default");
-                await wakeTx.CommitAsync();
             }
 
             isHarness.Value = false;
@@ -2148,15 +2136,23 @@ public sealed partial class BifrostServerTests
             isHarness.Value = false;
 
             int periodicSweepCount = 0;
+            int nextRun = -1;
+            var overlapSweepObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             Task sweeperLoop = Task.Run(async () =>
             {
                 while (!sweepCts.IsCancellationRequested)
                 {
                     try
                     {
+                        bool startedWhileActive = Volatile.Read(ref nextRun) >= 0 && !measuredTerminalsDone.Task.IsCompleted;
                         await runtime.RecoverInFlightWorkflowsAsync(sweepCts.Token);
-                        Interlocked.Increment(ref periodicSweepCount);
-                        await Task.Delay(35, sweepCts.Token);
+                        if (startedWhileActive && !measuredTerminalsDone.Task.IsCompleted)
+                        {
+                            Interlocked.Increment(ref periodicSweepCount);
+                            overlapSweepObserved.TrySetResult(true);
+                        }
+
+                        await Task.Delay(15, sweepCts.Token);
                     }
                     catch (OperationCanceledException) when (sweepCts.IsCancellationRequested)
                     {
@@ -2165,13 +2161,17 @@ public sealed partial class BifrostServerTests
                 }
             });
 
-            int nextRun = -1;
             try
             {
                 await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(async () =>
                 {
                     for (int i = Interlocked.Increment(ref nextRun); i < measuredRuns; i = Interlocked.Increment(ref nextRun))
                     {
+                        if (i == measuredRuns - 1)
+                        {
+                            await overlapSweepObserved.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                        }
+
                         await runtime.StartWorkflowAsync(
                             "tenant-dr5",
                             new ServerWorkflowStartRequest
@@ -2189,7 +2189,6 @@ public sealed partial class BifrostServerTests
                 await WaitForDispatcherCompletedCountAsync(dispatcher, (warmupRuns + measuredRuns) * 3L, TimeSpan.FromSeconds(30));
                 await WaitForZeroServerWorkflowSlotsAsync(statsConn, TimeSpan.FromSeconds(15));
                 await runtime.RecoverInFlightWorkflowsAsync(sweepCts.Token);
-                Interlocked.Increment(ref periodicSweepCount);
             }
             finally
             {
@@ -2456,10 +2455,7 @@ public sealed partial class BifrostServerTests
     private static async Task WaitForDispatcherCompletedCountAsync(PostgresWorkDispatcher dispatcher, long targetCount, TimeSpan timeout)
     {
         using var cts = new CancellationTokenSource(timeout);
-        while (dispatcher.CompletedCount < targetCount)
-        {
-            await Task.Delay(5, cts.Token);
-        }
+        _ = await ServerWorkflowRuntime.WaitForDispatcherCompletedCountAsync(dispatcher, targetCount, cts.Token);
     }
 
     /// <summary>Maps a worker for the <c>hot-three-step</c> workflow: three steps with a hand-off between them and no callback.</summary>

@@ -888,11 +888,19 @@ public sealed class ServerRemediationClustersTests
                     await Assert.That(st.Reason).IsEqualTo("UnconfirmedExternalEffectPermit");
                     await Assert.That(st.Result).IsNull();
                 }
+                else if (kindMod == 0)
+                {
+                    await Assert.That(st.Status).IsEqualTo("Succeeded");
+                    await Assert.That(st.Reason).IsNull();
+                    await Assert.That(st.Result is JsonElement { ValueKind: JsonValueKind.Object } noneEl && !noneEl.EnumerateObject().MoveNext()).IsTrue();
+                }
                 else
                 {
                     await Assert.That(st.Status).IsEqualTo("Succeeded");
                     await Assert.That(st.Reason).IsNull();
-                    await Assert.That(st.Result).IsNotNull();
+                    await Assert.That(st.Result is JsonElement { ValueKind: JsonValueKind.Object } confEl &&
+                        confEl.TryGetProperty("settledMode", out var sm) &&
+                        string.Equals(sm.GetString(), "confirmed", StringComparison.Ordinal)).IsTrue();
                 }
             }
 
@@ -908,7 +916,9 @@ public sealed class ServerRemediationClustersTests
                        coalesce((SELECT sum(active_count)::int FROM bifrost_allocation.pool_shard_key WHERE pool = 'default'), 0),
                        (SELECT count(*)::int FROM bifrost_allocation.shard_held_work WHERE pool = 'default'),
                        (SELECT count(*)::int FROM bifrost_allocation.pool_shard WHERE pool = 'default'),
-                       (SELECT count(*)::int FROM bifrost_allocation.pool_shard_key WHERE pool = 'default')
+                       (SELECT count(*)::int FROM bifrost_allocation.pool_shard_key WHERE pool = 'default'),
+                       (SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = 'tenant-permit-batch' AND outcome_kind = 1 AND result_reference IS NULL),
+                       (SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = 'tenant-permit-batch' AND outcome_kind = 1 AND result_reference IS NOT NULL)
                 """,
                 verifyConn);
             await using var vr = await verifyCmd.ExecuteReaderAsync();
@@ -922,6 +932,8 @@ public sealed class ServerRemediationClustersTests
             await Assert.That(vr.GetInt32(6)).IsEqualTo(0);
             await Assert.That(vr.GetInt32(7)).IsEqualTo(keyedRelaxedPool ? 2 : 0);
             await Assert.That(vr.GetInt32(8)).IsEqualTo(keyedRelaxedPool ? 8 : 0);
+            await Assert.That(vr.GetInt32(9)).IsEqualTo(12);
+            await Assert.That(vr.GetInt32(10)).IsEqualTo(12);
         }
         finally
         {
@@ -933,10 +945,7 @@ public sealed class ServerRemediationClustersTests
     private static async Task WaitForDispatcherCompletedCountAsync(PostgresWorkDispatcher dispatcher, long targetCount, TimeSpan timeout)
     {
         using var cts = new CancellationTokenSource(timeout);
-        while (dispatcher.CompletedCount < targetCount)
-        {
-            await Task.Delay(5, cts.Token);
-        }
+        _ = await ServerWorkflowRuntime.WaitForDispatcherCompletedCountAsync(dispatcher, targetCount, cts.Token);
     }
 
     private static string? GetBaseConnectionString() =>

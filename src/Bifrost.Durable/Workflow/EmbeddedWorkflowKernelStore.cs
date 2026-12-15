@@ -830,16 +830,49 @@ internal static class EmbeddedWorkflowKernelStore
         CancellationToken cancellationToken)
     {
         await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        if (!await IsWorkflowSchemaPresentAsync(dataSource, conn, null, cancellationToken))
+        int modes = 0;
+        if (await IsWorkflowSchemaPresentAsync(dataSource, conn, null, cancellationToken))
         {
-            return 0;
+            await using var cmd = new NpgsqlCommand(ProbeObservedScopeModesSql, conn);
+            cmd.Parameters.AddWithValue(serviceSchema);
+            cmd.Parameters.AddWithValue(workflowName);
+            cmd.Parameters.AddWithValue(workflowVersion);
+            modes = Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
         }
 
-        await using var cmd = new NpgsqlCommand(ProbeObservedScopeModesSql, conn);
-        cmd.Parameters.AddWithValue(serviceSchema);
-        cmd.Parameters.AddWithValue(workflowName);
-        cmd.Parameters.AddWithValue(workflowVersion);
-        return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken));
+        if (!string.IsNullOrWhiteSpace(serviceSchema) && IsSafeSqlIdentifier(serviceSchema))
+        {
+            await using var docTableCmd = new NpgsqlCommand(
+                "SELECT to_regclass($1) IS NOT NULL",
+                conn);
+            docTableCmd.Parameters.AddWithValue($"{serviceSchema}.mt_doc_workflowdeliverydocument");
+            if (await docTableCmd.ExecuteScalarAsync(cancellationToken) is true)
+            {
+                await using var hasDocCmd = new NpgsqlCommand(
+                    $"SELECT EXISTS (SELECT 1 FROM {serviceSchema}.mt_doc_workflowdeliverydocument LIMIT 1)",
+                    conn);
+                if (await hasDocCmd.ExecuteScalarAsync(cancellationToken) is true)
+                {
+                    modes |= 8;
+                }
+            }
+        }
+
+        return modes;
+    }
+
+    private static bool IsSafeSqlIdentifier(string identifier)
+    {
+        for (int i = 0; i < identifier.Length; i++)
+        {
+            char c = identifier[i];
+            if (!char.IsLetterOrDigit(c) && c != '_')
+            {
+                return false;
+            }
+        }
+
+        return identifier.Length > 0 && !char.IsDigit(identifier[0]);
     }
 
     internal static async Task<IReadOnlyList<StoredKernelCheckpointUpdateRow>> ReadKernelCheckpointUpdatesAsync(

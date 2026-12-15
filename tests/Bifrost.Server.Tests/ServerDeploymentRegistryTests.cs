@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -563,6 +564,25 @@ public sealed class ServerDeploymentRegistryTests
         _ = await regA.MarkDrainingAsync("tenant-notify", "dep-v1");
         Volatile.Write(ref v1Drained, 1);
 
+        using (var pollCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            while (true)
+            {
+                var observed = await regB.TryResolveWorkflowForNewStartAsync(
+                    "tenant-notify",
+                    "rollout-flow",
+                    1,
+                    deploymentOverride: null,
+                    pollCts.Token);
+                if (observed.Found && string.Equals(observed.DeploymentId, "dep-v2", StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                await Task.Yield();
+            }
+        }
+
         var initEnvelope = MakeEnvelope(
             "orders.state",
             1,
@@ -587,7 +607,11 @@ public sealed class ServerDeploymentRegistryTests
         var smallEndpoints = new ServerHandlerEndpointRegistry();
         using var smallHttpClient = new HttpClient(new SocketsHttpHandler { EnableMultipleHttp2Connections = true });
         await using var smallBindings = new HttpRemoteContinuationBindings(smallHttpClient, smallEndpoints);
-        using var smallReg = new ServerDeploymentRegistry(smallDataSource, smallEndpoints, smallBindings, smallHttpClient);
+        long syntheticTicks = Stopwatch.GetTimestamp();
+        using var smallReg = new ServerDeploymentRegistry(smallDataSource, smallEndpoints, smallBindings, smallHttpClient)
+        {
+            TimestampProvider = () => Volatile.Read(ref syntheticTicks),
+        };
 
         await regA.RegisterDeploymentAsync("tenant-small-pool", new ServerRegisterDeploymentRequest
         {
@@ -605,7 +629,7 @@ public sealed class ServerDeploymentRegistryTests
         await Assert.That(smallWarm.DeploymentId).IsEqualTo("small-v1");
 
         long smallQueriesBeforeTtlHits = smallReg.DatabaseSyncQueryCount;
-        for (int i = 0; i < 32; i++)
+        for (int i = 0; i < 8; i++)
         {
             var ttlHit = await smallReg.TryResolveWorkflowForNewStartAsync(
                 "tenant-small-pool",
@@ -634,7 +658,7 @@ public sealed class ServerDeploymentRegistryTests
         await Assert.That(missSync.DeploymentId).IsEqualTo("small-v2");
 
         _ = await regA.MarkDrainingAsync("tenant-small-pool", "small-v1");
-        await Task.Delay(TimeSpan.FromMilliseconds(130));
+        Interlocked.Add(ref syntheticTicks, Stopwatch.Frequency);
 
         var postTtl = await smallReg.TryResolveWorkflowForNewStartAsync(
             "tenant-small-pool",

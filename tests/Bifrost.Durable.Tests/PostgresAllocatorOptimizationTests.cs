@@ -1179,7 +1179,17 @@ public sealed class PostgresAllocatorOptimizationTests
         }
 
         dataSource.Clear();
-        await Task.Delay(50);
+        await using (var waitBackendsCmd = new NpgsqlCommand(
+            HarnessSqlPrefix + "SELECT count(*)::bigint FROM pg_stat_activity WHERE datname = $1 AND application_name = 't05-opt-worker'",
+            harnessConn))
+        {
+            waitBackendsCmd.Parameters.AddWithValue(db.DatabaseName);
+            using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while ((long)(await waitBackendsCmd.ExecuteScalarAsync(waitCts.Token))! > 0)
+            {
+                await Task.Yield();
+            }
+        }
 
         var finalTableStats = await ReadAllocationTableWriteStatsAsync(harnessConn);
         await Assert.That(finalTableStats.OpenWorkInserts).IsEqualTo(0L);

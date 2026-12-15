@@ -2712,15 +2712,23 @@ public sealed class ServerRecoveryAndSoakTests
         var (seqBefore, updBefore, hotBefore) = await ReadWorkflowRunTableStatsAsync(statsConn);
 
         int periodicSweepCount = 0;
+        int next = -1;
+        var overlapSweepObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         Task sweeperLoop = Task.Run(async () =>
         {
             while (!periodicSweepCts.IsCancellationRequested)
             {
                 try
                 {
+                    bool startedWhileActive = Volatile.Read(ref next) >= 0 && !allMeasuredTerminalsDone.Task.IsCompleted;
                     await runtime.RecoverInFlightWorkflowsAsync(periodicSweepCts.Token);
-                    Interlocked.Increment(ref periodicSweepCount);
-                    await Task.Delay(35, periodicSweepCts.Token);
+                    if (startedWhileActive && !allMeasuredTerminalsDone.Task.IsCompleted)
+                    {
+                        Interlocked.Increment(ref periodicSweepCount);
+                        overlapSweepObserved.TrySetResult(true);
+                    }
+
+                    await Task.Delay(15, periodicSweepCts.Token);
                 }
                 catch (OperationCanceledException) when (periodicSweepCts.IsCancellationRequested)
                 {
@@ -2729,13 +2737,17 @@ public sealed class ServerRecoveryAndSoakTests
             }
         });
 
-        int next = -1;
         try
         {
             await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(async () =>
             {
                 for (int i = Interlocked.Increment(ref next); i < measuredRuns; i = Interlocked.Increment(ref next))
                 {
+                    if (i == measuredRuns - 1)
+                    {
+                        await overlapSweepObserved.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    }
+
                     await runtime.StartWorkflowAsync(
                         "tenant-dr3",
                         new ServerWorkflowStartRequest
@@ -2754,7 +2766,6 @@ public sealed class ServerRecoveryAndSoakTests
             await WaitForDispatcherCompletedCountAsync(dispatcher, (warmupRuns + measuredRuns) * 3L, TimeSpan.FromSeconds(30));
             await WaitForZeroActiveSlotsAsync(statsConn, TimeSpan.FromSeconds(15));
             await runtime.RecoverInFlightWorkflowsAsync(periodicSweepCts.Token);
-            Interlocked.Increment(ref periodicSweepCount);
         }
         finally
         {
@@ -2963,7 +2974,7 @@ public sealed class ServerRecoveryAndSoakTests
             .WaitAsync(TimeSpan.FromSeconds(10));
         await Assert.That(recoveredCarrier?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
 
-        _ = await recoveryRuntime.RestartWorkflowAsync(
+        var restartedCarrier = await recoveryRuntime.RestartWorkflowAsync(
             "tenant-dr3",
             "fast-dr3",
             1,
@@ -2972,9 +2983,11 @@ public sealed class ServerRecoveryAndSoakTests
             {
                 FromNode = "s2",
             });
-        _ = await recoveryRuntime.AttachWorkflowAsync("tenant-dr3", "fast-dr3", 1, "expired-carrier-run")
+        var restartedSettled = await recoveryRuntime.AttachWorkflowAsync("tenant-dr3", "fast-dr3", 1, "expired-carrier-run")
             .AsTask()
             .WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(restartedSettled?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(restartedSettled?.Generation).IsEqualTo(restartedCarrier.Generation);
 
         Guid unadmittedRunId = Guid.CreateVersion7();
         await using (var seedUnadmitted = new NpgsqlCommand(
@@ -3021,10 +3034,7 @@ public sealed class ServerRecoveryAndSoakTests
         TimeSpan timeout)
     {
         using var cts = new CancellationTokenSource(timeout);
-        while (dispatcher.CompletedCount < targetCount)
-        {
-            await Task.Delay(5, cts.Token);
-        }
+        _ = await ServerWorkflowRuntime.WaitForDispatcherCompletedCountAsync(dispatcher, targetCount, cts.Token);
     }
 
     private static async Task WaitForZeroActiveSlotsAsync(NpgsqlConnection conn, TimeSpan timeout)

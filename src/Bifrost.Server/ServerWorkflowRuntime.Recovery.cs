@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 using System.Data;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
@@ -70,12 +71,25 @@ public sealed partial class ServerWorkflowRuntime
             FROM (
                 SELECT pta.pool,
                        pta.tenant,
-                       (pta.active_count - (
+                       (pta.active_count
+                        - (
                            SELECT count(*)::int
                            FROM bifrost_server.workflow_slot AS ws
                            WHERE ws.tenant = pta.tenant
                              AND ws.pool = pta.pool
-                       )) AS fast_carriers
+                        )
+                        - (
+                           SELECT count(*)::int
+                           FROM bifrost_allocation.open_work AS owc
+                           WHERE owc.tenant = pta.tenant
+                             AND owc.pool = pta.pool
+                        )
+                        - (
+                           SELECT count(*)::int
+                           FROM bifrost_allocation.shard_held_work AS shwc
+                           WHERE shwc.tenant = pta.tenant
+                             AND shwc.pool = pta.pool
+                        )) AS fast_carriers
                 FROM bifrost_allocation.pool_tenant_active AS pta
                 WHERE pta.pool = ANY($1::text[])
                   AND pta.active_count > 0
@@ -106,6 +120,7 @@ public sealed partial class ServerWorkflowRuntime
                             AND i.outcome_kind IS NULL
                             AND i.dispatch_shard IS NULL
                             AND i.fast_claim
+                            AND i.supervisor_retry_at IS NULL
                             AND i.fairness_key IS NULL) AS live
                     FROM bifrost_allocation.intent AS i
                     WHERE active_pta.fast_carriers > 0
@@ -130,6 +145,7 @@ public sealed partial class ServerWorkflowRuntime
                   AND i.outcome_kind IS NULL
                   AND i.dispatch_shard IS NULL
                   AND i.fast_claim
+                  AND i.supervisor_retry_at IS NULL
                   AND i.fairness_key IS NULL
             ) AS fc
             WHERE active_pta.fast_carriers > 0
@@ -153,7 +169,7 @@ public sealed partial class ServerWorkflowRuntime
                    ci.admitted_at,
                    ci.payload,
                    ci.pool,
-                   regexp_match(ci.scope, '^wf:(.+?)@([0-9]{1,9}):(.+)$') AS m
+                   regexp_match(ci.scope, '^wf:(.+?)@([0-9]{1,10}):(.+)$') AS m
             FROM candidate_intents AS ci
             WHERE ($2::text IS NULL OR (ci.tenant COLLATE "C", ci.work_id) > ($2 COLLATE "C", $3::uuid))
         )
@@ -196,6 +212,7 @@ public sealed partial class ServerWorkflowRuntime
                    wr.active_work_id
             FROM bifrost_server.workflow_run AS wr
             WHERE pc.m IS NOT NULL
+              AND pc.m[2]::bigint <= 2147483647
               AND wr.tenant = pc.tenant COLLATE "C"
               AND wr.workflow_name = pc.m[1] COLLATE "C"
               AND wr.workflow_version = pc.m[2]::int
@@ -304,8 +321,7 @@ public sealed partial class ServerWorkflowRuntime
                 AND wq.workflow_version = r.workflow_version
                 AND wq.scope = r.scope)
         ) AS q
-        WHERE q.has_open_intent IS NOT TRUE
-          AND q.staged_json IS NOT NULL
+        WHERE q.staged_json IS NOT NULL
         ORDER BY q.tenant COLLATE "C", q.workflow_name COLLATE "C", q.workflow_version, q.scope COLLATE "C"
         LIMIT $7
         """;
@@ -405,9 +421,22 @@ public sealed partial class ServerWorkflowRuntime
         FROM updated AS u
         """;
 
+    private static readonly TimeSpan UnlisteningUnadmittedScanInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan PeriodicUnadmittedSafetyScanInterval = TimeSpan.FromMinutes(5);
+
     private readonly ConcurrentDictionary<Guid, Task> activeRecoveredTasks = new();
     private long nonFusedCheckpointWriteEpoch = 1;
     private long scannedNonFusedCheckpointEpoch;
+    private long lastUnadmittedScanTicks = Stopwatch.GetTimestamp();
+
+    internal static Task<long> WaitForDispatcherCompletedCountAsync(
+        PostgresWorkDispatcher dispatcher,
+        long targetCount,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dispatcher);
+        return dispatcher.WaitForCompletedCountAsync(targetCount, cancellationToken);
+    }
 
     internal void RecordNonFusedCheckpointWrite() =>
         Interlocked.Increment(ref this.nonFusedCheckpointWriteEpoch);
@@ -442,19 +471,26 @@ public sealed partial class ServerWorkflowRuntime
         string[] pools = [.. this.kernel.GetRegisteredPools()];
 
         bool explicitSweep = !cancellationToken.CanBeCanceled;
+        var wakeNotifier = PostgresWakeNotifier.SharedFor(this.dataSource);
         long currentNonFusedEpoch = Volatile.Read(ref this.nonFusedCheckpointWriteEpoch)
             + this.kernel.NonFusedCheckpointWriteCount
             + NonFusedStagedCheckpointEpoch
-            + PostgresWakeNotifier.SharedFor(this.dataSource).ReadEpoch(UnadmittedCheckpointWakeKey);
+            + wakeNotifier.ReadEpoch(UnadmittedCheckpointWakeKey);
         long previouslyScannedEpoch = Volatile.Read(ref this.scannedNonFusedCheckpointEpoch);
+        TimeSpan unadmittedFallbackInterval = wakeNotifier.IsListening
+            ? PeriodicUnadmittedSafetyScanInterval
+            : UnlisteningUnadmittedScanInterval;
+        bool periodicUnadmittedDue = Stopwatch.GetElapsedTime(Volatile.Read(ref this.lastUnadmittedScanTicks)) >= unadmittedFallbackInterval;
         bool shouldScanUnadmitted = explicitSweep ||
             this.AdmitThroughAllocatorOnly ||
-            currentNonFusedEpoch != previouslyScannedEpoch;
+            currentNonFusedEpoch != previouslyScannedEpoch ||
+            periodicUnadmittedDue;
 
         DateTimeOffset? unadmittedStartedBeforeUtc = null;
         if (shouldScanUnadmitted &&
             !explicitSweep &&
             !this.AdmitThroughAllocatorOnly &&
+            !periodicUnadmittedDue &&
             previouslyScannedEpoch == 0 &&
             currentNonFusedEpoch == 1 &&
             this.kernel.TryGetFirstPureFusedStartUtc(out DateTimeOffset firstFusedUtc))
@@ -462,6 +498,7 @@ public sealed partial class ServerWorkflowRuntime
             unadmittedStartedBeforeUtc = firstFusedUtc;
         }
 
+        bool sawFreshUnadmitted = false;
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         {
             string? afterCarrierTenant = null;
@@ -481,7 +518,7 @@ public sealed partial class ServerWorkflowRuntime
                     while (await reader.ReadAsync(cancellationToken))
                     {
                         pageRows++;
-                        var (candidate, _) = await ReadRecoverableCandidateRowAsync(reader, cancellationToken);
+                        var (candidate, _, _) = await ReadRecoverableCandidateRowAsync(reader, cancellationToken);
                         afterCarrierTenant = candidate.Tenant;
                         afterCarrierWorkId = candidate.WorkId ?? Guid.Empty;
                         (seenRunKeys ??= []).Add((candidate.Tenant, candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope));
@@ -501,7 +538,6 @@ public sealed partial class ServerWorkflowRuntime
                 string? afterWfName = null;
                 int? afterWfVer = null;
                 string? afterScope = null;
-                bool sawFreshUnadmitted = false;
 
                 while (true)
                 {
@@ -522,13 +558,13 @@ public sealed partial class ServerWorkflowRuntime
                         while (await reader.ReadAsync(cancellationToken))
                         {
                             pageRows++;
-                            var (candidate, checkpointStale) = await ReadRecoverableCandidateRowAsync(reader, cancellationToken);
+                            var (candidate, checkpointStale, hasOpenIntent) = await ReadRecoverableCandidateRowAsync(reader, cancellationToken);
                             afterTenant = candidate.Tenant;
                             afterWfName = candidate.WorkflowName;
                             afterWfVer = candidate.WorkflowVersion;
                             afterScope = candidate.Scope;
 
-                            if (!checkpointStale)
+                            if (hasOpenIntent || !checkpointStale)
                             {
                                 sawFreshUnadmitted = true;
                                 continue;
@@ -548,11 +584,6 @@ public sealed partial class ServerWorkflowRuntime
                     {
                         break;
                     }
-                }
-
-                if (!sawFreshUnadmitted && !this.AdmitThroughAllocatorOnly)
-                {
-                    Interlocked.Exchange(ref this.scannedNonFusedCheckpointEpoch, currentNonFusedEpoch);
                 }
             }
         }
@@ -584,9 +615,18 @@ public sealed partial class ServerWorkflowRuntime
                 await this.RecoverUnadmittedCheckpointAsync(candidate, cancellationToken);
             }
         }
+
+        if (shouldScanUnadmitted)
+        {
+            Volatile.Write(ref this.lastUnadmittedScanTicks, Stopwatch.GetTimestamp());
+            if (!sawFreshUnadmitted && !this.AdmitThroughAllocatorOnly)
+            {
+                Interlocked.Exchange(ref this.scannedNonFusedCheckpointEpoch, currentNonFusedEpoch);
+            }
+        }
     }
 
-    private static async ValueTask<(RecoverableWorkflowCandidate Candidate, bool CheckpointStale)> ReadRecoverableCandidateRowAsync(
+    private static async ValueTask<(RecoverableWorkflowCandidate Candidate, bool CheckpointStale, bool HasOpenIntent)> ReadRecoverableCandidateRowAsync(
         NpgsqlDataReader reader,
         CancellationToken cancellationToken)
     {
@@ -607,6 +647,7 @@ public sealed partial class ServerWorkflowRuntime
             : await reader.GetFieldValueAsync<DateTimeOffset>(12, cancellationToken);
         string? intentPayloadJson = await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13);
         bool leaseRecoverable = !await reader.IsDBNullAsync(14, cancellationToken) && reader.GetBoolean(14);
+        bool hasOpenIntent = !await reader.IsDBNullAsync(15, cancellationToken) && reader.GetBoolean(15);
         string? checkpointNodeKey = await reader.IsDBNullAsync(16, cancellationToken) ? null : reader.GetString(16);
         string? checkpointEffectScope = await reader.IsDBNullAsync(17, cancellationToken) ? null : reader.GetString(17);
         string? checkpointStateJson = await reader.IsDBNullAsync(18, cancellationToken) ? null : reader.GetString(18);
@@ -635,7 +676,7 @@ public sealed partial class ServerWorkflowRuntime
             CheckpointStateJson: checkpointStateJson,
             CheckpointLoopsJson: checkpointLoopsJson,
             CheckpointStagedJson: checkpointStagedJson);
-        return (candidate, checkpointStale);
+        return (candidate, checkpointStale, hasOpenIntent);
     }
 
     /// <summary>

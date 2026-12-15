@@ -173,8 +173,7 @@ public sealed partial class PostgresAllocator
         /* complete_workflow_batch */
         WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
         candidates AS MATERIALIZED (
-            SELECT i.ctid AS intent_tid,
-                   i.tenant,
+            SELECT i.tenant,
                    i.invocation_id,
                    i.work_id,
                    u.lid,
@@ -219,8 +218,7 @@ public sealed partial class PostgresAllocator
             CROSS JOIN LATERAL bifrost_allocation.find_unconfirmed_effect_permits(batch.tns, batch.invs, batch.wids) AS fp
         ),
         fenced AS (
-            SELECT c.intent_tid,
-                   c.tenant,
+            SELECT c.tenant,
                    c.work_id,
                    c.lid,
                    CASE WHEN uc.work_id IS NOT NULL THEN 4::smallint ELSE c.kd END AS kd,
@@ -241,7 +239,8 @@ public sealed partial class PostgresAllocator
                 result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN f.res ELSE i.result_reference END,
                 outcome_reason = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN f.rsn ELSE i.outcome_reason END
             FROM fenced AS f, timing
-            WHERE i.ctid = f.intent_tid
+            WHERE i.tenant = f.tenant
+              AND i.work_id = f.work_id
               AND i.lease_id = f.lid
               AND i.outcome_kind IS NULL
               AND i.lease_expires_at > timing.now
