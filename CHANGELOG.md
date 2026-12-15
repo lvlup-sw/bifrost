@@ -9,6 +9,9 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+- Embedded `AddAllRoles` hosts use the shared kernel for eligible typed runs. Migrate the workflow store first and keep the kernel disabled during mixed-version upgrades. See [configuration and connection budgets](docs/src/content/docs/reference/configuration.md).
+- Embedded and server hosts size Bifrost-owned connection pools from worker capacity. Explicit limits and caller-owned data sources still take precedence.
+
 ## [4.1.0-rc.8] - 2026-12-14
 
 ### Workflow consumption (#545)

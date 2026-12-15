@@ -149,7 +149,7 @@ internal static class Program
         await RecreateDatabaseAsync(monitorConn, dbName);
         try
         {
-            string serverConn = $"{host};Database={dbName};Application Name=bifrost-server;Maximum Pool Size=160;No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
+            string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
             string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
 
             await using var worker = await StartSdkWorkerAsync(onJobHandlerEnter: null, keyed);
@@ -226,7 +226,7 @@ internal static class Program
         await RecreateDatabaseAsync(monitorConn, dbName);
         try
         {
-            string serverConn = $"{host};Database={dbName};Application Name=bifrost-server;Maximum Pool Size=160;No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
+            string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
             string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
 
             await using var worker = await StartSdkWorkerAsync(onJobHandlerEnter: null);
@@ -302,7 +302,7 @@ internal static class Program
         await RecreateDatabaseAsync(monitorConn, dbName);
         try
         {
-            string serverConn = $"{host};Database={dbName};Application Name=bifrost-server;Maximum Pool Size=160;No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
+            string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
             string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
 
             long[] handlerNs = new long[plan.TotalJobs];
@@ -577,7 +577,6 @@ internal static class Program
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
             opts.UseInsecureDevelopmentDefaults();
-            opts.DefaultPoolCapacity = PoolWindow;
         });
         if (keyed)
         {

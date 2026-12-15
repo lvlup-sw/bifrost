@@ -171,7 +171,7 @@ public sealed class PostgresWorkflowBuilder
     }
 
     /// <summary>Hosts the coordinator, dispatcher and trusted in-process worker. Bind every returned worker job before startup.</summary>
-    /// <remarks>Register the trusted principal, admission policy, result reader and effect reconciler separately.</remarks>
+    /// <remarks>Register the trusted principal, admission policy, result reader and effect reconciler separately. Eligible runs use the shared kernel unless the configuration sets UseWorkflowKernel to false.</remarks>
     public DurableWorkerHandlerBuilder AddAllRoles<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TAccess>(WorkflowDeployment deployment, DurableDispatchRoutes routes,
         SupervisorLimits limits, SupervisorPollingPolicy polling, Action<DurableWorkflowOptions>? configure = null)
         where TAccess : class, IWorkflowRunAccess
@@ -180,7 +180,7 @@ public sealed class PostgresWorkflowBuilder
         ArgumentNullException.ThrowIfNull(routes);
         ArgumentNullException.ThrowIfNull(limits);
         ArgumentNullException.ThrowIfNull(polling);
-        // This host owns both coordinator and dispatcher. Split-role registrations stay opt-in.
+
         void ConfigureWorkflow(DurableWorkflowOptions options)
         {
             options.UseWorkflowKernel = true;
@@ -241,7 +241,7 @@ public sealed class PostgresWorkflowBuilder
         }
         else
         {
-            string connection = DurableWorkflowRegistration.SizeConnectionPool(this.connectionString!, polling.MaxOwned);
+            string connection = DurableWorkflowRegistration.SizeConnectionPool(this.connectionString!, Math.Min(128, polling.MaxOwned));
             if (this.configureDataSource is { } dataSourceCallback)
             {
                 this.options.UseBifrostDurableWorkflow(connection, dataSourceCallback, this.schemas, ConfigureWorkflow, roleChecks);

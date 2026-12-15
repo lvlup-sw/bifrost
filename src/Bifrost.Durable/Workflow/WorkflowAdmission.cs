@@ -58,7 +58,10 @@ public sealed partial class DurableCoordinator
     /// </remarks>
     private abstract record AuthorizedStart(AdmissionRequest Request)
     {
-        internal sealed record Staged(AdmissionRequest Start) : AuthorizedStart(Start);
+        internal sealed record Staged(AdmissionRequest Start) : AuthorizedStart(Start)
+        {
+            internal bool KernelReplay { get; set; }
+        }
 
         internal sealed record DirectReceipt(AdmissionRequest Start) : AuthorizedStart(Start);
 
@@ -137,8 +140,6 @@ public sealed partial class DurableCoordinator
         {
             if (audience is StartAudience.Typed consumer)
             {
-                // Only a fresh insert may use the proposed identity. Replays must go through
-                // the locked admission path and validate the recorded activation.
                 var result = await DurableTracing.TraceWorkflowStartAsync(
                     key.Name, key.Version, grant.Generation, request.Delivery,
                     () => this.TryStartProducerOnKernelAsync(kernelService, principal, job, key, stateSchema,
@@ -262,20 +263,22 @@ public sealed partial class DurableCoordinator
         return this.StageProducerStartAsync(context, authorized, token, allowFastScope);
     }
 
-    internal Task<(WorkflowStartResult Result, CallerTransactionCommit Commit)> StartProducerInCallerTransactionAsync(
+    internal async Task<(WorkflowStartResult Result, CallerTransactionCommit Commit)> StartProducerInCallerTransactionAsync(
         NpgsqlTransaction transaction, RemoteJobPrincipal principal, JobKeyV1 job, VersionedKey key, string stateSchema,
         JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, CancellationToken cancellationToken)
     {
         if (this.PrepareRequest(principal, job, key, stateSchema, state, deliveryKey, grant) is not { } request)
         {
-            return Task.FromResult(((WorkflowStartResult)new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest), CallerTransactionCommit.None));
+            return (new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest), CallerTransactionCommit.None);
         }
 
         var authorized = new AuthorizedStart.Staged(request);
-        return DurableTracing.TraceWorkflowStartAsync(key.Name, key.Version, grant.Generation, request.Delivery,
+        var staged = await DurableTracing.TraceWorkflowStartAsync(key.Name, key.Version, grant.Generation, request.Delivery,
             () => transactions.ExecuteInCallerTransactionAsync<WorkflowStartResult>(ExecutionTransaction.Request, request.Delivery, transaction,
                 async (context, token) => await this.StageProducerStartAsync(context, authorized, token)
                     ?? new WorkflowStartResult.Rejected(JobStartFailure.Conflict), cancellationToken));
+        staged.Commit.KernelReplay = authorized.KernelReplay;
+        return staged;
     }
 
     /// <remarks>
@@ -410,6 +413,11 @@ public sealed partial class DurableCoordinator
                 existingKernelResult is WorkflowStartResult.Accepted)
             {
                 consumer.Kernel = true;
+            }
+
+            if (authorized is AuthorizedStart.Staged staged && existingKernelResult is WorkflowStartResult.Accepted)
+            {
+                staged.KernelReplay = true;
             }
 
             return existingKernelResult;

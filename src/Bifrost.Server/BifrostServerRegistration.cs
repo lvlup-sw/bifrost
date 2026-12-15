@@ -64,7 +64,6 @@ public static class BifrostServerRegistration
         services.AddSingleton(provider =>
         {
             int capacity = provider.GetRequiredService<BifrostServerOptions>().DefaultPoolCapacity;
-            // Allow room for claim, completion and listener connections alongside active jobs.
             string sized = DurableWorkflowRegistration.SizeConnectionPool(normalized, Math.Min(capacity, 128) + 32);
             return new ServerDataSourceHolder(NpgsqlDataSource.Create(sized), OwnsDataSource: true);
         });

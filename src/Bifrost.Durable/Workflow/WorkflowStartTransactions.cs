@@ -45,7 +45,9 @@ public static class WorkflowStartTransactions
         var receipt = admission.Receipt;
         var run = new WorkflowRunIdentity(receipt.Tenant, receipt.Scope, receipt.Generation,
             new Services.VersionedKey(receipt.Workflow, receipt.Version), receipt.GraphDigest) { ActivationId = receipt.ActivationId };
-        var id = DurableWorkflowRuns.Identifier(run, workflow, deliveryKey);
+        var id = notification.KernelReplay
+            ? DurableWorkflowRuns.KernelIdentifier(run, workflow, deliveryKey)
+            : DurableWorkflowRuns.Identifier(run, workflow, deliveryKey);
         return new StagedWorkflowStart<TState>.Accepted(id, admission, transaction, notification);
     }
 }

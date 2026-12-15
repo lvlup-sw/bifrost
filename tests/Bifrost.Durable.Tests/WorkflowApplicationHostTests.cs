@@ -105,6 +105,15 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(replay.Replayed).IsTrue();
             await Assert.That(replay.Run.Id).IsEqualTo(admitted.Run.Id);
             await Assert.That(replay.Receipt).IsEqualTo(admitted.Receipt);
+            await using (var conn = await DurableWorkflowRegistration.DataSource(host.Services).OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                var staged = await second.ServiceProvider.GetRequiredService<DurableWorkflowClient>()
+                    .StageStartAsync(handle, 5, "first", tx, ct);
+                await Assert.That(((StagedWorkflowStart<int>.Accepted)staged).Id).IsEqualTo(admitted.Run.Id);
+                await tx.RollbackAsync(ct);
+            }
+
             await Assert.That(await other.StartAsync(handle, 8, "first", ct)).IsTypeOf<WorkflowStartResult<int>.Rejected>();
             await Assert.That(await other.GetRunAsync(handle, new WorkflowRunId(admitted.Run.Id.Value[..^1] + "X"), ct)).IsNull();
             actor = "denied";
@@ -123,7 +132,6 @@ public sealed partial class WorkflowCoordinatorTests
             }
             else
             {
-                // The document path refuses a stop while the worker owns this lease.
                 await Assert.That(cancellation).IsTypeOf<WorkflowCancellationResult<int>.Refused>();
                 await Assert.That(await pending.Run.WaitForCompletionAsync(ct)).IsEqualTo(new WorkflowCompletion<int>.Succeeded(129));
             }

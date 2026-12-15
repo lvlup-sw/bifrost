@@ -36,7 +36,7 @@ internal sealed class DurableWorkflowRuns(DurableWorkflowClient client, Workflow
     // A kernel run has no Marten delivery document. Address it by its primary key and
     // retain the delivery fingerprint so the handle is bound to this exact admission.
     internal static WorkflowRunId KernelIdentifier<TState>(WorkflowRunIdentity run, WorkflowHandle<TState> handle, string deliveryKey) =>
-        new($"k{WorkflowRunDocument.Key(run):N}{Identifier(run, handle, deliveryKey).Value}");
+        new($"k{Identifier(run, handle, deliveryKey).Value}{run.Scope}");
 
     public async ValueTask<WorkflowStartResult<TState>> StartAsync<TState>(WorkflowHandle<TState> workflow, TState initialState,
         string deliveryKey, CancellationToken cancellationToken = default)

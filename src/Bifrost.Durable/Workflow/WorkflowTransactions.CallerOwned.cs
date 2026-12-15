@@ -24,6 +24,8 @@ public sealed class CallerTransactionCommit
 
     internal CallerTransactionCommit(Func<Task>? complete) => this.complete = complete;
 
+    internal bool KernelReplay { get; set; }
+
     internal static CallerTransactionCommit None { get; } = new(null);
 
     internal CallerTransactionCommit Then(Action committed) => new(async () =>
