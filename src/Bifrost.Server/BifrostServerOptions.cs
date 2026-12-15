@@ -66,6 +66,13 @@ public sealed class BifrostServerOptions
     /// </summary>
     public bool AllowEphemeralSigningKey { get; set; }
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the background recovery sweeper runs on this host.
+    /// Defaults to <see langword="true"/>; recovery rehearsals can set this to <see langword="false"/> on the primary host
+    /// to prevent the live sweeper from finishing a parked run before a restored or promoted host claims it.
+    /// </summary>
+    internal bool EnableBackgroundRecovery { get; set; } = true;
+
     /// <summary>Gets or sets the per-request deadline applied to unary HTTP/2 calls (<c>/discovery</c> and <c>/bindings:evaluate</c>).</summary>
     public TimeSpan HandlerUnaryTimeout
     {
