@@ -146,6 +146,8 @@ public sealed partial class PostgresAllocator
 
     // Re-enter the same locked selector after each grant. A fused batch must see the new
     // occupancy and rotation before assigning the next slot, including its own releases.
+    // An idle poller yields a busy pool before its first grant. Handoffs with completions
+    // retain their blocking lock to apply releases and replacements in one transaction.
     private static async Task<AllocationHandoffResult> CapacityHandoffAsync(NpgsqlConnection connection, NpgsqlTransaction? ambient,
         IReadOnlyList<AllocationCompletionItem> completions, string pool, int wanted, AllocationLimits limits, TimeSpan? duration,
         bool replaceOnly, CancellationToken token)
@@ -168,7 +170,7 @@ public sealed partial class PostgresAllocator
         {
             if (duration.HasValue) await tx.SaveAsync(savepoint, token);
             var (address, admission) = await allocator.GrantAuthorizedWorkflowCoreAsync(tx, pool, limits,
-                includeFacts: false, Authorize, token, poolCeiling: null, capture);
+                includeFacts: false, Authorize, token, poolCeiling: null, capture, skipBusyPool: i == 0 && completions.Count == 0);
             if (address is null || admission.Receipt is not { } receipt)
             {
                 if (duration.HasValue) await tx.ReleaseAsync(savepoint, token);

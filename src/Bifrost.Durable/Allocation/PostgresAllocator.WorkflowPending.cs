@@ -963,9 +963,17 @@ public sealed partial class PostgresAllocator
 
     private static async Task<PoolRotationCursor> CheckWorkflowTopologyAsync(
         NpgsqlTransaction transaction, string pool, RelaxedDispatchTopology? topology, string orderingIdentity,
-        CancellationToken cancellationToken, bool lockPool = false, DurableFairnessLimits? fairness = null)
+        CancellationToken cancellationToken) =>
+        await ReadWorkflowTopologyAsync(transaction, pool, topology, orderingIdentity, cancellationToken, lockPool: false)
+        ?? throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
+
+    private static async Task<PoolRotationCursor?> ReadWorkflowTopologyAsync(
+        NpgsqlTransaction transaction, string pool, RelaxedDispatchTopology? topology, string orderingIdentity,
+        CancellationToken cancellationToken, bool lockPool, DurableFairnessLimits? fairness = null, bool skipBusyPool = false)
     {
-        await using var check = Command(transaction, lockPool ? CheckWorkflowTopologyLockedSql : CheckWorkflowTopologyUnlockedSql);
+        var sql = !lockPool ? CheckWorkflowTopologyUnlockedSql :
+            skipBusyPool ? CheckWorkflowTopologyLockedSql + " SKIP LOCKED" : CheckWorkflowTopologyLockedSql;
+        await using var check = Command(transaction, sql);
         AddTextParam(check, pool);
         AddIntParam(check, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion);
         AddIntParam(check, topology?.SizingInput ?? 0);
@@ -979,10 +987,7 @@ public sealed partial class PostgresAllocator
         }
 
         await using var reader = await check.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
-        }
+        if (!await reader.ReadAsync(cancellationToken)) return null;
 
         string? lastTenant = await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetString(0);
         return new(lastTenant, reader.GetInt64(1));
@@ -1025,7 +1030,7 @@ public sealed partial class PostgresAllocator
         bool includeFacts,
         Func<DispatchAddress, PendingIntentFacts, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize,
         CancellationToken cancellationToken,
-        int? poolCeiling, Action<long>? captureRank = null)
+        int? poolCeiling, Action<long>? captureRank = null, bool skipBusyPool = false)
     {
         ValidateLimits(limits);
         var topology = limits.RelaxedPriority?.Bind();
@@ -1035,8 +1040,13 @@ public sealed partial class PostgresAllocator
             return (null, new(AdmissionStatus.Full));
         }
 
-        var cursor = await CheckWorkflowTopologyAsync(transaction, pool, topology, limits.OrderingIdentity,
-            cancellationToken, lockPool: true, limits.FairnessKey);
+        if (await ReadWorkflowTopologyAsync(transaction, pool, topology, limits.OrderingIdentity,
+            cancellationToken, lockPool: true, limits.FairnessKey, skipBusyPool) is not { } cursor)
+        {
+            if (skipBusyPool) return (null, new(AdmissionStatus.Full));
+            throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
+        }
+
         var winner = await SelectNextWorkflowAsync(transaction, pool, limits, topology, cursor, cancellationToken);
         if (winner is null)
         {
