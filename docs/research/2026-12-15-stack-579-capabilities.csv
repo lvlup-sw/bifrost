@@ -1,0 +1,39 @@
+Capability,Accounts,Supported,Partial,Missing,Unmet,Unmet requests,Unmet adoption candidates,Unmet interview candidates,All requests
+Run inspection and intervention,26,0,15,11,26,12,0,8,12
+SDK and transport interoperability,19,3,3,13,16,12,0,4,14
+Calendar scheduling,33,16,14,3,17,10,0,6,15
+Worker routing and capacity,24,9,10,5,15,10,0,5,14
+Storage backends,15,2,4,9,13,10,0,1,10
+Versioning and upgrades,22,1,13,8,21,9,0,4,9
+Transactional dispatch,16,2,13,1,14,8,2,8,9
+History retention and cleanup,16,0,7,9,16,7,0,1,7
+Deadlines and timers,15,2,11,2,13,7,0,3,8
+Dynamic definitions and configuration,10,0,7,3,10,7,0,2,7
+Authorization and identity,12,2,6,4,10,6,0,2,7
+Rate limits and backpressure,13,6,7,0,7,6,0,7,11
+Cancellation and shutdown,9,0,7,2,9,5,0,5,5
+Metrics and alerts,8,0,6,2,8,5,0,3,5
+APIs and client controls,6,1,2,3,5,5,0,0,5
+Logs and tracing,16,2,11,3,14,4,0,2,5
+Event delivery and ordering,14,2,3,9,12,4,1,4,6
+Failure handling and propagation,9,1,6,2,8,4,0,1,5
+State and persistence,9,1,4,4,8,4,2,1,5
+Batching and coalescing,7,2,3,2,5,4,0,2,5
+Fair dispatch and priority,11,7,3,1,4,4,0,2,9
+Retry policy,14,4,10,0,10,3,0,1,5
+Tenant isolation,7,1,3,3,6,3,1,5,4
+Streaming and progress,5,1,3,1,4,3,0,3,4
+Workflow composition,10,7,2,1,3,3,0,2,8
+Crash recovery and failover,28,1,17,10,27,2,1,3,3
+Testing and local development,16,3,9,4,13,2,0,1,3
+Deduplication and effect safety,15,6,8,1,9,2,0,6,2
+Payloads and serialization,8,1,3,4,7,2,0,0,3
+.NET hosting and dependency injection,11,5,4,2,6,2,0,1,4
+Replay and determinism,6,1,3,2,5,2,0,2,3
+Signals and waits,6,1,4,1,5,2,0,3,3
+Agent tools and sessions,5,1,1,3,4,2,0,0,3
+Database efficiency,18,0,14,4,18,1,2,7,1
+Throughput and latency,14,1,10,3,13,1,1,4,2
+Self-hosting and deployment,9,0,6,3,9,1,0,2,1
+Concurrency limits,12,8,3,1,4,1,0,2,6
+Resource usage,6,0,3,3,6,0,0,0,0
