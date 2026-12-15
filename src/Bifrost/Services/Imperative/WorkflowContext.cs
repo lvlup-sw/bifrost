@@ -7,6 +7,7 @@
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using Bifrost.Execution;
+using Bifrost.Services.CompilerServices;
 using Bifrost.Services.Routes;
 
 namespace Bifrost.Services;
