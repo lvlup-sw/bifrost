@@ -163,15 +163,15 @@ Bifrost.Services.WorkflowContext<TState>.WaitForSignalAsync<TPayload>(string! ke
 Bifrost.Services.WorkflowContext<TState>.When(bool condition, string? label = null) -> bool
 Bifrost.Services.WorkflowTask<TState>
 Bifrost.Services.WorkflowTask<TState>.WorkflowTask() -> void
-Bifrost.Services.WorkflowTaskMethodBuilder<TState>
-Bifrost.Services.WorkflowTaskMethodBuilder<TState>.AwaitOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine) -> void
-Bifrost.Services.WorkflowTaskMethodBuilder<TState>.AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine) -> void
-Bifrost.Services.WorkflowTaskMethodBuilder<TState>.SetException(System.Exception! exception) -> void
-Bifrost.Services.WorkflowTaskMethodBuilder<TState>.SetResult(TState result) -> void
-Bifrost.Services.WorkflowTaskMethodBuilder<TState>.SetStateMachine(System.Runtime.CompilerServices.IAsyncStateMachine! stateMachine) -> void
-Bifrost.Services.WorkflowTaskMethodBuilder<TState>.Start<TStateMachine>(ref TStateMachine stateMachine) -> void
-Bifrost.Services.WorkflowTaskMethodBuilder<TState>.Task.get -> Bifrost.Services.WorkflowTask<TState>
-Bifrost.Services.WorkflowTaskMethodBuilder<TState>.WorkflowTaskMethodBuilder() -> void
+Bifrost.Services.CompilerServices.WorkflowTaskMethodBuilder<TState>
+Bifrost.Services.CompilerServices.WorkflowTaskMethodBuilder<TState>.AwaitOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine) -> void
+Bifrost.Services.CompilerServices.WorkflowTaskMethodBuilder<TState>.AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine) -> void
+Bifrost.Services.CompilerServices.WorkflowTaskMethodBuilder<TState>.SetException(System.Exception! exception) -> void
+Bifrost.Services.CompilerServices.WorkflowTaskMethodBuilder<TState>.SetResult(TState result) -> void
+Bifrost.Services.CompilerServices.WorkflowTaskMethodBuilder<TState>.SetStateMachine(System.Runtime.CompilerServices.IAsyncStateMachine! stateMachine) -> void
+Bifrost.Services.CompilerServices.WorkflowTaskMethodBuilder<TState>.Start<TStateMachine>(ref TStateMachine stateMachine) -> void
+Bifrost.Services.CompilerServices.WorkflowTaskMethodBuilder<TState>.Task.get -> Bifrost.Services.WorkflowTask<TState>
+Bifrost.Services.CompilerServices.WorkflowTaskMethodBuilder<TState>.WorkflowTaskMethodBuilder() -> void
 const Bifrost.Execution.OperationDependency.Capability = "operation-quota.v1" -> string!
 const Bifrost.Services.BatchPolicy.Capability = "keyed-batch.v1" -> string!
-static Bifrost.Services.WorkflowTaskMethodBuilder<TState>.Create() -> Bifrost.Services.WorkflowTaskMethodBuilder<TState>
+static Bifrost.Services.CompilerServices.WorkflowTaskMethodBuilder<TState>.Create() -> Bifrost.Services.CompilerServices.WorkflowTaskMethodBuilder<TState>
