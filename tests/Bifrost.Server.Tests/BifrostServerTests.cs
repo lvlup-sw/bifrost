@@ -1038,12 +1038,10 @@ public sealed partial class BifrostServerTests
 
     /// <remarks>Rewind restores state from the checkpoint rows that group commit appends for each step.</remarks>
     [Test]
+    [NotInParallel]
     public async Task ThreeStepFusedWorkflowWritesNoIntentRowExecutesHotUpdatesOnWorkflowRunAndSynthesizesStepHistory()
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
-
-        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var db = await PrivateDatabase.CreateAsync(ServerPerformanceDatabase.GetConnectionString());
 
         await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints => MapHotThreeStepWorker(endpoints, TimeSpan.Zero));
 
@@ -1316,7 +1314,7 @@ public sealed partial class BifrostServerTests
     [NotInParallel]
     public async Task StandaloneJobDrainSkipsPerJobReviewCaseProbesCompactsEmptyResultWalBelow900BytesPerJobAndPreservesReceiptReplay()
     {
-        await using var db = await PrivateDatabase.CreateAsync(GetWalConnectionString());
+        await using var db = await PrivateDatabase.CreateAsync(ServerPerformanceDatabase.GetConnectionString());
         string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database!;
 
         await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
@@ -1609,7 +1607,7 @@ public sealed partial class BifrostServerTests
     [NotInParallel]
     public async Task StandaloneBatchedPermitFenceDowngradesUnconfirmedExternalEffectsWithoutCleanBatchReviewCaseQueries()
     {
-        await using var db = await PrivateDatabase.CreateAsync(GetWalConnectionString());
+        await using var db = await PrivateDatabase.CreateAsync(ServerPerformanceDatabase.GetConnectionString());
         string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database!;
         Uri? callbackBaseUri = null;
         using var callbackClient = new HttpClient(new SocketsHttpHandler { EnableMultipleHttp2Connections = true }, disposeHandler: true)
@@ -1933,7 +1931,7 @@ public sealed partial class BifrostServerTests
     [NotInParallel]
     public async Task FusedWorkflowExecutionWithPeriodicRecoverySweepsRecordsZeroWorkflowRunSeqScansMaintainsHotRatioAndCachesDeployments()
     {
-        await using var db = await PrivateDatabase.CreateAsync(GetWalConnectionString());
+        await using var db = await PrivateDatabase.CreateAsync(ServerPerformanceDatabase.GetConnectionString());
         string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database!;
         string harnessConnString = new NpgsqlConnectionStringBuilder(db.ConnectionString)
         {
@@ -2555,14 +2553,6 @@ public sealed partial class BifrostServerTests
 
     /// <summary>The least capacity that a server gives its pool, whatever the option says.</summary>
     private const int LeastServerPoolCapacity = 16;
-
-    /// <summary>Use the isolated WAL server in CI and support a standalone test run on a quiet local server.</summary>
-    private static string GetWalConnectionString()
-    {
-        var connection = Environment.GetEnvironmentVariable("BIFROST_SERVER_WAL_TEST_CONN") ?? GetBaseConnectionString();
-        Skip.When(string.IsNullOrEmpty(connection), "Set BIFROST_SERVER_WAL_TEST_CONN to a disposable PostgreSQL server.");
-        return connection!;
-    }
 
     private static string? GetBaseConnectionString() =>
         Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is { Length: > 0 } conn ? conn : null;

@@ -50,11 +50,12 @@ wait_postgres() {
 }
 
 # Start the services of the source tests, except the witness server: the workload server with
-# pgvector, the WAL test servers, the scheduler emulator, the three RESP backends and a password server.
+# pgvector, the performance test servers, the scheduler emulator, the three RESP backends and a password server.
 start_source_services() {
   start_postgres workload "$vector_image"
-  # WAL positions span all databases on a server. Durable and Server measure them in parallel lanes.
-  start_postgres server_wal "$vector_image"
+  # WAL positions span databases, and other sessions can delay heap pruning.
+  # The Server and Durable test lanes take these measurements concurrently.
+  start_postgres server_perf "$vector_image"
   start_postgres durable_wal "$vector_image"
   start_service scheduler 8080 "$scheduler_image"
   local backend
@@ -92,7 +93,7 @@ export_service_connections() {
 source_service_variables=(
   SOURCE_WORKLOAD_CONTAINER BIFROST_RECOVERY_CONTROL_TEST_CONN SCHEMA_TEST_ENGINE
   BIFROST_PASSWORD_AUTH_TEST_CONN SCHEMA_TEST_CONTAINER SCHEMA_TEST_INDEPENDENT_CONTAINER SCHEMA_TEST_CONNECTION
-  BIFROST_SERVER_WAL_TEST_CONN BIFROST_DURABLE_WAL_TEST_CONN
+  BIFROST_SERVER_PERF_TEST_CONN BIFROST_DURABLE_WAL_TEST_CONN
   BIFROST_ALLOCATION_TEST_CONN BIFROST_PG_TEST_CONN BIFROST_BEHAVIORAL_TEST_CONN BIFROST_PARITY_POSTGRES
   DURABLE_TASK_SCHEDULER_CONNECTION_STRING BIFROST_REDIS_TEST_CONN BIFROST_VALKEY_TEST_CONN BIFROST_DRAGONFLY_TEST_CONN
 )
@@ -100,16 +101,16 @@ source_service_variables=(
 # Wait for the source services, export their connections and create the test databases.
 # Run it after start_source_services and export_service_connections.
 provision_source_services() {
-  local backend backend_port database scheduler_port server_wal_port durable_wal_port
+  local backend backend_port database scheduler_port server_perf_port durable_wal_port
   wait_postgres "$workload"
-  wait_postgres "$server_wal"
+  wait_postgres "$server_perf"
   wait_postgres "$durable_wal"
-  server_wal_port=$(service_port "$server_wal" 5432)
+  server_perf_port=$(service_port "$server_perf" 5432)
   durable_wal_port=$(service_port "$durable_wal" 5432)
-  [[ -n "$server_wal_port" && -n "$durable_wal_port" &&
-     "$server_wal_port" != "$workload_port" && "$durable_wal_port" != "$workload_port" &&
-     "$server_wal_port" != "$durable_wal_port" ]] || die 'Each WAL test lane needs its own PostgreSQL server'
-  export BIFROST_SERVER_WAL_TEST_CONN="Host=127.0.0.1;Port=$server_wal_port;Username=postgres;Database=postgres"
+  [[ -n "$server_perf_port" && -n "$durable_wal_port" &&
+     "$server_perf_port" != "$workload_port" && "$durable_wal_port" != "$workload_port" &&
+     "$server_perf_port" != "$durable_wal_port" ]] || die 'Each performance test lane needs its own PostgreSQL server'
+  export BIFROST_SERVER_PERF_TEST_CONN="Host=127.0.0.1;Port=$server_perf_port;Username=postgres;Database=postgres"
   export BIFROST_DURABLE_WAL_TEST_CONN="Host=127.0.0.1;Port=$durable_wal_port;Username=postgres;Database=postgres"
   wait_postgres "$witness"
   wait_postgres "$password_server"
