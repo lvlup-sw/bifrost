@@ -1,4 +1,24 @@
 #nullable enable
+Bifrost.Durable.Workflow.DurableWorkflowClient.ReadDeliveryAsync<TState>(Bifrost.Contracts.WorkflowHandle<TState>! workflow, string! deliveryKey, Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>?>
+Bifrost.Durable.Workflow.DurableWorkflowClient.ReadDeliveryAsync<TState>(Bifrost.Contracts.WorkflowHandle<TState>! workflow, string! deliveryKey, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>?>
+Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>
+Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>.DurableWorkflowDeliveryRecord(Bifrost.Contracts.WorkflowStartReceipt! Receipt, TState InitialState) -> void
+Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>.InitialState.get -> TState
+Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>.InitialState.init -> void
+Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>.Receipt.get -> Bifrost.Contracts.WorkflowStartReceipt!
+Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>.Receipt.init -> void
+Bifrost.Durable.Workflow.Supervisor.IIsolatedWorkerLauncher.KnownJobUnknownRecheckInterval.get -> System.TimeSpan?
+Bifrost.Durable.Workflow.Supervisor.IWorkerArtifactVerifier.VerificationTimeout.get -> System.TimeSpan?
+Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.VerificationTimeout.get -> System.TimeSpan?
+Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.VerificationTimeout.init -> void
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerStartTracker
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerStartTracker.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerStartTracker.HandoffTimeout.get -> System.TimeSpan
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerStartTracker.IsolatedWorkerStartTracker(System.TimeSpan handoffTimeout, System.TimeProvider? clock = null) -> void
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerStartTracker.LookupAsync(Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerLaunch! launch, System.Func<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerLaunch!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>>! recoverFromProvider, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerStartTracker.StartAsync(Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerLaunch! launch, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Func<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerLaunch!, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>>! create, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerStartTracker.StopAsync(Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerLaunch! launch, Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerStop! stop, System.Func<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerLaunch!, Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerStop!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>>! stopProvider, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerStartTracker.TrackedCount.get -> int
 Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome
 Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome.IsolatedWorkerOutcome(Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind Kind, System.DateTimeOffset? RetryAt = null, string? Reason = null) -> void
 Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome.Kind.get -> Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind

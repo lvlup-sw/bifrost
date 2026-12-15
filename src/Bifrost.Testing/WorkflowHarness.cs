@@ -6,6 +6,7 @@ using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Execution.Scheduling;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -35,6 +36,7 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
     private CancellationTokenSource lifetime = new();
     private LocalDispatcher? dispatcher;
     private LocalWorkflowRunner? runner;
+    private LocalScheduleBindings? schedules;
     private Task<LocalWorkflowRunResult<TState>>? run;
     private TaskCompletionSource<LocalApprovalDecision>? decision;
     private LocalApprovalPrompt? approval;
@@ -102,6 +104,20 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
         return this;
     }
 
+    /// <summary>Supplies explicit local schedule bindings when the compiled service declares schedules without generated bindings.</summary>
+    public WorkflowHarness<TState> WithSchedules(LocalScheduleBindings schedules)
+    {
+        ArgumentNullException.ThrowIfNull(schedules);
+        this.RequireConfigurable();
+        if (!schedules.Matches(this.service.Dispatcher))
+        {
+            throw new ArgumentException("The local schedule bindings do not match the compiled dispatcher.", nameof(schedules));
+        }
+
+        this.schedules = schedules;
+        return this;
+    }
+
     /// <summary>Supplies a synchronous test result per attempt.</summary>
     public WorkflowHarness<TState> Fake<TRequest, TResult>(TypedJob<TRequest, TResult> job, Func<TRequest, TResult> handler)
     {
@@ -124,10 +140,17 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
     public ImmutableArray<TRequest> Invocations<TRequest, TResult>(TypedJob<TRequest, TResult> job)
     {
         ArgumentNullException.ThrowIfNull(job);
-        return this.jobs.TryGetValue(job.Key, out var fake) && fake is TestJob<TRequest, TResult> typed && typed.Job == job
+        return this.jobs.TryGetValue(job.Key, out var fake)
+            && fake is TestJob<TRequest, TResult> typed
+            && IsEquivalentJob(typed.Job, job)
             ? typed.Invocations()
             : throw new ArgumentException("Register the exact job with Fake before inspecting its invocations.", nameof(job));
     }
+
+    private static bool IsEquivalentJob<TRequest, TResult>(TypedJob<TRequest, TResult> registered, TypedJob<TRequest, TResult> requested) =>
+        registered.Key == requested.Key
+        && StringComparer.Ordinal.Equals(registered.Input.Id, requested.Input.Id)
+        && StringComparer.Ordinal.Equals(registered.Result.Id, requested.Result.Id);
 
     /// <summary>Starts the run and follows timers until completion, an external wait or budget exhaustion.</summary>
     public Task<WorkflowHarnessProgress<TState>> RunUntilIdleAsync(int maxSteps, CancellationToken cancellationToken = default) =>
@@ -375,7 +398,9 @@ public sealed class WorkflowHarness<TState> : IAsyncDisposable
                     .Select(job => job.Dependency!).Distinct(StringComparer.Ordinal)
                     .ToDictionary(name => name, name => this.permits.GetValueOrDefault(name, 1), StringComparer.Ordinal),
             });
-        this.dispatcher = new(this.service.Dispatcher, worker.Build(), this.service.Digest, limits, this.clock.Time);
+        var scheduleBindings = this.schedules ?? LocalScheduleBindings.CreateGenerated(this.service, this.serializers);
+        this.dispatcher = new(this.service.Dispatcher, worker.Build(), this.service.Digest, limits, this.clock.Time,
+            capabilities: null, schedules: scheduleBindings);
         this.runner = new(this.service, this.bindings, this.dispatcher, adapters, this.clock, this.RequestApprovalAsync)
         {
             ReplayIdentity = this.history.NextIdentity,

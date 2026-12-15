@@ -714,6 +714,14 @@ public sealed partial class WorkflowCoordinatorTests
 
         public TimeSpan? CallTimeout { get; init; }
 
+        public TimeSpan? KnownJobUnknownRecheckInterval { get; init; }
+
+        public TimeSpan? VerificationTimeout { get; init; }
+
+        public Func<IsolatedWorkerRequest, CancellationToken, Task>? VerifyInterpose { get; set; }
+
+        public bool ForceVerifyFalse { get; set; }
+
         public bool ConfirmStop { get; set; } = true;
 
         public bool CaptureOnly { get; init; }
@@ -734,7 +742,7 @@ public sealed partial class WorkflowCoordinatorTests
             ValueTask.FromResult(this.launches.TryGetValue(launchId, out var entry)
                 ? entry.Observation with { ExternalReference = this.ReportedReference } : new(IsolatedWorkerState.Missing));
 
-        public string? ReportedReference { get; init; }
+        public string? ReportedReference { get; set; }
 
         public ConcurrentQueue<(string Call, string? Reference)> ReceivedReferences { get; } = new();
 
@@ -874,14 +882,23 @@ public sealed partial class WorkflowCoordinatorTests
                 ? new MemoryStream(stored.Bytes, writable: false)
                 : null);
 
-        public ValueTask<bool> VerifyAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact, System.Text.Json.JsonElement result,
+        public async ValueTask<bool> VerifyAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact, System.Text.Json.JsonElement result,
             CancellationToken cancellationToken)
         {
+            if (this.VerifyInterpose is { } interpose)
+            {
+                await interpose(request, cancellationToken);
+            }
+
             this.VerifiedArtifact = artifact;
-            return ValueTask.FromResult(
-                (this.inference.TryGetValue(request.LaunchId, out var pinned) && pinned.Artifact == artifact) ||
+            if (this.ForceVerifyFalse)
+            {
+                return false;
+            }
+
+            return (this.inference.TryGetValue(request.LaunchId, out var pinned) && pinned.Artifact == artifact) ||
                 (request.LaunchId != Guid.Empty && artifact.ObjectVersion == "version-one" &&
-                 artifact.Reference.Sha256 == Digest("27") && result.GetInt32() == 27));
+                 artifact.Reference.Sha256 == Digest("27") && result.GetInt32() == 27);
         }
 
         public ValueTask<WorkerEffectDecision> ReconcileAsync(

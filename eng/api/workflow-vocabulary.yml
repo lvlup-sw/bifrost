@@ -39,6 +39,7 @@
     {"concept":"Follow committed updates","receiver":"Bifrost.Execution.WorkflowRun","member":"WatchAsync","returns":"IAsyncEnumerable<WorkflowUpdate>"},
     {"concept":"Check access for a run operation","receiver":"Bifrost.Execution.IWorkflowRunAccess","member":"AuthorizeAsync","returns":"ValueTask<bool>"},
     {"concept":"Stage a caller-owned admission","receiver":"Bifrost.Durable.Workflow.DurableWorkflowClient","member":"StageStartAsync","returns":"ValueTask<StagedWorkflowStart<TState>>"},
+    {"concept":"Read a committed delivery","receiver":"Bifrost.Durable.Workflow.DurableWorkflowClient","member":"ReadDeliveryAsync","returns":"ValueTask<DurableWorkflowDeliveryRecord<TState>?>"},
     {"concept":"Notify after confirmed commit","receiver":"Bifrost.Durable.Workflow.StagedWorkflowStart.Accepted","member":"AfterCommitAsync","returns":"Task"},
     {"concept":"Notify after confirmed commit","receiver":"Bifrost.Durable.Workflow.CallerTransactionCommit","member":"AfterCommitAsync","returns":"Task"}
   ],

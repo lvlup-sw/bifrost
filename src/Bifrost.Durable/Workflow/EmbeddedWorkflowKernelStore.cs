@@ -525,12 +525,27 @@ internal static class EmbeddedWorkflowKernelStore
         CancellationToken cancellationToken)
     {
         await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        if (!await IsWorkflowSchemaPresentAsync(dataSource, conn, null, cancellationToken))
+        return await TryReadKernelRunByDeliveryIdOnConnectionAsync(
+            dataSource, conn, null, serviceSchema, tenant, workflowName, workflowVersion, deliveryId, cancellationToken);
+    }
+
+    internal static async ValueTask<StoredKernelRunRow?> TryReadKernelRunByDeliveryIdOnConnectionAsync(
+        NpgsqlDataSource dataSource,
+        NpgsqlConnection conn,
+        NpgsqlTransaction? transaction,
+        string serviceSchema,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        Guid deliveryId,
+        CancellationToken cancellationToken)
+    {
+        if (!await IsWorkflowSchemaPresentAsync(dataSource, conn, transaction, cancellationToken))
         {
             return null;
         }
 
-        await using var cmd = new NpgsqlCommand(ReadKernelRunByDeliveryIdSql, conn);
+        await using var cmd = new NpgsqlCommand(ReadKernelRunByDeliveryIdSql, conn, transaction);
         cmd.Parameters.AddWithValue(serviceSchema);
         cmd.Parameters.AddWithValue(tenant);
         cmd.Parameters.AddWithValue(workflowName);

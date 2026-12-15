@@ -252,6 +252,76 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
+    [Test]
+    public async Task ReadDeliveryRecoversOriginalInitialStateAcrossDeliveryInlineAndSeedStorage()
+    {
+        var service = Compile();
+        var handle = RunHandle(service);
+        await using var fixture = await Fixture.StartAsync(service: service);
+        var tenant = Guid.NewGuid().ToString("N");
+        var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = "actor-1" };
+        var client = new DurableWorkflowClient(fixture.Coordinator, new ProducerPolicy(), principal, JsonSerializerOptions.Web);
+
+        await Assert.That(await client.ReadDeliveryAsync(handle, "missing-key")).IsNull();
+
+        await using var connection = await fixture.Database.OpenConnectionAsync();
+        await using var tx = await connection.BeginTransactionAsync();
+        var (stagedResult, commit) = await client.StartWorkflowAsync(handle, 42, "staged-replay", tx);
+        await tx.CommitAsync();
+        await commit.AfterCommitAsync();
+
+        var accepted = (WorkflowStartResult.Accepted)stagedResult;
+        var run = new WorkflowRunIdentity(accepted.Receipt.Tenant, accepted.Receipt.Scope, accepted.Receipt.Generation,
+            new VersionedKey(accepted.Receipt.Workflow, accepted.Receipt.Version), accepted.Receipt.GraphDigest)
+        { ActivationId = accepted.Receipt.ActivationId };
+        var firstVisit = (await fixture.ReadVisitAsync(accepted.Receipt.FirstInvocation!.Value))!.Visit.Intent;
+        await fixture.Coordinator.ResumeAsync(await CompleteDispatchAsync(fixture, firstVisit, true, 7));
+
+        var recovered = await client.ReadDeliveryAsync(handle, "staged-replay");
+        await Assert.That(recovered).IsNotNull();
+        await Assert.That(recovered!.Receipt).IsEqualTo(accepted.Receipt);
+        await Assert.That(recovered.InitialState).IsEqualTo(42);
+
+        await using (var replayTx = await connection.BeginTransactionAsync())
+        {
+            var inTx = await client.ReadDeliveryAsync(handle, "staged-replay", replayTx);
+            await Assert.That(inTx).IsNotNull();
+            await Assert.That(inTx!.InitialState).IsEqualTo(42);
+            var (replaySame, _) = await client.StartWorkflowAsync(handle, inTx.InitialState, "staged-replay", replayTx);
+            await Assert.That(((WorkflowStartResult.Accepted)replaySame).Replayed).IsTrue();
+            var (replayChanged, _) = await client.StartWorkflowAsync(handle, 99, "staged-replay", replayTx);
+            await Assert.That(((WorkflowStartResult.Rejected)replayChanged).Reason).IsEqualTo(JobStartFailure.Conflict);
+            await replayTx.CommitAsync();
+        }
+
+        var deliveryId = DurableStandaloneJobStore.DeliveryId(tenant, "workflow",
+            new Bifrost.Contracts.JobKeyV1(handle.Service, handle.Workflow, handle.Version), "staged-replay");
+        WorkflowDeliveryDocument deliveryDoc;
+        await using (var query = fixture.Documents.QuerySession())
+        {
+            deliveryDoc = (await query.LoadAsync<WorkflowDeliveryDocument>(deliveryId))!;
+        }
+
+        await StoreDocumentAsync(fixture, deliveryDoc with { InitialState = null });
+        var runDoc = (await fixture.ReadRunAsync(run))!;
+        await StoreDocumentAsync(fixture, runDoc with { InitialState = "42" });
+
+        var fromRunInline = await client.ReadDeliveryAsync(handle, "staged-replay");
+        await Assert.That(fromRunInline).IsNotNull();
+        await Assert.That(fromRunInline!.InitialState).IsEqualTo(42);
+
+        await StoreDocumentAsync(fixture, runDoc with { InitialState = string.Empty });
+        await StoreDocumentAsync(fixture, new WorkflowRunSeedDocument(runDoc.Id, run, Json(42)));
+
+        var fromSeparateSeed = await client.ReadDeliveryAsync(handle, "staged-replay");
+        await Assert.That(fromSeparateSeed).IsNotNull();
+        await Assert.That(fromSeparateSeed!.InitialState).IsEqualTo(42);
+
+        var otherTenantClient = new DurableWorkflowClient(fixture.Coordinator, new ProducerPolicy(),
+            new RemoteJobPrincipal { TenantId = "other-tenant", ActorId = "actor-2" }, JsonSerializerOptions.Web);
+        await Assert.That(await otherTenantClient.ReadDeliveryAsync(handle, "staged-replay")).IsNull();
+    }
+
     private sealed class TransactionPolicy : ITransactionalWorkflowStartPolicy
     {
         internal NpgsqlTransaction? Seen { get; private set; }

@@ -587,7 +587,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
     /// after a backoff that doubles from one second to a minute for consecutive unknown observations. The look never passes the
     /// launch's execution or external deadline, where the normal deadline handling takes over.
     /// </summary>
-    internal Task<bool> RecheckUnknownAsync(SupervisedClaim claim, Guid launchId, DateTimeOffset? requested, CancellationToken cancellationToken) =>
+    internal Task<bool> RecheckUnknownAsync(SupervisedClaim claim, Guid launchId, DateTimeOffset? requested, CancellationToken cancellationToken,
+        TimeSpan? fallbackInterval = null) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
         {
             var now = await RenewAsync(context, claim, null, cancellationToken);
@@ -597,9 +598,26 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 return false;
             }
 
-            var at = requested ?? now!.Value + UnknownBackoff(launch.UnknownCount);
-            if (at > launch.Request.ExecutionDeadline) at = launch.Request.ExecutionDeadline;
-            if (launch.ExternalDeadline is { } external && at > external) at = external;
+            var ceiling = launch.ExternalDeadline is { } external && external < launch.Request.ExecutionDeadline
+                ? external
+                : launch.Request.ExecutionDeadline;
+            var remaining = ceiling - now!.Value;
+            if (remaining <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            DateTimeOffset at;
+            if (requested is { } explicitAt)
+            {
+                at = explicitAt > ceiling ? ceiling : explicitAt;
+            }
+            else
+            {
+                var delay = fallbackInterval ?? UnknownBackoff(launch.UnknownCount);
+                at = delay >= remaining ? ceiling : now.Value + delay;
+            }
+
             if (at <= now || !await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction, claim.Address.Tenant,
                 claim.WorkId, claim.LeaseId, at, cancellationToken))
             {

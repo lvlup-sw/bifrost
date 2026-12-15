@@ -583,7 +583,7 @@ public sealed partial class DurableOutcomeWriter
             return null;
         }
 
-        var created = new DurableCoordinator(transactions, allocator, activations, routes, transactions.CompensationEvidence);
+        var created = new DurableCoordinator(transactions, allocator, activations, routes, transactions.ScopedCompensationEvidence);
         this.fusedCoordinator = created;
         return created;
     }
