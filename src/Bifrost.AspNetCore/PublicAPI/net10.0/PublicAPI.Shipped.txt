@@ -39,7 +39,6 @@ Bifrost.AspNetCore.JobHttpOperation.Submit = 0 -> Bifrost.AspNetCore.JobHttpOper
 Bifrost.AspNetCore.JobHttpPrincipal
 Bifrost.AspNetCore.JobHttpPrincipal.ActorId.get -> string!
 Bifrost.AspNetCore.JobHttpPrincipal.ActorId.init -> void
-Bifrost.AspNetCore.JobHttpPrincipal.JobHttpPrincipal(string! TenantId, string! ActorId) -> void
 Bifrost.AspNetCore.JobHttpPrincipal.TenantId.get -> string!
 Bifrost.AspNetCore.JobHttpPrincipal.TenantId.init -> void
 Bifrost.AspNetCore.JobHttpRegistration
@@ -108,7 +107,6 @@ static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostEffectFreeReruns(this Micro
 static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostEffectReviews(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
 static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostExternalReruns(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
 static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostImportedWorkStop(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
-static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostJobHttp(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, int maxBodyBytes = 1048576) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
 static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostLegacyWorkAudit(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
 static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostLegacyWorkStatus(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
 static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostLegacyWorkStopAudit(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
@@ -133,3 +131,10 @@ static Bifrost.AspNetCore.WorkflowHttpIngress.AddBifrostWorkflowHttpIngress(this
 static Bifrost.AspNetCore.WorkflowHttpIngress.IssueBifrostWorkflowJobAsync(this Microsoft.AspNetCore.Http.HttpContext! context, string! policy, Bifrost.Execution.Continuation.WorkflowRunIdentity! run, System.Text.Json.JsonElement initialState, Bifrost.Execution.Continuation.WorkflowActivationInputs! inputs, System.Func<Bifrost.Execution.RemoteJobPrincipal!, Bifrost.Execution.Continuation.WorkflowRunIdentity!, System.Text.Json.JsonElement, Bifrost.Execution.Continuation.WorkflowActivationInputs!, System.Threading.CancellationToken, System.Threading.Tasks.Task<Bifrost.Contracts.JobRequestV1?>!>! start) -> System.Threading.Tasks.Task<Bifrost.Contracts.JobRequestV1?>!
 static Bifrost.AspNetCore.WorkflowHttpIngress.StartBifrostWorkflowAsync(this Microsoft.AspNetCore.Http.HttpContext! context, string! policy, Bifrost.Execution.Continuation.WorkflowRunIdentity! run, System.Text.Json.JsonElement initialState, Bifrost.Execution.Continuation.WorkflowActivationInputs! inputs, System.Func<Bifrost.Execution.RemoteJobPrincipal!, Bifrost.Execution.Continuation.WorkflowRunIdentity!, System.Text.Json.JsonElement, Bifrost.Execution.Continuation.WorkflowActivationInputs!, System.Threading.CancellationToken, System.Threading.Tasks.Task<Bifrost.Execution.Continuation.DispatchIntent?>!>! start) -> System.Threading.Tasks.Task<Bifrost.Execution.Continuation.DispatchIntent?>!
 static Bifrost.Resilience.BifrostHttpResilienceExtensions.AddBifrostResilienceHandler(this Microsoft.Extensions.DependencyInjection.IHttpClientBuilder! builder, string! pipelineName = "bifrost-http") -> Microsoft.Extensions.DependencyInjection.IHttpClientBuilder!
+Bifrost.AspNetCore.IScheduleOperatorAccess.AllowsServiceListingAsync(Bifrost.AspNetCore.JobHttpPrincipal! actor, string! service, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+Bifrost.AspNetCore.JobHttpOptions
+Bifrost.AspNetCore.JobHttpOptions.JobHttpOptions() -> void
+Bifrost.AspNetCore.JobHttpOptions.MaxBodyBytes.get -> int
+Bifrost.AspNetCore.JobHttpOptions.MaxBodyBytes.set -> void
+static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostJobHttp(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, System.Action<Bifrost.AspNetCore.JobHttpOptions!>? configure = null) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
+static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostWorkReviewResolution(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!

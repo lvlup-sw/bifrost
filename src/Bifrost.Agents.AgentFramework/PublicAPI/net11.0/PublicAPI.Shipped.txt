@@ -2,7 +2,6 @@
 Bifrost.Agents.AgentFramework.AgentFrameworkTelemetry
 Bifrost.Agents.AgentFramework.AgentSessionIdentity
 Bifrost.Agents.AgentFramework.AgentSessionIdentity.AgentSessionIdentity() -> void
-Bifrost.Agents.AgentFramework.AgentSessionIdentity.AgentSessionIdentity(string! Tenant, string! SessionId) -> void
 Bifrost.Agents.AgentFramework.AgentSessionIdentity.SessionId.get -> string!
 Bifrost.Agents.AgentFramework.AgentSessionIdentity.SessionId.init -> void
 Bifrost.Agents.AgentFramework.AgentSessionIdentity.Tenant.get -> string!
@@ -103,3 +102,8 @@ static Bifrost.Agents.AgentFramework.BifrostAgentFrameworkExtensions.WithBifrost
 static Bifrost.Agents.AgentFramework.BifrostAgentFrameworkExtensions.WithBifrostStepMemoization(this System.Collections.Generic.IEnumerable<Microsoft.Extensions.AI.AITool!>! tools) -> System.Collections.Generic.IReadOnlyList<Microsoft.Extensions.AI.AITool!>!
 static Bifrost.Agents.AgentFramework.BifrostAgentToolBridge.ToAIFunction(Bifrost.Agents.Workers.AgentTool! tool, string? description = null, System.Text.Json.JsonElement? jsonSchema = null) -> Microsoft.Extensions.AI.AIFunction!
 static Bifrost.Agents.AgentFramework.BifrostAgentToolBridge.ToAITools(System.Collections.Generic.IEnumerable<Bifrost.Agents.Workers.AgentTool!>! tools) -> System.Collections.Generic.IReadOnlyList<Microsoft.Extensions.AI.AITool!>!
+Bifrost.Agents.AgentFramework.DurableAgentRunner.RunStreamingTurnAsync(Bifrost.Execution.JobAttemptContext! context, Bifrost.Agents.AgentFramework.AgentTurnEnvelope! turn, System.Func<Microsoft.Agents.AI.AgentResponseUpdate!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>? onUpdate = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Agents.AgentFramework.AgentTurnOutcome!>
+Bifrost.Agents.AgentFramework.IRenewableAgentSessionStore
+Bifrost.Agents.AgentFramework.IRenewableAgentSessionStore.LeaseDuration.get -> System.TimeSpan
+Bifrost.Agents.AgentFramework.IRenewableAgentSessionStore.RenewLeaseAsync(Bifrost.Agents.AgentFramework.AgentSessionLease! lease, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+override Bifrost.Agents.AgentFramework.MemoizingAgentChatClient.GetStreamingResponseAsync(System.Collections.Generic.IEnumerable<Microsoft.Extensions.AI.ChatMessage!>! messages, Microsoft.Extensions.AI.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Microsoft.Extensions.AI.ChatResponseUpdate!>!
