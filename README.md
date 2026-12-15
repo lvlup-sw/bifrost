@@ -70,7 +70,7 @@ Add packages as the service grows:
 
 | Package | Use it when… |
 | --- | --- |
-| `LevelUp.Bifrost` | You define jobs or workflows and run bounded pools in your .NET 10 app. |
+| `LevelUp.Bifrost` | You define jobs or workflows and run bounded pools in your .NET 10 or .NET 11 app. |
 | `LevelUp.Bifrost.Durable` | Accepted work or paused workflows must survive restarts in an embedded .NET host. |
 | `LevelUp.Bifrost.Server` | You run a stateless HTTP/2 durable coordinator and dispatcher over PostgreSQL 16+. |
 | `LevelUp.Bifrost.Server.Sdk` | Your stateless worker hosts HTTP/2 job handlers, sub-step memos, and state upcasters. |
