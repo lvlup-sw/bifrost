@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 using System.Data;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
@@ -22,7 +23,239 @@ namespace Bifrost.Server;
 /// </summary>
 public sealed partial class ServerWorkflowRuntime
 {
-    private const string ScanRecoverableRunningWorkflowsSql = """
+    private const string ScanRecoverableCarriersSql = """
+        WITH candidate_intents AS MATERIALIZED (
+            SELECT i.tenant,
+                   i.scope,
+                   i.generation,
+                   i.invocation_id,
+                   i.work_id,
+                   i.lease_id,
+                   i.admitted_at,
+                   i.payload,
+                   i.pool
+            FROM (
+                SELECT ow.tenant, ow.invocation_id
+                FROM bifrost_allocation.open_work AS ow
+                WHERE ow.pool = ANY($1::text[])
+                UNION ALL
+                SELECT shw.tenant, shw.invocation_id
+                FROM bifrost_allocation.shard_held_work AS shw
+                WHERE shw.pool = ANY($1::text[])
+            ) AS ow
+            JOIN bifrost_allocation.intent AS i
+              ON i.tenant = ow.tenant
+             AND i.invocation_id = ow.invocation_id
+            WHERE i.work_id IS NOT NULL
+              AND i.pruned_at IS NULL
+              AND i.outcome_kind IS NULL
+              AND i.scope >= 'wf:' COLLATE "C"
+              AND i.scope < 'wf;' COLLATE "C"
+              AND ((i.lease_id IS NOT NULL AND i.lease_expires_at <= clock_timestamp())
+                   OR (i.lease_id IS NULL AND (i.first_grant_after IS NULL OR i.first_grant_after <= clock_timestamp())))
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM bifrost_allocation.workflow_pending AS wp
+                  WHERE wp.tenant = i.tenant
+                    AND wp.invocation_id = i.invocation_id)
+            UNION ALL
+            SELECT fc.tenant,
+                   fc.scope,
+                   fc.generation,
+                   fc.invocation_id,
+                   fc.work_id,
+                   fc.lease_id,
+                   fc.admitted_at,
+                   fc.payload,
+                   fc.pool
+            FROM (
+                SELECT pta.pool,
+                       pta.tenant,
+                       (pta.active_count
+                        - (
+                           SELECT count(*)::int
+                           FROM bifrost_server.workflow_slot AS ws
+                           WHERE ws.tenant = pta.tenant
+                             AND ws.pool = pta.pool
+                        )
+                        - (
+                           SELECT count(*)::int
+                           FROM bifrost_allocation.open_work AS owc
+                           WHERE owc.tenant = pta.tenant
+                             AND owc.pool = pta.pool
+                        )
+                        - (
+                           SELECT count(*)::int
+                           FROM bifrost_allocation.shard_held_work AS shwc
+                           WHERE shwc.tenant = pta.tenant
+                             AND shwc.pool = pta.pool
+                        )) AS fast_carriers
+                FROM bifrost_allocation.pool_tenant_active AS pta
+                WHERE pta.pool = ANY($1::text[])
+                  AND pta.active_count > 0
+                  AND EXISTS (
+                      SELECT 1
+                      FROM bifrost_allocation.intent AS wf_probe
+                      WHERE wf_probe.tenant = pta.tenant
+                        AND wf_probe.pool = pta.pool
+                        AND wf_probe.scope >= 'wf:' COLLATE "C"
+                        AND wf_probe.scope < 'wf;' COLLATE "C")
+                OFFSET 0
+            ) AS active_pta
+            CROSS JOIN LATERAL (
+                WITH recent AS MATERIALIZED (
+                    SELECT i.tenant,
+                           i.scope,
+                           i.generation,
+                           i.invocation_id,
+                           i.work_id,
+                           i.lease_id,
+                           i.lease_expires_at,
+                           i.first_grant_after,
+                           i.admitted_at,
+                           i.payload,
+                           i.pool,
+                           (i.pool = active_pta.pool
+                            AND i.pruned_at IS NULL
+                            AND i.outcome_kind IS NULL
+                            AND i.dispatch_shard IS NULL
+                            AND i.fast_claim
+                            AND i.supervisor_retry_at IS NULL
+                            AND i.fairness_key IS NULL) AS live
+                    FROM bifrost_allocation.intent AS i
+                    WHERE active_pta.fast_carriers > 0
+                      AND i.tenant = active_pta.tenant
+                      AND i.work_id IS NOT NULL
+                    ORDER BY i.work_id DESC
+                    LIMIT 128
+                )
+                SELECT r.tenant, r.scope, r.generation, r.invocation_id, r.work_id, r.lease_id, r.lease_expires_at, r.first_grant_after, r.admitted_at, r.payload, r.pool
+                FROM recent AS r
+                WHERE r.live
+                UNION ALL
+                SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.lease_id, i.lease_expires_at, i.first_grant_after, i.admitted_at, i.payload, i.pool
+                FROM bifrost_allocation.intent AS i
+                WHERE active_pta.fast_carriers > 0
+                  AND (SELECT count(*) = 128 AND count(*) FILTER (WHERE live) < active_pta.fast_carriers FROM recent)
+                  AND i.tenant = active_pta.tenant
+                  AND i.pool = active_pta.pool
+                  AND i.work_id IS NOT NULL
+                  AND i.work_id < (SELECT work_id FROM recent ORDER BY work_id LIMIT 1)
+                  AND i.pruned_at IS NULL
+                  AND i.outcome_kind IS NULL
+                  AND i.dispatch_shard IS NULL
+                  AND i.fast_claim
+                  AND i.supervisor_retry_at IS NULL
+                  AND i.fairness_key IS NULL
+            ) AS fc
+            WHERE active_pta.fast_carriers > 0
+              AND fc.scope >= 'wf:' COLLATE "C"
+              AND fc.scope < 'wf;' COLLATE "C"
+              AND ((fc.lease_id IS NOT NULL AND fc.lease_expires_at <= clock_timestamp())
+                   OR (fc.lease_id IS NULL AND (fc.first_grant_after IS NULL OR fc.first_grant_after <= clock_timestamp())))
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM bifrost_allocation.workflow_pending AS wp
+                  WHERE wp.tenant = fc.tenant
+                    AND wp.invocation_id = fc.invocation_id)
+        ),
+        parsed_carriers AS MATERIALIZED (
+            SELECT ci.tenant,
+                   ci.scope AS allocator_scope,
+                   ci.generation,
+                   ci.invocation_id,
+                   ci.work_id,
+                   ci.lease_id,
+                   ci.admitted_at,
+                   ci.payload,
+                   ci.pool,
+                   regexp_match(ci.scope, '^wf:(.+?)@([0-9]{1,10}):(.+)$') AS m
+            FROM candidate_intents AS ci
+            WHERE ($2::text IS NULL OR (ci.tenant COLLATE "C", ci.work_id) > ($2 COLLATE "C", $3::uuid))
+        )
+        SELECT r.tenant,
+               r.workflow_name,
+               r.workflow_version,
+               r.scope,
+               r.deployment_id,
+               r.graph_digest,
+               r.generation,
+               r.revision,
+               FALSE AS checkpoint_stale,
+               pc.invocation_id,
+               pc.work_id,
+               pc.lease_id,
+               pc.admitted_at,
+               pc.payload,
+               TRUE AS lease_recoverable,
+               TRUE AS has_open_intent,
+               COALESCE(r.current_node, cp.node_key),
+               COALESCE(r.current_effect_scope, cp.effect_scope),
+               cp.state_envelope::text,
+               cp.loop_iterations::text,
+               COALESCE(r.staged_dispatch::text, cp.staged_dispatch::text) AS staged_json,
+               pc.pool
+        FROM parsed_carriers AS pc
+        CROSS JOIN LATERAL (
+            SELECT wr.tenant,
+                   wr.workflow_name,
+                   wr.workflow_version,
+                   wr.scope,
+                   wr.run_id,
+                   wr.deployment_id,
+                   wr.graph_digest,
+                   wr.generation,
+                   wr.revision,
+                   wr.current_node,
+                   wr.current_effect_scope,
+                   wr.staged_dispatch,
+                   wr.active_work_id
+            FROM bifrost_server.workflow_run AS wr
+            WHERE pc.m IS NOT NULL
+              AND pc.m[2]::bigint <= 2147483647
+              AND wr.tenant = pc.tenant COLLATE "C"
+              AND wr.workflow_name = pc.m[1] COLLATE "C"
+              AND wr.workflow_version = pc.m[2]::int
+              AND wr.scope = pc.m[3] COLLATE "C"
+              AND wr.generation = pc.generation
+              AND wr.status = 'Running'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM bifrost_server.workflow_slot AS s
+                  WHERE s.tenant = wr.tenant
+                    AND s.work_id = wr.active_work_id)
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM bifrost_server.workflow_queue AS wq
+                  WHERE wq.tenant = wr.tenant
+                    AND wq.workflow_name = wr.workflow_name
+                    AND wq.workflow_version = wr.workflow_version
+                    AND wq.scope = wr.scope)
+            OFFSET 0
+        ) AS r
+        LEFT JOIN LATERAL (
+            SELECT wc.node_key, wc.effect_scope, wc.state_envelope, wc.loop_iterations, wc.staged_dispatch
+            FROM bifrost_server.workflow_checkpoint AS wc
+            WHERE wc.run_id = r.run_id
+            ORDER BY wc.revision DESC
+            LIMIT 1
+        ) AS cp ON TRUE
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM bifrost_allocation.intent AS newer
+            WHERE newer.tenant = pc.tenant
+              AND newer.scope = pc.allocator_scope
+              AND newer.generation = pc.generation
+              AND newer.pool = ANY($1::text[])
+              AND newer.work_id IS NOT NULL
+              AND newer.pruned_at IS NULL
+              AND ((newer.work_id = r.active_work_id AND pc.work_id IS DISTINCT FROM r.active_work_id AND newer.outcome_kind IS NULL)
+                   OR newer.admitted_at > pc.admitted_at))
+        ORDER BY pc.tenant COLLATE "C", pc.work_id
+        LIMIT $4
+        """;
+
+    private const string ScanUnadmittedCheckpointsSql = """
         SELECT * FROM (
         SELECT r.tenant,
                r.workflow_name,
@@ -38,31 +271,19 @@ public sealed partial class ServerWorkflowRuntime
                i.lease_id,
                i.admitted_at,
                i.payload,
-               (i.work_id IS NOT NULL
-                AND i.outcome_kind IS NULL
-                AND ((i.lease_id IS NOT NULL AND i.lease_expires_at <= clock_timestamp())
-                     OR (i.lease_id IS NULL AND (i.first_grant_after IS NULL OR i.first_grant_after <= clock_timestamp())))
-                AND NOT EXISTS (
-                    SELECT 1
-                    FROM bifrost_allocation.workflow_pending AS wp
-                    WHERE wp.tenant = r.tenant AND wp.invocation_id = i.invocation_id)) AS lease_recoverable,
+               FALSE AS lease_recoverable,
                (i.work_id IS NOT NULL AND i.outcome_kind IS NULL) AS has_open_intent,
                COALESCE(r.current_node, cp.node_key),
                COALESCE(r.current_effect_scope, cp.effect_scope),
                cp.state_envelope::text,
                cp.loop_iterations::text,
                COALESCE(r.staged_dispatch::text, cp.staged_dispatch::text) AS staged_json,
-               r.updated_at AS run_updated_at,
-               i.lease_expires_at,
-               i.first_grant_after,
                i.pool
         FROM bifrost_server.workflow_run AS r
         LEFT JOIN LATERAL (
             SELECT li.invocation_id,
                    li.work_id,
                    li.lease_id,
-                   li.lease_expires_at,
-                   li.first_grant_after,
                    li.outcome_kind,
                    li.admitted_at,
                    li.payload,
@@ -85,6 +306,7 @@ public sealed partial class ServerWorkflowRuntime
             LIMIT 1
         ) AS cp ON TRUE
         WHERE r.status = 'Running'
+          AND ($8::timestamptz IS NULL OR r.started_at < $8)
           AND ($3::text IS NULL OR (r.tenant COLLATE "C", r.workflow_name COLLATE "C", r.workflow_version, r.scope COLLATE "C") > ($3 COLLATE "C", $4 COLLATE "C", $5::int, $6 COLLATE "C"))
           AND NOT EXISTS (
               SELECT 1
@@ -99,8 +321,7 @@ public sealed partial class ServerWorkflowRuntime
                 AND wq.workflow_version = r.workflow_version
                 AND wq.scope = r.scope)
         ) AS q
-        WHERE q.lease_recoverable IS TRUE
-           OR (q.has_open_intent IS NOT TRUE AND q.checkpoint_stale AND q.staged_json IS NOT NULL)
+        WHERE q.staged_json IS NOT NULL
         ORDER BY q.tenant COLLATE "C", q.workflow_name COLLATE "C", q.workflow_version, q.scope COLLATE "C"
         LIMIT $7
         """;
@@ -200,7 +421,25 @@ public sealed partial class ServerWorkflowRuntime
         FROM updated AS u
         """;
 
+    private static readonly TimeSpan UnlisteningUnadmittedScanInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan PeriodicUnadmittedSafetyScanInterval = TimeSpan.FromMinutes(5);
+
     private readonly ConcurrentDictionary<Guid, Task> activeRecoveredTasks = new();
+    private long nonFusedCheckpointWriteEpoch = 1;
+    private long scannedNonFusedCheckpointEpoch;
+    private long lastUnadmittedScanTicks = Stopwatch.GetTimestamp();
+
+    internal static Task<long> WaitForDispatcherCompletedCountAsync(
+        PostgresWorkDispatcher dispatcher,
+        long targetCount,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dispatcher);
+        return dispatcher.WaitForCompletedCountAsync(targetCount, cancellationToken);
+    }
+
+    internal void RecordNonFusedCheckpointWrite() =>
+        Interlocked.Increment(ref this.nonFusedCheckpointWriteEpoch);
 
     internal async Task WaitForRecoveredTasksAsync(CancellationToken cancellationToken)
     {
@@ -218,6 +457,7 @@ public sealed partial class ServerWorkflowRuntime
 
     internal async Task RecoverInFlightWorkflowsAsync(CancellationToken cancellationToken, int pageSize)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         int effectivePageSize = Math.Max(1, pageSize);
         await this.RecoverKernelLeasesAsync(cancellationToken, effectivePageSize);
         if (this.kernel.QueueDeniedStarts)
@@ -226,95 +466,124 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         var candidates = new List<RecoverableWorkflowCandidate>();
+        HashSet<(string Tenant, string Name, int Version, string Scope)>? seenRunKeys = null;
         TimeSpan checkpointGrace = TimeSpan.FromMilliseconds(Math.Clamp(this.options.StepLeaseDuration.TotalMilliseconds, 250.0, 2000.0));
         string[] pools = [.. this.kernel.GetRegisteredPools()];
 
+        bool explicitSweep = !cancellationToken.CanBeCanceled;
+        var wakeNotifier = PostgresWakeNotifier.SharedFor(this.dataSource);
+        long currentNonFusedEpoch = Volatile.Read(ref this.nonFusedCheckpointWriteEpoch)
+            + this.kernel.NonFusedCheckpointWriteCount
+            + NonFusedStagedCheckpointEpoch
+            + wakeNotifier.ReadEpoch(UnadmittedCheckpointWakeKey);
+        long previouslyScannedEpoch = Volatile.Read(ref this.scannedNonFusedCheckpointEpoch);
+        TimeSpan unadmittedFallbackInterval = wakeNotifier.IsListening
+            ? PeriodicUnadmittedSafetyScanInterval
+            : UnlisteningUnadmittedScanInterval;
+        bool periodicUnadmittedDue = Stopwatch.GetElapsedTime(Volatile.Read(ref this.lastUnadmittedScanTicks)) >= unadmittedFallbackInterval;
+        bool shouldScanUnadmitted = explicitSweep ||
+            this.AdmitThroughAllocatorOnly ||
+            currentNonFusedEpoch != previouslyScannedEpoch ||
+            periodicUnadmittedDue;
+
+        DateTimeOffset? unadmittedStartedBeforeUtc = null;
+        if (shouldScanUnadmitted &&
+            !explicitSweep &&
+            !this.AdmitThroughAllocatorOnly &&
+            !periodicUnadmittedDue &&
+            previouslyScannedEpoch == 0 &&
+            currentNonFusedEpoch == 1 &&
+            this.kernel.TryGetFirstPureFusedStartUtc(out DateTimeOffset firstFusedUtc))
+        {
+            unadmittedStartedBeforeUtc = firstFusedUtc;
+        }
+
+        bool sawFreshUnadmitted = false;
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         {
-            string? afterTenant = null;
-            string? afterWfName = null;
-            int? afterWfVer = null;
-            string? afterScope = null;
-
+            string? afterCarrierTenant = null;
+            Guid afterCarrierWorkId = Guid.Empty;
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                await using var cmd = new NpgsqlCommand(ScanRecoverableRunningWorkflowsSql, conn);
-                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pools });
-                cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Interval, TypedValue = checkpointGrace });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)afterTenant ?? DBNull.Value });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)afterWfName ?? DBNull.Value });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, Value = afterWfVer is { } v ? v : DBNull.Value });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)afterScope ?? DBNull.Value });
-                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = effectivePageSize });
+                await using var carrierCmd = new PlannerPinnedCommand(ScanRecoverableCarriersSql, conn);
+                carrierCmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pools });
+                carrierCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)afterCarrierTenant ?? DBNull.Value });
+                carrierCmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = afterCarrierWorkId });
+                carrierCmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = effectivePageSize });
 
                 int pageRows = 0;
-                await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
+                await using (var reader = await carrierCmd.ExecuteReaderAsync(cancellationToken))
                 {
                     while (await reader.ReadAsync(cancellationToken))
                     {
                         pageRows++;
-                        string tenant = reader.GetString(0);
-                        string workflowName = reader.GetString(1);
-                        int workflowVersion = reader.GetInt32(2);
-                        string scope = reader.GetString(3);
-                        string deploymentId = reader.GetString(4);
-                        string graphDigest = reader.GetString(5);
-                        long generation = reader.GetInt64(6);
-                        int revision = reader.GetInt32(7);
-                        bool checkpointStale = reader.GetBoolean(8);
-                        Guid? invocationId = await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetGuid(9);
-                        Guid? workId = await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetGuid(10);
-                        Guid? priorLeaseId = await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetGuid(11);
-                        DateTimeOffset? admittedAt = await reader.IsDBNullAsync(12, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(12, cancellationToken);
-                        string? intentPayloadJson = await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13);
-                        bool leaseRecoverable = !await reader.IsDBNullAsync(14, cancellationToken) && reader.GetBoolean(14);
-                        bool hasOpenIntent = !await reader.IsDBNullAsync(15, cancellationToken) && reader.GetBoolean(15);
-                        string? checkpointNodeKey = await reader.IsDBNullAsync(16, cancellationToken) ? null : reader.GetString(16);
-                        string? checkpointEffectScope = await reader.IsDBNullAsync(17, cancellationToken) ? null : reader.GetString(17);
-                        string? checkpointStateJson = await reader.IsDBNullAsync(18, cancellationToken) ? null : reader.GetString(18);
-                        string? checkpointLoopsJson = await reader.IsDBNullAsync(19, cancellationToken) ? null : reader.GetString(19);
-                        bool hasStagedCheckpoint = !await reader.IsDBNullAsync(20, cancellationToken);
-                        string? checkpointStagedJson = hasStagedCheckpoint ? reader.GetString(20) : null;
-                        string? intentPool = await reader.IsDBNullAsync(24, cancellationToken) ? null : reader.GetString(24);
-
-                        afterTenant = tenant;
-                        afterWfName = workflowName;
-                        afterWfVer = workflowVersion;
-                        afterScope = scope;
-
-                        if (!leaseRecoverable && (hasOpenIntent || !checkpointStale || !hasStagedCheckpoint))
-                        {
-                            continue;
-                        }
-
-                        candidates.Add(new RecoverableWorkflowCandidate(
-                            Tenant: tenant,
-                            WorkflowName: workflowName,
-                            WorkflowVersion: workflowVersion,
-                            Scope: scope,
-                            DeploymentId: deploymentId,
-                            GraphDigest: graphDigest,
-                            Generation: generation,
-                            Revision: revision,
-                            InvocationId: invocationId,
-                            WorkId: workId,
-                            PriorLeaseId: priorLeaseId,
-                            AdmittedAt: admittedAt,
-                            IntentPayloadJson: intentPayloadJson,
-                            IntentPool: intentPool,
-                            LeaseRecoverable: leaseRecoverable,
-                            CheckpointNodeKey: checkpointNodeKey,
-                            CheckpointEffectScope: checkpointEffectScope,
-                            CheckpointStateJson: checkpointStateJson,
-                            CheckpointLoopsJson: checkpointLoopsJson,
-                            CheckpointStagedJson: checkpointStagedJson));
+                        var (candidate, _, _) = await ReadRecoverableCandidateRowAsync(reader, cancellationToken);
+                        afterCarrierTenant = candidate.Tenant;
+                        afterCarrierWorkId = candidate.WorkId ?? Guid.Empty;
+                        (seenRunKeys ??= []).Add((candidate.Tenant, candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope));
+                        candidates.Add(candidate);
                     }
                 }
 
                 if (pageRows < effectivePageSize)
                 {
                     break;
+                }
+            }
+
+            if (shouldScanUnadmitted)
+            {
+                string? afterTenant = null;
+                string? afterWfName = null;
+                int? afterWfVer = null;
+                string? afterScope = null;
+
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await using var cmd = new PlannerPinnedCommand(ScanUnadmittedCheckpointsSql, conn);
+                    cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pools });
+                    cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Interval, TypedValue = checkpointGrace });
+                    cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)afterTenant ?? DBNull.Value });
+                    cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)afterWfName ?? DBNull.Value });
+                    cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, Value = afterWfVer is { } v ? v : DBNull.Value });
+                    cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)afterScope ?? DBNull.Value });
+                    cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = effectivePageSize });
+                    cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz, Value = unadmittedStartedBeforeUtc is { } cutoff ? cutoff : DBNull.Value });
+
+                    int pageRows = 0;
+                    await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
+                    {
+                        while (await reader.ReadAsync(cancellationToken))
+                        {
+                            pageRows++;
+                            var (candidate, checkpointStale, hasOpenIntent) = await ReadRecoverableCandidateRowAsync(reader, cancellationToken);
+                            afterTenant = candidate.Tenant;
+                            afterWfName = candidate.WorkflowName;
+                            afterWfVer = candidate.WorkflowVersion;
+                            afterScope = candidate.Scope;
+
+                            if (hasOpenIntent || !checkpointStale)
+                            {
+                                sawFreshUnadmitted = true;
+                                continue;
+                            }
+
+                            if (seenRunKeys is not null &&
+                                !seenRunKeys.Add((candidate.Tenant, candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope)))
+                            {
+                                continue;
+                            }
+
+                            candidates.Add(candidate);
+                        }
+                    }
+
+                    if (pageRows < effectivePageSize)
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -346,6 +615,68 @@ public sealed partial class ServerWorkflowRuntime
                 await this.RecoverUnadmittedCheckpointAsync(candidate, cancellationToken);
             }
         }
+
+        if (shouldScanUnadmitted)
+        {
+            Volatile.Write(ref this.lastUnadmittedScanTicks, Stopwatch.GetTimestamp());
+            if (!sawFreshUnadmitted && !this.AdmitThroughAllocatorOnly)
+            {
+                Interlocked.Exchange(ref this.scannedNonFusedCheckpointEpoch, currentNonFusedEpoch);
+            }
+        }
+    }
+
+    private static async ValueTask<(RecoverableWorkflowCandidate Candidate, bool CheckpointStale, bool HasOpenIntent)> ReadRecoverableCandidateRowAsync(
+        NpgsqlDataReader reader,
+        CancellationToken cancellationToken)
+    {
+        string tenant = reader.GetString(0);
+        string workflowName = reader.GetString(1);
+        int workflowVersion = reader.GetInt32(2);
+        string scope = reader.GetString(3);
+        string deploymentId = reader.GetString(4);
+        string graphDigest = reader.GetString(5);
+        long generation = reader.GetInt64(6);
+        int revision = reader.GetInt32(7);
+        bool checkpointStale = reader.GetBoolean(8);
+        Guid? invocationId = await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetGuid(9);
+        Guid? workId = await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetGuid(10);
+        Guid? priorLeaseId = await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetGuid(11);
+        DateTimeOffset? admittedAt = await reader.IsDBNullAsync(12, cancellationToken)
+            ? null
+            : await reader.GetFieldValueAsync<DateTimeOffset>(12, cancellationToken);
+        string? intentPayloadJson = await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13);
+        bool leaseRecoverable = !await reader.IsDBNullAsync(14, cancellationToken) && reader.GetBoolean(14);
+        bool hasOpenIntent = !await reader.IsDBNullAsync(15, cancellationToken) && reader.GetBoolean(15);
+        string? checkpointNodeKey = await reader.IsDBNullAsync(16, cancellationToken) ? null : reader.GetString(16);
+        string? checkpointEffectScope = await reader.IsDBNullAsync(17, cancellationToken) ? null : reader.GetString(17);
+        string? checkpointStateJson = await reader.IsDBNullAsync(18, cancellationToken) ? null : reader.GetString(18);
+        string? checkpointLoopsJson = await reader.IsDBNullAsync(19, cancellationToken) ? null : reader.GetString(19);
+        string? checkpointStagedJson = await reader.IsDBNullAsync(20, cancellationToken) ? null : reader.GetString(20);
+        string? intentPool = await reader.IsDBNullAsync(21, cancellationToken) ? null : reader.GetString(21);
+
+        var candidate = new RecoverableWorkflowCandidate(
+            Tenant: tenant,
+            WorkflowName: workflowName,
+            WorkflowVersion: workflowVersion,
+            Scope: scope,
+            DeploymentId: deploymentId,
+            GraphDigest: graphDigest,
+            Generation: generation,
+            Revision: revision,
+            InvocationId: invocationId,
+            WorkId: workId,
+            PriorLeaseId: priorLeaseId,
+            AdmittedAt: admittedAt,
+            IntentPayloadJson: intentPayloadJson,
+            IntentPool: intentPool,
+            LeaseRecoverable: leaseRecoverable,
+            CheckpointNodeKey: checkpointNodeKey,
+            CheckpointEffectScope: checkpointEffectScope,
+            CheckpointStateJson: checkpointStateJson,
+            CheckpointLoopsJson: checkpointLoopsJson,
+            CheckpointStagedJson: checkpointStagedJson);
+        return (candidate, checkpointStale, hasOpenIntent);
     }
 
     /// <summary>

@@ -55,19 +55,22 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var seenKeys = new HashSet<(string, string, int, string)>();
         while (true)
         {
-            Task? roundTask = Volatile.Read(ref this.slotRound)?.Task;
-            if (roundTask is { IsCompleted: false } && this.HasQueuedHandoffs())
+            if (!this.IsActiveAndQueuedBelowRoundMinimum())
             {
-                await Task.WhenAny(roundTask, Task.Delay(LaneRoundCapMilliseconds));
-            }
-
-            await this.PaceLaneAsync(static runtime =>
-            {
-                lock (runtime.fusedHandoffGate)
+                Task? roundTask = Volatile.Read(ref this.slotRound)?.Task;
+                if (roundTask is { IsCompleted: false } && this.HasQueuedHandoffs())
                 {
-                    return runtime.fusedHandoffQueue.Count;
+                    await Task.WhenAny(roundTask, Task.Delay(LaneRoundCapMilliseconds));
                 }
-            });
+
+                await this.PaceLaneAsync(static runtime =>
+                {
+                    lock (runtime.fusedHandoffGate)
+                    {
+                        return runtime.fusedHandoffQueue.Count;
+                    }
+                });
+            }
 
             batch.Clear();
             deferred.Clear();
@@ -264,6 +267,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 }
                 else if (completeUnappliedAsNull)
                 {
+                    this.RecordNonFusedCheckpointWrite();
                     entry.Tcs.TrySetResult(null);
                 }
             }

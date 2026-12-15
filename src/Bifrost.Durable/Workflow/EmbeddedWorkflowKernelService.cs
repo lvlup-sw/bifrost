@@ -151,18 +151,28 @@ internal sealed partial class EmbeddedWorkflowKernelService(
           AND wr.lease_id = inp.lease_id
         """;
 
-    private const string IsGenerationSupersededSql = """
+    private const string IsRunClosedOrSupersededSql = """
         SELECT NOT EXISTS (
             SELECT 1
             FROM bifrost_allocation.generation AS g
             WHERE g.tenant = $1
               AND g.scope = $2
               AND g.generation = $3)
+        OR NOT EXISTS (
+            SELECT 1
+            FROM bifrost_server.workflow_run AS wr
+            WHERE wr.tenant = $1
+              AND wr.workflow_name = $4
+              AND wr.workflow_version = $5
+              AND wr.scope = $2
+              AND wr.generation = $3
+              AND wr.status IN ('Running', 'Waiting', 'Paused'))
         """;
 
     private readonly HostActivationCheck[] dispatcherRoles = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
     private readonly ConcurrentDictionary<string, EmbeddedPoolKernel> poolKernels = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string ActivationId, VersionedKey Workflow), KernelGraphEligibility> eligibilityCache = new();
+    private readonly ConcurrentDictionary<VersionedKey, ScopeModeTracker> scopeModeTrackers = new();
     private readonly ConcurrentDictionary<Guid, ActiveKernelLease> activeLeases = new();
     private readonly ConcurrentDictionary<long, Task> runningTasks = new();
     private readonly SemaphoreSlim sweepGate = new(1, 1);
@@ -188,7 +198,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.dispatcherRoles.Length == 0 ||
             rootServices.GetService<RecoveryRuntimeSession>() is not null ||
             rootServices.GetService<ITransactionObserver>() is not null ||
-            rootServices.GetService<WorkflowHistoryRecorder>() is not null ||
+            (rootServices.GetService<WorkflowHistoryRecorder>() is not null && !workflowOptions.ExplicitUseWorkflowKernel) ||
             rootServices.GetService<IStepExecutor>() is not { } resolvedExecutor ||
             rootServices.GetService<IDurableResultReader>() is not { } resolvedReader ||
             rootServices.GetService<DurableDispatchRoutes>() is not { } resolvedRoutes ||
@@ -305,6 +315,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+    /// <remarks>Drain any sweep already claiming leases before taking the final snapshot of running tasks.</remarks>
     public async Task StoppingAsync(CancellationToken cancellationToken)
     {
         this.isReady = false;
@@ -313,6 +324,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             await cts.CancelAsync();
         }
 
+        await this.sweepGate.WaitAsync(cancellationToken);
+        this.sweepGate.Release();
         var remaining = this.runningTasks.Values.ToArray();
         if (remaining.Length > 0)
         {
@@ -504,6 +517,105 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 lease.Cancel();
             }
         }
+
+        if (this.isReady)
+        {
+            var token = this.executionCts?.Token ?? CancellationToken.None;
+            _ = Task.Run(() => this.SweepAllPoolsAsync(reclaimExpired: false, token), CancellationToken.None);
+        }
+    }
+
+    internal ValueTask<int> ObserveScopeModeAsync(VersionedKey workflow, int currentMode, CancellationToken cancellationToken)
+    {
+        var tracker = this.scopeModeTrackers.GetOrAdd(workflow, static _ => new ScopeModeTracker());
+        if (tracker.TryObserveFast(currentMode, out int observed))
+        {
+            return ValueTask.FromResult(observed);
+        }
+
+        return this.ObserveScopeModeSlowAsync(tracker, workflow, currentMode, cancellationToken);
+    }
+
+    internal void RecordDocumentScopeMode(VersionedKey workflow)
+    {
+        var tracker = this.scopeModeTrackers.GetOrAdd(workflow, static _ => new ScopeModeTracker());
+        tracker.RecordMode(8);
+    }
+
+    private async ValueTask<int> ObserveScopeModeSlowAsync(
+        ScopeModeTracker tracker,
+        VersionedKey workflow,
+        int currentMode,
+        CancellationToken cancellationToken)
+    {
+        if (this.dataSource is not { } source || this.documentStore is not { } store)
+        {
+            tracker.RecordMode(currentMode);
+            return currentMode;
+        }
+
+        return await tracker.InitializeAndObserveAsync(
+            source,
+            store.Options.DatabaseSchemaName,
+            workflow,
+            currentMode,
+            cancellationToken);
+    }
+
+    private sealed class ScopeModeTracker
+    {
+        private readonly SemaphoreSlim initGate = new(1, 1);
+        private int modes;
+        private volatile bool initialized;
+
+        public bool TryObserveFast(int currentMode, out int observed)
+        {
+            if (!this.initialized)
+            {
+                observed = 0;
+                return false;
+            }
+
+            observed = Interlocked.Or(ref this.modes, currentMode) | currentMode;
+            return true;
+        }
+
+        public void RecordMode(int mode) => Interlocked.Or(ref this.modes, mode);
+
+        public async Task<int> InitializeAndObserveAsync(
+            NpgsqlDataSource dataSource,
+            string serviceSchema,
+            VersionedKey workflow,
+            int currentMode,
+            CancellationToken cancellationToken)
+        {
+            if (this.TryObserveFast(currentMode, out int fast))
+            {
+                return fast;
+            }
+
+            await this.initGate.WaitAsync(cancellationToken);
+            try
+            {
+                if (!this.initialized)
+                {
+                    int persisted = await EmbeddedWorkflowKernelStore.ProbeObservedScopeModesAsync(
+                        dataSource,
+                        serviceSchema,
+                        workflow.Name,
+                        workflow.Version,
+                        cancellationToken);
+                    Interlocked.Or(ref this.modes, persisted);
+                    this.initialized = true;
+                }
+
+                return Interlocked.Or(ref this.modes, currentMode) | currentMode;
+            }
+            finally
+            {
+                this.initGate.Release();
+            }
+        }
     }
 
     internal async Task SweepPoolAsync(string pool, bool reclaimExpired, CancellationToken cancellationToken)
@@ -537,20 +649,32 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     private async Task SweepAllPoolsAsync(bool reclaimExpired, CancellationToken cancellationToken)
     {
-        await this.sweepGate.WaitAsync(cancellationToken);
+        try
+        {
+            await this.sweepGate.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
         try
         {
             foreach (var poolKernel in this.poolKernels.Values)
             {
-                await this.SweepSinglePoolCoreAsync(poolKernel, reclaimExpired, cancellationToken);
+                try
+                {
+                    await this.SweepSinglePoolCoreAsync(poolKernel, reclaimExpired, cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception error)
+                {
+                    LogKernelSweepFailure(logger, poolKernel.PoolName, error);
+                }
             }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception error)
-        {
-            LogKernelSweepFailure(logger, "*", error);
         }
         finally
         {
@@ -568,6 +692,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     private async Task SweepSinglePoolCoreAsync(EmbeddedPoolKernel poolKernel, bool reclaimExpired, CancellationToken cancellationToken)
     {
+        if (!this.isReady)
+        {
+            return;
+        }
+
         if (reclaimExpired)
         {
             int room = poolKernel.SlotTracker.AvailableSlots;
@@ -897,11 +1026,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         ExecutionDeadline = deadline,
                     };
 
-                    if (leaseCts.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
+                    leaseCts.Token.ThrowIfCancellationRequested();
                     stepOutcome = await this.stepExecutor!.ExecuteAsync(request, leaseCts.Token);
                 }
 
@@ -1053,10 +1178,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         await using var conn = await this.dataSource.OpenConnectionAsync(CancellationToken.None);
-        await using var checkCmd = new NpgsqlCommand(IsGenerationSupersededSql, conn);
+        await using var checkCmd = new NpgsqlCommand(IsRunClosedOrSupersededSql, conn);
         checkCmd.Parameters.AddWithValue(currentGrant.Tenant);
         checkCmd.Parameters.AddWithValue(kernelRun.Scope);
         checkCmd.Parameters.AddWithValue(kernelRun.Generation);
+        checkCmd.Parameters.AddWithValue(kernelRun.WorkflowName);
+        checkCmd.Parameters.AddWithValue(kernelRun.WorkflowVersion);
         if (await checkCmd.ExecuteScalarAsync(CancellationToken.None) is true)
         {
             _ = await poolKernel.ReleaseKernelSlotAsync(currentGrant.Tenant, currentGrant.WorkId, currentLease.LeaseId);

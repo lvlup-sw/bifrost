@@ -85,7 +85,7 @@ public sealed partial class PostgresAllocator
             UPDATE bifrost_allocation.intent i
             SET external_recheck_at = NULL, outcome_kind = $3, revision = revision + 1, lease_id = NULL, lease_expires_at = NULL,
                 completed_at = CASE WHEN $7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = 0 AND i.fast_claim AND i.fast_lease_id = $6 THEN timing.now ELSE i.completed_at END,
-                result_reference = CASE WHEN $7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = 0 AND i.fast_claim AND i.fast_lease_id = $6 THEN NULLIF($4, '') ELSE i.result_reference END,
+                result_reference = CASE WHEN $7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = 0 AND i.fast_claim AND i.fast_lease_id = $6 THEN CASE WHEN $4 = '{}' AND pg_catalog.to_regprocedure('bifrost_allocation.find_unconfirmed_effect_permits(text[],uuid[],uuid[])') IS NOT NULL THEN NULL ELSE NULLIF($4, '') END ELSE i.result_reference END,
                 outcome_reason = CASE WHEN $7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = 0 AND i.fast_claim AND i.fast_lease_id = $6 THEN NULLIF($5, '') ELSE i.outcome_reason END
             FROM timing
             WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $11
@@ -116,7 +116,7 @@ public sealed partial class PostgresAllocator
             INSERT INTO bifrost_allocation.outcome (
                 tenant, work_id, revision, outcome_kind, result_reference, reason,
                 lease_id, decision_id, expected_revision, actor, decision_reason, recorded_at)
-            SELECT revised.tenant, revised.work_id, revised.revision, $3, NULLIF($4, ''), NULLIF($5, ''),
+            SELECT revised.tenant, revised.work_id, revised.revision, $3, CASE WHEN $4 = '{}' AND pg_catalog.to_regprocedure('bifrost_allocation.find_unconfirmed_effect_permits(text[],uuid[],uuid[])') IS NOT NULL THEN NULL ELSE NULLIF($4, '') END, NULLIF($5, ''),
                 NULLIF($6, '00000000-0000-0000-0000-000000000000'::uuid),
                 NULLIF($7, '00000000-0000-0000-0000-000000000000'::uuid), NULLIF($8, -1),
                 NULLIF($9, ''), NULLIF($10, ''), revised.now
@@ -132,7 +132,11 @@ public sealed partial class PostgresAllocator
             ) a
             WHERE a.lease_fingerprint = sha256(uuid_send(w.lease_id))
         )
-        SELECT revised.revision, $3::smallint AS outcome_kind, NULLIF($4, '') AS result_reference, NULLIF($5, '') AS reason, revised.now AS recorded_at
+        SELECT revised.revision,
+               $3::smallint AS outcome_kind,
+               CASE WHEN $3 = 1 THEN coalesce(NULLIF($4, ''), '{}') ELSE NULLIF($4, '') END AS result_reference,
+               NULLIF($5, '') AS reason,
+               revised.now AS recorded_at
         FROM revised
         """;
 

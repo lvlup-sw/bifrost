@@ -1,12 +1,15 @@
 using System.Text.Json;
 
+using Bifrost.Builders;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
+using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -392,6 +395,229 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropCarrierSchemasAsync(prefix);
+        }
+    }
+
+    [Test]
+    public async Task ApplicationHostWithWorkflowKernelRoutesQualifyingWorkflowsAndFallsBackCompensationWorkflows()
+    {
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
+        var ct = timeout.Token;
+        var service = CompileMixedKernelAndCompensationService();
+        var fusedHandle = new WorkflowHandle<int>(service.Coordinator.Header.ServiceKey, "fused", 1, Schema);
+        var compensatedHandle = new WorkflowHandle<int>(service.Coordinator.Header.ServiceKey, "compensated", 1, Schema);
+        string prefix = "p" + Guid.NewGuid().ToString("N");
+        string tenant = Guid.NewGuid().ToString("N");
+        string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        var routes = new DurableDispatchRoutes([service.Dispatcher],
+            [.. service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, prefix, new() { Pool = 4, PerTenant = 4 }))]);
+        var schemas = new DurableWorkflowSchemas { Documents = prefix + "doc", Messages = prefix + "msg", Queues = prefix + "queue" };
+
+        IHost BuildMixedHost(WorkflowDeployment activeDeployment, CompiledService? retainedService = null, WorkflowDeployment? retainedDeployment = null) =>
+            Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
+            {
+                options.Services.AddSingleton<IDurableWorkflowStartPolicy>(new ScopePerDeliveryPolicy());
+                options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
+                options.Services.AddSingleton<IDurableResultReader>((FixtureBindings)activeDeployment.Bindings);
+                options.Services.AddSingleton<IWorkerEffectReconciler>(new SupervisorRunner());
+                options.Services.AddWorkflowHistory();
+                var pg = options.Services.AddBifrost(service, FixtureFairnessJson.Default.Options)
+                    .UsePostgres(options, connectionString, schemas);
+                if (retainedService is not null && retainedDeployment is not null)
+                {
+                    pg.AddRetainedActivation(retainedService, retainedDeployment);
+                }
+
+                pg.AddAllRoles<RunGrants>(
+                        activeDeployment,
+                        routes,
+                        NewSupervisorLimits(),
+                        new() { Interval = TimeSpan.FromMilliseconds(25), MaxOwned = 4, ScanBatch = 8 },
+                        configure: workflowOptions => workflowOptions.UseWorkflowKernel = true)
+                    .Bind(HostJob(service), static (_, input, _, _) => ValueTask.FromResult(input + 10));
+            }).Build();
+
+        var initialDeployment = Deployment(service);
+        WorkflowRunId fusedId;
+        WorkflowStartReceipt fusedReceipt;
+        WorkflowRunId compensatedId;
+        WorkflowStartReceipt compensatedReceipt;
+
+        try
+        {
+            using (var host = BuildMixedHost(initialDeployment))
+            {
+                await Assert.That(host.Services.GetRequiredService<DurableWorkflowOptions>().UseWorkflowKernel).IsTrue();
+                await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+                await host.StartAsync(ct);
+
+                await using var scope = host.Services.CreateAsyncScope();
+                var client = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+
+                var fusedAdmitted = (WorkflowStartResult<int>.Accepted)await client.StartAsync(fusedHandle, 5, "fused-1", ct);
+                await Assert.That(fusedAdmitted.Replayed).IsFalse();
+                fusedId = fusedAdmitted.Run.Id;
+                fusedReceipt = fusedAdmitted.Receipt;
+
+                var fusedCompletion = await fusedAdmitted.Run.WaitForCompletionAsync(ct);
+                await Assert.That(fusedCompletion).IsEqualTo(new WorkflowCompletion<int>.Succeeded(35));
+                await Assert.That((await fusedAdmitted.Run.GetSnapshotAsync(ct)).State).IsEqualTo(35);
+
+                var fusedUpdates = await fusedAdmitted.Run.ReadHistoryAsync(cancellationToken: ct).ToListAsync(ct);
+                await Assert.That(fusedUpdates.Select(u => (u.Cursor.Sequence, u.Kind, u.Node)).SequenceEqual([
+                    (1L, "StepDispatched", "first"),
+                    (2L, "StepDispatched", "second"),
+                    (3L, "StepDispatched", "third"),
+                    (4L, "WorkflowSucceeded", "fused"),
+                ])).IsTrue();
+
+                var compensatedAdmitted = (WorkflowStartResult<int>.Accepted)await client.StartAsync(compensatedHandle, 5, "comp-1", ct);
+                await Assert.That(compensatedAdmitted.Replayed).IsFalse();
+                compensatedId = compensatedAdmitted.Run.Id;
+                compensatedReceipt = compensatedAdmitted.Receipt;
+
+                var compensatedCompletion = await compensatedAdmitted.Run.WaitForCompletionAsync(ct);
+                await Assert.That(compensatedCompletion).IsEqualTo(new WorkflowCompletion<int>.Succeeded(25));
+
+                var compensatedUpdates = await compensatedAdmitted.Run.ReadHistoryAsync(cancellationToken: ct).ToListAsync(ct);
+                await Assert.That(compensatedUpdates.First().Kind).IsEqualTo("WorkflowStarted");
+
+                var store = host.Services.GetRequiredService<IDocumentStore>();
+                await using (var query = store.QuerySession())
+                {
+                    await Assert.That(await query.Query<WorkflowRunDocument>().Where(d => d.Run.Workflow.Name == "fused").CountAsync(ct)).IsEqualTo(0);
+                    await Assert.That(await query.Query<WorkflowRunDocument>().Where(d => d.Run.Workflow.Name == "compensated").CountAsync(ct)).IsEqualTo(1);
+                }
+
+                await using (var checkConn = new NpgsqlConnection(connectionString))
+                {
+                    await checkConn.OpenAsync(ct);
+                    await using var fusedKernelCmd = new NpgsqlCommand(
+                        "SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1 AND tenant = $2 AND workflow_name = 'fused'",
+                        checkConn);
+                    fusedKernelCmd.Parameters.AddWithValue(schemas.Documents);
+                    fusedKernelCmd.Parameters.AddWithValue(tenant);
+                    await Assert.That((long)(await fusedKernelCmd.ExecuteScalarAsync(ct))!).IsEqualTo(1L);
+
+                    await using var compKernelCmd = new NpgsqlCommand(
+                        "SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1 AND tenant = $2 AND workflow_name = 'compensated'",
+                        checkConn);
+                    compKernelCmd.Parameters.AddWithValue(schemas.Documents);
+                    compKernelCmd.Parameters.AddWithValue(tenant);
+                    await Assert.That((long)(await compKernelCmd.ExecuteScalarAsync(ct))!).IsEqualTo(0L);
+                }
+
+                await host.StopAsync(ct);
+            }
+
+            var replacementDeployment = new WorkflowDeployment
+            {
+                Bindings = new FixtureBindings(service.Coordinator, Digest("replacement-coordinator")),
+                Workers = initialDeployment.Workers,
+                Settings = JsonSerializer.SerializeToElement(new { version = 2 }),
+                Capabilities = [],
+            };
+            using (var replacementHost = BuildMixedHost(replacementDeployment, service, initialDeployment))
+            {
+                await replacementHost.StartAsync(ct);
+                await using var freshScope = replacementHost.Services.CreateAsyncScope();
+                var freshClient = freshScope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+
+                var reconnectedFused = await freshClient.GetRunAsync(fusedHandle, fusedId, ct);
+                await Assert.That(reconnectedFused).IsNotNull();
+                await Assert.That(await reconnectedFused!.WaitForCompletionAsync(ct)).IsEqualTo(new WorkflowCompletion<int>.Succeeded(35));
+                var watchedFused = await reconnectedFused.WatchAsync(pageSize: 2, cancellationToken: ct).ToListAsync(ct);
+                await Assert.That(watchedFused.Count).IsEqualTo(4);
+                await Assert.That(watchedFused[^1].Kind).IsEqualTo("WorkflowSucceeded");
+
+                var fusedReplay = (WorkflowStartResult<int>.Accepted)await freshClient.StartAsync(fusedHandle, 5, "fused-1", ct);
+                await Assert.That(fusedReplay.Replayed).IsTrue();
+                await Assert.That(fusedReplay.Run.Id).IsEqualTo(fusedId);
+                await Assert.That(fusedReplay.Receipt).IsEqualTo(fusedReceipt);
+
+                var fusedConflict = (WorkflowStartResult<int>.Rejected)await freshClient.StartAsync(fusedHandle, 999, "fused-1", ct);
+                await Assert.That(fusedConflict.Reason).IsEqualTo(JobStartFailure.Conflict);
+
+                var reconnectedCompensated = await freshClient.GetRunAsync(compensatedHandle, compensatedId, ct);
+                await Assert.That(reconnectedCompensated).IsNotNull();
+                await Assert.That(await reconnectedCompensated!.WaitForCompletionAsync(ct)).IsEqualTo(new WorkflowCompletion<int>.Succeeded(25));
+
+                var compReplay = (WorkflowStartResult<int>.Accepted)await freshClient.StartAsync(compensatedHandle, 5, "comp-1", ct);
+                await Assert.That(compReplay.Replayed).IsTrue();
+                await Assert.That(compReplay.Run.Id).IsEqualTo(compensatedId);
+                await Assert.That(compReplay.Receipt).IsEqualTo(compensatedReceipt);
+
+                var compConflict = (WorkflowStartResult<int>.Rejected)await freshClient.StartAsync(compensatedHandle, 999, "comp-1", ct);
+                await Assert.That(compConflict.Reason).IsEqualTo(JobStartFailure.Conflict);
+
+                await replacementHost.StopAsync(ct);
+            }
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(prefix);
+        }
+    }
+
+    private static CompiledService CompileMixedKernelAndCompensationService()
+    {
+        var definition = Service.Create("durable-mixed");
+        var number = new Schema<int>(Schema);
+        var pool = definition.Pool("logical");
+        var job = definition.Job("execute", 1, number, number).In(pool);
+        job.Handler("durable.execute");
+
+        definition.Workflow("fused", 1, number)
+            .Dispatch("first", job, dispatch => dispatch
+                .Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce, "second"))
+            .Dispatch("second", job, dispatch => dispatch
+                .Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce, "third"))
+            .Dispatch("third", job, dispatch => dispatch
+                .Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce, "done"))
+            .End("done");
+
+        definition.Workflow("compensated", 1, number)
+            .Dispatch(
+                "first",
+                job,
+                dispatch => dispatch
+                    .Request("durable.request", Project)
+                    .Deadline("durable.deadline", Deadline)
+                    .OnSuccess("durable.reduce", Reduce, "second"),
+                policy => policy.Compensate("reverse-write", "durable.compensate", Compensate))
+            .Dispatch("second", job, dispatch => dispatch
+                .Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce, "done"))
+            .End("done");
+
+        var compiler = ServiceCompiler.Compile(definition.Build());
+        return compiler.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiler.Diagnostics));
+    }
+
+    private sealed class ScopePerDeliveryPolicy(Func<string, string?>? scopeSelector = null) : IDurableWorkflowStartPolicy
+    {
+        public ValueTask<DurableWorkflowStartGrant> AuthorizeAsync(
+            RemoteJobPrincipal principal,
+            string service,
+            VersionedKey workflow,
+            string stateSchema,
+            JsonElement initialState,
+            string deliveryKey,
+            CancellationToken cancellationToken)
+        {
+            string? scope = scopeSelector is not null ? scopeSelector(deliveryKey) : $"scope-{workflow.Name}-{deliveryKey}";
+            return ValueTask.FromResult(new DurableWorkflowStartGrant(
+                JobStartAccess.Allowed,
+                JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddHours(1)),
+                scope,
+                1));
         }
     }
 }
