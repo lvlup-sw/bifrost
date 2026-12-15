@@ -638,6 +638,17 @@ public sealed partial class ServerWorkflowRuntime
                 ? request.PrecomputedStart
                 : request.PrecomputedStart with { LoopIterations = snappedLoops };
         }
+        else if (this.remoteBindings.TrySynthesizeWorkflowStart(
+                     tenant,
+                     binding.DeploymentId,
+                     request.WorkflowName,
+                     request.WorkflowVersion,
+                     request.InitialState,
+                     validatedInitial.Payload,
+                     out var synthesizedStart))
+        {
+            continuation = synthesizedStart;
+        }
         else
         {
             var evalResult = await this.remoteBindings.EvaluateItemAsync(
@@ -700,6 +711,50 @@ public sealed partial class ServerWorkflowRuntime
     }
 
     /// <summary>
+    /// Starts a batch of durable workflow runs concurrently (<c>POST /bifrost/v1/workflows:start-batch</c>),
+    /// coalescing admission into batched kernel commits while returning snapshots ordered to match <paramref name="requests"/>.
+    /// </summary>
+    /// <param name="tenant">The authorized tenant.</param>
+    /// <param name="requests">The batch of workflow start requests.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The committed initial workflow snapshots in request order.</returns>
+    public async ValueTask<IReadOnlyList<ServerWorkflowSnapshot>> StartWorkflowBatchAsync(
+        string tenant,
+        IReadOnlyList<ServerWorkflowStartRequest> requests,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentNullException.ThrowIfNull(requests);
+        int count = requests.Count;
+        if (count == 0)
+        {
+            return [];
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            var item = requests[i];
+            ArgumentNullException.ThrowIfNull(item);
+            ArgumentException.ThrowIfNullOrWhiteSpace(item.WorkflowName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(item.Scope);
+            this.ValidateStateEnvelope(item.InitialState);
+        }
+
+        if (count == 1)
+        {
+            return [await this.StartWorkflowAsync(tenant, requests[0], cancellationToken)];
+        }
+
+        var tasks = new Task<ServerWorkflowSnapshot>[count];
+        for (int i = 0; i < count; i++)
+        {
+            tasks[i] = this.StartWorkflowAsync(tenant, requests[i], cancellationToken).AsTask();
+        }
+
+        return await Task.WhenAll(tasks);
+    }
+
+    /// <summary>
     /// Atomically starts a workflow run with an initial signal or delivers the signal to the existing active run
     /// (<c>POST /bifrost/v1/workflows:signal-with-start</c>).
     /// </summary>
@@ -714,35 +769,54 @@ public sealed partial class ServerWorkflowRuntime
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentNullException.ThrowIfNull(request);
-        this.ValidateStateEnvelope(request.InitialState);
+        var validatedInitial = this.ValidateAndPrepareStateEnvelope(request.InitialState);
 
         var existing = await this.QueryWorkflowStateAsync(tenant, request.WorkflowName, request.WorkflowVersion, request.Scope, cancellationToken);
         if (existing is null)
         {
             var binding = await this.ResolveWorkflowBindingAsync(tenant, request.WorkflowName, request.WorkflowVersion, request.DeploymentId, cancellationToken);
-            var startEval = await this.remoteBindings.EvaluateItemAsync(
-                tenant,
-                binding.DeploymentId,
-                binding.GraphDigest,
-                new BindingEvaluateItemV1
-                {
-                    ItemId = Guid.CreateVersion7().ToString("N"),
-                    EvaluateKind = BindingEvaluateKindV1.WorkflowStart,
-                    WorkflowName = request.WorkflowName,
-                    WorkflowVersion = request.WorkflowVersion,
-                    ExpectedRunRevision = 0,
-                    CurrentState = request.InitialState,
-                    Arguments = [],
-                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
-                    EvaluatedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-                },
-                cancellationToken);
-            if (!startEval.Succeeded || startEval.Continuation is null)
+            SpeculativeContinuationV1 startContinuation;
+            ValidatedStateEnvelope validatedStartNext;
+            if (this.remoteBindings.TrySynthesizeWorkflowStart(
+                    tenant,
+                    binding.DeploymentId,
+                    request.WorkflowName,
+                    request.WorkflowVersion,
+                    request.InitialState,
+                    validatedInitial.Payload,
+                    out var synthesizedStart))
             {
-                throw new InvalidOperationException($"SignalWithStart initial evaluation failed: {startEval.ErrorMessage}");
+                startContinuation = synthesizedStart;
+                validatedStartNext = validatedInitial;
+            }
+            else
+            {
+                var startEval = await this.remoteBindings.EvaluateItemAsync(
+                    tenant,
+                    binding.DeploymentId,
+                    binding.GraphDigest,
+                    new BindingEvaluateItemV1
+                    {
+                        ItemId = Guid.CreateVersion7().ToString("N"),
+                        EvaluateKind = BindingEvaluateKindV1.WorkflowStart,
+                        WorkflowName = request.WorkflowName,
+                        WorkflowVersion = request.WorkflowVersion,
+                        ExpectedRunRevision = 0,
+                        CurrentState = request.InitialState,
+                        Arguments = [],
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        EvaluatedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    },
+                    cancellationToken);
+                if (!startEval.Succeeded || startEval.Continuation is null)
+                {
+                    throw new InvalidOperationException($"SignalWithStart initial evaluation failed: {startEval.ErrorMessage}");
+                }
+
+                startContinuation = startEval.Continuation;
+                validatedStartNext = this.ValidateAndPrepareStateEnvelope(startContinuation.NextState);
             }
 
-            var validatedStartNext = this.ValidateAndPrepareStateEnvelope(startEval.Continuation.NextState);
             var signal = new ServerWorkflowSignalRequest
             {
                 SignalName = request.SignalName,
@@ -756,7 +830,7 @@ public sealed partial class ServerWorkflowRuntime
                 request.Scope,
                 request.SignalDeduplicationId,
                 binding,
-                startEval.Continuation,
+                startContinuation,
                 validatedStartNext,
                 signal,
                 cancellationToken);

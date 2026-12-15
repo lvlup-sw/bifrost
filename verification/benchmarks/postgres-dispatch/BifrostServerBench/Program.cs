@@ -637,6 +637,20 @@ internal static class Program
 
                             return ValueTask.FromResult(new BenchJobOutput(input.Index + 1));
                         })
+                    .AddWorkflowStartDescriptor(new HandlerWorkflowStartDescriptorV1
+                    {
+                        WorkflowName = "three-steps",
+                        WorkflowVersion = 1,
+                        StateSchemaId = "bench.state",
+                        StateSchemaVersion = 1,
+                        EntryNode = "step1",
+                        JobName = "wf-step-job",
+                        JobVersion = 1,
+                        RequestSchemaId = "bench.req",
+                        OperationKey = "step-1",
+                        ConstantInput = JsonSerializer.SerializeToElement(new BenchStepRequest(1), WireOptions),
+                        DefaultDeadlineSeconds = 7200,
+                    })
                     .AddWorkflowEvaluator("three-steps", 1, "bench.state", 1, (item, _) =>
                     {
                         if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)

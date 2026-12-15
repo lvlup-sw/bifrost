@@ -1538,6 +1538,14 @@ public sealed class ServerDeploymentRegistry : IDisposable
             }
         }
 
+        if (manifest.WorkflowStarts is not null)
+        {
+            foreach (var startDescriptor in manifest.WorkflowStarts)
+            {
+                this.remoteBindings.RegisterWorkflowStartDescriptor(tenant, deploymentId, startDescriptor);
+            }
+        }
+
         var wfTables = new Dictionary<string, WorkflowTransitionTable>(StringComparer.Ordinal);
         foreach (var service in compiledServices)
         {

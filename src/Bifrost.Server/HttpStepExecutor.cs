@@ -3642,7 +3642,9 @@ internal sealed partial class ServerFastStorageJsonContext : JsonSerializerConte
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     RespectNullableAnnotations = true)]
 [JsonSerializable(typeof(ServerWorkflowStartRequest))]
+[JsonSerializable(typeof(ServerWorkflowStartRequest[]))]
 [JsonSerializable(typeof(ServerWorkflowSnapshot))]
+[JsonSerializable(typeof(IReadOnlyList<ServerWorkflowSnapshot>))]
 [JsonSerializable(typeof(ServerWorkflowSignalRequest))]
 [JsonSerializable(typeof(ServerWorkflowSignalWithStartRequest))]
 [JsonSerializable(typeof(ServerWorkflowPauseRequest))]
