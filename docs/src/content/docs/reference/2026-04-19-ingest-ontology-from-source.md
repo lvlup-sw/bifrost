@@ -1,4 +1,7 @@
 ---
+pagefind: false
+sidebar:
+  hidden: true
 title: "Design: Ingest Ontology From Source"
 ---
 

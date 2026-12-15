@@ -6,7 +6,7 @@ Choose a policy for each pool based on who should get the next free worker. FIFO
 
 A policy chooses among jobs that can start now. A delayed job becomes eligible when its delay expires. A job waiting on a dependency becomes eligible when that dependency is available. Cancelling a queued job takes it out of contention.
 
-Admission happens before dispatch. When the pending queue fills, an immediate submission gets a full-pool response. In-process callers can use `LocalDispatcher.DispatchAsync` to wait for space until their deadline or cancellation. That wait is bounded, and pools with explicit priority admission return immediately. For a scheduled occurrence, you can choose whether delivery retries until its deadline or records a rejection. [Dispatch sample](../../../../../samples/Bifrost.RelaxedDispatch/README.md) · [Scheduled admission sample](../../../../../samples/Bifrost.RuntimeParity/README.md)
+Admission happens before dispatch. When the pending queue fills, an immediate submission gets a full-pool response. In-process callers can use `LocalDispatcher.DispatchAsync` to wait for space until their deadline or cancellation. That wait is bounded, and pools with explicit priority admission return immediately. For a scheduled occurrence, you can choose whether delivery retries until its deadline or records a rejection. [Dispatch sample](https://github.com/lvlup-sw/bifrost/blob/main/samples/Bifrost.RelaxedDispatch/README.md) · [Scheduled admission sample](https://github.com/lvlup-sw/bifrost/blob/main/samples/Bifrost.RuntimeParity/README.md)
 
 | Dispatch | How it chooses the next job |
 | --- | --- |
@@ -66,7 +66,7 @@ This applies to every grant path: single grants, batch grants, first-in-first-ou
 
 Throw `NonRetryableJobException` (namespace `Bifrost.Execution`) from a step to end it Failed at once, with no retry. The exception message becomes the failure reason, cut to 256 characters. Use it for errors that the same input always causes, such as input that is not valid. A routed launcher reports the same result with `IsolatedWorkerObservation.FinalFailure(reason)`. The effect reconciler still decides first: if it reports that the effect occurred, the work goes to review.
 
-[Dispatch policy benchmarks](../../../../architecture/benchmarks/dispatch-policies.md) · [PostgreSQL comparison (Warp, TickerQ, Hangfire)](../../../../architecture/benchmarks/postgres-dispatch-comparison.md)
+[Dispatch policy benchmarks](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/dispatch-policies.md) · [PostgreSQL comparison (Warp, TickerQ, Hangfire)](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-comparison.md)
 
 ### Commit application records with a PostgreSQL job
 

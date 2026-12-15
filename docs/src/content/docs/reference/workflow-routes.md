@@ -3,7 +3,7 @@ title: "Workflow route syntax"
 description: "Author the portable service model in C# with catalog properties, typed nodes and named transitions."
 ---
 
-A top-level static partial class marked with `[Service(key)]` declares a portable service. Its static properties describe the catalog. Include each workflow with `[IncludesWorkflow(typeof(TWorkflow))]`. A service can contain jobs and schedules without any workflows, or consist entirely of module pins. The older step-based `Workflow<T>.Create()` API has a separate generator.
+A top-level static partial class marked with `[Service(key)]` declares a portable service. Its static properties describe the catalog. Include each workflow with `[IncludesWorkflow(typeof(TWorkflow))]`. A service can contain jobs and schedules without any workflows, or consist entirely of module pins. For collection expressions, use the [plan guide](/bifrost/guide/workflow-routes/). Both forms compile to a portable graph.
 
 ## Catalog properties
 

@@ -2,7 +2,7 @@
 
 **Document Version:** 1.0
 **Analysis Date:** 2025-12-05
-**Reference:** [Design Document](./design.md)
+**Reference:** [Design Document](../../adrs/design.md)
 
 ---
 

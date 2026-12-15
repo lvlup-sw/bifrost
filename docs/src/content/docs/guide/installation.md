@@ -2,18 +2,18 @@
 title: "Installation"
 ---
 
-# Installation
-
-This guide covers installing Bifrost packages and configuring your .NET application for workflow development.
+Choose packages by process. Use matching versions for the generator, runtime and contracts. If you are following a sample from main, build the checkout to include changes that have yet to ship.
 
 ## Bifrost service jobs
 
-For a versioned job service, install `LevelUp.Bifrost` from the candidate archive feed. The root package contains the authoring generator and local execution role. Declare the input and result schemas once, bind the generated job handle using `AddBifrost(...).UseLocalExecution().Bind(...)`, then resolve `IJobClient` in the authenticated caller's scope.
+For a versioned job service, install `LevelUp.Bifrost`. The root package contains the authoring generator and local execution role. Declare the input and result schemas once, bind the generated job handle using `AddBifrost(...).UseLocalExecution().Bind(...)`, then resolve `IJobClient` in the authenticated caller's scope.
 
 | Application role | Package | Entry point |
 | --- | --- | --- |
 | Local host | `LevelUp.Bifrost` | Bind a scoped handler and start the .NET host. |
 | PostgreSQL dispatcher or worker | `LevelUp.Bifrost.Durable` | Configure durable storage and trusted authorities. Select `UseDurableExecution` for the dispatcher or `AddBifrostDurableWorker` for a worker. |
+| HTTP/2 coordinator | `LevelUp.Bifrost.Server` | [Configure the server](../server/) with PostgreSQL and a handler endpoint. |
+| Stateless handler | `LevelUp.Bifrost.Server.Sdk` | Register and map the handler SDK in the worker. |
 | HTTP host | `LevelUp.Bifrost.AspNetCore` | Map the service endpoints with the host's authentication and job policy. |
 | HTTP producer | `LevelUp.Bifrost.Client` | Use `BifrostClient.Jobs(jsonOptions)` with an authenticated `HttpClient`. |
 
@@ -52,7 +52,7 @@ docker run -d \
   -e POSTGRES_USER=app \
   -e POSTGRES_PASSWORD=secret \
   -e POSTGRES_DB=workflows \
-  -p 5432:5432 \
+  -p 127.0.0.1:5432:5432 \
   postgres:16
 ```
 

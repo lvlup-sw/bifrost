@@ -1,4 +1,7 @@
 ---
+pagefind: false
+sidebar:
+  hidden: true
 title: "Ontology-to-Tools Compilation — Reference Index"
 source: "Zhou, X. et al. (2025). arXiv:2602.03439"
 notice: "Reference copy for internal analysis"

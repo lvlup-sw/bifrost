@@ -1,4 +1,7 @@
 ---
+pagefind: false
+sidebar:
+  hidden: true
 title: "Chapter 6: Meaning Representation in Ontological Semantics"
 source: "Nirenburg, S. & Raskin, V. (2004). Ontological Semantics. MIT Press."
 pdf_pages: "131-154"

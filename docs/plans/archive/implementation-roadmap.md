@@ -3,7 +3,7 @@
 **Status:** Milestone 11 Complete - 79% Design Document Coverage
 **Created:** 2025-11-30
 **Last Updated:** 2025-12-01
-**Reference:** [Design Document](../design.md)
+**Reference:** [Design Document](../../adrs/design.md)
 
 ---
 
@@ -2472,7 +2472,7 @@ stateDiagram-v2
 
 ## Design Document Alignment Analysis
 
-**Reference:** [Design Document](../design.md)
+**Reference:** [Design Document](../../adrs/design.md)
 **Analysis Date:** 2025-12-01
 **Status:** Milestone 11 Complete
 

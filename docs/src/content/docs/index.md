@@ -1,27 +1,22 @@
 ---
-title: Bifrost
-description: Deterministic AI agent workflows for .NET — property-based C# declarations for typed and portable workflows
+title: "Durable jobs and workflows for .NET"
 ---
 
-# Bifrost
+A report request takes one job. An invoice that waits for payment, sends a reminder and escalates after a deadline needs a workflow. Bifrost lets both share a bounded pool of workers.
 
-Declare a portable job workflow as a C# property catalog. The source generator compiles it into a versioned service graph that runs in process or durably on PostgreSQL. Start with [workflow routes](/bifrost/guide/workflow-routes/).
+[Run the invoice example](/bifrost/guide/first-workflow/) with a virtual clock and no database. Then [choose a host](/bifrost/learn/comparison/) for the guarantees your application needs.
 
-[Get Started](/bifrost/guide/) · [Why Agentic?](/bifrost/learn/)
+## What are you building?
 
-## What you get
+| Goal | Start here |
+| --- | --- |
+| Keep a batch from crowding out interactive requests | [Pool capacity and dispatch policy](/bifrost/guide/dispatch-policy/) |
+| Describe work in C# | [Plans and named routes](/bifrost/guide/workflow-routes/) |
+| Resume after a restart or deliver a signal twice | [Typed workflow runs](/bifrost/guide/workflow-consumption/) |
+| Run handlers in another process | [Server and handler SDK](/bifrost/guide/server/) |
+| Upgrade while earlier runs are waiting | [Retain a deployment](/bifrost/guide/change-a-workflow/) |
+| Call a model or query a domain | [Agents](/bifrost/guide/agents/) and [ontology](/bifrost/guide/ontology/) |
 
-- **Deterministic execution** — every workflow run produces identical results given the same inputs. No hidden state, no surprises.
-- **Full auditability** — complete execution traces with step-by-step logs, timing data, and decision points for compliance and debugging.
-- **Compile-time safety** — source generators validate workflow structure at build time. Catch errors before they reach production.
-- **Agent-native design** — built from the ground up for AI agents with first-class support for LLMs, RAG, and tool orchestration.
+## Coming from an earlier version?
 
-## See it in action
-
-Real-world sample applications demonstrating core capabilities:
-
-- **Content Pipeline** — Draft, Review, Approve, Publish. Human-in-loop + compensation.
-- **Multi-Model Router** — Intelligent LLM selection that learns. Thompson sampling.
-- **Agentic Coder** — Plan, Code, Test, Iterate. Loops + checkpoints.
-
-[View all samples](/bifrost/examples/)
+The C# compiler now checks inline workflow expressions. The host checks the deployed readers and routes. See [compiler diagnostics](/bifrost/reference/diagnostics/agwf-agsr/) and [outcome compatibility on .NET 10 and 11](/bifrost/guide/workflow-routes/#read-outcomes-on-both-targets).

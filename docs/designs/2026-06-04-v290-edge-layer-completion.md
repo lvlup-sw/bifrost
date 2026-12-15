@@ -1,7 +1,7 @@
 # v2.9.0 Ontology Edge Layer — Completion Bundle
 
 **Date:** 2026-06-04 · **Epic:** #116 · **Closes the milestone:** #120, #121, #122, #123 (+ #114 via #120) · **Folds in:** #128
-**Workflow:** `v290-edge-layer-completion` · **Supersedes-for-scope:** [`2026-06-02-ontology-edge-layer.md`](2026-06-02-ontology-edge-layer.md) (DR-5..DR-9 originate there) · **Foundation:** [`2026-06-03-ontology-edge-foundation.md`](2026-06-03-ontology-edge-foundation.md) (the first four DRs, merged in #127)
+**Workflow:** `v290-edge-layer-completion` · **Supersedes-for-scope:** `2026-06-02-ontology-edge-layer.md` (original reference, `2026-06-02-ontology-edge-layer.md`) (DR-5..DR-9 originate there) · **Foundation:** [`2026-06-03-ontology-edge-foundation.md`](2026-06-03-ontology-edge-foundation.md) (the first four DRs, merged in #127)
 
 ## Problem Statement
 

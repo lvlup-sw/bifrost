@@ -2,7 +2,7 @@
 
 - **Date:** 2026-06-03
 - **Milestone:** v2.9.0
-- **Design input:** [`docs/designs/2026-06-02-ontology-edge-layer.md`](2026-06-02-ontology-edge-layer.md) (parent epic), [`docs/research/2026-06-02-optimal-edge-api.md`](../research/2026-06-02-optimal-edge-api.md) (discovery)
+- **Design input:** `docs/designs/2026-06-02-ontology-edge-layer.md` (original reference, `2026-06-02-ontology-edge-layer.md`) (parent epic), `docs/research/2026-06-02-optimal-edge-api.md` (original reference, `2026-06-02-optimal-edge-api.md`) (discovery)
 - **Realizes:** DR-1, DR-2, DR-3, DR-4 and the in-memory slice of DR-8 from the parent epic. **Coordinates:** #114, #115.
 - **Scope:** the *foundation* bundle — core + in-memory provider only. No second provider, no analyzer rules.
 - **Status:** approved for TDD planning via `/exarchos:plan`.

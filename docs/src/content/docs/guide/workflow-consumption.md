@@ -11,7 +11,7 @@ An invoice number identifies a start attempt across retries. A payment reference
 | --- | --- | --- | --- |
 | Identity and policy | Scoped principal, job start policy and run grants | Scoped principal, durable admission policy and run grants | Server authenticates the caller and owns policy |
 | Start and reconnect | Same registry lifetime only | Reopen after restart with the original activation | Use only operations published by the server |
-| State and control | Latest root node state, typed signals and cancellation | Committed snapshots, signals, cancellation and compensation checks | No new remote run or signal protocol |
+| State and control | Latest root node state, typed signals and cancellation | Committed snapshots, signals, cancellation and compensation checks | Use server ingress for attach, signal and query. See [HTTP/2 handlers](../server/). |
 | History and cost | No durable history. Retained deliveries use bounded memory | Optional writes per recorded event and on-demand reads | No database credentials or direct history reader on the client |
 | Provisioning | Bind handlers and set capacity | Migrate storage, grant role access and supply pins and capacity | Provision the service and client credentials separately |
 

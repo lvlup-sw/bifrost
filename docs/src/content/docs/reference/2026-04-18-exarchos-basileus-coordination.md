@@ -1,4 +1,7 @@
 ---
+pagefind: false
+sidebar:
+  hidden: true
 title: "ADR: Exarchos ↔ Basileus Coordination Architecture"
 ---
 
@@ -593,7 +596,7 @@ These remain open and tracked on the relevant issues:
 - Ontology ingestion cost analysis — grounding for §2.14 SLOs
 - Data shape → query performance and relevance — grounding for ingest-design §4.4 chunking/metadata/index choices; surfaces the compositional work (hybrid retrieval) resolved by the follow-on design
 - Retrieval composition for the Ontology MCP Endpoint — resolves ADR open questions §9.8 and §9.9; commits Bifrost 2.6.0 seams + Basileus Azure-native implementations of hybrid BM25+vector+RRF+rerank+bounded-graph-expansion pipeline
-- [Platform Architecture §11.7 Channel integration](/bifrost/reference/platform-architecture/#117-claude-code-channel-integration)
+- [Platform Architecture §11.7 Channel integration](https://github.com/lvlup-sw/bifrost/blob/c57c7055/docs/src/content/docs/reference/platform-architecture.md#117-claude-code-channel-integration)
 - Distributed SDLC Pipeline §12 Basileus integration
 - Data Fabric & Ontology Context
 - Ingestion Concept

@@ -523,6 +523,6 @@ public class InMemoryVectorAdapter<T> : IVectorSearchAdapter<T>
 
 ## References
 
-- [Deferred Features Analysis](../deferred-features.md)
-- [Package Documentation](../packages.md)
+- [Deferred Features Analysis](../plans/archive/deferred-features.md)
+- [Package Documentation](../src/content/docs/reference/packages.md)
 - [Microsoft.Extensions.AI Documentation](https://learn.microsoft.com/en-us/dotnet/ai/)

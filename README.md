@@ -8,16 +8,8 @@
 [![NuGet](https://badgen.net/nuget/v/LevelUp.Bifrost)](https://www.nuget.org/packages/LevelUp.Bifrost)
 [![Publish NuGet](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/publish.yml?label=publish)](https://github.com/lvlup-sw/bifrost/actions/workflows/publish.yml)
 [![License: BSL 1.1 / Apache-2.0](https://img.shields.io/badge/License-BSL%201.1%20%2F%20Apache--2.0-007ec6)](LICENSE)
-[![Benchmarks: 2.3× Restate's HTTP/2 throughput](https://img.shields.io/badge/benchmarks-2.3%C3%97%20Restate%27s%20HTTP%2F2%20throughput-DF752C)](https://bifrost.lvlup.software/)
 
-**Bifrost runs durable background jobs and workflows for .NET 10 on the PostgreSQL you already have.** Start embedded in-process with bounded, tenant-fair job pools, or deploy `LevelUp.Bifrost.Server` over HTTP/2 alongside stateless `LevelUp.Bifrost.Server.Sdk` workers without operating a second storage engine beyond PostgreSQL.
-
-<a href="https://bifrost.lvlup.software/">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-snapshot-dark.svg">
-    <img src="docs/images/benchmark-snapshot.svg" alt="Durable completions per second when each engine drains 20,000 jobs, median of five interleaved rounds on one host: Bifrost Relaxed 12,576, Warp prefetch 9,114, Bifrost KeyedRelaxed with 8 capped keys 7,362, Restate 4,785, DBOS 4,112, TickerQ 2,972, Hangfire 276. Bifrost Relaxed is 2.6 times Restate and 46 times Hangfire, at 0.032 WAL syncs per job against Restate's 0.091." width="960">
-  </picture>
-</a>
+**Bifrost runs durable background jobs and workflows for .NET 10 and .NET 11 on the PostgreSQL you already have.** Start embedded in-process with bounded, tenant-fair job pools, or deploy `LevelUp.Bifrost.Server` over HTTP/2 alongside stateless `LevelUp.Bifrost.Server.Sdk` workers without operating a second storage engine beyond PostgreSQL.
 
 [Read the Bifrost docs](https://lvlup-sw.github.io/bifrost/) · [Explore the live benchmarks](https://bifrost.lvlup.software/)
 
@@ -39,8 +31,8 @@ Start in memory, then switch to PostgreSQL when accepted work must survive a res
 </picture>
 
 When a single job grows into a multi-step business process, keep the same runtime:
-- **Durable workflows & human approvals.** Rendering becomes one step in a workflow that pauses for reviewer sign-off and resumes from PostgreSQL after a restart. [Document approval walkthrough](docs/src/content/docs/guide/approvals.md)
-- **Compile-time verified C# declarations.** Declare job pools, approval gates, and routes as a typed `Workflow<TState>`, checked at build time by Roslyn analyzers (`AGWF*`). [Workflow routes](docs/src/content/docs/guide/workflow-routes.md)
+- **Durable workflows & human approvals.** A workflow can pause for reviewer sign-off and resume from PostgreSQL after a restart. [Export approval walkthrough](docs/src/content/docs/guide/approvals.md)
+- **Compile-time verified C# declarations.** Declare job pools, approval gates, and routes as a typed `Workflow<TState>`, checked at build time by the service generator ([diagnostics](docs/src/content/docs/reference/diagnostics/agwf-agsr.md)). [Workflow routes](docs/src/content/docs/guide/workflow-routes.md)
 - **Governed AI agents.** Confidence routing, Thompson Sampling selection, event-sourced decision audits, typed ontologies (`AONT*`), and Model Context Protocol tools. [Agents guide](docs/src/content/docs/guide/agents.md)
 
 ## Install
@@ -214,22 +206,9 @@ Switch the pool to keyed priority to put interactive turns ahead of background s
 
 ## Benchmarks
 
-Every number below is the median of five interleaved rounds on a pinned 4-vCPU Linux host (`--store-cpus 0,1` with 4 GiB RAM for PostgreSQL 16 or `restate-server`; `--worker-cpus 2,3` for all workers and drivers; `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`), recorded at commit `e9d5dd90f9150188a48677b206b167391c530c72` (`v4.1.0-rc.7-27-ge9d5dd90`) against the calibrated `v4.1.0-rc.7` baseline (`0617cf5e44ddee2bfa64f4076528824f9d00b6f6`). Every row states its exact transport arm so embedded in-process `.NET` numbers are never conflated with symmetric HTTP/2 loopback calls.
+In the [December 14 qualification run](docs/architecture/benchmarks/2026-12-14-t2-kernel-certification.md), candidate `25fe4c34` completed **6,138.5 embedded** and **3,388.4 HTTP/2 server workflows per second**. These are five-round medians for 2,048 three-step workflows with 64 warmup runs. The embedded host opted into the shared kernel.
 
-| Engine & arm | Transport arm | 20k drain (jobs/s) | WAL syncs / job | WAL bytes / job | CPU ms / job (store + worker) |
-| --- | --- | ---: | ---: | ---: | ---: |
-| **Bifrost `Fifo`** (`hosted`, PostgreSQL 16) | Embedded in-process .NET | **24,065** | **0.0160** | 969 | **0.037** |
-| **Bifrost `Relaxed`** (`hosted`, PostgreSQL 16) | Embedded in-process .NET | **20,268** | **0.0316** | 1,288 | **0.081** |
-| **Bifrost `KeyedRelaxed`** (`hosted`, 8 capped keys, PostgreSQL 16) | Embedded in-process .NET | **17,209** | **0.0316** | 1,315 | **0.100** |
-| **`LevelUp.Bifrost.Server`** (`bifrost-server`, PostgreSQL 16) | **HTTP/2 loopback** | **14,347** | **0.0069** | 1,525 | **0.086** |
-| Restate 1.8.1 `restate-default` (Raft loglet + RocksDB) | HTTP/2 loopback | 6,225 | 0.0563 | **801** | 0.235 |
-| DBOS 1.10.0 `dbos-default` (PostgreSQL 16) | In-process Go SDK | 4,459 | 0.0242 | 1,657 | 0.381 |
-| Restate 1.8.1 `restate-keyed-rules` (8 capped keys) | HTTP/2 loopback | 1,935 | 0.1450 | **834** | 0.344 |
-
-- **Symmetric HTTP/2 server comparison (Gate G3, [summary CSV](docs/architecture/benchmarks/postgres-dispatch-2026-12-10-g3-summary.csv), [latency CSV](docs/architecture/benchmarks/postgres-dispatch-2026-12-10-g3-latency-summary.csv)):** Over identical HTTP/2 loopback dispatch, `LevelUp.Bifrost.Server` drains 20,000 jobs at **14,347 jobs/s** (**2.30×** Restate `6,225/s` and **3.22×** DBOS `4,459/s`). Under live open-loop arrivals, `Bifrost.Server` keeps up in `5/5` rounds at `100/s` (**p50 5.68 ms**, p99 9.51 ms vs Restate p50 8.84 ms, p99 43.14 ms) and `4,000/s` (**p50 15.15 ms**, **p99 24.06 ms** vs Restate p50 44.08 ms, p99 83.69 ms). At `1,000/s`, Restate leads on median latency (**p50 8.05 ms** vs `Bifrost.Server` 11.56 ms), while `Bifrost.Server` leads on tail latency (**p99 23.81 ms** vs Restate 56.05 ms).
-- **Durable three-step workflows (Gates G1 & G3, 2,048 runs):** `LevelUp.Bifrost.Server` over HTTP/2 loopback completes **1,590 runs/s (4,771 steps/s)** on PostgreSQL 16 (**1.29×** DBOS `1,231 runs/s` / `3,693 steps/s`), and embedded `Bifrost` completes **1,004 runs/s (3,012 steps/s)** ([Phase 1 CSV](docs/architecture/benchmarks/postgres-dispatch-2026-12-10-phase1-summary.csv), **51.9×** the `v4.1.0-rc.7` supervised baseline). Restate leads raw three-step workflow throughput at **5,683 runs/s (17,048 steps/s)** and writes fewer bytes per job (**801 B** vs `969–1,525 B`) because its embedded RocksDB loglet avoids 8 KiB SQL page images, at the cost of operating and backing up a separate non-relational storage cluster outside PostgreSQL PITR.
-
-[Methodology, calibrated host records, every arm and depth, and reproduction](docs/architecture/benchmarks/postgres-dispatch-comparison.md)
+Compared with v4.2.0, the rates were 4.830× and 2.301× respectively. The server narrowly missed its 2.31× target. Single-job server WAL exceeded the budget and KeyedRelaxed throughput fell about 17%. See the [raw rounds](docs/architecture/benchmarks/528-t07-t2-gate-ab.csv) and [kernel eligibility](docs/src/content/docs/reference/configuration.md) before applying these provisional results to your workload.
 
 ## Licensing
 

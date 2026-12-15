@@ -81,11 +81,11 @@ The fluent runtime DSL passed to `DomainOntology.Define(IOntologyBuilder builder
 | `ObjectTypeFromDescriptor` | `void ObjectTypeFromDescriptor(ObjectTypeDescriptor descriptor)` | **First-class CLR-free path.** Registers a fully-specified descriptor directly, bypassing the expression-tree DSL. Mechanism by which `IOntologySource` contributions reach the graph — ingested types may only be known by `SymbolKey` with no loaded CLR type. |
 | `ApplyDelta` | `void ApplyDelta(OntologyDelta delta)` | **First-class CLR-free path.** Applies a delta to the current builder state. Dispatches by variant; `AddObjectType` routes to `ObjectTypeFromDescriptor`. Unknown variants throw `NotSupportedException`. |
 
-`ObjectTypeFromDescriptor` and `ApplyDelta` are the first-class CLR-free authoring seams, not internal-only leftovers. The fluent `Object<T>` / `Interface<T>` surface stays CLR-generic. A SymbolKey-only interface fan-out is **not expressible** (`RationaleCorpusParityTests`: "a SymbolKey-ONLY interface fan-out is NOT expressible") — see [Polyglot Descriptors](/guide/ontology/polyglot-descriptors/#clr-free-and-polymorphic-cannot-combine).
+`ObjectTypeFromDescriptor` and `ApplyDelta` are the first-class CLR-free authoring seams, not internal-only leftovers. The fluent `Object<T>` / `Interface<T>` surface stays CLR-generic. A SymbolKey-only interface fan-out is **not expressible** (`RationaleCorpusParityTests`: "a SymbolKey-ONLY interface fan-out is NOT expressible") — see [Polyglot Descriptors](/bifrost/guide/ontology/polyglot-descriptors/#clr-free-and-polymorphic-cannot-combine).
 
 Most consumers still call `Object`, `Interface`, and `CrossDomainLink` for hand-authored CLR types. Use `ObjectTypeFromDescriptor` / `ApplyDelta` when the type has no loaded CLR type.
 
 ## Related
 
-- [Graph Versioning](/reference/ontology/graph-versioning/) — how the composed graph hashes to a deterministic `Version` once frozen.
-- [Diagnostics: AONT200-series](/reference/diagnostics/aont-200-series/) — drift diagnostics surfaced when hand-authored and ingested contributions disagree.
+- [Graph Versioning](/bifrost/reference/ontology/graph-versioning/) — how the composed graph hashes to a deterministic `Version` once frozen.
+- [Diagnostics: AONT200-series](/bifrost/reference/diagnostics/aont-200-series/) — drift diagnostics surfaced when hand-authored and ingested contributions disagree.

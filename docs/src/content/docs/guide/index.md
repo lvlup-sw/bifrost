@@ -1,22 +1,17 @@
 ---
-title: "Getting Started"
+title: "Build and operate a workflow"
 ---
 
-# Getting Started
+1. [Run three invoices](./first-workflow/). Inspect the timer, the repeated payment and the retry.
+2. [Install the packages](./installation/) for the processes you own.
+3. [Declare the catalog and plan](./workflow-routes/). Give work a pool, a contract and a recovery policy.
+4. [Start a run](./workflow-consumption/). Keep the receipt, reopen by ID and follow committed updates.
+5. [Roll out a change](./change-a-workflow/). Keep the earlier deployment available for active runs.
 
-Declare a workflow as a `[Service]` catalog. Its pools, jobs and schedules are static properties, and each workflow is a class whose node properties are connected in one `Define` method. The source generator compiles the catalog into a versioned service graph. The same graph runs in process on `LocalWorkflowRunner` or durably on PostgreSQL through `Bifrost.Durable`.
+## Model an export
 
-| Guide | What it covers |
-| --- | --- |
-| [Installation](./installation) | Packages for local, durable and HTTP hosts |
-| [Workflow routes](./workflow-routes/) | Declare a catalog, its jobs and its workflow routes, with a complete example |
-| [Change a deployed workflow](./change-a-workflow/) | Know when the graph changes, keep the old activation running and drain it with the run census |
-| [Dispatch policy](./dispatch-policy/) | Pools, work classes and admission |
-| [Caching](./caching/) | Memoized steps and the cache backplane |
-| [Agent selection](./agents) | Thompson sampling for agent routing |
+The [order export](../examples/order-processing/) combines four routing decisions. [Load metadata concurrently](./parallel/), [page through orders](./loops/), [choose whether to preview](./branching/) and [wait for a reviewer](./approvals/).
 
-:::caution[Pages awaiting the 4.0 rewrite]
-The first-workflow, branching, parallel, loop and approval tutorials still show the typed step plans and generated Wolverine sagas, which have been removed. Use the node table in [workflow routes](/bifrost/reference/workflow-routes/) for `Branch`, `Fork`, `Join`, `Loop` and `Approval` until they are rewritten.
-:::
+## Operate the host
 
-For conceptual background, see [Core Concepts](/learn/core-concepts). For API details, consult the [Reference](/reference/).
+Choose a [dispatch policy](./dispatch-policy/), configure [durable storage](../reference/configuration/) or connect [HTTP/2 workers](./server/). Use [traces](./tracing-and-sampling/) to investigate timing and [history](../reference/workflow-history/) to establish which decisions committed.

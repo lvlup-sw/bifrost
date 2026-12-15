@@ -1,5 +1,7 @@
 # Integration Patterns
 
+> Historical design record. For current APIs and deployment guidance, use the [system index](system-index.md).
+
 Bifrost builds on proven .NET infrastructure rather than reinventing durability. This document explains how the library integrates with each component.
 
 ## Overview

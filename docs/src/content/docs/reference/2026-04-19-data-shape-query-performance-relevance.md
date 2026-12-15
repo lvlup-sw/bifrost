@@ -1,4 +1,7 @@
 ---
+pagefind: false
+sidebar:
+  hidden: true
 title: "Research: Data Shape → Query Performance and Relevance in the Ontological Data Fabric"
 ---
 

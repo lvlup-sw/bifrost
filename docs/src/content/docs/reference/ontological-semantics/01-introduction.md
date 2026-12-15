@@ -1,4 +1,7 @@
 ---
+pagefind: false
+sidebar:
+  hidden: true
 title: "Chapter 1: Introduction to Ontological Semantics"
 source: "Nirenburg, S. & Raskin, V. (2004). Ontological Semantics. MIT Press."
 pdf_pages: "6-27"

@@ -1,14 +1,17 @@
 ---
-title: Typed step plans (retired)
-description: Typed step plans and generated Wolverine sagas have been removed. Declare workflows as service catalogs instead.
+title: "Migrate a generated saga"
 ---
 
-Typed step plans (`StepPlan<TState>` on a `[Workflow]` class) and the Wolverine sagas the generator emitted from them have been removed. Bifrost no longer generates sagas.
+The former `StepPlan<TState>` and the current `WorkflowPlan<TState>` use different execution models. The current generator emits a service graph and typed handles. The runtime owns progress.
 
-Declare the workflow as a `[Service]` catalog instead:
+| Previous responsibility | Current declaration |
+| --- | --- |
+| Pure state transformation | A step with a deterministic state projection |
+| External call in a step | A job and a dispatch with explicit recovery semantics |
+| Human decision | An approval with a required grant and rejected route |
+| Generated phase lookup | A saved run ID and a snapshot, plus optional history |
+| Generated command handler | A scoped client operation using the catalog handle |
 
-- Each step that ran an `IWorkflowStep<TState>` becomes a `Step<TState>` node whose `Run` returns the next state, or a `Dispatch` node that sends a job to a worker.
-- A `StepReview` becomes an `Approval` node with a typed `Review`.
-- Branches, forks, joins and loops become `Branch`, `Fork`, `Join` and `Loop<TState>` nodes connected in `Define`.
+Inventory existing payloads and [legacy phase storage](/bifrost/reference/phase-persistence/) before retiring readers. Keep the old host available to drain old runs unless you have verified a data migration. Reusing a name alone cannot convert stored saga documents.
 
-The generator compiles the catalog into a service graph that runs on `LocalWorkflowRunner` or, durably, on `DurableCoordinator`. Follow [workflow routes](../workflow-routes/) for a complete example, and keep the workflow's key, version and state schema when you migrate persisted runs.
+[Declare the replacement](/bifrost/guide/workflow-routes/) and compare the observable decisions with recorded cases from the old application.

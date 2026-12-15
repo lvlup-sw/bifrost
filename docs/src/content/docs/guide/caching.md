@@ -54,4 +54,4 @@ dragonfly --proactor_threads=<cores> --maxmemory=<about 80% of the container> --
 
 ## What not to keep in the cache
 
-The cache can evict or expire anything, so keep only data you can recompute in it. Embeddings and memoized step results are content-addressed, which makes them a good fit. Embeddings keep a 7-day L2 expiration and step results keep the ledger's expiration. Both cap the cache's own L1 copy. Thompson-sampling beliefs are state, not cache. Use `AddPostgresBeliefStore` for them, as described in [Agents](./agents/).
+The cache can evict or expire anything, so keep only data you can recompute in it. Embeddings and memoized step results are content-addressed, which makes them a good fit. Embeddings keep a 7-day L2 expiration and step results keep the ledger's expiration. Both cap the cache's own L1 copy. Thompson-sampling beliefs are state, not cache. Use `AddPostgresBeliefStore` for them, as described in [Agents](../agents/).

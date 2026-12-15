@@ -15,7 +15,7 @@ therefore prove whether one action may safely follow another instead of parsing
 display strings or assuming that a declared write produces a particular value.
 
 This surface is source-breaking in Bifrost 3.0. See the
-[3.0 migration guide](/guide/ontology/migration-v3/) before upgrading an
+[3.0 migration guide](/bifrost/guide/ontology/migration-v3/) before upgrading an
 existing ontology.
 
 The design deliberately keeps the language restricted so proof remains
@@ -723,7 +723,7 @@ locals, statically initialized immutable collections, nested `Sequential` calls,
 `ActionCalculus.Sequential` calls. Arbitrary helper methods and mutable
 collections remain runtime checked. Graph freeze is the exact merged-graph
 backstop and reports coverage over concrete executable actions. See the
-[AONT200-series reference](/reference/diagnostics/aont-200-series/) for fixes
+[AONT200-series reference](/bifrost/reference/diagnostics/aont-200-series/) for fixes
 and full ontology messages. See the
-[workflow diagnostic reference](/reference/diagnostics/agwf-agsr/#workflow-binding-diagnostics)
+[workflow diagnostic reference](/bifrost/reference/diagnostics/agwf-agsr/#workflow-binding-diagnostics)
 for the binding-specific remediations.

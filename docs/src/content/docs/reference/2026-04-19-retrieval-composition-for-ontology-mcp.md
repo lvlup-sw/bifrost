@@ -1,4 +1,7 @@
 ---
+pagefind: false
+sidebar:
+  hidden: true
 title: "Design: Retrieval Composition for the Ontology MCP Endpoint"
 ---
 
@@ -515,7 +518,7 @@ Sequencing constraint: **Bifrost 2.6.0 must ship before Basileus can start.** Mi
 - [Design: Ingest Ontology From Source](/bifrost/reference/2026-04-19-ingest-ontology-from-source/) — §§4.4, 4.4.2 (metadata + pgvector HNSW)
 - Research: Ontology Ingestion Cost Analysis — cost envelope
 - Data Fabric & Ontology Context — three-phase context assembly
-- [`IReranker` interface](../../shared/Basileus.AgentHost.Abstractions/DataFabric/IReranker.cs) — existing contract
+- `shared/Basileus.AgentHost.Abstractions/DataFabric/IReranker.cs` — existing contract
 - [Azure AI Foundry — Cohere Rerank v3.5](https://ai.azure.com/catalog/models/Cohere-rerank-v3.5)
 - [Azure AI Search — Hybrid Search Overview](https://learn.microsoft.com/azure/search/hybrid-search-overview)
 - [ParadeDB — Hybrid Search in PostgreSQL](https://www.paradedb.com/blog/hybrid-search-in-postgresql-the-missing-manual)

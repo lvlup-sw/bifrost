@@ -69,7 +69,7 @@ Compare canonical JSON and graph digests before rollout. Keep the prior coordina
 | New two-visit reminder above | 1 | 0 | 0 | 0 |
 | Three dispatches and silent finish, original control | 4 | 4 | 4 | 0 |
 
-Both concise examples replace a nested policy with one direct retry argument. The full example in `samples/Bifrost.SleepAndSignals` keeps one named method so inline lambdas and named bindings appear together. The workflow and sender share `ReminderCatalog.PaymentReceived`, a `WorkflowSignal<PaymentReceived>` that pairs `billing.payment-received` with the version 1 payload contract. When migrating, verify that the compiled signal name, payload schema, version, timeout and delivery trace stay the same. A waiting invoice cannot establish dispatch-only kernel eligibility. For #528, compare the three-dispatch control with identical route and host settings on both adapters.
+Both concise examples replace a nested policy with one direct retry argument. The full example in `samples/Bifrost.SleepAndSignals` keeps one named method so inline lambdas and named bindings appear together. The workflow and sender share `ReminderCatalog.PaymentReceived`, a `WorkflowSignal<PaymentReceived>` that pairs `billing.payment-received` with the version 1 payload contract. When migrating, verify that the compiled signal name, payload schema, version, timeout and delivery trace stay the same. A waiting invoice cannot establish dispatch-only kernel eligibility. See [kernel eligibility](/bifrost/reference/configuration/) before benchmarking a deployment.
 
 ### Keep decisions deterministic
 

@@ -1,5 +1,7 @@
 # Bifrost
 
+> Historical design record. For current APIs and deployment guidance, use the [system index](system-index.md).
+
 **A Design Document for Deterministic Agentic Workflow Orchestration**
 
 Version 2.0 | Status: Implemented (MVP)
@@ -113,7 +115,7 @@ The following features were intentionally deferred from the MVP. They are the co
 | OnFailure Handler Emitter | Manual Wolverine handlers for compensation |
 | Auto Projections | Manual Marten projection registration |
 
-See [Deferred Features](./deferred-features.md) for detailed workarounds.
+See [Deferred Features](../plans/archive/deferred-features.md) for detailed workarounds.
 
 ---
 
@@ -1299,7 +1301,7 @@ This generates:
 - **Handler:** ONE `AnalyzeStepHandler` (shared by step TYPE - Wolverine routes by message type)
 - **Commands/Events:** ONE `ExecuteAnalyzeStepWorkerCommand` and `AnalyzeStepCompleted` (shared by TYPE)
 
-Without instance names, duplicate step types in Fork paths (or linear flow) trigger AGWF003 compile-time error. See [Step Deduplication Constraints](./archive/step-deduplication-constraints.md) for full architectural details.
+Without instance names, duplicate step types in Fork paths (or linear flow) trigger AGWF003 compile-time error. See [Step Deduplication Constraints](../plans/archive/step-deduplication-constraints.md) for full architectural details.
 
 ### Escape Hatch to Explicit Graph
 
@@ -1361,8 +1363,8 @@ The result is a framework that makes building production-grade AI agent workflow
 
 ### Implementation Documentation
 
-- [Implementation Roadmap](./archive/implementation-roadmap.md) - 12 milestones of workflow library development
-- [Deferred Features](./deferred-features.md) - Features deferred from MVP with workarounds
+- [Implementation Roadmap](../plans/archive/implementation-roadmap.md) - 12 milestones of workflow library development
+- [Deferred Features](../plans/archive/deferred-features.md) - Features deferred from MVP with workarounds
 
 ### External References
 
