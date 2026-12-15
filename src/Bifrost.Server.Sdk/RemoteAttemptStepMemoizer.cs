@@ -265,6 +265,8 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
 
     private static void ValidateSchema(RemoteAttemptStepKey key, string? storedSchemaId, string? expectedSchemaId)
     {
+        if (storedSchemaId == "bifrost:operation-quota.v1")
+            throw new InvalidOperationException("This step belongs to a metered operation.");
         if (storedSchemaId is not null &&
             expectedSchemaId is not null &&
             !string.Equals(storedSchemaId, expectedSchemaId, StringComparison.Ordinal))

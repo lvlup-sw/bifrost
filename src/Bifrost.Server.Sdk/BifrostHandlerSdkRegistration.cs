@@ -173,6 +173,23 @@ public sealed class BifrostHandlerRegistry
         Func<HandlerAttemptContext, TInput, CancellationToken, ValueTask<TResult>> handler,
         string inputSchemaId = "bifrost.json",
         string resultSchemaId = "bifrost.json")
+        => this.RegisterJob(jobName, jobVersion, handler, inputSchemaId, resultSchemaId, null, null);
+
+    /// <summary>Registers a metered job whose handler may safely re-enter after a quota wait.</summary>
+    /// <remarks>Use stable keys for every effect. Only signed metered requests with the same policy may run this handler.</remarks>
+    public BifrostHandlerRegistry AddMeteredJobHandler<TInput, TResult>(
+        string jobName, int jobVersion, string operationPolicy, string activationId,
+        Func<HandlerAttemptContext, TInput, CancellationToken, ValueTask<TResult>> handler,
+        string inputSchemaId, string resultSchemaId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(operationPolicy);
+        ArgumentException.ThrowIfNullOrWhiteSpace(activationId);
+        return this.RegisterJob(jobName, jobVersion, handler, inputSchemaId, resultSchemaId, operationPolicy, activationId);
+    }
+
+    private BifrostHandlerRegistry RegisterJob<TInput, TResult>(
+        string jobName, int jobVersion, Func<HandlerAttemptContext, TInput, CancellationToken, ValueTask<TResult>> handler,
+        string inputSchemaId, string resultSchemaId, string? operationPolicy, string? activationId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(jobName);
         ArgumentOutOfRangeException.ThrowIfLessThan(jobVersion, 1);
@@ -214,7 +231,7 @@ public sealed class BifrostHandlerRegistry
                 }
 
                 return JsonSerializer.SerializeToElement(typedResult, resultTypeInfo);
-            });
+            }, operationPolicy, activationId);
         return this;
     }
 
@@ -414,7 +431,7 @@ public sealed class BifrostHandlerRegistry
         int JobVersion,
         string InputSchemaId,
         string ResultSchemaId,
-        Func<HandlerAttemptContext, JsonElement, CancellationToken, ValueTask<JsonElement>> Handler);
+        Func<HandlerAttemptContext, JsonElement, CancellationToken, ValueTask<JsonElement>> Handler, string? OperationPolicy = null, string? ActivationId = null);
 
     internal sealed record RegisteredWorkflowEntry(
         string WorkflowName,
@@ -550,12 +567,20 @@ public static class BifrostHandlerSdkRegistration
             _ = await http.Response.BodyWriter.FlushAsync(http.RequestAborted);
         });
 
-        group.MapPost("/steps:execute", async (
-            HttpContext http,
-            BifrostHandlerSdkOptions options,
-            BifrostHandlerRegistry registry,
-            ServerCallbackHttpClientHolder clientHolder) =>
+        group.MapPost("/steps:execute", (HttpContext http, BifrostHandlerSdkOptions options,
+            BifrostHandlerRegistry registry, ServerCallbackHttpClientHolder clients) => ExecuteStepAsync(http, options, registry, clients, false));
+        group.MapPost("/steps:executeMetered", (HttpContext http, BifrostHandlerSdkOptions options,
+            BifrostHandlerRegistry registry, ServerCallbackHttpClientHolder clients) => ExecuteStepAsync(http, options, registry, clients, true));
+
+        async Task ExecuteStepAsync(HttpContext http, BifrostHandlerSdkOptions options, BifrostHandlerRegistry registry,
+            ServerCallbackHttpClientHolder clientHolder, bool metered)
         {
+            if (metered && (options.TransportSigningKey.IsEmpty || options.ServerBaseUri is null || options.AllowUnacknowledgedStreamMemos))
+            {
+                http.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+
             if (options.RequireClientCertificate || !options.TransportSigningKey.IsEmpty)
             {
                 var authFailure = await VerifyInboundTransportAsync(
@@ -569,7 +594,9 @@ public static class BifrostHandlerSdkRegistration
                 }
             }
 
-            var request = await ReadStepExecuteRequestAsync(http, http.RequestAborted);
+            var request = metered
+                ? await JsonSerializer.DeserializeAsync(http.Request.Body, SdkWireJson.StepExecuteRequestV1, http.RequestAborted)
+                : await ReadStepExecuteRequestAsync(http, http.RequestAborted);
             if (request is null)
             {
                 http.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -592,6 +619,14 @@ public static class BifrostHandlerSdkRegistration
                 return;
             }
 
+            if (metered != (jobEntry.OperationPolicy is not null) || request.OperationPolicy != jobEntry.OperationPolicy ||
+                request.OperationActivationId != jobEntry.ActivationId ||
+                (metered && request.ProtocolVersion != "1.0"))
+            {
+                http.Response.StatusCode = StatusCodes.Status409Conflict;
+                return;
+            }
+
             Uri? serverUri = options.ServerBaseUri;
             HttpClient? callbackClient = serverUri is not null ? clientHolder.Client : null;
             http.Response.StatusCode = StatusCodes.Status200OK;
@@ -602,7 +637,7 @@ public static class BifrostHandlerSdkRegistration
                 options,
                 callbackClient,
                 serverUri,
-                http.Response.BodyWriter);
+                http.Response.BodyWriter, http.RequestAborted);
 
             try
             {
@@ -620,6 +655,12 @@ public static class BifrostHandlerSdkRegistration
                     }
 
                     JsonElement outputElement = await handlerVt;
+                    if (metered)
+                    {
+                        await attemptContext.DrainOperationsAsync();
+                        attemptContext.ThrowIfDeferred();
+                    }
+
                     if (outputElement.ValueKind == JsonValueKind.Undefined)
                     {
                         throw new InvalidOperationException(
@@ -676,6 +717,7 @@ public static class BifrostHandlerSdkRegistration
                 }
                 finally
                 {
+                    if (metered) await attemptContext.DrainOperationsAsync();
                     heartbeatTimer?.Dispose();
                     if (heartbeatPump is not null)
                     {
@@ -689,7 +731,7 @@ public static class BifrostHandlerSdkRegistration
             {
                 attemptContext.DisposeWriteGate();
             }
-        });
+        }
 
         group.MapPost("/bindings:evaluate", async (
             HttpContext http,
@@ -2597,6 +2639,8 @@ internal static class SdkWireJson
 [JsonSerializable(typeof(StepContinuationContextV1))]
 [JsonSerializable(typeof(HandlerMemoEntryV1))]
 [JsonSerializable(typeof(WorkflowInferenceEvidenceV1))]
+[JsonSerializable(typeof(OperationCallbackRequestV1))]
+[JsonSerializable(typeof(OperationCallbackResponseV1))]
 [JsonSerializable(typeof(EffectAuthorizeRequestV1))]
 [JsonSerializable(typeof(EffectAuthorizeResponseV1))]
 [JsonSerializable(typeof(EffectObserveRequestV1))]

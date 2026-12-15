@@ -40,6 +40,9 @@ public sealed record LocalPoolLimits
     /// Pools sharing a dependency within the dispatcher must declare the same limit.</summary>
     public IReadOnlyDictionary<string, int>? DependencyLimits { get; init; }
 
+    /// <summary>Gets the shared rate and concurrency budgets for this pool's declared operation dependencies.</summary>
+    public IReadOnlyDictionary<string, LocalOperationQuota>? OperationQuotas { get; init; }
+
     /// <summary>Overrides the automatic stripe count for a pool declaring relaxed priority.</summary>
     public int? RelaxedStripeCount { get; init; }
 

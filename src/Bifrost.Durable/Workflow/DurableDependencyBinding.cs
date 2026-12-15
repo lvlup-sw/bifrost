@@ -63,6 +63,15 @@ public sealed class DurableDependencyBinding
             resources.ToFrozenDictionary(StringComparer.Ordinal), allowUnkeyed);
     }
 
+    internal bool RequiresResource => !allowUnkeyed && Resources.Count > 0;
+
+    internal OperationResource SelectOperation(ReadOnlySpan<byte> input)
+    {
+        if (projection(input) is not { } key || !Resources.TryGetValue(key, out var quota))
+            throw new UnregisteredDependencyException();
+        return new(key, quota);
+    }
+
     internal DurableJobRoute Select(DurableJobRoute route, ReadOnlySpan<byte> input)
     {
         var key = projection(input);
@@ -75,3 +84,5 @@ public sealed class DurableDependencyBinding
 }
 
 internal sealed class UnregisteredDependencyException() : InvalidOperationException("The selected dependency resource is not enrolled.");
+
+internal sealed record OperationResource(string Key, DurableDependencyQuota Quota);

@@ -272,6 +272,15 @@ public sealed partial class DurableOutcomeWriter(
         }
     }
 
+    private static async Task CompleteStandaloneAsync(WorkflowTransactionContext context, WorkflowVisitDocument document,
+        AllocationOutcomeReceipt receipt, DurableTypedResult? result, CancellationToken cancellationToken)
+    {
+        if (document.Visit.Intent.Node == "batch")
+            await WorkflowBatchGroup.SettleAsync(context, document, receipt.Outcome.Kind, result?.Value, cancellationToken);
+        var phase = receipt.Outcome.Kind == AllocationOutcomeKind.ReviewRequired ? DispatchPhase.AwaitingReview : DispatchPhase.Completed;
+        context.Documents.Store(document with { Visit = document.Visit with { Phase = phase, LastOutcomeRevision = receipt.Revision } });
+    }
+
     /// <remarks>A carried step completes its run's carrier allocator row while recording results and continuations under its own step identity.</remarks>
     private Task<OutcomeResult> WriteAsync(
         DispatchAddress address, Guid workId, AllocationOutcome outcome, DurableTypedResult? result,
@@ -461,8 +470,7 @@ public sealed partial class DurableOutcomeWriter(
 
         if (document.Origin is not null)
         {
-            var phase = receipt.Outcome.Kind == AllocationOutcomeKind.ReviewRequired ? DispatchPhase.AwaitingReview : DispatchPhase.Completed;
-            context.Documents.Store(document with { Visit = document.Visit with { Phase = phase, LastOutcomeRevision = receipt.Revision } });
+            await CompleteStandaloneAsync(context, document, receipt, result, cancellationToken);
             return committed;
         }
 
@@ -670,7 +678,9 @@ public sealed partial class DurableOutcomeWriter(
             computedDigest = canonicalDigest;
         }
 
-        if (!readers.Accepts(result.Schema, executable.ResultReaderDigest, result.Value))
+        var batch = intent.Node == "batch" && transactions.DispatchRoutes?.BatchPolicyFor(intent.Run.GraphDigest, intent.Job) is not null;
+        if (!(batch ? WorkflowBatchGroup.Accepts(result.Value, readers, result.Schema, executable.ResultReaderDigest)
+            : readers.Accepts(result.Schema, executable.ResultReaderDigest, result.Value)))
         {
             throw new ArgumentException("The result does not match the activation's pinned result contract.", nameof(result));
         }

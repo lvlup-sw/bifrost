@@ -68,6 +68,8 @@ public static class DurableProducerRegistration
             sp.GetRequiredService<DurableDispatchRoutes>(), sp.GetRequiredService<IJobStartPolicy>(),
             sp.GetServices<RemoteJobInput>(), sp.GetRequiredService<IDocumentStore>(), DurableWorkflowRegistration.DataSource(sp), sp.GetRequiredService<DurableProducerCatalog>(),
             sp.GetRequiredService<DurableDispatcher>(), window));
+        services.AddHostedService<DurableBatchDispatcher>();
+        services.TryAddScoped<IBatchItemStore>(sp => sp.GetRequiredService<DurableStandaloneJobStore>());
         services.TryAddScoped<IStandaloneJobStore>(sp => sp.GetRequiredService<DurableStandaloneJobStore>());
         DurableDependencyHistory.Register(services);
         services.TryAddScoped<IStandaloneJobCapabilities, DurableJobCapabilities>();

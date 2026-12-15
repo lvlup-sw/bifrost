@@ -38,8 +38,15 @@ internal static partial class Catalog
         HandlerKey = "catalog.send",
         Recovery = JobRecovery.Idempotent,
         Dependency = "upstream",
+        OperationDependencies = ["supplier"],
         ReceiptRetention = TimeSpan.FromDays(5),
         StandaloneRetry = new(4, TimeSpan.FromSeconds(3)),
+    };
+
+    public static Job<int, string> Import { get; } = new("import", 1)
+    {
+        Pool = Fifo,
+        Batch = new() { KeySelector = "account.v1", MaxItems = 3, MaxAge = TimeSpan.FromSeconds(5), MaxBytes = 1024, MaxAttempts = 2 },
     };
 
     public static Schedule<int> Calendar { get; } = new("calendar", 1)

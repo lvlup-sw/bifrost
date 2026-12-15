@@ -14,6 +14,7 @@ internal static class JobHttpProtocol
     internal const string StandaloneStart = "/jobs/start";
     internal const string StandaloneCapabilitiesPattern = "/jobs/start/{service}/{job}/{version:long:min(1)}/capabilities";
     internal const string StandaloneResultPattern = "/jobs/start/by-work/{service}/{job}/{version:long:min(1)}/{workId:guid}/result";
+    internal const string BatchItemPattern = "/jobs/start/by-work/{service}/{job}/{version:long:min(1)}/{workId:guid}/batch";
     internal const string StandaloneStatusPattern = "/jobs/start/by-work/{service}/{job}/{version:long:min(1)}/{workId:guid}/status";
     internal const string StandaloneReceipt = "/jobs/start/receipt";
     internal const string ReceiptLookup = "/receipts/lookup";

@@ -135,6 +135,24 @@ public static class SupervisorRegistration
                 ?? throw new InvalidOperationException("DurableDispatchRoutes route table could not be read.");
             foreach (var route in registeredRoutes.Values)
             {
+                if (route.Batch is not null)
+                {
+                    var batchLauncher = services.GetService<IsolatedWorkerLaunchers>()?.Find(route.Job.Name) ??
+                        services.GetRequiredService<IIsolatedWorkerLauncher>();
+                    if (batchLauncher is not InProcessWorkerLauncher)
+                        throw new InvalidOperationException("Batch routes require a supervised in-process batch handler.");
+                }
+
+                if (route.OperationBindings.Count != 0)
+                {
+                    var launcher = services.GetService<IsolatedWorkerLaunchers>()?.Find(route.Job.Name) ??
+                        services.GetRequiredService<IIsolatedWorkerLauncher>();
+                    if (launcher is not InProcessWorkerLauncher || services.GetService<IWorkerEffectPlan>() is not IWorkerHandlerReentryPlan ||
+                        !services.GetRequiredService<DurableWorkerHandlers>().SupportsOperations(route) ||
+                        route.OperationBindings.Values.Any(binding => binding.Resources.ContainsKey(limits.Budget)))
+                        throw new InvalidOperationException("Metered routes require a replay-safe in-process worker and distinct supervisor budget.");
+                }
+
                 if (route.LaunchSpend is { } routeLaunchSpend && routeLaunchSpend > limits.SpendLimit)
                 {
                     throw new InvalidOperationException(

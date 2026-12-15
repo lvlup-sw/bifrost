@@ -1,1 +1,113 @@
 #nullable enable
+Bifrost.Execution.BatchBinding<T>
+Bifrost.Execution.BatchBinding<T>.Input.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>!
+Bifrost.Execution.BatchBinding<T>.Input.init -> void
+Bifrost.Execution.BatchBinding<T>.KeySelector.get -> string!
+Bifrost.Execution.BatchBinding<T>.KeySelector.init -> void
+Bifrost.Execution.BatchBinding<T>.Pending.get -> int
+Bifrost.Execution.BatchBinding<T>.Pending.init -> void
+Bifrost.Execution.BatchBinding<T>.PendingPerKey.get -> int
+Bifrost.Execution.BatchBinding<T>.PendingPerKey.init -> void
+Bifrost.Execution.BatchBinding<T>.Select.get -> System.Func<T, string!>!
+Bifrost.Execution.BatchBinding<T>.Select.init -> void
+Bifrost.Execution.BatchDisposition
+Bifrost.Execution.BatchDisposition.Cancelled = 4 -> Bifrost.Execution.BatchDisposition
+Bifrost.Execution.BatchDisposition.Expired = 5 -> Bifrost.Execution.BatchDisposition
+Bifrost.Execution.BatchDisposition.Failed = 1 -> Bifrost.Execution.BatchDisposition
+Bifrost.Execution.BatchDisposition.Retry = 2 -> Bifrost.Execution.BatchDisposition
+Bifrost.Execution.BatchDisposition.ReviewRequired = 3 -> Bifrost.Execution.BatchDisposition
+Bifrost.Execution.BatchDisposition.Succeeded = 0 -> Bifrost.Execution.BatchDisposition
+Bifrost.Execution.BatchFlushReason
+Bifrost.Execution.BatchFlushReason.Age = 2 -> Bifrost.Execution.BatchFlushReason
+Bifrost.Execution.BatchFlushReason.Bytes = 1 -> Bifrost.Execution.BatchFlushReason
+Bifrost.Execution.BatchFlushReason.Count = 0 -> Bifrost.Execution.BatchFlushReason
+Bifrost.Execution.BatchFlushReason.Drain = 4 -> Bifrost.Execution.BatchFlushReason
+Bifrost.Execution.BatchFlushReason.Retry = 3 -> Bifrost.Execution.BatchFlushReason
+Bifrost.Execution.BatchMember<T>
+Bifrost.Execution.BatchMember<T>.BatchMember(System.Guid Id, T Input) -> void
+Bifrost.Execution.BatchMember<T>.Id.get -> System.Guid
+Bifrost.Execution.BatchMember<T>.Id.init -> void
+Bifrost.Execution.BatchMember<T>.Input.get -> T
+Bifrost.Execution.BatchMember<T>.Input.init -> void
+Bifrost.Execution.BatchOutcome<T>
+Bifrost.Execution.BatchOutcome<T>.BatchOutcome(System.Guid Id, Bifrost.Execution.BatchDisposition Disposition, T? Value = default(T?), string? Reason = null) -> void
+Bifrost.Execution.BatchOutcome<T>.Disposition.get -> Bifrost.Execution.BatchDisposition
+Bifrost.Execution.BatchOutcome<T>.Disposition.init -> void
+Bifrost.Execution.BatchOutcome<T>.Id.get -> System.Guid
+Bifrost.Execution.BatchOutcome<T>.Id.init -> void
+Bifrost.Execution.BatchOutcome<T>.Reason.get -> string?
+Bifrost.Execution.BatchOutcome<T>.Reason.init -> void
+Bifrost.Execution.BatchOutcome<T>.Value.get -> T?
+Bifrost.Execution.BatchOutcome<T>.Value.init -> void
+Bifrost.Execution.BatchRequest<T>
+Bifrost.Execution.BatchRequest<T>.BatchRequest(System.Guid Id, string! Key, System.Collections.Immutable.ImmutableArray<Bifrost.Execution.BatchMember<T>!> Members) -> void
+Bifrost.Execution.BatchRequest<T>.Id.get -> System.Guid
+Bifrost.Execution.BatchRequest<T>.Id.init -> void
+Bifrost.Execution.BatchRequest<T>.Key.get -> string!
+Bifrost.Execution.BatchRequest<T>.Key.init -> void
+Bifrost.Execution.BatchRequest<T>.Members.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Execution.BatchMember<T>!>
+Bifrost.Execution.BatchRequest<T>.Members.init -> void
+Bifrost.Execution.JobAttemptContext.RunAsync<T>(string! stepKey, Bifrost.Execution.OperationDependency! dependency, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>! typeInfo, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<T>>! action, string! schemaId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T>
+Bifrost.Execution.LocalBatchProducer<T, TResult>
+Bifrost.Execution.LocalBatchProducer<T, TResult>.Cancel(string! tenant, string! scope, string! deliveryKey) -> Bifrost.Execution.LocalBatchReceipt<TResult>?
+Bifrost.Execution.LocalBatchProducer<T, TResult>.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Bifrost.Execution.LocalBatchProducer<T, TResult>.Find(string! tenant, string! scope, string! deliveryKey) -> Bifrost.Execution.LocalBatchReceipt<TResult>?
+Bifrost.Execution.LocalBatchProducer<T, TResult>.TrySubmit(string! tenant, string! scope, string! deliveryKey, T input, System.DateTimeOffset deadline, Bifrost.Execution.PoolWorkClass workClass = Bifrost.Execution.PoolWorkClass.Batch) -> Bifrost.Execution.LocalBatchReceipt<TResult>?
+Bifrost.Execution.LocalBatchReceipt<T>
+Bifrost.Execution.LocalBatchReceipt<T>.Attempts.get -> int
+Bifrost.Execution.LocalBatchReceipt<T>.Attempts.init -> void
+Bifrost.Execution.LocalBatchReceipt<T>.BatchId.get -> System.Guid?
+Bifrost.Execution.LocalBatchReceipt<T>.BatchId.init -> void
+Bifrost.Execution.LocalBatchReceipt<T>.CancellationRequested.get -> bool
+Bifrost.Execution.LocalBatchReceipt<T>.CancellationRequested.init -> void
+Bifrost.Execution.LocalBatchReceipt<T>.Completion.get -> System.Threading.Tasks.Task<Bifrost.Execution.BatchOutcome<T>!>!
+Bifrost.Execution.LocalBatchReceipt<T>.Completion.init -> void
+Bifrost.Execution.LocalBatchReceipt<T>.FlushReason.get -> Bifrost.Execution.BatchFlushReason?
+Bifrost.Execution.LocalBatchReceipt<T>.FlushReason.init -> void
+Bifrost.Execution.LocalBatchReceipt<T>.Id.get -> System.Guid
+Bifrost.Execution.LocalBatchReceipt<T>.Id.init -> void
+Bifrost.Execution.LocalBatchReceipt<T>.LocalBatchReceipt(System.Guid Id, System.Guid? BatchId, Bifrost.Execution.BatchFlushReason? FlushReason, int Attempts, bool CancellationRequested, System.Threading.Tasks.Task<Bifrost.Execution.BatchOutcome<T>!>! Completion) -> void
+Bifrost.Execution.LocalDispatcher.AddBatchProducer<T, TResult>(Bifrost.Execution.TypedJob<T, TResult>! job, Bifrost.Execution.BatchBinding<T>! binding, int retainedReceipts) -> Bifrost.Execution.LocalBatchProducer<T, TResult>!
+Bifrost.Execution.LocalOperationQuota
+Bifrost.Execution.LocalOperationQuota.Burst.get -> int
+Bifrost.Execution.LocalOperationQuota.Burst.init -> void
+Bifrost.Execution.LocalOperationQuota.MaximumConcurrent.get -> int
+Bifrost.Execution.LocalOperationQuota.MaximumConcurrent.init -> void
+Bifrost.Execution.LocalOperationQuota.StartsPerSecond.get -> decimal
+Bifrost.Execution.LocalOperationQuota.StartsPerSecond.init -> void
+Bifrost.Execution.LocalPoolLimits.OperationQuotas.get -> System.Collections.Generic.IReadOnlyDictionary<string!, Bifrost.Execution.LocalOperationQuota!>?
+Bifrost.Execution.LocalPoolLimits.OperationQuotas.init -> void
+Bifrost.Execution.OperationDependency
+Bifrost.Execution.OperationDependency.Name.get -> string!
+Bifrost.Execution.OperationDependency.OperationDependency(string! name) -> void
+Bifrost.Execution.WorkerBindings.AddBatchHandler<T, TResult>(Bifrost.Execution.TypedJob<T, TResult>! job, string! handlerBinding, System.Func<Bifrost.Execution.JobAttemptContext!, Bifrost.Execution.BatchRequest<T>!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<System.Collections.Immutable.ImmutableArray<Bifrost.Execution.BatchOutcome<TResult>!>>>! handler) -> Bifrost.Execution.WorkerBindings!
+Bifrost.Execution.WorkerBindings.BindResumable<TRequest, TResult>(Bifrost.Execution.TypedJob<TRequest, TResult>! job, string! handlerBinding, System.Func<Bifrost.Execution.JobAttemptContext!, TRequest, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<TResult>>! handler) -> Bifrost.Execution.WorkerBindings!
+Bifrost.Services.BatchPolicy
+Bifrost.Services.BatchPolicy.KeySelector.get -> string!
+Bifrost.Services.BatchPolicy.KeySelector.init -> void
+Bifrost.Services.BatchPolicy.MaxAge.get -> System.TimeSpan
+Bifrost.Services.BatchPolicy.MaxAge.init -> void
+Bifrost.Services.BatchPolicy.MaxAttempts.get -> int
+Bifrost.Services.BatchPolicy.MaxAttempts.init -> void
+Bifrost.Services.BatchPolicy.MaxBytes.get -> int
+Bifrost.Services.BatchPolicy.MaxBytes.init -> void
+Bifrost.Services.BatchPolicy.MaxItems.get -> int
+Bifrost.Services.BatchPolicy.MaxItems.init -> void
+Bifrost.Services.Compilation.DispatchJobContract.Batch.get -> Bifrost.Services.BatchPolicy?
+Bifrost.Services.Compilation.DispatchJobContract.Batch.init -> void
+Bifrost.Services.Compilation.DispatchJobContract.OperationDependencies.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Services.Compilation.DispatchJobContract.OperationDependencies.init -> void
+Bifrost.Services.Compilation.WorkerJobContract.Batch.get -> Bifrost.Services.BatchPolicy?
+Bifrost.Services.Compilation.WorkerJobContract.Batch.init -> void
+Bifrost.Services.Compilation.WorkerJobContract.OperationDependencies.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Services.Compilation.WorkerJobContract.OperationDependencies.init -> void
+Bifrost.Services.JobDefinition.Batch.get -> Bifrost.Services.BatchPolicy?
+Bifrost.Services.JobDefinition.Batch.init -> void
+Bifrost.Services.JobDefinition.OperationDependencies.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Services.JobDefinition.OperationDependencies.init -> void
+Bifrost.Services.Routes.Job<TRequest, TResult>.Batch.get -> Bifrost.Services.BatchPolicy?
+Bifrost.Services.Routes.Job<TRequest, TResult>.Batch.init -> void
+Bifrost.Services.Routes.Job<TRequest, TResult>.OperationDependencies.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Services.Routes.Job<TRequest, TResult>.OperationDependencies.init -> void
+const Bifrost.Execution.OperationDependency.Capability = "operation-quota.v1" -> string!
+const Bifrost.Services.BatchPolicy.Capability = "keyed-batch.v1" -> string!

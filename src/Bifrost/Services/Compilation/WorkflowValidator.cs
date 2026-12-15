@@ -137,6 +137,8 @@ internal static partial class GraphValidator
                     }
                     else
                     {
+                        if (compJob.Batch is not null)
+                            Add(errors, "BF121", $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/dispatch/job", "A batch job cannot serve as compensation.");
                         if (compDispatch.Retry is { } budget && Retry.Error(budget.MaxAttempts, budget.Delay, compJob.Recovery) is { } error)
                         {
                             Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/dispatch/retry", error);
@@ -649,6 +651,9 @@ internal static partial class GraphValidator
             Add(errors, "BF104", $"{wfPrefix}/nodes/{DisplayId(node.Key)}/job", "The versioned dispatch job was not declared.");
             return;
         }
+
+        if (job.Batch is not null)
+            Add(errors, "BF121", $"{wfPrefix}/nodes/{DisplayId(node.Key)}/job", "A batch job accepts independent producer submissions only.");
 
         if (!IsValidBinding1(dispatch.Request, job.InputSchema, state))
         {

@@ -11,6 +11,31 @@ using Bifrost.Execution.Continuation;
 
 internal static class SubmissionPolicyProof
 {
+    internal static async Task VerifyImportAsync(IJobClient client, JobHandle<int, int> job,
+        System.Collections.Concurrent.ConcurrentQueue<BatchRequest<int>> requests, CancellationToken ct)
+    {
+        int[] inputs = [1, 2, 3, 4, 101];
+        foreach (int row in inputs)
+            if (await client.StartJobAsync(job, row, $"row-{row}", ct) is not JobStartResult<int>.Accepted { Replayed: false })
+                throw new InvalidOperationException("Bulk importer rejected an eligible row.");
+
+        foreach (int row in inputs)
+        {
+            var recovered = (JobStartResult<int>.Accepted)await client.RecoverAsync(job, $"row-{row}", ct);
+            var ticket = recovered.Ticket;
+            while (await client.GetResultAsync(ticket, ct) is null)
+                await Task.Delay(25, ct);
+            var item = await client.GetBatchItemAsync(ticket, ct);
+            if ((await client.GetResultAsync(ticket, ct))!.Value != row || item is not { Attempts: 1 } ||
+                item.FlushReason != (row <= 3 ? "Count" : "Age"))
+                throw new InvalidOperationException("One row did not recover its original group and result.");
+        }
+
+        if (requests.Count != 3 || requests.SelectMany(batch => batch.Members).Select(member => member.Id).Distinct().Count() != 5)
+            throw new InvalidOperationException("Unexpected supplier requests or duplicate members.");
+        Console.WriteLine("PASS bulk importer, five independent receipts from three metered requests.");
+    }
+
     internal static async Task VerifyAsync(string database, string pool, string graph, JobHandle<int,int> job,
         Func<DurableSubmissionBinding,IHost> host, IReadOnlyDictionary<int, DurableSubmittedWork> seenWork,
         Func<int,bool> seen, CancellationToken ct)

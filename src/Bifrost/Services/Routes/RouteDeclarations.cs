@@ -98,6 +98,11 @@ public sealed class Job<TRequest, TResult>(string key, int version) : IScheduleT
     public JobRecovery Recovery { get; init; }
     /// <summary>Gets the logical dependency that deployment supplies.</summary>
     public string? Dependency { get; init; }
+    /// <summary>Gets the optional policy for grouping independent submissions into one handler call.</summary>
+    public BatchPolicy? Batch { get; init; }
+
+    /// <summary>Gets the logical resources metered at individual operation starts. Use a collection of unique names.</summary>
+    public System.Collections.Immutable.ImmutableArray<string> OperationDependencies { get; init; }
     /// <summary>Gets the minimum retention for job receipts.</summary>
     public TimeSpan? ReceiptRetention { get; init; }
     /// <summary>Gets the attempt budget for a durable standalone invocation.</summary>

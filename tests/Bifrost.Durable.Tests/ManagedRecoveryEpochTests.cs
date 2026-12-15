@@ -228,7 +228,9 @@ public sealed class ManagedRecoveryEpochTests
 
     [Test]
     [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
-    public async Task StageWorkloadReceiptAsync_RowNamesAnotherTimeline_RefusesTheWrite()
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task StageWorkloadReceiptAsync_RowNamesAnotherClusterOrTimeline_RefusesTheWrite(bool changeCluster)
     {
         var connection = await CreateDatabaseAsync(Primary);
         try
@@ -237,10 +239,9 @@ public sealed class ManagedRecoveryEpochTests
             var gate = Gate(workload, "promoted-copy", HighWaterDirectory());
             var epoch = await gate.StartAsync();
             await using var permit = await gate.EnterAsync(epoch, new RecoveryScope("tenant", "scope"), RecoveryMutation.WorkflowWrite, Guid.NewGuid());
-            await ScalarAsync(connection, """
-                UPDATE bifrost_allocation.managed_epoch
-                SET system_identifier = pg_catalog.split_part(system_identifier, '/', 1) || '/FFFFFFFF'
-                """);
+            await ScalarAsync(connection, changeCluster
+                ? "UPDATE bifrost_allocation.managed_epoch SET system_identifier = '0/' || pg_catalog.split_part(system_identifier, '/', 2)"
+                : "UPDATE bifrost_allocation.managed_epoch SET system_identifier = pg_catalog.split_part(system_identifier, '/', 1) || '/FFFFFFFF'");
             await using var open = await workload.OpenConnectionAsync();
             await using var transaction = await open.BeginTransactionAsync();
 
@@ -377,6 +378,10 @@ public sealed class ManagedRecoveryEpochTests
                 "SELECT system_identifier LIKE '/%' FROM bifrost_allocation.managed_epoch WHERE installation = 'limited-role'"))!;
             await Assert.That(unavailable).IsTrue();
             await using var permit = await gate.EnterAsync(epoch, null, RecoveryMutation.Ingress, Guid.NewGuid());
+            await using var open = await workload.OpenConnectionAsync();
+            await using var transaction = await open.BeginTransactionAsync();
+            await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(transaction, permit, CancellationToken.None);
+            await transaction.CommitAsync();
             await permit.RecordCommittedAsync();
         }
         finally

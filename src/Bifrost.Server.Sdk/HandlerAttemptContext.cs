@@ -21,7 +21,7 @@ namespace Bifrost.Server.Sdk;
 /// providing zero-read retry memo replay, lease-fenced sub-step memoization, pre-authorized external effect permits,
 /// heartbeats, lease yields, and <c>B1</c> speculative continuation piggybacking.
 /// </summary>
-public sealed class HandlerAttemptContext
+public sealed partial class HandlerAttemptContext
 {
     private static JsonSerializerOptions WireOptions => SdkWireJson.Options;
 
@@ -59,6 +59,7 @@ public sealed class HandlerAttemptContext
         ArgumentNullException.ThrowIfNull(memoizer);
         ArgumentException.ThrowIfNullOrWhiteSpace(serverApiPrefix);
 
+        this.operations = request.OperationPolicy is null ? null : new MeteredOperations(request.MemoSnapshot);
         this.Tenant = request.Tenant;
         this.InvocationId = request.InvocationId;
         this.WorkId = request.WorkId;
@@ -84,8 +85,9 @@ public sealed class HandlerAttemptContext
         BifrostHandlerSdkOptions options,
         HttpClient? serverClient,
         Uri? serverBaseUri,
-        PipeWriter responseWriter)
+        PipeWriter responseWriter, CancellationToken streamCancellation = default)
     {
+        this.operations = request.OperationPolicy is null ? null : new MeteredOperations(request.MemoSnapshot);
         this.Tenant = request.Tenant;
         this.InvocationId = request.InvocationId;
         this.WorkId = request.WorkId;
@@ -104,6 +106,7 @@ public sealed class HandlerAttemptContext
         this.serverClient = serverClient;
         this.serverBaseUri = serverBaseUri;
         this.serverApiPrefix = options.ServerApiPrefix;
+        this.streamCancellation = streamCancellation;
         this.responseWriter = responseWriter;
         if (options.AllowUnacknowledgedStreamMemos)
         {
@@ -178,6 +181,7 @@ public sealed class HandlerAttemptContext
         ArgumentException.ThrowIfNullOrWhiteSpace(stepKey);
         ArgumentNullException.ThrowIfNull(action);
 
+        this.operations?.Bind(stepKey, metered: false);
         var key = new RemoteAttemptStepKey
         {
             Tenant = this.Tenant,
@@ -218,6 +222,7 @@ public sealed class HandlerAttemptContext
         ArgumentNullException.ThrowIfNull(typeInfo);
         ArgumentNullException.ThrowIfNull(action);
 
+        this.operations?.Bind(stepKey, metered: false);
         var key = new RemoteAttemptStepKey
         {
             Tenant = this.Tenant,
@@ -262,6 +267,8 @@ public sealed class HandlerAttemptContext
         Func<CancellationToken, ValueTask<T>> externalAction,
         CancellationToken cancellationToken = default)
     {
+        if (this.operations is not null)
+            throw new InvalidOperationException("Use a metered RunAsync callback for external effects on this job.");
         ArgumentException.ThrowIfNullOrWhiteSpace(effectKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(resource);
         ArgumentNullException.ThrowIfNull(externalAction);

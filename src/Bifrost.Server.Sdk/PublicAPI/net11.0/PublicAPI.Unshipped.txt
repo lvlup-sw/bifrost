@@ -1,1 +1,6 @@
 #nullable enable
+Bifrost.Server.Sdk.BifrostHandlerRegistry.AddMeteredJobHandler<TInput, TResult>(string! jobName, int jobVersion, string! operationPolicy, string! activationId, System.Func<Bifrost.Server.Sdk.HandlerAttemptContext!, TInput, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<TResult>>! handler, string! inputSchemaId, string! resultSchemaId) -> Bifrost.Server.Sdk.BifrostHandlerRegistry!
+Bifrost.Server.Sdk.HandlerAttemptContext.RunAsync<T>(string! stepKey, Bifrost.Server.Sdk.HandlerOperationDependency! dependency, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>! typeInfo, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<T>>! action, string! schemaId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T>
+Bifrost.Server.Sdk.HandlerOperationDependency
+Bifrost.Server.Sdk.HandlerOperationDependency.HandlerOperationDependency(string! name) -> void
+Bifrost.Server.Sdk.HandlerOperationDependency.Name.get -> string!

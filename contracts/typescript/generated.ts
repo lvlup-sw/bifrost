@@ -96,6 +96,17 @@ export interface ArtifactRefV1 {
   readonly length: NonnegativeInteger;
 }
 
+export interface BatchItemStatusV1 {
+  readonly schemaVersion: 1;
+  readonly status: JobStatusV1;
+  readonly batchId: Identifier;
+  readonly attempts: NonnegativeInteger;
+  readonly cancellationRequested: boolean;
+  readonly flushReason?: Identifier;
+  readonly eligibleAt?: UtcInstant;
+  readonly reason?: string;
+}
+
 export type DashedUuid = string;
 
 export interface DispatchConflictV2 {
@@ -702,6 +713,7 @@ export interface WireTypes {
   readonly ArchivedWorkSummaryV1: ArchivedWorkSummaryV1;
   readonly ArchivedWorkWaitV1: ArchivedWorkWaitV1;
   readonly ArtifactRefV1: ArtifactRefV1;
+  readonly BatchItemStatusV1: BatchItemStatusV1;
   readonly DispatchConflictV2: DispatchConflictV2;
   readonly EffectObservationKindV1: EffectObservationKindV1;
   readonly EffectObservationV1: EffectObservationV1;
@@ -783,6 +795,7 @@ export const schemaIds = {
   ArchivedWorkSummaryV1: "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkSummaryV1.json",
   ArchivedWorkWaitV1: "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkWaitV1.json",
   ArtifactRefV1: "https://schemas.lvlup.software/bifrost/v1/ArtifactRefV1.json",
+  BatchItemStatusV1: "https://schemas.lvlup.software/bifrost/v1/BatchItemStatusV1.json",
   DispatchConflictV2: "https://schemas.lvlup.software/bifrost/v1/DispatchConflictV2.json",
   EffectObservationKindV1: "https://schemas.lvlup.software/bifrost/v1/EffectObservationKindV1.json",
   EffectObservationV1: "https://schemas.lvlup.software/bifrost/v1/EffectObservationV1.json",
@@ -1222,6 +1235,48 @@ export const schemaDocuments = {
       "length"
     ],
     "description": "Stable reference to immutable bytes. Credentials and expiring access URLs are supplied by deployment.",
+    "additionalProperties": false
+  },
+  "BatchItemStatusV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/BatchItemStatusV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "status": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobStatusV1.json"
+      },
+      "batchId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "attempts": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "cancellationRequested": {
+        "type": "boolean"
+      },
+      "flushReason": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "eligibleAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "reason": {
+        "type": "string",
+        "maxLength": 512
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "status",
+      "batchId",
+      "attempts",
+      "cancellationRequested"
+    ],
+    "description": "One caller-owned batch item. Contains no other member identity or input.",
     "additionalProperties": false
   },
   "DashedUuid": {

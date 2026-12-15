@@ -45,7 +45,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     private ConcurrentWorkerStart? recycledConcurrentStart;
     private readonly bool fastEligible =
         ordering is PoolOrdering.FirstInFirstOut or PoolOrdering.TenantRotationRelaxedPriority &&
-        dependencies.Count == 0 &&
+        dependencies.Count == 0 && limits.OperationQuotas is not { Count: > 0 } &&
         limits.Observation is null &&
         limits.TerminalHistoryCapacity == 0 &&
         limits.FairnessKey is null &&
@@ -483,7 +483,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             key = tenant.RentKeyQueue(fairnessKey, topology, limits.FairnessKey is not null, this.projectedRelaxedStripes);
             tenant.Keys.Add(fairnessKey, key);
         }
-        else if (limits.FairnessKey is { } keyLimit && key.Count >= keyLimit.Pending)
+        else if (limits.FairnessKey is { } keyLimit && key.Count + key.Parked >= keyLimit.Pending)
         {
             return new(LocalAdmissionOutcome.FairnessKeyFull);
         }
@@ -604,7 +604,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             key = tenant.RentKeyQueue(fairnessKey, topology, limits.FairnessKey is not null, this.projectedRelaxedStripes);
             tenant.Keys.Add(fairnessKey, key);
         }
-        else if (limits.FairnessKey is { } keyLimit && key.Count >= keyLimit.Pending)
+        else if (limits.FairnessKey is { } keyLimit && key.Count + key.Parked >= keyLimit.Pending)
         {
             return Reject(LocalAdmissionOutcome.FairnessKeyFull);
         }
@@ -868,6 +868,15 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             {
                 AutoscalingMinimum = limits.Autoscaling?.MinimumConcurrency,
             };
+        }
+    }
+
+    internal void PrepareBatchDrain()
+    {
+        using (this.EnterPool())
+        {
+            if (!this.stopped && this.concurrencyTarget == 0)
+                this.ChangeTarget(1, clock.GetTimestamp(), automatic: false);
         }
     }
 
@@ -1145,6 +1154,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         WorkTurn next = default(NoWorkTurn);
         bool hasSelected = false;
         int available = this.stopped ? Math.Max(1, this.concurrencyTarget) : this.concurrencyTarget;
+        if (this.parkedOperations is { Count: > 0 }) this.ResumeOperations();
         while (this.active < available && this.turns.First is { } first)
         {
             var tenant = first.Value;
@@ -1225,6 +1235,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         if (this.aborting) return null;
         DequeueTurn? next = null;
         int available = this.stopped ? Math.Max(1, this.concurrencyTarget) : this.concurrencyTarget;
+        if (this.parkedOperations is { Count: > 0 }) this.ResumeOperations();
         while (this.active < available && this.turns.First is { } first)
         {
             var tenant = first.Value;
@@ -1521,7 +1532,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         if (!removeEmpty) return;
 
-        if (key.Active == 0 && key.Count == 0)
+        if (key.Active == 0 && key.Count == 0 && key.Parked == 0)
         {
             tenant.Keys.Remove(key.Name);
             tenant.RecycleKeyQueue(key);
@@ -1772,6 +1783,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         }
 
         internal string Name { get; }
+
+        internal int Parked { get; set; }
 
         internal int Active { get; set; }
 

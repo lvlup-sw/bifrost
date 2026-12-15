@@ -32,7 +32,9 @@ remove_services() {
 remove_stale_services() {
   local path
   while read -r path; do
-    [[ -n "$path" && ! -d "$path" ]] && remove_services "$path"
+    if [[ -n "$path" && ! -d "$path" ]]; then
+      remove_services "$path"
+    fi
   done < <("$engine" ps --all --format "{{.Label \"$label\"}}" --filter "label=$label" | sort -u)
 }
 

@@ -206,6 +206,19 @@ model JobStatusV1 {
   revision: NonnegativeInteger;
 }
 
+@doc("One caller-owned batch item. Contains no other member identity or input.")
+model BatchItemStatusV1 {
+  schemaVersion: 1;
+  status: JobStatusV1;
+  batchId: Identifier;
+  attempts: NonnegativeInteger;
+  cancellationRequested: boolean;
+  flushReason?: Identifier;
+  eligibleAt?: UtcInstant;
+  @maxLength(512)
+  reason?: string;
+}
+
 @doc("An opaque continuation protected by the current host.")
 @maxLength(512)
 @pattern("^[A-Za-z0-9_-]+(?![\\s\\S])")

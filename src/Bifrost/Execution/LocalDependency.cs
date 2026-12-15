@@ -1,35 +1,135 @@
 namespace Bifrost.Execution;
 
 /// <summary>One dispatcher owns a permit budget shared by its participating pools.</summary>
-internal sealed class LocalDependency(int capacity)
+internal sealed class LocalDependency(int capacity, Lock gate, TimeProvider clock, LocalOperationQuota? quota)
 {
     private readonly List<LocalPool> pools = [];
+    private int reserved;
     private int active;
+    private decimal credit = quota?.Burst ?? 0;
+    private long last = clock.GetTimestamp();
+    private bool preferOperation;
+    private ITimer? refill;
 
-    internal bool IsAvailable => this.active < capacity;
+    // All participating pools use the same gate for eligibility, selection and occupancy.
+    internal bool IsAvailable => this.active < capacity && (quota is null || this.HasCredit(quota));
 
     internal void Register(LocalPool pool) => this.pools.Add(pool);
 
-    // All participating pools use the same gate for eligibility, selection and occupancy.
-    internal void Acquire()
+    internal void Acquire() => this.Charge(inline: false);
+
+    private void Charge(bool inline)
     {
-        if (++this.active == capacity)
-        {
+        ++this.active;
+        this.preferOperation = !inline;
+        if (quota is not null) --this.credit;
+        this.RefreshIfLimited();
+    }
+
+    private void RefreshIfLimited()
+    {
+        if (this.active == capacity || (quota is not null && this.credit - this.reserved < 1))
             foreach (var pool in this.pools) pool.RefreshDependencyEligibility();
+    }
+
+    // Withhold a place and a credit on wake. Debit only when re-entry reaches the
+    // original step and verifies that a concurrent attempt has not already memoized it.
+    internal bool TryReserveOperation()
+    {
+        if (!this.IsAvailable) return false;
+        ++this.active;
+        ++this.reserved;
+        this.preferOperation = false;
+        this.RefreshIfLimited();
+        return true;
+    }
+
+    internal void ReturnReservation()
+    {
+        lock (gate)
+        {
+            --this.reserved;
+            --this.active;
+            this.Wake(null);
         }
     }
 
-    // Resume the next pool first so a busy pool cannot repeatedly reclaim the only permit.
-    internal void Release(LocalPool releasingPool)
+    internal bool TryStartOperation(bool reservedStart)
     {
-        if (this.active-- != capacity) return;
-
-        foreach (var pool in this.pools) pool.RefreshDependencyEligibility();
-
-        int start = this.pools.IndexOf(releasingPool);
-        for (int offset = 1; offset <= this.pools.Count && this.IsAvailable; ++offset)
+        lock (gate)
         {
-            this.pools[(start + offset) % this.pools.Count].SelectWork();
+            if (reservedStart)
+            {
+                --this.reserved;
+                --this.active;
+            }
+
+            if (!this.IsAvailable) return false;
+            this.Charge(inline: true);
+            return true;
         }
+    }
+
+    internal void ReleaseOperation()
+    {
+        lock (gate) this.Release(null);
+    }
+
+    internal void Release(LocalPool? releasingPool)
+    {
+        if (this.active-- == capacity || quota is not null) this.Wake(releasingPool);
+    }
+
+    internal void StopTimer()
+    {
+        lock (gate)
+        {
+            this.refill?.Dispose();
+            this.refill = null;
+        }
+    }
+
+    // Re-evaluate against the monotonic clock on wake, even for rates slower than a timer permits.
+    private bool HasCredit(LocalOperationQuota policy)
+    {
+        var now = clock.GetTimestamp();
+        var elapsed = clock.GetElapsedTime(this.last, now);
+        if (elapsed > TimeSpan.Zero)
+        {
+            this.last = now;
+            this.credit = Math.Min(policy.Burst, this.credit + elapsed.Ticks * policy.StartsPerSecond / TimeSpan.TicksPerSecond);
+        }
+
+        if (this.credit - this.reserved >= 1) return true;
+        if (this.reserved == policy.Burst) return false;
+        if (this.refill is null)
+        {
+            var milliseconds = Math.Clamp(decimal.Ceiling((1 + this.reserved - this.credit) * 1000 / policy.StartsPerSecond), 1, int.MaxValue);
+            this.refill = clock.CreateTimer(static state => ((LocalDependency)state!).OnRefill(), this,
+                TimeSpan.FromMilliseconds((int)milliseconds), Timeout.InfiniteTimeSpan);
+        }
+
+        return false;
+    }
+
+    private void OnRefill()
+    {
+        lock (gate)
+        {
+            if (this.refill is null) return;
+            this.StopTimer();
+            this.Wake(null);
+        }
+    }
+
+    // Alternate preference between waiting inline calls and launch consumers.
+    private void Wake(LocalPool? releasingPool)
+    {
+        if (this.preferOperation)
+            foreach (var pool in this.pools) pool.ResumeOperations();
+        foreach (var pool in this.pools) pool.RefreshDependencyEligibility();
+        int start = releasingPool is null ? -1 : this.pools.IndexOf(releasingPool);
+        for (int offset = 1; offset <= this.pools.Count && this.IsAvailable; ++offset)
+            this.pools[(start + offset) % this.pools.Count].SelectWork();
     }
 }

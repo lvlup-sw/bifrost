@@ -98,6 +98,16 @@ public interface IJobStartTransport
     ValueTask<JobResultV1?> GetResultAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken);
 }
 
+/// <summary>Optional transport for per-item inspection and cancellation on capable carriers.</summary>
+public interface IBatchItemTransport
+{
+    /// <summary>Reads a member with its current batch and flush reason.</summary>
+    ValueTask<BatchItemStatusV1?> GetBatchItemAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default);
+
+    /// <summary>Suppresses an unsent member or requests cancellation after a possible send.</summary>
+    ValueTask<BatchItemStatusV1?> CancelBatchItemAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default);
+}
+
 /// <summary>A terminal observation with a typed inline value or an immutable artifact.</summary>
 public sealed record JobObservation<TResult>(OutcomeKindV1 Outcome, TResult? Value, ArtifactRefV1? Artifact, long Revision);
 
@@ -108,6 +118,14 @@ public sealed record JobObservation<TResult>(OutcomeKindV1 Outcome, TResult? Val
 /// </remarks>
 public interface IJobClient
 {
+    /// <summary>Reads current batch membership for the caller's item.</summary>
+    ValueTask<BatchItemStatusV1?> GetBatchItemAsync<TResult>(JobTicket<TResult> ticket, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This carrier does not expose batch items.");
+
+    /// <summary>Requests item cancellation and returns its current state.</summary>
+    ValueTask<BatchItemStatusV1?> CancelBatchItemAsync<TResult>(JobTicket<TResult> ticket, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This carrier does not expose batch cancellation.");
+
     /// <summary>Starts or replays a typed job with a stable delivery key.</summary>
     /// <exception cref="InvalidDataException">The carrier accepted the start with a receipt for another job or with no valid work ID.</exception>
     ValueTask<JobStartResult<TResult>> StartJobAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, TRequest request,
@@ -196,6 +214,23 @@ public sealed class JobClient(IJobStartTransport transport, JsonSerializerOption
         ArgumentNullException.ThrowIfNull(ticket);
         return transport.GetStatusAsync(ticket.Job, ticket.WorkId, cancellationToken);
     }
+
+    /// <inheritdoc/>
+    public ValueTask<BatchItemStatusV1?> GetBatchItemAsync<TResult>(JobTicket<TResult> ticket, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(ticket);
+        return Batches.GetBatchItemAsync(ticket.Job, ticket.WorkId, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public ValueTask<BatchItemStatusV1?> CancelBatchItemAsync<TResult>(JobTicket<TResult> ticket, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(ticket);
+        return Batches.CancelBatchItemAsync(ticket.Job, ticket.WorkId, cancellationToken);
+    }
+
+    private IBatchItemTransport Batches => transport as IBatchItemTransport ??
+        throw new NotSupportedException("This carrier does not support batch items.");
 
     /// <summary>Maps a carrier result to the typed result and parses the work ID of an accepted receipt one time.</summary>
     private static JobStartResult<TResult> Typed<TRequest, TResult>(JobHandle<TRequest, TResult> job, JobStartResult result)

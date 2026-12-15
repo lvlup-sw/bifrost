@@ -226,12 +226,12 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         AttemptArtifacts? attempt,
         CancellationToken cancellationToken = default,
         bool hydratePriorMemos = false,
-        string? preFormattedEffectScope = null)
+        string? preFormattedEffectScope = null, string? operationPolicy = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentOutOfRangeException.ThrowIfLessThan(attemptNumber, 1);
 
-        if (this.InProcessHandler is { } inProcess)
+        if (operationPolicy is null && this.InProcessHandler is { } inProcess)
         {
             var (inProcessResult, inProcessContinuation) = inProcess(request, continuationContext, preParsedInput);
             if (attempt is not null)
@@ -252,7 +252,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         Uri baseUri = this.endpointResolver is IAsyncServerHandlerEndpointResolver asyncResolver
             ? await asyncResolver.ResolveEndpointAsync(request.Address.Tenant, deploymentId, jobKey, cancellationToken)
             : this.endpointResolver.ResolveEndpoint(request.Address.Tenant, deploymentId, jobKey);
-        Uri executeUri = this.executeUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/steps:execute"));
+        Uri executeUri = operationPolicy is null
+            ? this.executeUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/steps:execute"))
+            : new Uri(baseUri, "/bifrost/v1/steps:executeMetered");
 
         string effectScope = preFormattedEffectScope ?? request.EffectId.ToString("N");
         IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot = null;
@@ -273,7 +275,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             request.WorkId,
             request.LeaseId,
             request.Address.Generation,
-            request.ExecutionDeadline);
+            request.ExecutionDeadline, operationPolicy is null ? null : request.AttemptId);
 
         using var activity = BifrostServerTelemetry.StartOutboundActivity("bifrost.server.step.execute");
         activity?.SetTag("bifrost.invocation.id", request.Address.InvocationId);
@@ -290,7 +292,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out string? traceparent, out string? tracestate);
 
         using var pooledBody = new PooledUtf8BufferWriter(4096, returnToPoolOnDispose: false);
-        if (!TryWriteFastStepExecuteRequest(
+        if (operationPolicy is not null || !TryWriteFastStepExecuteRequest(
             pooledBody,
             request,
             effectScope,
@@ -316,6 +318,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             var payload = new StepExecuteRequestV1
             {
                 ProtocolVersion = "1.0",
+                OperationPolicy = operationPolicy,
+                OperationActivationId = operationPolicy is null ? null : request.ActivationId,
                 Tenant = request.Address.Tenant,
                 InvocationId = request.Address.InvocationId.ToString("N"),
                 WorkId = request.WorkId.ToString("D"),
@@ -746,7 +750,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         Guid workId,
         Guid leaseId,
         long generation,
-        DateTimeOffset expiresAtUtc)
+        DateTimeOffset expiresAtUtc, Guid? meteredLaunch = null)
     {
         Utf8JsonWriter? writer = reusableJsonWriter;
         reusableJsonWriter = null;
@@ -770,6 +774,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             writer.WriteString("l"u8, leaseId);
             writer.WriteNumber("g"u8, generation);
             writer.WriteString("e"u8, expiresAtUtc);
+            if (meteredLaunch is { } launch) writer.WriteString("op"u8, launch);
             writer.WriteEndObject();
             writer.Flush();
         }
@@ -2297,6 +2302,8 @@ internal sealed partial class ServerFastStorageJsonContext : JsonSerializerConte
 [JsonSerializable(typeof(StepContinuationContextV1))]
 [JsonSerializable(typeof(HandlerMemoEntryV1))]
 [JsonSerializable(typeof(WorkflowInferenceEvidenceV1))]
+[JsonSerializable(typeof(OperationCallbackRequestV1))]
+[JsonSerializable(typeof(OperationCallbackResponseV1))]
 [JsonSerializable(typeof(EffectAuthorizeRequestV1))]
 [JsonSerializable(typeof(EffectAuthorizeResponseV1))]
 [JsonSerializable(typeof(EffectObserveRequestV1))]

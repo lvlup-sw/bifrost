@@ -16,6 +16,8 @@ internal sealed class JobBuilder<TRequest, TResult>
     private string? pool;
     private JobRecovery recovery;
     private string? dependency;
+    private System.Collections.Immutable.ImmutableArray<string> operations;
+    internal BatchPolicy? Batch { get; set; }
     private TimeSpan? retention;
     private RetryPolicy? standaloneRetry;
     private BindingReference? handler;
@@ -73,6 +75,12 @@ internal sealed class JobBuilder<TRequest, TResult>
         return this;
     }
 
+    internal JobBuilder<TRequest, TResult> MeterOperations(params string[] names)
+    {
+        operations = [.. names];
+        return this;
+    }
+
     /// <summary>Declares the job's minimum receipt retention.</summary>
     public JobBuilder<TRequest, TResult> KeepReceiptsFor(TimeSpan duration)
     {
@@ -98,6 +106,8 @@ internal sealed class JobBuilder<TRequest, TResult>
         this.retention,
         this.handler ?? ServiceBuilder.DeclareBinding(this.Key.Name, this.Result.Id, this.Input.Id))
     {
+        Batch = this.Batch,
+        OperationDependencies = operations,
         StandaloneRetry = this.standaloneRetry,
     };
 }

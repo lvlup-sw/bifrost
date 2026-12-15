@@ -22,6 +22,8 @@ internal sealed record WorkflowSupervisorLaunch(
     bool EffectFreePlan = false, WorkflowEffectIntent? PinnedExternalEffect = null, string? WaitReason = null,
     DateTimeOffset? RecheckAt = null, long WaitCount = 0, DateTimeOffset? InheritedWaitUntil = null)
 {
+    public bool Metered { get; init; }
+
     public Guid? YieldedLease { get; init; }
 
     public string? ExternalReference { get; init; }
@@ -91,3 +93,24 @@ internal sealed record WorkflowDependencyBucket(string Id, DurableDependencyQuot
 
 internal sealed record WorkflowDependencyTransition(string Id, Guid WorkId, long Revision, int Launch,
     DateTimeOffset RecordedAt, SupervisorLaunchPhase Phase, bool Retired, bool PermitHeld, long WaitCount);
+
+internal enum OperationPhase
+{
+    Waiting,
+    Reserved,
+    Sending,
+    Completed,
+    Stopped,
+}
+
+internal sealed record WorkflowOperation(
+    string Id, string Tenant, Guid EffectId, string Step, string Schema, string Dependency, string Resource,
+    Guid WorkId, Guid LaunchId, Guid LeaseId, string Activation, int Ordinal, Guid Grant, OperationPhase Phase,
+    DateTimeOffset? GrantedAt, DateTimeOffset? RetryAt, string? Reason)
+{
+    public bool Holding { get; init; }
+
+    public DateTimeOffset? ReleasedAt { get; init; }
+
+    public string? Resolution { get; init; }
+}

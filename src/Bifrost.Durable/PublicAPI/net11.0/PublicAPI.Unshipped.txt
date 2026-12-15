@@ -1,4 +1,11 @@
 #nullable enable
+Bifrost.Durable.Workflow.DurableBatchBinding
+Bifrost.Durable.Workflow.DurableJobRoute.Batch.get -> Bifrost.Durable.Workflow.DurableBatchBinding?
+Bifrost.Durable.Workflow.DurableJobRoute.Batch.init -> void
+Bifrost.Durable.Workflow.DurableJobRoute.OperationBindings.get -> System.Collections.Immutable.ImmutableDictionary<string!, Bifrost.Durable.Workflow.DurableDependencyBinding!>!
+Bifrost.Durable.Workflow.DurableJobRoute.OperationBindings.init -> void
+Bifrost.Durable.Workflow.DurableStandaloneJobStore.CancelBatchItemAsync(Bifrost.Execution.RemoteJobPrincipal! caller, Bifrost.Contracts.JobKeyV1! job, System.Guid id, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.BatchItemStatusV1?>
+Bifrost.Durable.Workflow.DurableStandaloneJobStore.GetBatchItemAsync(Bifrost.Execution.RemoteJobPrincipal! caller, Bifrost.Contracts.JobKeyV1! job, System.Guid id, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.BatchItemStatusV1?>
 Bifrost.Durable.Workflow.DurableWorkflowClient.ReadDeliveryAsync<TState>(Bifrost.Contracts.WorkflowHandle<TState>! workflow, string! deliveryKey, Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>?>
 Bifrost.Durable.Workflow.DurableWorkflowClient.ReadDeliveryAsync<TState>(Bifrost.Contracts.WorkflowHandle<TState>! workflow, string! deliveryKey, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>?>
 Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>
@@ -7,10 +14,26 @@ Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>.InitialState.get 
 Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>.InitialState.init -> void
 Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>.Receipt.get -> Bifrost.Contracts.WorkflowStartReceipt!
 Bifrost.Durable.Workflow.DurableWorkflowDeliveryRecord<TState>.Receipt.init -> void
+Bifrost.Durable.Workflow.Supervisor.DurableOperationAdministration
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.DurableOperationStatus(string! Resource, System.Guid Grant, int Ordinal, bool Holding, System.DateTimeOffset? GrantedAt, System.DateTimeOffset? RetryAt, string? Reason) -> void
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.Grant.get -> System.Guid
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.Grant.init -> void
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.GrantedAt.get -> System.DateTimeOffset?
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.GrantedAt.init -> void
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.Holding.get -> bool
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.Holding.init -> void
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.Ordinal.get -> int
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.Ordinal.init -> void
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.Reason.get -> string?
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.Reason.init -> void
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.Resource.get -> string!
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.Resource.init -> void
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.RetryAt.get -> System.DateTimeOffset?
+Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus.RetryAt.init -> void
+Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder.AddBatchHandler<T, TResult>(Bifrost.Contracts.JobHandle<T, TResult>! job, System.Func<System.IServiceProvider!, Bifrost.Execution.BatchRequest<T>!, Bifrost.Execution.JobAttemptContext!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<System.Collections.Immutable.ImmutableArray<Bifrost.Execution.BatchOutcome<TResult>!>>>! handler, string? operationPolicy = null) -> Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder!
 Bifrost.Durable.Workflow.Supervisor.IIsolatedWorkerLauncher.KnownJobUnknownRecheckInterval.get -> System.TimeSpan?
 Bifrost.Durable.Workflow.Supervisor.IWorkerArtifactVerifier.VerificationTimeout.get -> System.TimeSpan?
-Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.VerificationTimeout.get -> System.TimeSpan?
-Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.VerificationTimeout.init -> void
 Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerStartTracker
 Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerStartTracker.DisposeAsync() -> System.Threading.Tasks.ValueTask
 Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerStartTracker.HandoffTimeout.get -> System.TimeSpan
@@ -30,6 +53,11 @@ Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome.RetryAt.init ->
 Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind
 Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind.Deferred = 0 -> Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind
 Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind.FinalFailure = 1 -> Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind
+Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.VerificationTimeout.get -> System.TimeSpan?
+Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.VerificationTimeout.init -> void
 const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.OutcomePath = "/bifrost/out/outcome.json" -> string!
 const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.OutcomeVariable = "BIFROST_OUTCOME" -> string!
+static Bifrost.Durable.Workflow.DurableBatchBinding.Create<T, TResult>(Bifrost.Contracts.JobHandle<T, TResult>! job, Bifrost.Execution.BatchBinding<T>! binding) -> Bifrost.Durable.Workflow.DurableBatchBinding!
+static Bifrost.Durable.Workflow.Supervisor.DurableOperationAdministration.GetBifrostOperationAsync(this System.IServiceProvider! services, Bifrost.Execution.Continuation.DispatchAddress! address, System.Guid launchId, string! stepKey, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus?>!
+static Bifrost.Durable.Workflow.Supervisor.DurableOperationAdministration.ReconcileBifrostOperationAsync(this System.IServiceProvider! services, Bifrost.Execution.Continuation.DispatchAddress! address, System.Guid launchId, string! stepKey, System.Guid grant, string! evidence, System.Text.Json.JsonElement? result, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.Outcome.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome!>!

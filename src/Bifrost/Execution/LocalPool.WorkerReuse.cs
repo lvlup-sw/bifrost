@@ -6,7 +6,7 @@ namespace Bifrost.Execution;
 internal sealed partial class LocalPool
 {
     // Observed/journaled transitions and shared dependency permits use their existing authority.
-    private readonly WorkerReuse? workerReuse = topology is not null && dependencies.Count == 0 &&
+    private readonly WorkerReuse? workerReuse = topology is not null && dependencies.Count == 0 && limits.OperationQuotas is not { Count: > 0 } &&
         limits.Observation is null && limits.TerminalHistoryCapacity == 0 &&
         (limits.FairnessKey is not null || limits.Autoscaling is not null || topology.StripeCount == 1) ? new() : null;
 

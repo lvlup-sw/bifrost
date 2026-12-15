@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Serialization;
@@ -64,6 +65,19 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
     /// <summary>Optional independent quota for the dependency declared by the job.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DurableDependencyQuota? DependencyQuota { get; init; }
+
+    /// <summary>Maps standalone item input to the declared application batch partition.</summary>
+    [JsonIgnore]
+    public DurableBatchBinding? Batch { get; init; }
+
+    /// <summary>Maps each declared operation to a trusted selector. Only its selection travels with the visit.</summary>
+    [JsonIgnore]
+    public ImmutableDictionary<string, DurableDependencyBinding> OperationBindings { get; init; } =
+        ImmutableDictionary<string, DurableDependencyBinding>.Empty;
+
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal ImmutableDictionary<string, OperationResource>? Operations { get; init; }
 
     /// <summary>Optional per-launch spend reservation enforced by the workflow supervisor.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -165,6 +179,11 @@ public sealed class DurableDispatchRoutes
                 throw new ArgumentException(mismatch.Message, nameof(manifests));
             }
 
+            if (manifest.Jobs.Any(job => job.Batch is not null) && !manifest.Header.RequiredCapabilities.Contains(BatchPolicy.Capability))
+                throw new ArgumentException("The dispatcher must advertise keyed batches.", nameof(manifests));
+            if (manifest.Jobs.Any(job => !job.OperationDependencies.IsDefaultOrEmpty) &&
+                !manifest.Header.RequiredCapabilities.Contains(OperationDependency.Capability))
+                throw new ArgumentException("The dispatcher must advertise operation metering.", nameof(manifests));
             return digest;
         }, manifest => (Service: manifest.Header.ServiceKey, Jobs: manifest.Jobs.ToFrozenDictionary(job => job.Key),
             Pools: manifest.Pools.ToFrozenDictionary(pool => pool.Key, StringComparer.Ordinal)), StringComparer.Ordinal);
@@ -182,6 +201,31 @@ public sealed class DurableDispatchRoutes
                 !graph.Pools.TryGetValue(job.Pool, out var pool))
             {
                 throw new ArgumentException("A route must identify a versioned job from a registered dispatcher manifest.", nameof(routes));
+            }
+
+            if ((job.Batch is null) != (route.Batch is null))
+                throw new ArgumentException("Bind every declared batch route exactly once.", nameof(routes));
+            if (job.Batch is { } batch)
+            {
+                if (this.externalWork.ContainsKey((route.GraphDigest, route.Job)) || route.Limits.MaximumAdmissionWindow is not null ||
+                    (job.StandaloneRetry is { MaxAttempts: > 1 } && job.Recovery != JobRecovery.Idempotent))
+                    throw new ArgumentException("Batch jobs use per-member deadlines. External parking and a group admission window are unsupported. Whole-batch retries require idempotency.", nameof(routes));
+                route.Batch!.Validate(batch, graph.Service, route.Job, job.InputSchema);
+            }
+
+            var operations = route.OperationBindings;
+            if (route.Operations is not null || operations is null ||
+                (job.OperationDependencies.IsDefault ? operations.Count != 0 :
+                    operations.Count == 0 || job.OperationDependencies.Length != operations.Count ||
+                    !job.OperationDependencies.ToHashSet(StringComparer.Ordinal).SetEquals(operations.Keys)))
+                throw new ArgumentException("Bind every declared operation exactly once.", nameof(routes));
+            if (operations.Count > 0 && (route.HandlerReentryPolicy is null || this.externalWork.ContainsKey((route.GraphDigest, route.Job))))
+                throw new ArgumentException("Operations require replay-safe supervised handlers without external parking.", nameof(routes));
+            foreach (var selector in operations.Values)
+            {
+                if (selector is null || selector.GraphDigest != route.GraphDigest || selector.Job != route.Job ||
+                    !selector.Matches(graph.Service, job.InputSchema) || !selector.RequiresResource)
+                    throw new ArgumentException("An operation selector must bind this job and require an enrolled resource.", nameof(routes));
             }
 
             if (route.WorkClass is { } workClass && !Enum.IsDefined(workClass))
@@ -276,6 +320,7 @@ public sealed class DurableDispatchRoutes
         });
 
         var quotas = new Dictionary<string, DurableDependencyQuota?>(StringComparer.Ordinal);
+        var acquisitions = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var ((graph, job), route) in this.routes)
         {
             if (this.dependencies.TryGetValue((graph, job), out var binding))
@@ -289,6 +334,36 @@ public sealed class DurableDispatchRoutes
             {
                 AddQuota(dependency, route.DependencyQuota);
             }
+
+            foreach (var selector in route.OperationBindings.Values)
+            {
+                foreach (var (key, quota) in selector.Resources)
+                {
+                    AddQuota(key, quota);
+                    IEnumerable<string> held = binding is not null ? binding.Resources.Keys :
+                        route.Dependency is { } resource ? [resource] : [];
+                    foreach (var parent in held)
+                    {
+                        if (!acquisitions.TryGetValue(parent, out var children))
+                            acquisitions[parent] = children = new(StringComparer.Ordinal);
+                        children.Add(key);
+                    }
+                }
+            }
+        }
+
+        var visiting = new HashSet<string>(StringComparer.Ordinal);
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string key in acquisitions.Keys) ValidateOrder(key);
+
+        void ValidateOrder(string key)
+        {
+            if (visited.Contains(key) || !acquisitions.TryGetValue(key, out var children)) return;
+            if (!visiting.Add(key))
+                throw new ArgumentException("A launch-to-operation resource cycle can deadlock.", nameof(routes));
+            foreach (string child in children) ValidateOrder(child);
+            visiting.Remove(key);
+            visited.Add(key);
         }
 
         if (this.dependencies.Keys.Any(key => !this.routes.ContainsKey(key)))
@@ -338,6 +413,7 @@ public sealed class DurableDispatchRoutes
         }
 
         this.fairness = resolved.ToFrozenDictionary();
+        this.HasBatches = this.routes.Values.Any(route => route.Batch is not null);
         this.graphJobs = jobs.ToFrozenDictionary(graph => graph.Key, graph => graph.Value.Jobs, StringComparer.Ordinal);
         this.poolCeilings = this.routes.Values
             .GroupBy(route => route.Pool, StringComparer.Ordinal)
@@ -379,6 +455,8 @@ public sealed class DurableDispatchRoutes
     }
 
     internal bool HasSpecialBindings(string graphDigest, VersionedKey job) =>
+        this.Find(graphDigest, job)?.Batch is not null ||
+        this.Find(graphDigest, job)?.OperationBindings.Count > 0 ||
         this.fairness.ContainsKey((graphDigest, job)) ||
         this.externalWork.ContainsKey((graphDigest, job)) ||
         this.dependencies.ContainsKey((graphDigest, job)) ||
@@ -422,6 +500,16 @@ public sealed class DurableDispatchRoutes
         }
     }
 
+    internal bool BatchCanReplay(string graph, VersionedKey job) =>
+        this.graphJobs[graph][job].Recovery == JobRecovery.Idempotent;
+
+    internal bool HasBatches { get; }
+
+    internal BatchPolicy? BatchPolicyFor(string graph, VersionedKey job) =>
+        this.graphJobs.GetValueOrDefault(graph)?.GetValueOrDefault(job)?.Batch;
+
+    internal bool HasOperations => this.routes.Values.Any(route => route.OperationBindings.Count > 0);
+
     internal FrozenDictionary<string, DurableDependencyQuota> NamedDependencies { get; }
 
     internal IEnumerable<LogicalResource> ConfiguredResources(string graphDigest)
@@ -439,6 +527,8 @@ public sealed class DurableDispatchRoutes
             }
 
             yield return new LogicalResource(LogicalResourceKind.Pool, job.Pool);
+            foreach (var name in route.OperationBindings.Keys)
+                yield return new LogicalResource(LogicalResourceKind.Dependency, name);
             if (job.Dependency is { } dependency && this.ProvidesDependency(route, dependency))
             {
                 yield return new LogicalResource(LogicalResourceKind.Dependency, dependency);
@@ -504,7 +594,8 @@ public sealed class DurableDispatchRoutes
         IsolatedWorkerLaunchers? customLaunchers,
         WorkflowActivationCatalog? activations)
     {
-        if (route.LaunchSpend is not null
+        if (route.Batch is not null
+            || route.LaunchSpend is not null
             || route.Dependency is not null
             || route.DependencyQuota is not null
             || route.HandlerReentryPolicy is not null
@@ -572,7 +663,7 @@ public sealed class DurableDispatchRoutes
 
         if (replay is not null)
         {
-            route = route with { StandaloneRetry = replay.Route.StandaloneRetry, WorkClass = replay.Route.WorkClass, LogicalDependency = replay.Route.LogicalDependency, Dependency = replay.Route.Dependency,
+            route = route with { Operations = replay.Route.Operations, StandaloneRetry = replay.Route.StandaloneRetry, WorkClass = replay.Route.WorkClass, LogicalDependency = replay.Route.LogicalDependency, Dependency = replay.Route.Dependency,
                 DependencyQuota = replay.Route.DependencyQuota, HandlerReentryPolicy = replay.Route.HandlerReentryPolicy,
                 SerializeRenewalWithDependency = replay.Route.SerializeRenewalWithDependency,
                 ReleaseDependencyWhileParked = replay.Route.ReleaseDependencyWhileParked };
@@ -582,6 +673,30 @@ public sealed class DurableDispatchRoutes
             if (resource.ResultSchema != intent.ResultSchema)
                 throw new InvalidOperationException("The trusted resource selector references a different job result contract.");
             route = resource.Select(route, intent.InputBytes.AsSpan());
+        }
+
+        if (route.OperationBindings.Count != 0)
+        {
+            var selected = ImmutableDictionary.CreateBuilder<string, OperationResource>(StringComparer.Ordinal);
+            foreach (var (name, binding) in route.OperationBindings)
+            {
+                if (binding.ResultSchema != intent.ResultSchema)
+                    throw new InvalidOperationException("The operation selector references a different result schema.");
+                if (replay is null)
+                {
+                    selected.Add(name, binding.SelectOperation(intent.InputBytes.AsSpan()));
+                }
+                else if (route.Operations?.TryGetValue(name, out var pinned) == true && binding.Resources.ContainsKey(pinned.Key))
+                {
+                    selected.Add(name, pinned);
+                }
+                else
+                {
+                    throw new UnregisteredDependencyException();
+                }
+            }
+
+            route = route with { Operations = selected.ToImmutable(), OperationBindings = ImmutableDictionary<string, DurableDependencyBinding>.Empty };
         }
 
         var key = this.ProjectFairnessKey(intent.Run.GraphDigest, intent.Job, intent.InputBytes.AsSpan());

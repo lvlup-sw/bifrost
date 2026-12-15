@@ -418,8 +418,17 @@ public static partial class LocalExecutionRegistration
     }
 }
 
-internal sealed class ScopedJobTransport(RemoteJobPrincipal caller, IStandaloneJobStore store) : IJobStartTransport
+internal sealed class ScopedJobTransport(RemoteJobPrincipal caller, IStandaloneJobStore store) : IJobStartTransport, IBatchItemTransport
 {
+    private IBatchItemStore BatchStore => store as IBatchItemStore ??
+        throw new NotSupportedException("The active job store does not support batching.");
+
+    public ValueTask<BatchItemStatusV1?> GetBatchItemAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default) =>
+        this.BatchStore.GetBatchItemAsync(caller, job, workId, cancellationToken);
+
+    public ValueTask<BatchItemStatusV1?> CancelBatchItemAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default) =>
+        this.BatchStore.CancelBatchItemAsync(caller, job, workId, cancellationToken);
+
     public ValueTask<JobStartResult> StartAsync(JobStartV1 start, CancellationToken cancellationToken) => store.StartAsync(caller, start, cancellationToken);
 
     public ValueTask<JobStartResult> RecoverAsync(JobStartKeyV1 key, CancellationToken cancellationToken) => store.RecoverAsync(caller, key, cancellationToken);

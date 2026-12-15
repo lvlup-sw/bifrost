@@ -6,8 +6,28 @@ using Bifrost.Transport;
 namespace Bifrost.Client;
 
 /// <inheritdoc/>
-public sealed partial class BifrostClient : IJobStartTransport, IJobCapabilities
+public sealed partial class BifrostClient : IJobStartTransport, IJobCapabilities, IBatchItemTransport
 {
+    /// <inheritdoc/>
+    public ValueTask<BatchItemStatusV1?> GetBatchItemAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default) =>
+        SendBatchItemAsync(HttpMethod.Get, job, workId, cancellationToken);
+
+    /// <inheritdoc/>
+    public ValueTask<BatchItemStatusV1?> CancelBatchItemAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default) =>
+        SendBatchItemAsync(HttpMethod.Delete, job, workId, cancellationToken);
+
+    private async ValueTask<BatchItemStatusV1?> SendBatchItemAsync(HttpMethod method, JobKeyV1 job, Guid workId, CancellationToken token)
+    {
+        ValidateWorkId(job, workId);
+        using var request = new HttpRequestMessage(method,
+            JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.StandaloneWorkPath(job, workId) + "/batch");
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+        var item = await ReadJobResponseAsync<BatchItemStatusV1>(response, MaxReceiptBytes, token);
+        return item is null || (JobHttpProtocol.Matches(job, workId, item.Status) &&
+            Guid.TryParseExact(item.BatchId, "N", out var batch) && batch != Guid.Empty) ? item :
+            throw new HttpRequestException("Unexpected batch item identity.");
+    }
+
     /// <inheritdoc/>
     public ValueTask<JobStartResult> StartAsync(JobStartV1 start, CancellationToken cancellationToken = default)
     {

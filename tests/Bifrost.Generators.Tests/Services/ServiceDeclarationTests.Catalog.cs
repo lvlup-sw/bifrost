@@ -88,4 +88,63 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(result.Diagnostics.Any(d => d.Id == expected)).IsTrue();
         await Assert.That(result.GeneratedTrees).IsEmpty();
     }
+
+    [Test]
+    public async Task BatchJobsRequireBoundedMembershipAndAVersionedKey()
+    {
+        const string source = """
+            using System;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+            [Service("bulk")]
+            internal static partial class Bulk
+            {
+                public static Pool Work { get; } = new("work");
+                public static Job<string, string> Import { get; } = new("import", 1)
+                    { Pool = Work, Batch = new() { KeySelector = "account.v1", MaxItems = 3, MaxAge = TimeSpan.FromSeconds(5), MaxBytes = 1024, MaxAttempts = 2 } };
+            }
+            """;
+        var generated = Run(source);
+        await Assert.That(generated.Diagnostics).IsEmpty();
+        var service = ServiceCompiler.CompileJson(PortableJson(generated)).Service!;
+        await Assert.That(service.Dispatcher.Jobs.Single().Batch).IsEqualTo(new BatchPolicy() { KeySelector = "account.v1", MaxItems = 3, MaxAge = TimeSpan.FromSeconds(5), MaxBytes = 1024, MaxAttempts = 2 });
+        await Assert.That(service.Worker.Jobs.Single().Batch).IsEqualTo(service.Dispatcher.Jobs.Single().Batch);
+        await Assert.That(service.Dispatcher.Header.RequiredCapabilities).Contains(BatchPolicy.Capability);
+        await Assert.That(service.Worker.Header.RequiredCapabilities).Contains(BatchPolicy.Capability);
+        foreach (var (field, bad) in new[] { ("account.v1", "bad key"), ("MaxItems = 3", "MaxItems = 0"), ("(5)", "(0)"), ("1024", "0"), ("MaxAttempts = 2", "MaxAttempts = 0") })
+        {
+            var invalid = Run(source.Replace(field, bad, StringComparison.Ordinal));
+            await Assert.That(invalid.Diagnostics.Any(diagnostic => diagnostic.Id == "BF121")).IsTrue();
+            await Assert.That(invalid.GeneratedTrees).IsEmpty();
+        }
+    }
+
+    [Test]
+    public async Task OperationDependenciesCompileInCanonicalOrderAndRejectRecursiveOrDuplicateNames()
+    {
+        const string source = """
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+            [Service("metered")]
+            internal static partial class Metered
+            {
+                public static Pool Work { get; } = new("work");
+                public static Job<string, string> Run { get; } = new("sync", 1)
+                    { Pool = Work, Dependency = "launch", OperationDependencies = ["supplier", "backup"] };
+            }
+            """;
+        var generated = Run(source);
+        await Assert.That(generated.Diagnostics).IsEmpty();
+        var service = ServiceCompiler.CompileJson(PortableJson(generated)).Service!;
+        await Assert.That(service.Dispatcher.Jobs.Single().OperationDependencies[0]).IsEqualTo("backup");
+        await Assert.That(service.Worker.Jobs.Single().OperationDependencies[1]).IsEqualTo("supplier");
+        await Assert.That(service.Dispatcher.Header.RequiredCapabilities).Contains("operation-quota.v1");
+        await Assert.That(service.Worker.Header.RequiredCapabilities).Contains("operation-quota.v1");
+        foreach (var name in new[] { "supplier", "launch", "bad name" })
+        {
+            var invalid = Run(source.Replace("backup", name, StringComparison.Ordinal));
+            await Assert.That(invalid.Diagnostics.Any(diagnostic => diagnostic.Id == "BF120")).IsTrue();
+            await Assert.That(invalid.GeneratedTrees).IsEmpty();
+        }
+    }
 }

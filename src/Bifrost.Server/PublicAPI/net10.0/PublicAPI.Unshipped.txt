@@ -1,1 +1,3 @@
 #nullable enable
+Bifrost.Server.MeteredHttpWorkerRegistration
+static Bifrost.Server.MeteredHttpWorkerRegistration.AddMeteredHttpHandler<TRequest, TResult>(this Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder! workers, Bifrost.Contracts.JobHandle<TRequest, TResult>! job, string! operationPolicy, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TResult>! resultType) -> Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder!
