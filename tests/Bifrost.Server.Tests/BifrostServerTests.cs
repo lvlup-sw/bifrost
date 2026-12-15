@@ -1316,10 +1316,7 @@ public sealed partial class BifrostServerTests
     [NotInParallel]
     public async Task StandaloneJobDrainSkipsPerJobReviewCaseProbesCompactsEmptyResultWalBelow900BytesPerJobAndPreservesReceiptReplay()
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
-
-        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var db = await PrivateDatabase.CreateAsync(GetWalConnectionString());
         string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database!;
 
         await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
@@ -1578,7 +1575,7 @@ public sealed partial class BifrostServerTests
             await using (var endConn = new NpgsqlConnection(harnessConnString))
             {
                 await endConn.OpenAsync();
-                await using var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), $1::pg_lsn)::bigint", endConn);
+                await using var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", endConn);
                 diffCmd.Parameters.AddWithValue(startLsn);
                 walDiff = (long)(await diffCmd.ExecuteScalarAsync())!;
             }
@@ -1612,10 +1609,7 @@ public sealed partial class BifrostServerTests
     [NotInParallel]
     public async Task StandaloneBatchedPermitFenceDowngradesUnconfirmedExternalEffectsWithoutCleanBatchReviewCaseQueries()
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
-
-        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var db = await PrivateDatabase.CreateAsync(GetWalConnectionString());
         string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database!;
         Uri? callbackBaseUri = null;
         using var callbackClient = new HttpClient(new SocketsHttpHandler { EnableMultipleHttp2Connections = true }, disposeHandler: true)
@@ -1906,7 +1900,7 @@ public sealed partial class BifrostServerTests
 
             isHarness.Value = true;
             long walDiff;
-            await using (var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), $1::pg_lsn)::bigint", harnessConn))
+            await using (var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", harnessConn))
             {
                 diffCmd.Parameters.AddWithValue(startLsn);
                 walDiff = (long)(await diffCmd.ExecuteScalarAsync())!;
@@ -1939,10 +1933,7 @@ public sealed partial class BifrostServerTests
     [NotInParallel]
     public async Task FusedWorkflowExecutionWithPeriodicRecoverySweepsRecordsZeroWorkflowRunSeqScansMaintainsHotRatioAndCachesDeployments()
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
-
-        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var db = await PrivateDatabase.CreateAsync(GetWalConnectionString());
         string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database!;
         string harnessConnString = new NpgsqlConnectionStringBuilder(db.ConnectionString)
         {
@@ -2101,7 +2092,7 @@ public sealed partial class BifrostServerTests
                 ? await ReadPgStatQueryCallsMatchingAsync(statsConn, databaseName, "%hashtextextended(deployment_id%")
                 : 0L;
             string startLsn;
-            await using (var startLsnCmd = new NpgsqlCommand("SELECT pg_current_wal_lsn()::text", statsConn))
+            await using (var startLsnCmd = new NpgsqlCommand("SELECT pg_current_wal_insert_lsn()::text", statsConn))
             {
                 startLsn = (string)(await startLsnCmd.ExecuteScalarAsync())!;
             }
@@ -2199,7 +2190,7 @@ public sealed partial class BifrostServerTests
 
             isHarness.Value = true;
             long walDiff;
-            await using (var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), $1::pg_lsn)::bigint", statsConn))
+            await using (var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", statsConn))
             {
                 diffCmd.Parameters.AddWithValue(startLsn);
                 walDiff = (long)(await diffCmd.ExecuteScalarAsync())!;
@@ -2564,6 +2555,14 @@ public sealed partial class BifrostServerTests
 
     /// <summary>The least capacity that a server gives its pool, whatever the option says.</summary>
     private const int LeastServerPoolCapacity = 16;
+
+    /// <summary>Use the isolated WAL server in CI and support a standalone test run on a quiet local server.</summary>
+    private static string GetWalConnectionString()
+    {
+        var connection = Environment.GetEnvironmentVariable("BIFROST_SERVER_WAL_TEST_CONN") ?? GetBaseConnectionString();
+        Skip.When(string.IsNullOrEmpty(connection), "Set BIFROST_SERVER_WAL_TEST_CONN to a disposable PostgreSQL server.");
+        return connection!;
+    }
 
     private static string? GetBaseConnectionString() =>
         Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is { Length: > 0 } conn ? conn : null;

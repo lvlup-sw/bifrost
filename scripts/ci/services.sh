@@ -50,9 +50,11 @@ wait_postgres() {
 }
 
 # Start the services of the source tests, except the witness server: the workload server with
-# pgvector, the scheduler emulator, the three RESP backends and a server that requires a password.
+# pgvector, an isolated server for WAL measurements, the scheduler emulator, the three RESP backends and a server that requires a password.
 start_source_services() {
   start_postgres workload "$vector_image"
+  # WAL positions span all databases on a server. Keep the performance tests off the busy workload server.
+  start_postgres server_wal "$vector_image"
   start_service scheduler 8080 "$scheduler_image"
   local backend
   for backend in "${resp_backends[@]}"; do
@@ -89,15 +91,19 @@ export_service_connections() {
 source_service_variables=(
   SOURCE_WORKLOAD_CONTAINER BIFROST_RECOVERY_CONTROL_TEST_CONN SCHEMA_TEST_ENGINE
   BIFROST_PASSWORD_AUTH_TEST_CONN SCHEMA_TEST_CONTAINER SCHEMA_TEST_INDEPENDENT_CONTAINER SCHEMA_TEST_CONNECTION
-  BIFROST_ALLOCATION_TEST_CONN BIFROST_PG_TEST_CONN BIFROST_BEHAVIORAL_TEST_CONN BIFROST_PARITY_POSTGRES
+  BIFROST_ALLOCATION_TEST_CONN BIFROST_SERVER_WAL_TEST_CONN BIFROST_PG_TEST_CONN BIFROST_BEHAVIORAL_TEST_CONN BIFROST_PARITY_POSTGRES
   DURABLE_TASK_SCHEDULER_CONNECTION_STRING BIFROST_REDIS_TEST_CONN BIFROST_VALKEY_TEST_CONN BIFROST_DRAGONFLY_TEST_CONN
 )
 
 # Wait for the source services, export their connections and create the test databases.
 # Run it after start_source_services and export_service_connections.
 provision_source_services() {
-  local backend backend_port database scheduler_port
+  local backend backend_port database scheduler_port wal_port
   wait_postgres "$workload"
+  wait_postgres "$server_wal"
+  wal_port=$(service_port "$server_wal" 5432)
+  [[ -n "$wal_port" && "$wal_port" != "$workload_port" ]] || die 'WAL tests need a separate PostgreSQL server'
+  export BIFROST_SERVER_WAL_TEST_CONN="Host=127.0.0.1;Port=$wal_port;Username=postgres;Database=postgres"
   wait_postgres "$witness"
   wait_postgres "$password_server"
   password_port=$(service_port "$password_server" 5432)
