@@ -59,7 +59,7 @@ const specs = [
     id: 'workflows',
     title: 'Three-step workflows',
     description:
-      'From submission to a durable success record. Each workflow runs three sequential steps. Embedded Bifrost used the shared kernel.',
+      'Each workflow runs three sequential steps. Bifrost includes live submission. Restate and DBOS drain a parked backlog. Embedded Bifrost used the shared kernel.',
     metrics: [
       metric('completed_workflows_per_s', 'Workflow throughput', 'workflows/s', 1, true),
       metric('steps_per_s', 'Step throughput', 'steps/s', 1, true),
