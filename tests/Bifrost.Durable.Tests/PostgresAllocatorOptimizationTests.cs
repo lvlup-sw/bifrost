@@ -863,7 +863,8 @@ public sealed class PostgresAllocatorOptimizationTests
     [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
     public async Task ShardedKeyedRelaxedFastClaimsAndCollapsedBurstDrainsRecordZeroOpenWorkWritesAndDrainCounters()
     {
-        string baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!;
+        string baseConn = Environment.GetEnvironmentVariable("BIFROST_DURABLE_WAL_TEST_CONN")
+            ?? Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!;
         await using var db = await PrivateAllocatorDatabase.CreateAsync(baseConn);
 
         string harnessConnString = new NpgsqlConnectionStringBuilder(db.ConnectionString)
@@ -1145,7 +1146,7 @@ public sealed class PostgresAllocatorOptimizationTests
             ? await ReadPgStatOpenWorkStatementCallsAsync(harnessConn, db.DatabaseName)
             : 0L;
         string startLsn;
-        await using (var startLsnCmd = new NpgsqlCommand("SELECT pg_current_wal_lsn()::text", harnessConn))
+        await using (var startLsnCmd = new NpgsqlCommand("SELECT pg_current_wal_insert_lsn()::text", harnessConn))
         {
             startLsn = (string)(await startLsnCmd.ExecuteScalarAsync())!;
         }
@@ -1172,7 +1173,7 @@ public sealed class PostgresAllocatorOptimizationTests
 
         isHarness.Value = true;
         long walBytes;
-        await using (var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), $1::pg_lsn)::bigint", harnessConn))
+        await using (var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", harnessConn))
         {
             diffCmd.Parameters.AddWithValue(startLsn);
             walBytes = (long)(await diffCmd.ExecuteScalarAsync())!;

@@ -2550,10 +2550,7 @@ public sealed class ServerRecoveryAndSoakTests
     [NotInParallel]
     public async Task FusedTwoThousandFortyEightRunBatchWithPeriodicSweepsHasZeroWorkflowRunSeqScansPreservesHotUpdatesAndRecoversCarriersAndDirtyCheckpoints()
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        string baseConn = GetBaseConnectionString()!;
-
-        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var db = await PrivateDatabase.CreateAsync(ServerPerformanceDatabase.GetConnectionString());
         int carrierAndUnadmittedRuns = 0;
         await using var workerApp = await StartSdkWorkerAsync(
             opts => opts.DeploymentName = "dep-dr3-worker",
