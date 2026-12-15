@@ -1,5 +1,6 @@
 using System.Data;
 using Marten;
+using Marten.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
@@ -106,34 +107,43 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
         WorkflowRunIdentity run, WorkflowRunId id, long after, int limit, CancellationToken cancellationToken)
     {
         var runId = WorkflowRunDocument.Key(run);
-        await using var session = documents.LightweightSession(IsolationLevel.RepeatableRead);
-        await session.BeginTransactionAsync(cancellationToken);
+        await using var connection = documents.Storage.Database.CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
+
+        await using var generationCmd = new NpgsqlCommand(
+            "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2",
+            connection,
+            transaction);
+        generationCmd.Parameters.AddWithValue(run.Tenant);
+        generationCmd.Parameters.AddWithValue(run.Scope);
+        if (await generationCmd.ExecuteScalarAsync(cancellationToken) is not long activeGeneration || activeGeneration < run.Generation)
+        {
+            throw new UnauthorizedAccessException("Workflow unavailable.");
+        }
+
         var loaded = await session.LoadAsync<WorkflowRunDocument>(runId, cancellationToken);
-        if (loaded is null || loaded.Run != run)
+        if (loaded is null)
+        {
+            return await ReadKernelUpdatesAsync(connection, transaction, run, id, runId, activeGeneration, after, limit, cancellationToken);
+        }
+
+        if (loaded.Run != run)
         {
             throw new UnauthorizedAccessException("Workflow unavailable.");
         }
 
-        var position = session.Connection is { } connection
-            ? await WorkflowActivationStore.OverlayRunCursorOnConnectionAsync(
-                dataSource: null,
-                documents,
-                connection,
-                transaction: null,
-                loaded,
-                cancellationToken)
-            : loaded;
-
-        var active = await session.QueryAsync<long>(
-            "select generation from bifrost_allocation.generation where tenant = ? and scope = ?",
-            cancellationToken, run.Tenant, run.Scope);
-        if (active.Count != 1 || active[0] < run.Generation)
-        {
-            throw new UnauthorizedAccessException("Workflow unavailable.");
-        }
+        var position = await WorkflowActivationStore.OverlayRunCursorOnConnectionAsync(
+            dataSource: null,
+            documents,
+            connection,
+            transaction,
+            loaded,
+            cancellationToken);
 
         var reviewing = await WorkflowRunStatus.AwaitingReviewAsync(session, position.CurrentInvocation, cancellationToken);
-        bool terminal = WorkflowRunStatus.Classify(run.Generation, active[0], position.NextNode, position.CurrentInvocation,
+        bool terminal = WorkflowRunStatus.Classify(run.Generation, activeGeneration, position.NextNode, position.CurrentInvocation,
             position.TerminalOutcome, position.Rollback, reviewing) is WorkflowRunStatus.Terminal;
 
         var history = session.Query<WorkflowHistoryDocument>().Where(row => row.RunId == runId);
@@ -180,6 +190,116 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
         }
 
         return (updates, terminal, rows.Count > anchor + limit);
+    }
+
+    private async Task<(IReadOnlyList<WorkflowUpdate> Updates, bool Terminal, bool HasMore)> ReadKernelUpdatesAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        WorkflowRunIdentity run,
+        WorkflowRunId id,
+        Guid runId,
+        long activeGeneration,
+        long after,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunByRunIdAsync(
+            connection,
+            transaction,
+            documents.Options.DatabaseSchemaName,
+            run.Tenant,
+            run.Scope,
+            runId,
+            cancellationToken);
+        if (kernelRow is null)
+        {
+            throw new UnauthorizedAccessException("Workflow unavailable.");
+        }
+
+        var kernelDocument = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+        if (kernelDocument.Run != run)
+        {
+            throw new UnauthorizedAccessException("Workflow unavailable.");
+        }
+
+        var classified = WorkflowRunStatus.Classify(
+            run.Generation,
+            activeGeneration,
+            kernelDocument.NextNode,
+            kernelDocument.CurrentInvocation,
+            kernelDocument.TerminalOutcome,
+            kernelDocument.Rollback,
+            awaitingReview: false);
+        bool terminal = classified is WorkflowRunStatus.Terminal;
+
+        int anchor = after == 0 ? 0 : 1;
+        long fromRevision = after == 0 ? 1 : after;
+        var rows = await EmbeddedWorkflowKernelStore.ReadKernelCheckpointUpdatesAsync(
+            connection,
+            transaction,
+            runId,
+            fromRevision,
+            anchor + limit + 1,
+            cancellationToken);
+        if (anchor == 0)
+        {
+            if (rows.Count == 0 || rows[0].Revision != 1)
+            {
+                throw new WorkflowHistoryGapException();
+            }
+        }
+        else
+        {
+            if (rows.Count == 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(after), "The cursor is beyond the last committed entry.");
+            }
+
+            if (rows[0].Revision != after)
+            {
+                throw new WorkflowHistoryGapException();
+            }
+        }
+
+        var updates = new WorkflowUpdate[Math.Min(limit, rows.Count - anchor)];
+        for (int i = 0; i < updates.Length; i++)
+        {
+            var row = rows[anchor + i];
+            if (row.Revision != ++after)
+            {
+                throw new WorkflowHistoryGapException();
+            }
+
+            string kind = row.NodeKey is not null
+                ? "StepDispatched"
+                : KernelTerminalUpdateKind(classified, kernelRow.Status);
+            string node = row.NodeKey ?? kernelRow.WorkflowName;
+            updates[i] = new(new(id, row.Revision), kind, node, row.RecordedAt);
+        }
+
+        return (updates, terminal, rows.Count > anchor + limit);
+    }
+
+    private static string KernelTerminalUpdateKind(WorkflowRunStatus classified, string rawStatus)
+    {
+        if (classified is WorkflowRunStatus.Terminal terminal)
+        {
+            return terminal.Outcome switch
+            {
+                EdgeKind.Success => "WorkflowSucceeded",
+                EdgeKind.Cancelled => "WorkflowCancelled",
+                EdgeKind.Superseded => "WorkflowSuperseded",
+                _ => "WorkflowFailed",
+            };
+        }
+
+        return rawStatus switch
+        {
+            "Succeeded" => "WorkflowSucceeded",
+            "Cancelled" or "Stopped" => "WorkflowCancelled",
+            "Superseded" => "WorkflowSuperseded",
+            _ => "WorkflowFailed",
+        };
     }
 }
 

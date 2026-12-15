@@ -30,6 +30,8 @@ internal abstract record StartAudience
 
 public sealed partial class DurableCoordinator
 {
+    private static readonly SemaphoreSlim KernelDeliveryFenceGate = new(8, 8);
+
     private const string FastAcquireNewProducerScopeSql = """
         WITH lock_delivery AS (
             SELECT pg_advisory_xact_lock(hashtextextended($1, 0))
@@ -210,57 +212,21 @@ public sealed partial class DurableCoordinator
         Guid id = WorkflowRunDocument.Key(request.Proposed);
         var origin = new WorkflowProducerOrigin(deliveryKey, stateSchema);
 
-        if (audience is StartAudience.Typed &&
-            !candidateLoaded &&
-            transactions.EmbeddedKernel is { IsReady: true })
-        {
-            string defaultScope = $"workflow-start-{request.Delivery:N}";
-            string? alternateScope = string.Equals(scope, defaultScope, StringComparison.Ordinal)
-                ? (string.Equals(scope, deliveryKey, StringComparison.Ordinal) ? null : deliveryKey)
-                : defaultScope;
-            if (alternateScope is not null)
-            {
-                var existingAlternate = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
-                    transactions.DataSource,
-                    principal.TenantId,
-                    key.Name,
-                    key.Version,
-                    alternateScope,
-                    cancellationToken);
-                if (existingAlternate?.Origin?.DeliveryId == request.Delivery)
-                {
-                    return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
-                }
-            }
-        }
-
         if (audience is StartAudience.Receipt or StartAudience.Typed &&
             !candidateLoaded &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
             transactions.FastPathEnabled &&
-            !transactions.RecordHistoryEnabled &&
-            grant.Generation == 1 &&
-            (grant.Scope is null || string.Equals(grant.Scope, deliveryKey, StringComparison.Ordinal)))
+            grant.Generation == 1)
         {
-            var kernelResult = !DurableTracing.Source.HasListeners()
-                ? await this.TryStartProducerOnKernelAsync(
-                    kernelService,
-                    request.Principal,
-                    request.Job,
-                    request.Proposed.Workflow,
-                    request.StateSchema,
-                    request.State,
-                    request.DeliveryKey,
-                    request.Grant,
-                    id,
-                    request.Proposed,
-                    cancellationToken)
-                : await DurableTracing.TraceWorkflowStartAsync(
-                    key.Name,
-                    key.Version,
-                    grant.Generation,
-                    request.Delivery,
-                    () => this.TryStartProducerOnKernelAsync(
+            int currentMode = grant.Scope is null
+                ? 1
+                : (string.Equals(grant.Scope, deliveryKey, StringComparison.Ordinal) ? 2 : 4);
+            int observedModes = await kernelService.ObserveScopeModeAsync(key, currentMode, cancellationToken);
+            bool needsDeliveryFence = (observedModes & ~currentMode) != 0 || currentMode == 4;
+
+            Task<WorkflowStartResult?> RunKernelStartAsync() =>
+                !DurableTracing.Source.HasListeners()
+                    ? this.TryStartProducerOnKernelAsync(
                         kernelService,
                         request.Principal,
                         request.Job,
@@ -271,10 +237,91 @@ public sealed partial class DurableCoordinator
                         request.Grant,
                         id,
                         request.Proposed,
-                        cancellationToken));
-            if (kernelResult is not null)
+                        cancellationToken)
+                    : DurableTracing.TraceWorkflowStartAsync(
+                        key.Name,
+                        key.Version,
+                        grant.Generation,
+                        request.Delivery,
+                        () => this.TryStartProducerOnKernelAsync(
+                            kernelService,
+                            request.Principal,
+                            request.Job,
+                            request.Proposed.Workflow,
+                            request.StateSchema,
+                            request.State,
+                            request.DeliveryKey,
+                            request.Grant,
+                            id,
+                            request.Proposed,
+                            cancellationToken));
+
+            if (!needsDeliveryFence)
             {
-                return kernelResult;
+                var kernelResult = await RunKernelStartAsync();
+                if (kernelResult is not null)
+                {
+                    return kernelResult;
+                }
+            }
+            else
+            {
+                bool skipKernelForExistingDocument = false;
+                await KernelDeliveryFenceGate.WaitAsync(cancellationToken);
+                try
+                {
+                    await using var fenceConn = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+                    await using var fenceTx = await fenceConn.BeginTransactionAsync(cancellationToken);
+                    await using (var lockCmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", fenceConn, fenceTx))
+                    {
+                        lockCmd.Parameters.AddWithValue($"workflow-delivery-{request.Delivery:N}");
+                        await lockCmd.ExecuteNonQueryAsync(cancellationToken);
+                    }
+
+                    await using (var docSession = transactions.OpenTransactionDocuments(fenceTx))
+                    {
+                        var existingDoc = await docSession.LoadAsync<WorkflowDeliveryDocument>(request.Delivery, cancellationToken);
+                        if (existingDoc is not null)
+                        {
+                            kernelService.RecordDocumentScopeMode(key);
+                            if (existingDoc.Run != request.Proposed)
+                            {
+                                return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+                            }
+
+                            skipKernelForExistingDocument = true;
+                        }
+                    }
+
+                    if (!skipKernelForExistingDocument)
+                    {
+                        var existingByDelivery = await EmbeddedWorkflowKernelStore.TryReadKernelRunByDeliveryIdOnConnectionAsync(
+                            transactions.DataSource,
+                            fenceConn,
+                            fenceTx,
+                            transactions.DocumentStore.Options.DatabaseSchemaName,
+                            principal.TenantId,
+                            key.Name,
+                            key.Version,
+                            request.Delivery,
+                            cancellationToken);
+                        if (existingByDelivery is not null &&
+                            !string.Equals(existingByDelivery.Scope, scope, StringComparison.Ordinal))
+                        {
+                            return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+                        }
+
+                        var kernelResult = await RunKernelStartAsync();
+                        if (kernelResult is not null)
+                        {
+                            return kernelResult;
+                        }
+                    }
+                }
+                finally
+                {
+                    KernelDeliveryFenceGate.Release();
+                }
             }
         }
 
@@ -491,6 +538,21 @@ public sealed partial class DurableCoordinator
             return existingKernelResult;
         }
 
+        var existingKernelDelivery = await EmbeddedWorkflowKernelStore.TryReadKernelRunByDeliveryIdOnConnectionAsync(
+            transactions.DataSource,
+            context.Transaction.Connection!,
+            context.Transaction,
+            transactions.DocumentStore.Options.DatabaseSchemaName,
+            principal.TenantId,
+            key.Name,
+            key.Version,
+            delivery,
+            token);
+        if (existingKernelDelivery is not null)
+        {
+            return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+        }
+
         if (job.Service != activation.Service || !activations.Current.Coordinator.Workflows.Any(flow => flow.Key == key && flow.StateSchema == stateSchema))
         {
             return new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest);
@@ -548,6 +610,7 @@ public sealed partial class DurableCoordinator
             AdmissionVersion = 1,
             AdmissionReceipt = receipt,
         });
+        transactions.EmbeddedKernel?.RecordDocumentScopeMode(key);
         return new WorkflowStartResult.Accepted(receipt, false);
     }
 

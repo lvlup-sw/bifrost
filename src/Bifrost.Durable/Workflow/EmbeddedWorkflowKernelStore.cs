@@ -54,6 +54,11 @@ internal sealed record StoredKernelCheckpointRow(
     EmbeddedKernelStagedDispatch? StagedDispatch,
     DateTimeOffset RecordedAt);
 
+internal sealed record StoredKernelCheckpointUpdateRow(
+    int Revision,
+    string? NodeKey,
+    DateTimeOffset RecordedAt);
+
 internal sealed record ResolvedKernelWork(
     string Tenant,
     string Pool,
@@ -202,6 +207,48 @@ internal static class EmbeddedWorkflowKernelStore
           AND wc.revision > $5
         ORDER BY wc.revision ASC
         LIMIT $6
+        """;
+
+    private const string ReadKernelCheckpointUpdatesSql = """
+        SELECT wc.revision,
+               wc.node_key,
+               wc.recorded_at
+        FROM bifrost_server.workflow_checkpoint AS wc
+        WHERE wc.run_id = $1
+          AND wc.revision >= $2
+        ORDER BY wc.revision ASC
+        LIMIT $3
+        """;
+
+    private const string ProbeObservedScopeModesSql = """
+        SELECT
+            (CASE WHEN EXISTS (
+                SELECT 1
+                FROM bifrost_server.workflow_run AS wr
+                WHERE wr.service_schema = $1
+                  AND wr.workflow_name = $2
+                  AND wr.workflow_version = $3
+                  AND wr.scope LIKE 'workflow-start-%'
+                LIMIT 1) THEN 1 ELSE 0 END)
+          | (CASE WHEN EXISTS (
+                SELECT 1
+                FROM bifrost_server.workflow_run AS wr
+                WHERE wr.service_schema = $1
+                  AND wr.workflow_name = $2
+                  AND wr.workflow_version = $3
+                  AND wr.operation_key IS NOT NULL
+                  AND wr.scope = wr.operation_key
+                  AND wr.scope NOT LIKE 'workflow-start-%'
+                LIMIT 1) THEN 2 ELSE 0 END)
+          | (CASE WHEN EXISTS (
+                SELECT 1
+                FROM bifrost_server.workflow_run AS wr
+                WHERE wr.service_schema = $1
+                  AND wr.workflow_name = $2
+                  AND wr.workflow_version = $3
+                  AND (wr.operation_key IS NULL OR wr.scope <> wr.operation_key)
+                  AND wr.scope NOT LIKE 'workflow-start-%'
+                LIMIT 1) THEN 4 ELSE 0 END)
         """;
 
     private const string ReadOpenInspectedKernelRunsSql =
@@ -657,15 +704,18 @@ internal static class EmbeddedWorkflowKernelStore
                 await deleteQueue.ExecuteNonQueryAsync(cancellationToken);
             }
 
+            int nextRevision = checked(revision + 1);
             await using var cancelCmd = new NpgsqlCommand(
                 """
                 WITH closed AS (
                     UPDATE bifrost_server.workflow_run
-                    SET status = 'Cancelled',
+                    SET revision = $11,
+                        status = 'Cancelled',
                         stop_decision_id = $5,
                         current_node = NULL,
                         current_effect_scope = NULL,
                         staged_dispatch = NULL,
+                        active_work_id = NULL,
                         lease_id = NULL,
                         lease_expires_at = NULL,
                         attempt = 0,
@@ -674,12 +724,32 @@ internal static class EmbeddedWorkflowKernelStore
                       AND workflow_name = $2
                       AND workflow_version = $3
                       AND scope = $4
-                    RETURNING updated_at
+                    RETURNING run_id, updated_at
+                ),
+                cp AS (
+                    INSERT INTO bifrost_server.workflow_checkpoint
+                        (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+                    SELECT c.run_id,
+                           $11,
+                           $8,
+                           NULL,
+                           NULL,
+                           COALESCE(prev.state_envelope, '{}'::jsonb),
+                           COALESCE(prev.loop_iterations, '{}'::jsonb),
+                           NULL,
+                           c.updated_at
+                    FROM closed AS c
+                    LEFT JOIN bifrost_server.workflow_checkpoint AS prev
+                      ON prev.run_id = c.run_id
+                     AND prev.revision = $9
+                ),
+                ev AS (
+                    INSERT INTO bifrost_server.workflow_operator_event
+                        (tenant, workflow_name, workflow_version, scope, action, actor, reason, prior_generation, new_generation, revision, target_node, target_deployment_id, recorded_at)
+                    SELECT $1, $2, $3, $4, 'Cancel', $6, $7, $8, $8, $11, NULL, $10, c.updated_at
+                    FROM closed AS c
                 )
-                INSERT INTO bifrost_server.workflow_operator_event
-                    (tenant, workflow_name, workflow_version, scope, action, actor, reason, prior_generation, new_generation, revision, target_node, target_deployment_id, recorded_at)
-                SELECT $1, $2, $3, $4, 'Cancel', $6, $7, $8, $8, $9, NULL, $10, c.updated_at
-                FROM closed AS c
+                SELECT 1 FROM closed
                 """,
                 conn,
                 transaction);
@@ -693,6 +763,7 @@ internal static class EmbeddedWorkflowKernelStore
             cancelCmd.Parameters.AddWithValue(generation);
             cancelCmd.Parameters.AddWithValue(revision);
             cancelCmd.Parameters.AddWithValue(deploymentId);
+            cancelCmd.Parameters.AddWithValue(nextRevision);
             await cancelCmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -749,6 +820,85 @@ internal static class EmbeddedWorkflowKernelStore
         cmd.Parameters.AddWithValue(scope);
         cmd.Parameters.AddWithValue(generation);
         return await cmd.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    internal static async Task<int> ProbeObservedScopeModesAsync(
+        NpgsqlDataSource dataSource,
+        string serviceSchema,
+        string workflowName,
+        int workflowVersion,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        int modes = 0;
+        if (await IsWorkflowSchemaPresentAsync(dataSource, conn, null, cancellationToken))
+        {
+            await using var cmd = new NpgsqlCommand(ProbeObservedScopeModesSql, conn);
+            cmd.Parameters.AddWithValue(serviceSchema);
+            cmd.Parameters.AddWithValue(workflowName);
+            cmd.Parameters.AddWithValue(workflowVersion);
+            modes = Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        if (!string.IsNullOrWhiteSpace(serviceSchema) && IsSafeSqlIdentifier(serviceSchema))
+        {
+            await using var docTableCmd = new NpgsqlCommand(
+                "SELECT to_regclass($1) IS NOT NULL",
+                conn);
+            docTableCmd.Parameters.AddWithValue($"{serviceSchema}.mt_doc_workflowdeliverydocument");
+            if (await docTableCmd.ExecuteScalarAsync(cancellationToken) is true)
+            {
+                await using var hasDocCmd = new NpgsqlCommand(
+                    $"SELECT EXISTS (SELECT 1 FROM {serviceSchema}.mt_doc_workflowdeliverydocument LIMIT 1)",
+                    conn);
+                if (await hasDocCmd.ExecuteScalarAsync(cancellationToken) is true)
+                {
+                    modes |= 8;
+                }
+            }
+        }
+
+        return modes;
+    }
+
+    private static bool IsSafeSqlIdentifier(string identifier)
+    {
+        for (int i = 0; i < identifier.Length; i++)
+        {
+            char c = identifier[i];
+            if (!char.IsLetterOrDigit(c) && c != '_')
+            {
+                return false;
+            }
+        }
+
+        return identifier.Length > 0 && !char.IsDigit(identifier[0]);
+    }
+
+    internal static async Task<IReadOnlyList<StoredKernelCheckpointUpdateRow>> ReadKernelCheckpointUpdatesAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction? transaction,
+        Guid runId,
+        long fromRevision,
+        int maxRows,
+        CancellationToken cancellationToken)
+    {
+        var rows = new List<StoredKernelCheckpointUpdateRow>();
+        await using var cmd = new NpgsqlCommand(ReadKernelCheckpointUpdatesSql, connection, transaction);
+        cmd.Parameters.AddWithValue(runId);
+        cmd.Parameters.AddWithValue((int)Math.Clamp(fromRevision, 0L, int.MaxValue));
+        cmd.Parameters.AddWithValue(maxRows);
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            int revision = reader.GetInt32(0);
+            string? nodeKey = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1);
+            DateTimeOffset recordedAt = await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
+            rows.Add(new StoredKernelCheckpointUpdateRow(revision, nodeKey, recordedAt));
+        }
+
+        return rows;
     }
 
     internal static async Task<IReadOnlyList<StoredKernelCheckpointRow>> ReadKernelCheckpointsAsync(
@@ -1583,9 +1733,9 @@ internal static class EmbeddedWorkflowKernelStore
             state,
             row.Revision,
             row.Origin?.FirstInvocationId,
-            staged?.InvocationId,
+            row.CurrentNode is not null ? staged?.InvocationId : null,
             row.CurrentNode,
-            staged?.CursorId,
+            row.CurrentNode is not null ? staged?.CursorId : null,
             loops)
         {
             IngressActor = row.Origin?.IngressActor,

@@ -2402,6 +2402,7 @@ public sealed class ServerRecoveryAndSoakTests
     /// zero ungranted lock waits on <c>bifrost_allocation.pool</c>.
     /// </summary>
     [Test]
+    [NotInParallel]
     public async Task TwentyThousandInProcessKernelRunsOnOneHostHaveZeroPoolRowLockWaits()
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
@@ -2537,6 +2538,545 @@ public sealed class ServerRecoveryAndSoakTests
         }
 
         await Assert.That(Volatile.Read(ref poolLockWaits)).IsEqualTo(0);
+    }
+
+    /// <summary>
+    /// Verifies DR-3 across a 2,048-run fused kernel workflow batch with periodic recovery sweeps active:
+    /// zero sequential scans on <c>bifrost_server.workflow_run</c>, at least 99% HOT updates on <c>workflow_run</c>,
+    /// low-depth quiet-period lane wait bypass below <c>LaneRoundMinimumStarts</c>, and full recovery of expired
+    /// carrier intents and dirty-counter-gated unadmitted checkpoints.
+    /// </summary>
+    [Test]
+    [NotInParallel]
+    public async Task FusedTwoThousandFortyEightRunBatchWithPeriodicSweepsHasZeroWorkflowRunSeqScansPreservesHotUpdatesAndRecoversCarriersAndDirtyCheckpoints()
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        int carrierAndUnadmittedRuns = 0;
+        await using var workerApp = await StartSdkWorkerAsync(
+            opts => opts.DeploymentName = "dep-dr3-worker",
+            null,
+            (registry, _) =>
+            {
+                registry.AddJobHandler<StepValue, StepValue>("dr3-job", 1, (ctx, input, _) =>
+                {
+                    Interlocked.Increment(ref carrierAndUnadmittedRuns);
+                    string? nextNode = ctx.ContinuationContext?.CurrentNode switch
+                    {
+                        "s1" => "s2",
+                        "s2" => "s3",
+                        _ => null,
+                    };
+                    if (ctx.ContinuationContext is { } cont)
+                    {
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = cont.ExpectedRunRevision,
+                            NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { v = input.Value + 1 }, WireOptions)),
+                            NextNode = nextNode,
+                            LoopIterations = cont.LoopIterations,
+                            NextDispatch = nextNode is not null ? MakeDispatch("dr3-job", new StepValue(input.Value + 1), nextNode) : null,
+                        });
+                    }
+
+                    return ValueTask.FromResult(new StepValue(input.Value + 1));
+                });
+            });
+
+        var initEnvelope = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { v = 0 }, WireOptions));
+        var unpooledStatsBuilder = new NpgsqlConnectionStringBuilder(db.ConnectionString) { Pooling = false };
+        await using (var migrationSource = NpgsqlDataSource.Create(unpooledStatsBuilder.ConnectionString))
+        {
+            await ServerWorkflowRuntime.InitializeStorageAsync(
+                migrationSource,
+                CancellationToken.None,
+                "default",
+                131_072,
+                131_072);
+        }
+
+        await using var statsConn = new NpgsqlConnection(unpooledStatsBuilder.ConnectionString);
+        await statsConn.OpenAsync();
+
+        var serverApp = await StartServerHostWithPoolCapacityAsync(
+            db.ConnectionString,
+            workerApp.BaseUri,
+            128,
+            TimeSpan.FromMilliseconds(350));
+        bool serverDisposed = false;
+        try
+        {
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverApp.BaseUri;
+
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var executor = serverApp.App.Services.GetRequiredService<HttpStepExecutor>();
+        var dispatcher = serverApp.App.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
+        runtime.RegisterWorkflowRoute("dep-dr3", ServerWorkflowRuntime.EmptyGraphDigest, "fast-dr3", 1);
+        string deadlineUtc = DateTimeOffset.UtcNow.AddHours(2).ToString("O", CultureInfo.InvariantCulture);
+
+        int terminalStepsExecuted = 0;
+        var allMeasuredTerminalsDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        const int warmupRuns = 32;
+        const int measuredRuns = 2_048;
+
+        executor.InProcessHandler = (_, cont, _) =>
+        {
+            JsonElement res = JsonSerializer.SerializeToElement(new StepValue(1), WireOptions);
+            if (cont is null)
+            {
+                return (res, null);
+            }
+
+            string? nextNode = cont.CurrentNode switch
+            {
+                "s1" => "s2",
+                "s2" => "s3",
+                _ => null,
+            };
+            if (nextNode is null && Interlocked.Increment(ref terminalStepsExecuted) == warmupRuns + measuredRuns)
+            {
+                allMeasuredTerminalsDone.TrySetResult(true);
+            }
+
+            return (res, new SpeculativeContinuationV1
+            {
+                ExpectedRunRevision = cont.ExpectedRunRevision,
+                NextState = cont.CurrentState,
+                NextNode = nextNode,
+                LoopIterations = cont.LoopIterations,
+                NextDispatch = nextNode is not null
+                    ? new StagedDispatchIntentV1
+                    {
+                        JobName = "dr3-job",
+                        JobVersion = 1,
+                        Request = new StepValue(1),
+                        RequestSchemaId = "fast.req",
+                        OperationKey = nextNode,
+                        DeadlineUtc = deadlineUtc,
+                    }
+                    : null,
+            });
+        };
+
+        var precomputed = new SpeculativeContinuationV1
+        {
+            ExpectedRunRevision = 0,
+            NextState = initEnvelope,
+            NextNode = "s1",
+            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+            NextDispatch = new StagedDispatchIntentV1
+            {
+                JobName = "dr3-job",
+                JobVersion = 1,
+                Request = new StepValue(0),
+                RequestSchemaId = "fast.req",
+                OperationKey = "s1",
+                DeadlineUtc = deadlineUtc,
+            },
+        };
+
+        for (int w = 0; w < warmupRuns; w++)
+        {
+            await runtime.StartWorkflowAsync(
+                "tenant-dr3",
+                new ServerWorkflowStartRequest
+                {
+                    WorkflowName = "fast-dr3",
+                    WorkflowVersion = 1,
+                    Scope = $"warm-{w}",
+                    DeploymentId = "dep-dr3",
+                    InitialState = initEnvelope,
+                    PrecomputedStart = precomputed,
+                });
+        }
+
+        await WaitForDispatcherCompletedCountAsync(dispatcher, warmupRuns * 3L, TimeSpan.FromSeconds(15));
+        await WaitForZeroActiveSlotsAsync(statsConn, TimeSpan.FromSeconds(15));
+        await using (var analyzeWarmup = new NpgsqlCommand("ANALYZE bifrost_server.workflow_run", statsConn))
+        {
+            await analyzeWarmup.ExecuteNonQueryAsync();
+        }
+
+        using var periodicSweepCts = new CancellationTokenSource();
+        await runtime.RecoverInFlightWorkflowsAsync(periodicSweepCts.Token);
+        serverApp.App.Services.GetRequiredService<NpgsqlDataSource>().Clear();
+        using (var clearWarmConn = new NpgsqlConnection(db.ConnectionString))
+        {
+            NpgsqlConnection.ClearPool(clearWarmConn);
+        }
+
+        await Task.Delay(50);
+
+        var (seqBefore, updBefore, hotBefore) = await ReadWorkflowRunTableStatsAsync(statsConn);
+
+        int periodicSweepCount = 0;
+        int next = -1;
+        var overlapSweepObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task sweeperLoop = Task.Run(async () =>
+        {
+            while (!periodicSweepCts.IsCancellationRequested)
+            {
+                try
+                {
+                    bool startedWhileActive = Volatile.Read(ref next) >= 0 && !allMeasuredTerminalsDone.Task.IsCompleted;
+                    await runtime.RecoverInFlightWorkflowsAsync(periodicSweepCts.Token);
+                    if (startedWhileActive && !allMeasuredTerminalsDone.Task.IsCompleted)
+                    {
+                        Interlocked.Increment(ref periodicSweepCount);
+                        overlapSweepObserved.TrySetResult(true);
+                    }
+
+                    await Task.Delay(15, periodicSweepCts.Token);
+                }
+                catch (OperationCanceledException) when (periodicSweepCts.IsCancellationRequested)
+                {
+                    break;
+                }
+            }
+        });
+
+        try
+        {
+            await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(async () =>
+            {
+                for (int i = Interlocked.Increment(ref next); i < measuredRuns; i = Interlocked.Increment(ref next))
+                {
+                    if (i == measuredRuns - 1)
+                    {
+                        await overlapSweepObserved.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    }
+
+                    await runtime.StartWorkflowAsync(
+                        "tenant-dr3",
+                        new ServerWorkflowStartRequest
+                        {
+                            WorkflowName = "fast-dr3",
+                            WorkflowVersion = 1,
+                            Scope = $"run-{i}",
+                            DeploymentId = "dep-dr3",
+                            InitialState = initEnvelope,
+                            PrecomputedStart = precomputed,
+                        });
+                }
+            }))).WaitAsync(TimeSpan.FromSeconds(60));
+
+            await allMeasuredTerminalsDone.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            await WaitForDispatcherCompletedCountAsync(dispatcher, (warmupRuns + measuredRuns) * 3L, TimeSpan.FromSeconds(30));
+            await WaitForZeroActiveSlotsAsync(statsConn, TimeSpan.FromSeconds(15));
+            await runtime.RecoverInFlightWorkflowsAsync(periodicSweepCts.Token);
+        }
+        finally
+        {
+            await periodicSweepCts.CancelAsync();
+            await sweeperLoop;
+        }
+
+        var (seqAfter, updAfter, hotAfter) = await ReadWorkflowRunTableStatsAsync(statsConn);
+        long seqDelta = seqAfter - seqBefore;
+        long updDelta = updAfter - updBefore;
+        long hotDelta = hotAfter - hotBefore;
+        double hotRatio = updDelta > 0 ? (double)hotDelta / updDelta : 1.0;
+
+        await Assert.That(Volatile.Read(ref periodicSweepCount)).IsGreaterThanOrEqualTo(1);
+        await Assert.That(seqDelta).IsEqualTo(0L);
+        await Assert.That(hotRatio).IsGreaterThanOrEqualTo(0.99);
+
+        int previousQuietUs = ServerWorkflowRuntime.LanePaceQuietMicroseconds;
+        int previousCapUs = ServerWorkflowRuntime.LanePaceCapMicroseconds;
+        int previousRoundMin = ServerWorkflowRuntime.LaneRoundMinimumStarts;
+        try
+        {
+            ServerWorkflowRuntime.LanePaceQuietMicroseconds = 300_000;
+            ServerWorkflowRuntime.LanePaceCapMicroseconds = 600_000;
+            ServerWorkflowRuntime.LaneRoundMinimumStarts = 4;
+
+            long unaryStartTicks = Stopwatch.GetTimestamp();
+            await runtime.StartWorkflowAsync(
+                "tenant-dr3",
+                new ServerWorkflowStartRequest
+                {
+                    WorkflowName = "fast-dr3",
+                    WorkflowVersion = 1,
+                    Scope = "unary-low-depth",
+                    DeploymentId = "dep-dr3",
+                    InitialState = initEnvelope,
+                    PrecomputedStart = precomputed,
+                });
+            var unaryDone = await runtime.AttachWorkflowAsync("tenant-dr3", "fast-dr3", 1, "unary-low-depth")
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            TimeSpan unaryElapsed = Stopwatch.GetElapsedTime(unaryStartTicks);
+
+            await Assert.That(unaryDone?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+            await Assert.That(unaryElapsed).IsLessThan(TimeSpan.FromMilliseconds(550));
+        }
+        finally
+        {
+            ServerWorkflowRuntime.LanePaceQuietMicroseconds = previousQuietUs;
+            ServerWorkflowRuntime.LanePaceCapMicroseconds = previousCapUs;
+            ServerWorkflowRuntime.LaneRoundMinimumStarts = previousRoundMin;
+        }
+
+        var (seqAfterUnary, _, _) = await ReadWorkflowRunTableStatsAsync(statsConn);
+
+        serverDisposed = true;
+        await serverApp.DisposeAsync();
+        using (var clearEndConn = new NpgsqlConnection(db.ConnectionString))
+        {
+            NpgsqlConnection.ClearPool(clearEndConn);
+        }
+
+        await Task.Delay(50);
+
+        var (seqFlushed, updFlushed, hotFlushed) = await ReadWorkflowRunTableStatsAsync(statsConn);
+        long totalUpdDelta = updFlushed - updBefore;
+        long totalHotDelta = hotFlushed - hotBefore;
+        double totalHotRatio = totalUpdDelta > 0 ? (double)totalHotDelta / totalUpdDelta : 1.0;
+
+        await Assert.That(seqFlushed - seqBefore)
+            .IsEqualTo(0L)
+            .Because($"seqBefore={seqBefore}, seqAfter={seqAfter}, seqAfterUnary={seqAfterUnary}, seqFlushed={seqFlushed}, sweeps={periodicSweepCount}, updDelta={totalUpdDelta}, hotRatio={totalHotRatio:F4}");
+        await Assert.That(totalUpdDelta).IsGreaterThanOrEqualTo(measuredRuns * 3L);
+        await Assert.That(totalHotRatio).IsGreaterThanOrEqualTo(0.99);
+        }
+        finally
+        {
+            if (!serverDisposed)
+            {
+                await serverApp.DisposeAsync();
+            }
+        }
+
+        await using var recoveryServerApp = await StartServerHostWithPoolCapacityAsync(
+            db.ConnectionString,
+            workerApp.BaseUri,
+            32,
+            TimeSpan.FromSeconds(2));
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = recoveryServerApp.BaseUri;
+        var recoveryRuntime = recoveryServerApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        recoveryRuntime.RegisterWorkflowRoute("dep-dr3", ServerWorkflowRuntime.EmptyGraphDigest, "fast-dr3", 1);
+
+        using (var initSweepCts = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+        {
+            await recoveryRuntime.RecoverInFlightWorkflowsAsync(initSweepCts.Token);
+        }
+
+        Guid carrierRunId = Guid.CreateVersion7();
+        Guid carrierInvId = Guid.CreateVersion7();
+        Guid carrierWorkId = Guid.CreateVersion7();
+        Guid carrierLeaseId = Guid.CreateVersion7();
+        string stateJson = JsonSerializer.Serialize(initEnvelope, WireOptions);
+        string stagedS2Json = JsonSerializer.Serialize(MakeDispatch("dr3-job", new StepValue(10), "s2"), WireOptions);
+        string carrierPayloadJson = JsonSerializer.Serialize(
+            new
+            {
+                kind = "workflow-step",
+                deploymentId = "dep-dr3",
+                graphDigest = ServerWorkflowRuntime.EmptyGraphDigest,
+                workflowName = "fast-dr3",
+                workflowVersion = 1,
+                workflowScope = "expired-carrier-run",
+                generation = 1,
+                jobName = "dr3-job",
+                jobVersion = 1,
+                operationKey = "s2",
+                effectScope = "33333333333373338333333333333333",
+                input = new { value = 10 },
+                continuationContext = new
+                {
+                    workflowName = "fast-dr3",
+                    workflowVersion = 1,
+                    scope = "expired-carrier-run",
+                    deploymentId = "dep-dr3",
+                    graphDigest = ServerWorkflowRuntime.EmptyGraphDigest,
+                    currentNode = "s2",
+                    expectedRunRevision = 1,
+                    currentState = initEnvelope,
+                    loopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                },
+            },
+            WireOptions);
+
+        await using (var seedGen = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+            VALUES ('tenant-dr3', 'wf:fast-dr3@1:expired-carrier-run', 1)
+            ON CONFLICT DO NOTHING
+            """,
+            statsConn))
+        {
+            await seedGen.ExecuteNonQueryAsync();
+        }
+
+        await using (var seedCarrier = new NpgsqlCommand(
+            """
+            WITH ins_run AS (
+                INSERT INTO bifrost_server.workflow_run (
+                    tenant, workflow_name, workflow_version, scope, run_id,
+                    deployment_id, graph_digest, generation, revision, status, current_node,
+                    operation_key, current_effect_scope, staged_dispatch, active_work_id,
+                    started_at, updated_at
+                )
+                VALUES (
+                    'tenant-dr3', 'fast-dr3', 1, 'expired-carrier-run', $1,
+                    'dep-dr3', $2, 1, 1, 'Running', 's2',
+                    'expired-carrier-run', '33333333333373338333333333333333', $3::jsonb, $5,
+                    clock_timestamp() - interval '5 seconds', clock_timestamp() - interval '5 seconds'
+                )
+            ),
+            ins_cp AS (
+                INSERT INTO bifrost_server.workflow_checkpoint
+                    (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
+                VALUES ($1, 1, 1, 's2', '33333333333373338333333333333333', $4::jsonb, '{}'::jsonb, $3::jsonb)
+            ),
+            ins_intent AS (
+                INSERT INTO bifrost_allocation.intent (
+                    tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload,
+                    deadline, work_id, admitted_at, lease_id, lease_expires_at, fast_claim, ever_leased
+                )
+                VALUES (
+                    'tenant-dr3', $6, 'wf:fast-dr3@1:expired-carrier-run', 1, 'default', 's2', sha256('dr3-c'::bytea), $7,
+                    clock_timestamp() + interval '1 hour', $5, clock_timestamp() - interval '5 seconds',
+                    $8, clock_timestamp() - interval '2 seconds', false, true
+                )
+            ),
+            ins_open AS (
+                INSERT INTO bifrost_allocation.open_work (pool, tenant, work_id, invocation_id)
+                VALUES ('default', 'tenant-dr3', $5, $6)
+            ),
+            upd_pool AS (
+                UPDATE bifrost_allocation.pool SET active_count = active_count + 1 WHERE pool = 'default'
+            )
+            INSERT INTO bifrost_allocation.pool_tenant_active (pool, tenant, active_count)
+            VALUES ('default', 'tenant-dr3', 1)
+            ON CONFLICT (pool, tenant) DO UPDATE SET active_count = bifrost_allocation.pool_tenant_active.active_count + 1
+            """,
+            statsConn))
+        {
+            seedCarrier.Parameters.AddWithValue(carrierRunId);
+            seedCarrier.Parameters.AddWithValue(ServerWorkflowRuntime.EmptyGraphDigest);
+            seedCarrier.Parameters.AddWithValue(stagedS2Json);
+            seedCarrier.Parameters.AddWithValue(stateJson);
+            seedCarrier.Parameters.AddWithValue(carrierWorkId);
+            seedCarrier.Parameters.AddWithValue(carrierInvId);
+            seedCarrier.Parameters.AddWithValue(carrierPayloadJson);
+            seedCarrier.Parameters.AddWithValue(carrierLeaseId);
+            await seedCarrier.ExecuteNonQueryAsync();
+        }
+
+        using var recoverySweepCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await recoveryRuntime.RecoverInFlightWorkflowsAsync(recoverySweepCts.Token);
+        await recoveryRuntime.WaitForRecoveredTasksAsync(recoverySweepCts.Token);
+        var recoveredCarrier = await recoveryRuntime.AttachWorkflowAsync("tenant-dr3", "fast-dr3", 1, "expired-carrier-run")
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(recoveredCarrier?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+
+        var restartedCarrier = await recoveryRuntime.RestartWorkflowAsync(
+            "tenant-dr3",
+            "fast-dr3",
+            1,
+            "expired-carrier-run",
+            new ServerWorkflowRestartRequest
+            {
+                FromNode = "s2",
+            });
+        var restartedSettled = await recoveryRuntime.AttachWorkflowAsync("tenant-dr3", "fast-dr3", 1, "expired-carrier-run")
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(restartedSettled?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(restartedSettled?.Generation).IsEqualTo(restartedCarrier.Generation);
+
+        Guid unadmittedRunId = Guid.CreateVersion7();
+        await using (var seedUnadmitted = new NpgsqlCommand(
+            """
+            WITH ins_run AS (
+                INSERT INTO bifrost_server.workflow_run (
+                    tenant, workflow_name, workflow_version, scope, run_id,
+                    deployment_id, graph_digest, generation, revision, status, current_node,
+                    operation_key, current_effect_scope, staged_dispatch,
+                    started_at, updated_at
+                )
+                VALUES (
+                    'tenant-dr3', 'fast-dr3', 1, 'dirty-unadmitted-run', $1,
+                    'dep-dr3', $2, 1, 1, 'Running', 's2',
+                    'dirty-unadmitted-run', '44444444444474448444444444444444', $3::jsonb,
+                    clock_timestamp() - interval '5 seconds', clock_timestamp() - interval '5 seconds'
+                )
+            )
+            INSERT INTO bifrost_server.workflow_checkpoint
+                (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
+            VALUES ($1, 1, 1, 's2', '44444444444474448444444444444444', $4::jsonb, '{}'::jsonb, $3::jsonb)
+            """,
+            statsConn))
+        {
+            seedUnadmitted.Parameters.AddWithValue(unadmittedRunId);
+            seedUnadmitted.Parameters.AddWithValue(ServerWorkflowRuntime.EmptyGraphDigest);
+            seedUnadmitted.Parameters.AddWithValue(stagedS2Json);
+            seedUnadmitted.Parameters.AddWithValue(stateJson);
+            await seedUnadmitted.ExecuteNonQueryAsync();
+        }
+
+        await recoveryRuntime.RecoverInFlightWorkflowsAsync(recoverySweepCts.Token);
+        var recoveredUnadmitted = await recoveryRuntime.AttachWorkflowAsync("tenant-dr3", "fast-dr3", 1, "dirty-unadmitted-run")
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(recoveredUnadmitted?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(Volatile.Read(ref carrierAndUnadmittedRuns)).IsGreaterThanOrEqualTo(4);
+    }
+
+    private static async Task WaitForDispatcherCompletedCountAsync(
+        PostgresWorkDispatcher dispatcher,
+        long targetCount,
+        TimeSpan timeout)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        _ = await ServerWorkflowRuntime.WaitForDispatcherCompletedCountAsync(dispatcher, targetCount, cts.Token);
+    }
+
+    private static async Task WaitForZeroActiveSlotsAsync(NpgsqlConnection conn, TimeSpan timeout)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        await using var cmd = new NpgsqlCommand("SELECT count(*)::int FROM bifrost_server.workflow_slot", conn);
+        while (true)
+        {
+            int active = (int)(await cmd.ExecuteScalarAsync(cts.Token))!;
+            if (active == 0)
+            {
+                return;
+            }
+
+            await Task.Delay(10, cts.Token);
+        }
+    }
+
+    private static async Task<(long SeqScan, long TupUpd, long TupHotUpd)> ReadWorkflowRunTableStatsAsync(NpgsqlConnection conn)
+    {
+        await using (var flush = new NpgsqlCommand("SELECT pg_stat_force_next_flush(), pg_stat_clear_snapshot()", conn))
+        {
+            await flush.ExecuteNonQueryAsync();
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT COALESCE(seq_scan, 0)::bigint,
+                   COALESCE(n_tup_upd, 0)::bigint,
+                   COALESCE(n_tup_hot_upd, 0)::bigint
+            FROM pg_stat_user_tables
+            WHERE schemaname = 'bifrost_server'
+              AND relname = 'workflow_run'
+            """,
+            conn);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        if (!await reader.ReadAsync())
+        {
+            return (0L, 0L, 0L);
+        }
+
+        return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
     }
 
     private static async Task SeedKernelRunRowAsync(

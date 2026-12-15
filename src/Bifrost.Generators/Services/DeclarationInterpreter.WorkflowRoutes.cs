@@ -178,15 +178,29 @@ internal sealed partial class DeclarationInterpreter
 
     private void WorkflowRoutes(ServiceBuilder service, IReadOnlyList<INamedTypeSymbol> types)
     {
-        var declarations = new List<(INamedTypeSymbol Type, WorkflowBuilder<object> Flow, bool IsServiceFlow)>();
+        var declarations = new List<(INamedTypeSymbol Type, WorkflowBuilder<object> Flow, bool IsServiceFlow, IMethodSymbol? DurableBody)>();
         foreach (var type in types)
         {
+            if (this.TryFindDurableBody(type, out var durableBody, out var durableAttr, out var workflowInterface))
+            {
+                var durableArgs = durableAttr!.ConstructorArguments;
+                var durableFlow = service.Workflow(
+                    (string)durableArgs[0].Value!,
+                    (int)durableArgs[1].Value!,
+                    new Schema<object>((string)durableArgs[2].Value!));
+                this.workflowLocations[durableFlow.Key] = EquatableLocation.FromLocation(type.Locations.FirstOrDefault() ?? Location.None);
+                this.routeWorkflows[type] = durableFlow;
+                this.HandleTypes[("Workflow", durableFlow.Key)] = workflowInterface!.TypeArguments;
+                declarations.Add((type, durableFlow, false, durableBody));
+                continue;
+            }
+
             var parent = type.BaseType;
             var isRouteDefinition = parent is not null && this.HasType(parent, "WorkflowDefinition`1");
             var isServiceFlow = parent is not null && this.HasServiceType(parent, "Workflow`1");
             if (parent is null || (!isRouteDefinition && !isServiceFlow) || type.Arity != 0 || type.IsAbstract)
             {
-                throw Invalid(type, "Derive a non-generic concrete workflow directly from Workflow<TState> or Routes.WorkflowDefinition<TState>.");
+                throw Invalid(type, "Derive a non-generic concrete workflow directly from Workflow<TState> or Routes.WorkflowDefinition<TState>, or implement IWorkflow<TState> with a [DurableBody] method.");
             }
 
             RequireInitializerOnly(type);
@@ -195,12 +209,16 @@ internal sealed partial class DeclarationInterpreter
             this.workflowLocations[flow.Key] = EquatableLocation.FromLocation(type.Locations.FirstOrDefault() ?? Location.None);
             this.routeWorkflows[type] = flow;
             this.HandleTypes[("Workflow", flow.Key)] = parent.TypeArguments;
-            declarations.Add((type, flow, isServiceFlow));
+            declarations.Add((type, flow, isServiceFlow, null));
         }
 
-        foreach (var (type, flow, isServiceFlow) in declarations)
+        foreach (var (type, flow, isServiceFlow, durableBody) in declarations)
         {
-            if (isServiceFlow)
+            if (durableBody is not null)
+            {
+                this.ReadImperativeWorkflow(type, durableBody, service.ServiceKey, flow);
+            }
+            else if (isServiceFlow)
             {
                 this.ReadServiceWorkflow(type, service.ServiceKey, flow);
             }
@@ -212,7 +230,9 @@ internal sealed partial class DeclarationInterpreter
     }
 
     private ImmutableArray<TypedConstant> WorkflowIdentityArguments(INamedTypeSymbol type) =>
-        this.Attribute(type, "Bifrost.Services.WorkflowAttribute", 3).ConstructorArguments;
+        this.TryFindDurableBody(type, out _, out var durableAttr, out _)
+            ? durableAttr!.ConstructorArguments
+            : this.Attribute(type, "Bifrost.Services.WorkflowAttribute", 3).ConstructorArguments;
 
     private void ReadWorkflowRoute(INamedTypeSymbol type, string serviceKey, WorkflowBuilder<object> flow)
     {

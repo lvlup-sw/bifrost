@@ -17,11 +17,14 @@ internal abstract class BindingImplementation
 
     internal ImmutableArray<IParameterSymbol> Parameters => this.source.Parameters;
 
+    internal virtual ImmutableArray<ITypeSymbol> ParameterTypes =>
+        this.source.Parameters.Select(static p => p.Type).ToImmutableArray();
+
     internal ImmutableArray<AttributeData> Attributes => this.source.GetAttributes();
 
-    internal ITypeSymbol ReturnType => this.source.ReturnType;
+    internal virtual ITypeSymbol ReturnType => this.source.ReturnType;
 
-    internal bool SameSource(BindingImplementation other) => AuthoringSymbols.Is(this.source, other.source);
+    internal virtual bool SameSource(BindingImplementation other) => AuthoringSymbols.Is(this.source, other.source);
 
     internal sealed class Named : BindingImplementation
     {
@@ -45,10 +48,35 @@ internal sealed partial class DeclarationInterpreter
     /// </summary>
     internal sealed class CheckedInlineExpression : BindingImplementation
     {
-        private CheckedInlineExpression(IMethodSymbol method, Node body)
-            : base(method) => this.Body = body;
+        private CheckedInlineExpression(
+            IMethodSymbol method,
+            Node body,
+            ImmutableArray<(string Name, ITypeSymbol Type)> syntheticParameters = default,
+            ITypeSymbol? syntheticReturnType = null)
+            : base(method)
+        {
+            this.Body = body;
+            this.SyntheticParameters = syntheticParameters;
+            this.SyntheticReturnType = syntheticReturnType;
+        }
 
         internal Node Body { get; }
+
+        internal ImmutableArray<(string Name, ITypeSymbol Type)> SyntheticParameters { get; }
+
+        internal ITypeSymbol? SyntheticReturnType { get; }
+
+        internal override ImmutableArray<ITypeSymbol> ParameterTypes =>
+            this.SyntheticParameters.IsDefaultOrEmpty
+                ? base.ParameterTypes
+                : this.SyntheticParameters.Select(static p => p.Type).ToImmutableArray();
+
+        internal override ITypeSymbol ReturnType => this.SyntheticReturnType ?? base.ReturnType;
+
+        internal override bool SameSource(BindingImplementation other) =>
+            this.SyntheticParameters.IsDefaultOrEmpty && other is CheckedInlineExpression { SyntheticParameters.IsDefaultOrEmpty: true }
+                ? base.SameSource(other)
+                : ReferenceEquals(this, other);
 
         internal static CheckedInlineExpression Lower(DeclarationInterpreter owner, IAnonymousFunctionOperation lambda, bool selector = false)
         {
@@ -60,6 +88,23 @@ internal sealed partial class DeclarationInterpreter
             }
 
             return new(lambda.Symbol, owner.LowerBody(lambda.Body, selector));
+        }
+
+        internal static CheckedInlineExpression LowerImperative(
+            DeclarationInterpreter owner,
+            IMethodSymbol bodyMethod,
+            IOperation expression,
+            ImmutableArray<(string Name, ITypeSymbol Type)> parameters,
+            ITypeSymbol returnType,
+            Func<IOperation, Node?>? substitute = null,
+            bool selector = false)
+        {
+            if (parameters.Any(p => !owner.CanName(p.Type)) || !owner.CanName(returnType))
+            {
+                throw UnsafeBinding(expression);
+            }
+
+            return new(bodyMethod, owner.LowerExpression(expression, selector, substitute), parameters, returnType);
         }
 
         internal static void CheckSelector(DeclarationInterpreter owner, IBlockOperation body) => owner.LowerBody(body, selector: true);
@@ -99,7 +144,10 @@ internal sealed partial class DeclarationInterpreter
         return this.LowerExpression(value, selector);
     }
 
-    private CheckedInlineExpression.Node LowerExpression(IOperation operation, bool selector)
+    private CheckedInlineExpression.Node LowerExpression(
+        IOperation operation,
+        bool selector,
+        Func<IOperation, CheckedInlineExpression.Node?>? substitute = null)
     {
         this.cancellationToken.ThrowIfCancellationRequested();
         if (operation.Type is { } type && !this.CanName(type))
@@ -107,7 +155,7 @@ internal sealed partial class DeclarationInterpreter
             throw UnsafeBinding(operation);
         }
 
-        var value = this.LowerValue(operation, selector);
+        var value = substitute?.Invoke(operation) ?? this.LowerValue(operation, selector, substitute);
         if (operation.IsImplicit)
         {
             return value;
@@ -124,11 +172,14 @@ internal sealed partial class DeclarationInterpreter
             : value;
     }
 
-    private CheckedInlineExpression.Node LowerValue(IOperation operation, bool selector)
+    private CheckedInlineExpression.Node LowerValue(
+        IOperation operation,
+        bool selector,
+        Func<IOperation, CheckedInlineExpression.Node?>? substitute = null)
     {
         var kind = operation.Kind;
         var result = operation.Type;
-        CheckedInlineExpression.Node Lower(IOperation child) => this.LowerExpression(child, selector);
+        CheckedInlineExpression.Node Lower(IOperation child) => this.LowerExpression(child, selector, substitute);
 
         switch (operation)
         {
