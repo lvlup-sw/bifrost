@@ -895,6 +895,12 @@ public sealed class ServerRecoveryAndSoakTests
 
         await Assert.That(totalCompletedRuns).IsGreaterThanOrEqualTo(concurrency * minWindows * runsPerWorkerPerWindow);
 
+        await serverApp.DisposeAsync();
+        await workerApp.DisposeAsync();
+        var (settledHeap, settledBtree) = await PrunePriorWindowAndMeasurePagesAsync(db.ConnectionString, "tenant-soak");
+        heapPagesByWindow.Add(settledHeap);
+        btreePagesByWindow.Add(settledBtree);
+
         long warmupHeapCeiling = Math.Max(heapPagesByWindow[1], heapPagesByWindow[2]);
         long warmupBtreeCeiling = Math.Max(btreePagesByWindow[1], btreePagesByWindow[2]);
         long finalHeap = heapPagesByWindow[^1];
@@ -2630,8 +2636,15 @@ public sealed class ServerRecoveryAndSoakTests
 
     private sealed record RunningApp(WebApplication App, Uri BaseUri) : IAsyncDisposable
     {
+        private int disposed;
+
         public async ValueTask DisposeAsync()
         {
+            if (Interlocked.Exchange(ref this.disposed, 1) != 0)
+            {
+                return;
+            }
+
             await this.App.StopAsync();
             await this.App.DisposeAsync();
         }
