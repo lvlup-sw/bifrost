@@ -28,13 +28,39 @@ public sealed partial class DurableCoordinator
             new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
             {
                 var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct);
+                if (active is null || active < run.Generation)
+                {
+                    throw new UnauthorizedAccessException("Workflow unavailable.");
+                }
+
                 var current = await WorkflowActivationStore.LoadRunWithCursorAsync(
                     context,
                     transactions.DataSource,
                     transactions.DocumentStore,
                     WorkflowRunDocument.Key(run),
                     ct);
-                if (active is null || active < run.Generation || current is null || current.Run != run)
+                if (current is null)
+                {
+                    var kernelRow = await EmbeddedWorkflowKernelStore.CancelKernelRunAsync(
+                        transactions.DataSource,
+                        context.Transaction,
+                        transactions.DocumentStore.Options.DatabaseSchemaName,
+                        run,
+                        active.Value,
+                        decision,
+                        actor,
+                        reason,
+                        ct);
+                    if (kernelRow is null)
+                    {
+                        throw new UnauthorizedAccessException("Workflow unavailable.");
+                    }
+
+                    var kernelDoc = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+                    return new RunPosition(kernelDoc, RunPosition.Classify(kernelDoc, active.Value, false));
+                }
+
+                if (current.Run != run)
                 {
                     throw new UnauthorizedAccessException("Workflow unavailable.");
                 }

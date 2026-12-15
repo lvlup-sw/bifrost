@@ -180,18 +180,7 @@ public sealed class PostgresWorkflowBuilder
         ArgumentNullException.ThrowIfNull(routes);
         ArgumentNullException.ThrowIfNull(limits);
         ArgumentNullException.ThrowIfNull(polling);
-        Action<DurableWorkflowOptions>? configureWorkflow = null;
-        if (configure is not null)
-        {
-            var probe = new DurableWorkflowOptions();
-            configure(probe);
-            if (probe.UseWorkflowKernel)
-            {
-                throw new InvalidOperationException("IWorkflowRunClient requires document-backed workflow storage. Leave UseWorkflowKernel false when calling AddAllRoles.");
-            }
-
-            configureWorkflow = configure;
-        }
+        Action<DurableWorkflowOptions>? configureWorkflow = configure;
 
         var services = this.builder.Services;
         var compiled = this.builder.Service;
