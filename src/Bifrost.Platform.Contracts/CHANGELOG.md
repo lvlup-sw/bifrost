@@ -19,6 +19,7 @@ and carry a line here.
 
 ### Added
 
+- `HandlerMemoEntryV1.metered` identifies operation reservations independently of the user schema.
 - `StepExecuteRequestV1` supports metered operations through optional policy and activation fields, `OperationCallbackRequestV1` and `OperationCallbackResponseV1`.
 
 ## [0.29.0]

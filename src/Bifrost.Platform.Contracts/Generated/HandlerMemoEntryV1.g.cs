@@ -17,6 +17,12 @@ namespace Bifrost.Contracts.Generated;
 public sealed record HandlerMemoEntryV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>
+    /// True for a supervised operation reservation. Its value is never an ordinary memo.
+    /// </summary>
+    [JsonPropertyName("metered")]
+    public bool? Metered { get; init; }
+
+    /// <summary>
     /// Logical sub-step key within `(tenant, effectScope)`.
     /// </summary>
     [JsonPropertyName("stepKey")]

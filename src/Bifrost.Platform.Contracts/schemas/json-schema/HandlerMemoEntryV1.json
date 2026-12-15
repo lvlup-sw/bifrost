@@ -3,6 +3,10 @@
     "$id": "HandlerMemoEntryV1.json",
     "type": "object",
     "properties": {
+        "metered": {
+            "type": "boolean",
+            "description": "True for a supervised operation reservation. Its value is never an ordinary memo."
+        },
         "stepKey": {
             "type": "string",
             "minLength": 1,

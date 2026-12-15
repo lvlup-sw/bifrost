@@ -93,6 +93,9 @@ model StateEnvelopeV1 {
 @jsonSchema
 @extension("additionalProperties", true)
 model HandlerMemoEntryV1 {
+  /** True for a supervised operation reservation. Its value is never an ordinary memo. */
+  metered?: boolean;
+
   /** Logical sub-step key within `(tenant, effectScope)`. */
   @minLength(1)
   @pattern("\\S")
