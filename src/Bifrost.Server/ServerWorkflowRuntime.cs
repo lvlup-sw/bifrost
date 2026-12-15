@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Data;
 using System.Globalization;
@@ -37,6 +38,8 @@ public sealed partial class ServerWorkflowRuntime
 {
     internal const string EmptyGraphDigest = "0000000000000000000000000000000000000000000000000000000000000000";
 
+    private const string ZeroEffectScope = "00000000000000000000000000000000";
+
     private const int ResidentPayloadRingMask = 0xFFFF;
 
     private static readonly IReadOnlyDictionary<string, int> EmptyLoopIterations = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -54,6 +57,7 @@ public sealed partial class ServerWorkflowRuntime
     private readonly WorkflowPendingLimits pendingLimits;
     private readonly AllocationLimits allocationLimits;
     private readonly ConcurrentDictionary<string, RegisteredWorkflowBinding> workflowsByKey = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string JobName, int JobVersion, string GraphDigest), ActivatedJobExecutable> activatedExecutables = new();
     private readonly ConcurrentDictionary<(string Tenant, Guid InvocationId), int> attemptCounts = new(concurrencyLevel: 64, capacity: 256);
     private readonly ConcurrentDictionary<Guid, DispatchedGrantPayload> residentPayloadsByInvocation = new(concurrencyLevel: 64, capacity: 256);
     private readonly Guid[] residentPayloadRing = new Guid[ResidentPayloadRingMask + 1];
@@ -64,6 +68,7 @@ public sealed partial class ServerWorkflowRuntime
     private readonly ConcurrentDictionary<(string Tenant, string WorkflowName, int WorkflowVersion, string Scope), TaskCompletionSource<bool>> attachWaiters = new(concurrencyLevel: 64, capacity: 256);
     private int residentPayloadCursor = -1;
     private int residentPayloadCount;
+    private int storedAttemptCountEntries;
 
     internal static long NonFusedStagedCheckpointEpoch => Volatile.Read(ref nonFusedStagedCheckpointEpoch);
 
@@ -107,9 +112,9 @@ public sealed partial class ServerWorkflowRuntime
         this.dispatcher = dispatcher;
         this.deploymentRegistry = deploymentRegistry;
         this.directClaimSession = directClaimSession;
-        int cap = options.DefaultPoolCapacity;
-        this.allocationLimits = new AllocationLimits { Pool = cap, PerTenant = cap, FirstInFirstOut = true };
-        int pendingCap = Math.Max(131_072, cap * 1024);
+        this.allocationLimits = dispatcher.Limits;
+        int cap = Math.Max(options.DefaultPoolCapacity, this.allocationLimits.Pool);
+        int pendingCap = this.allocationLimits.FairnessKey?.Pending ?? Math.Max(131_072, cap * 1024);
         this.pendingLimits = new WorkflowPendingLimits { Pool = pendingCap, PerTenant = pendingCap };
         var ringLocks = new Lock[64];
         for (int i = 0; i < ringLocks.Length; i++)
@@ -129,14 +134,21 @@ public sealed partial class ServerWorkflowRuntime
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when server storage is ready.</returns>
     public Task InitializeAsync(CancellationToken cancellationToken = default) =>
-        InitializeStorageAsync(this.dataSource, cancellationToken, this.options.DefaultPool, this.pendingLimits.Pool, this.pendingLimits.PerTenant);
+        InitializeStorageAsync(
+            this.dataSource,
+            cancellationToken,
+            this.options.DefaultPool,
+            this.pendingLimits.Pool,
+            this.pendingLimits.PerTenant,
+            this.allocationLimits);
 
     internal static async Task InitializeStorageAsync(
         NpgsqlDataSource dataSource,
         CancellationToken cancellationToken = default,
         string? defaultPool = null,
         int pendingCapacity = 65_536,
-        int tenantPendingCapacity = 65_536)
+        int tenantPendingCapacity = 65_536,
+        AllocationLimits? limits = null)
     {
         var allocator = new PostgresAllocator();
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
@@ -160,20 +172,49 @@ public sealed partial class ServerWorkflowRuntime
 
         if (!string.IsNullOrWhiteSpace(defaultPool))
         {
+            AllocationLimits poolLimits = limits ?? new AllocationLimits
+            {
+                Pool = 128,
+                PerTenant = 128,
+                FirstInFirstOut = true,
+            };
+            var topology = poolLimits.RelaxedPriority?.Bind();
+            int relaxedVersion = topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion;
+            int relaxedSizingInput = topology?.SizingInput ?? 0;
+            bool relaxedExplicit = topology?.ExplicitSizing ?? false;
+            int relaxedStripes = topology?.StripeCount ?? 0;
+            string? virtualPolicy = string.IsNullOrEmpty(poolLimits.OrderingIdentity) ? null : poolLimits.OrderingIdentity;
+            object fairnessPending = poolLimits.FairnessKey is { } fkPending ? fkPending.Pending : DBNull.Value;
+            object fairnessConcurrency = poolLimits.FairnessKey is { } fkConc ? fkConc.Concurrency : DBNull.Value;
+
             await using var poolSeed = new NpgsqlCommand(
                 """
-                INSERT INTO bifrost_allocation.pool (pool, workflow_capacity, workflow_tenant_capacity, virtual_policy)
-                VALUES ($1, $2, $3, 'fifo:1')
+                INSERT INTO bifrost_allocation.pool
+                    (pool, workflow_capacity, workflow_tenant_capacity, virtual_policy, relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes, fairness_pending, fairness_concurrency)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                 ON CONFLICT (pool) DO UPDATE
                 SET workflow_capacity = EXCLUDED.workflow_capacity,
                     workflow_tenant_capacity = EXCLUDED.workflow_tenant_capacity,
-                    virtual_policy = 'fifo:1'
+                    virtual_policy = EXCLUDED.virtual_policy,
+                    relaxed_version = EXCLUDED.relaxed_version,
+                    relaxed_sizing_input = EXCLUDED.relaxed_sizing_input,
+                    relaxed_explicit = EXCLUDED.relaxed_explicit,
+                    relaxed_stripes = EXCLUDED.relaxed_stripes,
+                    fairness_pending = EXCLUDED.fairness_pending,
+                    fairness_concurrency = EXCLUDED.fairness_concurrency
                 WHERE bifrost_allocation.pool.workflow_capacity IS NULL
                 """,
                 connection);
             poolSeed.Parameters.AddWithValue(defaultPool);
             poolSeed.Parameters.AddWithValue(pendingCapacity);
             poolSeed.Parameters.AddWithValue(tenantPendingCapacity);
+            poolSeed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)virtualPolicy ?? DBNull.Value });
+            poolSeed.Parameters.AddWithValue(relaxedVersion);
+            poolSeed.Parameters.AddWithValue(relaxedSizingInput);
+            poolSeed.Parameters.AddWithValue(relaxedExplicit);
+            poolSeed.Parameters.AddWithValue(relaxedStripes);
+            poolSeed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = fairnessPending });
+            poolSeed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = fairnessConcurrency });
             await poolSeed.ExecuteNonQueryAsync(cancellationToken);
         }
     }
@@ -611,7 +652,7 @@ public sealed partial class ServerWorkflowRuntime
     /// <param name="request">The workflow start request.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The committed initial workflow snapshot.</returns>
-    public async ValueTask<ServerWorkflowSnapshot> StartWorkflowAsync(
+    public ValueTask<ServerWorkflowSnapshot> StartWorkflowAsync(
         string tenant,
         ServerWorkflowStartRequest request,
         CancellationToken cancellationToken = default)
@@ -619,7 +660,15 @@ public sealed partial class ServerWorkflowRuntime
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentNullException.ThrowIfNull(request);
         var validatedInitial = this.ValidateAndPrepareStateEnvelope(request.InitialState);
+        return this.StartWorkflowPreValidatedAsync(tenant, request, validatedInitial, cancellationToken);
+    }
 
+    private async ValueTask<ServerWorkflowSnapshot> StartWorkflowPreValidatedAsync(
+        string tenant,
+        ServerWorkflowStartRequest request,
+        ValidatedStateEnvelope validatedInitial,
+        CancellationToken cancellationToken)
+    {
         if (this.knownStartedRuns.ContainsKey((tenant, request.WorkflowName, request.WorkflowVersion, request.Scope)))
         {
             var existing = await this.QueryWorkflowStateAsync(tenant, request.WorkflowName, request.WorkflowVersion, request.Scope, cancellationToken);
@@ -731,24 +780,25 @@ public sealed partial class ServerWorkflowRuntime
             return [];
         }
 
+        var validated = new ValidatedStateEnvelope[count];
         for (int i = 0; i < count; i++)
         {
             var item = requests[i];
             ArgumentNullException.ThrowIfNull(item);
             ArgumentException.ThrowIfNullOrWhiteSpace(item.WorkflowName);
             ArgumentException.ThrowIfNullOrWhiteSpace(item.Scope);
-            this.ValidateStateEnvelope(item.InitialState);
+            validated[i] = this.ValidateAndPrepareStateEnvelope(item.InitialState);
         }
 
         if (count == 1)
         {
-            return [await this.StartWorkflowAsync(tenant, requests[0], cancellationToken)];
+            return [await this.StartWorkflowPreValidatedAsync(tenant, requests[0], validated[0], cancellationToken)];
         }
 
         var tasks = new Task<ServerWorkflowSnapshot>[count];
         for (int i = 0; i < count; i++)
         {
-            tasks[i] = this.StartWorkflowAsync(tenant, requests[i], cancellationToken).AsTask();
+            tasks[i] = this.StartWorkflowPreValidatedAsync(tenant, requests[i], validated[i], cancellationToken).AsTask();
         }
 
         return await Task.WhenAll(tasks);
@@ -1175,7 +1225,7 @@ public sealed partial class ServerWorkflowRuntime
             {
                 try
                 {
-                    payload = DeserializeAndHydrateGrantPayload(lease.Payload, grant.InvocationId, this.SharedStandaloneJobScope);
+                    payload = ParseDispatchedGrantPayloadForExecution(lease.Payload, grant.InvocationId, this.SharedStandaloneJobScope);
                 }
                 catch (JsonException)
                 {
@@ -1218,7 +1268,7 @@ public sealed partial class ServerWorkflowRuntime
             }
 
             var started = await this.StartWorkflowAsync(grant.Tenant, payload.WorkflowStart, cancellationToken);
-            this.attemptCounts.TryRemove((grant.Tenant, grant.InvocationId), out _);
+            this.ClearStoredAttemptCount(grant.Tenant, grant.InvocationId);
             string summaryJson = JsonSerializer.Serialize(
                 new { started.RunId, started.Scope, started.Status },
                 WireOptions);
@@ -1228,18 +1278,23 @@ public sealed partial class ServerWorkflowRuntime
         var currentGrant = grant;
         var currentLease = lease;
         var currentPayload = payload;
-        if (!currentGrant.KernelLease && currentGrant.RecoveredAttempt is { } recoveredCarrierAttempt)
+        int carrierAttemptNumber = 0;
+        if (!currentGrant.KernelLease)
         {
-            this.attemptCounts.AddOrUpdate(
-                (currentGrant.Tenant, currentGrant.InvocationId),
-                recoveredCarrierAttempt,
-                (_, prior) => Math.Max(prior, recoveredCarrierAttempt));
+            int priorCarrierAttempts = currentGrant.RecoveredAttempt ?? 0;
+            if (this.TryTakeStoredAttemptCount(currentGrant.Tenant, currentGrant.InvocationId, out int yieldedCarrierAttempt) &&
+                yieldedCarrierAttempt > priorCarrierAttempts)
+            {
+                priorCarrierAttempts = yieldedCarrierAttempt;
+            }
+
+            carrierAttemptNumber = priorCarrierAttempts + 1;
         }
 
         int kernelAttemptNumber = currentGrant.KernelLease
             ? (currentGrant.RecoveredAttempt is { } recKernelAttempt
                 ? recKernelAttempt + 1
-                : (currentPayload.HydratePriorMemos && this.attemptCounts.TryRemove((currentGrant.Tenant, currentGrant.InvocationId), out int recoveredAttempt)
+                : (currentPayload.HydratePriorMemos && this.TryTakeStoredAttemptCount(currentGrant.Tenant, currentGrant.InvocationId, out int recoveredAttempt)
                     ? recoveredAttempt + 1
                     : 1))
             : 0;
@@ -1261,17 +1316,20 @@ public sealed partial class ServerWorkflowRuntime
             {
                 int attemptNumber = currentGrant.KernelLease
                     ? kernelAttemptNumber
-                    : this.attemptCounts.AddOrUpdate(
-                        (currentGrant.Tenant, currentGrant.InvocationId),
-                        1,
-                        static (_, prior) => prior + 1);
+                    : carrierAttemptNumber;
 
                 Guid effectGuid = currentPayload.ParsedEffectId != Guid.Empty
                     ? currentPayload.ParsedEffectId
-                    : (Guid.TryParse(currentPayload.EffectScope, out Guid parsedEffect) ? parsedEffect : currentGrant.InvocationId);
+                    : (currentPayload.HasParsedEffectId
+                        ? Guid.Empty
+                        : (string.IsNullOrEmpty(currentPayload.EffectScope)
+                            ? currentGrant.InvocationId
+                            : (Guid.TryParse(currentPayload.EffectScope, out Guid parsedEffect) ? parsedEffect : currentGrant.InvocationId)));
                 string? preFormattedEffectScope = currentPayload.ParsedEffectId != Guid.Empty
                     ? currentPayload.EffectScope
-                    : (effectGuid != currentGrant.InvocationId && currentPayload.EffectScope is { Length: 32 } ? currentPayload.EffectScope : null);
+                    : (currentPayload.HasParsedEffectId || (effectGuid != currentGrant.InvocationId && currentPayload.EffectScope is { Length: 32 })
+                        ? currentPayload.EffectScope
+                        : null);
                 string addressScope;
                 if (!string.IsNullOrWhiteSpace(currentPayload.WorkflowName) && !string.IsNullOrWhiteSpace(currentPayload.WorkflowScope))
                 {
@@ -1315,13 +1373,7 @@ public sealed partial class ServerWorkflowRuntime
                     cachedJobName = currentPayload.JobName;
                     cachedJobVer = currentPayload.JobVersion;
                     cachedExecDigest = effectiveGraphDigest;
-                    cachedExecutable = new ActivatedJobExecutable(
-                        new VersionedKey(cachedJobName, cachedJobVer),
-                        cachedJobName,
-                        effectiveGraphDigest,
-                        effectiveGraphDigest,
-                        effectiveGraphDigest,
-                        effectiveGraphDigest);
+                    cachedExecutable = this.GetOrCreateActivatedExecutable(cachedJobName, cachedJobVer, effectiveGraphDigest);
                 }
 
                 var stepRequest = new StepExecutionRequest
@@ -1329,7 +1381,7 @@ public sealed partial class ServerWorkflowRuntime
                     Address = new DispatchAddress(currentGrant.Tenant, addressScope, generation, currentGrant.InvocationId),
                     WorkId = currentGrant.WorkId,
                     LeaseId = currentLease.LeaseId,
-                    AttemptId = Guid.CreateVersion7(),
+                    AttemptId = Guid.Empty,
                     EffectId = effectGuid,
                     ActivationId = effectiveDeploymentId ?? "server-v1",
                     GraphDigest = effectiveGraphDigest,
@@ -1379,41 +1431,49 @@ public sealed partial class ServerWorkflowRuntime
                         omitSpeculativeEcho: omitEcho);
                     if (!keepOpen)
                     {
-                        await openSession.DisposeAsync();
+                        await openSession.ReleaseToPoolOrDisposeAsync();
                         openSession = null;
                     }
                 }
-                else if (workflowStep &&
+                else
+                {
+                    bool canReuseSession = this.stepExecutor.CanUseReusableStepSession(
+                        currentGrant.Tenant,
+                        effectiveDeploymentId);
+                    if (canReuseSession ||
+                        (workflowStep &&
                          this.stepExecutor.CanUseFusedStepSession(
                              currentGrant.Tenant,
                              effectiveDeploymentId,
-                             currentPayload.ContinuationContext))
-                {
-                    (stepOutcome, openSession) = await this.stepExecutor.ExecuteOrOpenSessionAsync(
-                        stepRequest,
-                        attemptNumber,
-                        effectiveDeploymentId,
-                        currentPayload.ContinuationContext!,
-                        currentPayload.Input,
-                        checkSuccessInLane,
-                        attempt,
-                        cancellationToken,
-                        hydratePriorMemos: currentPayload.HydratePriorMemos,
-                        preFormattedEffectScope: preFormattedEffectScope);
-                }
-                else
-                {
-                    stepOutcome = await this.stepExecutor.ExecuteCoreInternalAsync(
-                        stepRequest,
-                        attemptNumber,
-                        effectiveDeploymentId,
-                        currentPayload.ContinuationContext,
-                        currentPayload.Input,
-                        checkSuccessInLane,
-                        attempt,
-                        cancellationToken,
-                        hydratePriorMemos: currentPayload.HydratePriorMemos,
-                        preFormattedEffectScope: preFormattedEffectScope);
+                             currentPayload.ContinuationContext)))
+                    {
+                        (stepOutcome, openSession) = await this.stepExecutor.ExecuteOrOpenSessionAsync(
+                            stepRequest,
+                            attemptNumber,
+                            effectiveDeploymentId,
+                            workflowStep ? currentPayload.ContinuationContext : null,
+                            currentPayload.Input,
+                            checkSuccessInLane,
+                            attempt,
+                            cancellationToken,
+                            hydratePriorMemos: currentPayload.HydratePriorMemos,
+                            preFormattedEffectScope: preFormattedEffectScope,
+                            reusableSession: canReuseSession);
+                    }
+                    else
+                    {
+                        stepOutcome = await this.stepExecutor.ExecuteCoreInternalAsync(
+                            stepRequest,
+                            attemptNumber,
+                            effectiveDeploymentId,
+                            currentPayload.ContinuationContext,
+                            currentPayload.Input,
+                            checkSuccessInLane,
+                            attempt,
+                            cancellationToken,
+                            hydratePriorMemos: currentPayload.HydratePriorMemos,
+                            preFormattedEffectScope: preFormattedEffectScope);
+                    }
                 }
 
                 var speculative = attempt.Continuation;
@@ -1430,7 +1490,7 @@ public sealed partial class ServerWorkflowRuntime
                 {
                     if (openSession is not null)
                     {
-                        await openSession.DisposeAsync();
+                        await openSession.ReleaseToPoolOrDisposeAsync();
                         openSession = null;
                     }
 
@@ -1456,6 +1516,10 @@ public sealed partial class ServerWorkflowRuntime
                         {
                             kernelAttemptNumber = attemptNumber + 1;
                         }
+                        else
+                        {
+                            carrierAttemptNumber = attemptNumber + 1;
+                        }
 
                         await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken);
                         continue;
@@ -1466,17 +1530,15 @@ public sealed partial class ServerWorkflowRuntime
                 {
                     if (openSession is not null)
                     {
-                        await openSession.DisposeAsync();
+                        await openSession.ReleaseToPoolOrDisposeAsync();
                         openSession = null;
                     }
 
-                    if (currentGrant.KernelLease)
+                    this.StoreAttemptCount(currentGrant.Tenant, currentGrant.InvocationId, attemptNumber);
+                    if (currentGrant.KernelLease &&
+                        await this.kernel.TryYieldKernelLeaseAsync(currentGrant, currentLease, DescribeRun(currentPayload), recheckAt, cancellationToken))
                     {
-                        this.attemptCounts[(currentGrant.Tenant, currentGrant.InvocationId)] = attemptNumber;
-                        if (await this.kernel.TryYieldKernelLeaseAsync(currentGrant, currentLease, DescribeRun(currentPayload), recheckAt, cancellationToken))
-                        {
-                            return new AllocationOutcome(AllocationOutcomeKind.None, Reason: stepOutcome.YieldReason);
-                        }
+                        return new AllocationOutcome(AllocationOutcomeKind.None, Reason: stepOutcome.YieldReason);
                     }
 
                     await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
@@ -1495,11 +1557,6 @@ public sealed partial class ServerWorkflowRuntime
                     releaseCmd.Parameters.AddWithValue(recheckAt);
                     await releaseCmd.ExecuteNonQueryAsync(cancellationToken);
                     return new AllocationOutcome(AllocationOutcomeKind.None, Reason: stepOutcome.YieldReason);
-                }
-
-                if (!currentGrant.KernelLease)
-                {
-                    this.attemptCounts.TryRemove((currentGrant.Tenant, currentGrant.InvocationId), out _);
                 }
 
                 string? resultText = workflowStep
@@ -1539,7 +1596,7 @@ public sealed partial class ServerWorkflowRuntime
 
                     if (openSession is not null)
                     {
-                        await openSession.DisposeAsync();
+                        await openSession.ReleaseToPoolOrDisposeAsync();
                         openSession = null;
                     }
 
@@ -1632,8 +1689,8 @@ public sealed partial class ServerWorkflowRuntime
 
         if (value.ValueKind == JsonValueKind.Object)
         {
-            using var enumerator = value.EnumerateObject();
-            if (!enumerator.MoveNext())
+            ReadOnlySpan<byte> rawUtf8 = JsonMarshal.GetRawUtf8Value(value);
+            if (rawUtf8.SequenceEqual("{}"u8))
             {
                 return "{}";
             }
@@ -1641,6 +1698,48 @@ public sealed partial class ServerWorkflowRuntime
 
         string raw = value.GetRawText();
         return string.IsNullOrWhiteSpace(raw) ? "{}" : raw;
+    }
+
+    private ActivatedJobExecutable GetOrCreateActivatedExecutable(string jobName, int jobVersion, string graphDigest) =>
+        this.activatedExecutables.GetOrAdd(
+            (jobName, jobVersion, graphDigest),
+            static k => new ActivatedJobExecutable(
+                new VersionedKey(k.JobName, k.JobVersion),
+                k.JobName,
+                k.GraphDigest,
+                k.GraphDigest,
+                k.GraphDigest,
+                k.GraphDigest));
+
+    private void StoreAttemptCount(string tenant, Guid invocationId, int attemptNumber)
+    {
+        _ = this.attemptCounts.AddOrUpdate(
+            (tenant, invocationId),
+            key =>
+            {
+                _ = key;
+                Interlocked.Increment(ref this.storedAttemptCountEntries);
+                return attemptNumber;
+            },
+            (_, prior) => Math.Max(prior, attemptNumber));
+    }
+
+    private bool TryTakeStoredAttemptCount(string tenant, Guid invocationId, out int storedAttempt)
+    {
+        if (Volatile.Read(ref this.storedAttemptCountEntries) > 0 &&
+            this.attemptCounts.TryRemove((tenant, invocationId), out storedAttempt))
+        {
+            Interlocked.Decrement(ref this.storedAttemptCountEntries);
+            return true;
+        }
+
+        storedAttempt = 0;
+        return false;
+    }
+
+    private void ClearStoredAttemptCount(string tenant, Guid invocationId)
+    {
+        _ = this.TryTakeStoredAttemptCount(tenant, invocationId, out _);
     }
 
     /// <summary>
@@ -3211,8 +3310,26 @@ public sealed partial class ServerWorkflowRuntime
     internal static DispatchedGrantPayload? DeserializeAndHydrateGrantPayload(
         string json,
         Guid invocationId,
-        string intentScope)
+        string intentScope) =>
+        DeserializeAndHydrateGrantPayloadCore(json, invocationId, intentScope, materializeDefaultEffectScope: true);
+
+    private static DispatchedGrantPayload? ParseDispatchedGrantPayloadForExecution(
+        string json,
+        Guid invocationId,
+        string intentScope) =>
+        DeserializeAndHydrateGrantPayloadCore(json, invocationId, intentScope, materializeDefaultEffectScope: false);
+
+    private static DispatchedGrantPayload? DeserializeAndHydrateGrantPayloadCore(
+        string json,
+        Guid invocationId,
+        string intentScope,
+        bool materializeDefaultEffectScope)
     {
+        if (TryReadFastStandaloneJobPayload(json, invocationId, intentScope, materializeDefaultEffectScope, out var fastJobPayload))
+        {
+            return fastJobPayload;
+        }
+
         var raw = JsonSerializer.Deserialize<DispatchedGrantPayload>(json, WireOptions);
         if (raw is null)
         {
@@ -3226,11 +3343,328 @@ public sealed partial class ServerWorkflowRuntime
         return raw with
         {
             GraphDigest = string.IsNullOrEmpty(raw.GraphDigest) ? EmptyGraphDigest : raw.GraphDigest,
-            EffectScope = string.IsNullOrEmpty(raw.EffectScope) ? invocationId.ToString("N") : raw.EffectScope,
+            EffectScope = string.IsNullOrEmpty(raw.EffectScope)
+                ? (materializeDefaultEffectScope ? invocationId.ToString("N") : null)
+                : raw.EffectScope,
+            ParsedEffectId = string.IsNullOrEmpty(raw.EffectScope) && !materializeDefaultEffectScope
+                ? invocationId
+                : raw.ParsedEffectId,
             WorkflowScope = effectiveScope,
             WorkflowVersion = raw.WorkflowVersion ?? 1,
             Generation = raw.Generation ?? 1L,
         };
+    }
+
+    private static bool TryReadFastStandaloneJobPayload(
+        string json,
+        Guid invocationId,
+        string intentScope,
+        bool materializeDefaultEffectScope,
+        out DispatchedGrantPayload? parsed)
+    {
+        parsed = null;
+        if (string.IsNullOrEmpty(json))
+        {
+            return false;
+        }
+
+        int maxUtf8 = Encoding.UTF8.GetMaxByteCount(json.Length);
+        byte[]? rented = maxUtf8 <= 1024 ? null : ArrayPool<byte>.Shared.Rent(maxUtf8);
+        Span<byte> utf8Buffer = rented is null ? stackalloc byte[1024] : rented.AsSpan();
+        try
+        {
+            int byteLen = Encoding.UTF8.GetBytes(json.AsSpan(), utf8Buffer);
+            var reader = new Utf8JsonReader(utf8Buffer[..byteLen], isFinalBlock: true, state: default);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return false;
+            }
+
+            bool isJob = false;
+            string? deploymentId = null;
+            string? graphDigest = null;
+            string? workflowScope = null;
+            long generation = 1L;
+            string? jobName = null;
+            int jobVersion = 1;
+            string? operationKey = null;
+            string? requestSchemaId = null;
+            string? effectScope = null;
+            Guid parsedEffectId = Guid.Empty;
+            bool hasParsedEffectId = false;
+            bool hydratePriorMemos = false;
+            JsonElement input = default;
+
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject)
+                {
+                    if (reader.Read() || !isJob)
+                    {
+                        return false;
+                    }
+
+                    if (string.IsNullOrEmpty(effectScope))
+                    {
+                        if (materializeDefaultEffectScope)
+                        {
+                            effectScope = invocationId.ToString("N");
+                            parsedEffectId = invocationId;
+                            hasParsedEffectId = true;
+                        }
+                        else
+                        {
+                            parsedEffectId = invocationId;
+                        }
+                    }
+
+                    parsed = new DispatchedGrantPayload
+                    {
+                        Kind = "job",
+                        ParsedEffectId = parsedEffectId,
+                        HasParsedEffectId = hasParsedEffectId,
+                        DeploymentId = deploymentId,
+                        GraphDigest = string.IsNullOrEmpty(graphDigest) ? EmptyGraphDigest : graphDigest,
+                        WorkflowScope = string.IsNullOrEmpty(workflowScope) ? intentScope : workflowScope,
+                        WorkflowVersion = 1,
+                        Generation = generation,
+                        RawJobName = jobName,
+                        JobVersion = jobVersion,
+                        RawOperationKey = operationKey,
+                        RequestSchemaId = requestSchemaId,
+                        EffectScope = effectScope,
+                        HydratePriorMemos = hydratePriorMemos,
+                        Input = input,
+                    };
+                    return true;
+                }
+
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    return false;
+                }
+
+                if (reader.ValueTextEquals("kind"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String || !reader.ValueTextEquals("job"u8))
+                    {
+                        return false;
+                    }
+
+                    isJob = true;
+                }
+                else if (reader.ValueTextEquals("deploymentId"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        deploymentId = null;
+                    }
+                    else if (reader.TokenType == JsonTokenType.String)
+                    {
+                        deploymentId = reader.GetString();
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("graphDigest"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        graphDigest = null;
+                    }
+                    else if (reader.TokenType == JsonTokenType.String)
+                    {
+                        graphDigest = reader.ValueTextEquals("0000000000000000000000000000000000000000000000000000000000000000"u8)
+                            ? EmptyGraphDigest
+                            : reader.GetString();
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("workflowScope"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        workflowScope = null;
+                    }
+                    else if (reader.TokenType == JsonTokenType.String)
+                    {
+                        workflowScope = reader.ValueTextEquals("jobs:default"u8) ? "jobs:default" : reader.GetString();
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("generation"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        generation = 1L;
+                    }
+                    else if (reader.TokenType != JsonTokenType.Number || !reader.TryGetInt64(out generation))
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("jobName"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        jobName = null;
+                    }
+                    else if (reader.TokenType == JsonTokenType.String)
+                    {
+                        jobName = reader.GetString();
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("jobVersion"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out jobVersion))
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("operationKey"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        operationKey = null;
+                    }
+                    else if (reader.TokenType == JsonTokenType.String)
+                    {
+                        operationKey = reader.GetString();
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("requestSchemaId"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        requestSchemaId = null;
+                    }
+                    else if (reader.TokenType == JsonTokenType.String)
+                    {
+                        requestSchemaId = reader.GetString();
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("effectScope"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        effectScope = null;
+                    }
+                    else if (reader.TokenType == JsonTokenType.String)
+                    {
+                        if (reader.ValueTextEquals("00000000000000000000000000000000"u8))
+                        {
+                            effectScope = ZeroEffectScope;
+                            parsedEffectId = Guid.Empty;
+                            hasParsedEffectId = true;
+                        }
+                        else
+                        {
+                            effectScope = reader.GetString();
+                            if (Guid.TryParse(effectScope, out Guid parsedGuid))
+                            {
+                                parsedEffectId = parsedGuid;
+                                hasParsedEffectId = true;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("hydratePriorMemos"u8))
+                {
+                    if (!reader.Read() || reader.TokenType is not (JsonTokenType.True or JsonTokenType.False))
+                    {
+                        return false;
+                    }
+
+                    hydratePriorMemos = reader.TokenType == JsonTokenType.True;
+                }
+                else if (reader.ValueTextEquals("input"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    input = reader.TokenType == JsonTokenType.Null ? default : JsonElement.ParseValue(ref reader);
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
     }
 
     internal static string SerializeCarrierStubPayload(string workflowName, int workflowVersion)
@@ -3351,6 +3785,9 @@ public sealed partial class ServerWorkflowRuntime
 
         [JsonIgnore]
         internal Guid ParsedEffectId { get; init; }
+
+        [JsonIgnore]
+        internal bool HasParsedEffectId { get; init; }
 
         [JsonPropertyName("deploymentId")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

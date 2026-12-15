@@ -34,7 +34,7 @@ public static partial class PostgresWorkDispatcherRegistration
         AllocationLimits limits,
         Func<IServiceProvider, AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler,
         Action<PostgresWorkDispatcherOptions>? configure = null) =>
-        AddBifrostPostgresWorkDispatcherCore(services, pool, limits, handler, configure, dataSourceResolver: null);
+        AddBifrostPostgresWorkDispatcherCore(services, pool, limits, handler, singletonHandlerFactory: null, configure, dataSourceResolver: null);
 
     internal static IServiceCollection AddBifrostPostgresWorkDispatcher(
         this IServiceCollection services,
@@ -45,20 +45,38 @@ public static partial class PostgresWorkDispatcherRegistration
         Action<PostgresWorkDispatcherOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(dataSourceResolver);
-        return AddBifrostPostgresWorkDispatcherCore(services, pool, limits, handler, configure, dataSourceResolver);
+        return AddBifrostPostgresWorkDispatcherCore(services, pool, limits, handler, singletonHandlerFactory: null, configure, dataSourceResolver);
+    }
+
+    internal static IServiceCollection AddBifrostSingletonPostgresWorkDispatcher(
+        this IServiceCollection services,
+        string pool,
+        AllocationLimits limits,
+        Func<IServiceProvider, Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>>> singletonHandlerFactory,
+        Func<IServiceProvider, NpgsqlDataSource> dataSourceResolver,
+        Action<PostgresWorkDispatcherOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(singletonHandlerFactory);
+        ArgumentNullException.ThrowIfNull(dataSourceResolver);
+        return AddBifrostPostgresWorkDispatcherCore(services, pool, limits, handler: null, singletonHandlerFactory, configure, dataSourceResolver);
     }
 
     private static IServiceCollection AddBifrostPostgresWorkDispatcherCore(
         IServiceCollection services,
         string pool,
         AllocationLimits limits,
-        Func<IServiceProvider, AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler,
+        Func<IServiceProvider, AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>>? handler,
+        Func<IServiceProvider, Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>>>? singletonHandlerFactory,
         Action<PostgresWorkDispatcherOptions>? configure,
         Func<IServiceProvider, NpgsqlDataSource>? dataSourceResolver)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
-        ArgumentNullException.ThrowIfNull(handler);
+        if (handler is null && singletonHandlerFactory is null)
+        {
+            throw new ArgumentNullException(nameof(handler));
+        }
+
         var resolved = new PostgresWorkDispatcherOptions();
         configure?.Invoke(resolved);
         PostgresAllocator.ValidateBatchGrantInputs(pool, 1, limits, resolved.LeaseDuration, out _);
@@ -84,22 +102,33 @@ public static partial class PostgresWorkDispatcherRegistration
                 ? dataSourceResolver(provider)
                 : DurableWorkflowRegistration.TryGetDataSource(provider)
                     ?? provider.GetRequiredService<NpgsqlDataSource>();
-            var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
             var effectiveOptions = resolved;
             if (effectiveOptions.WakeNotifier is null && provider.GetService<IPoolWakeNotifier>() is { } registeredWakeNotifier)
             {
                 effectiveOptions = effectiveOptions with { WakeNotifier = registeredWakeNotifier };
             }
 
+            Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> boundHandler;
+            if (singletonHandlerFactory is not null)
+            {
+                boundHandler = singletonHandlerFactory(provider);
+            }
+            else
+            {
+                var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
+                var scopedHandler = handler!;
+                boundHandler = async (grant, ct) =>
+                {
+                    await using var scope = scopeFactory.CreateAsyncScope();
+                    return await scopedHandler(scope.ServiceProvider, grant, ct);
+                };
+            }
+
             return new PostgresWorkDispatcher(
                 dataSource,
                 pool,
                 limits,
-                async (grant, ct) =>
-                {
-                    await using var scope = scopeFactory.CreateAsyncScope();
-                    return await handler(scope.ServiceProvider, grant, ct);
-                },
+                boundHandler,
                 effectiveOptions);
         });
         services.AddSingleton<IHostedService>(provider =>

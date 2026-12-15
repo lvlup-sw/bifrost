@@ -95,6 +95,7 @@ public sealed partial class ServerWorkflowRuntime
                 !this.jobAdmissionActive &&
                 this.jobAdmissionQueue.Count == 0 &&
                 this.directClaimSession is not null &&
+                this.allocationLimits.FirstInFirstOut &&
                 string.IsNullOrEmpty(allocation.FairnessKey) &&
                 allocation.FirstGrantAfter is null)
             {

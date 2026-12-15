@@ -322,6 +322,217 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
         await Assert.That(queried!.Status).IsEqualTo(ServerWorkflowRunStatus.Paused);
     }
 
+    [Test]
+    public async Task ReusableStepSessionPoolExecutes200StandaloneJobsAnd50WorkflowsWithBoundedStreamsAndSurvivesFaults()
+    {
+        if (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is not { Length: > 0 } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var server = await StartServerHostAsync(db.ConnectionString);
+        int failNextJob = 0;
+        var pauseEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var worker = await StartThreeStepWorkerAsync(
+            "reusable-pool-worker",
+            server.BaseUri,
+            enableFusedSession: true,
+            registerStartDescriptor: true,
+            customStepHook: async (_, req, ct) =>
+            {
+                if (req.StepOrdinal == 999 && Interlocked.Exchange(ref failNextJob, 0) == 1)
+                {
+                    throw new InvalidOperationException("Injected standalone job exception.");
+                }
+
+                if (req.StepOrdinal == 2 && pauseEntered.Task.Status == TaskStatus.WaitingForActivation && req.StepOrdinal == -77)
+                {
+                    await Task.Delay(10, ct);
+                }
+            },
+            registerStandaloneEchoJob: (input, ct) =>
+            {
+                _ = ct;
+                if (input == -1 && Interlocked.Exchange(ref failNextJob, 0) == 1)
+                {
+                    throw new InvalidOperationException("Injected standalone failure on pooled channel.");
+                }
+
+                return ValueTask.FromResult(input + 1);
+            },
+            onStep2ScopeHook: async (scope, ct) =>
+            {
+                if (string.Equals(scope, "pooled-cancel-run", StringComparison.Ordinal))
+                {
+                    pauseEntered.TrySetResult();
+                    await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                }
+            });
+
+        using var client = CreateHttp2Client(server.BaseUri, "tenant-reusable");
+        await RegisterDeploymentAsync(client, "dep-reusable", worker.BaseUri);
+
+        var executor = server.App.Services.GetRequiredService<HttpStepExecutor>();
+        var dispatcher = server.App.Services.GetRequiredKeyedService<Bifrost.Durable.Allocation.PostgresWorkDispatcher>("default");
+
+        var jobBatch = Enumerable.Range(1, 200)
+            .Select(idx => new ServerJobStartRequest
+            {
+                JobName = "echo-standalone",
+                JobVersion = 1,
+                OperationKey = $"op-pool-job-{idx}",
+                DeploymentId = "dep-reusable",
+                Input = idx,
+            })
+            .ToArray();
+        using (var jobBatchResp = await client.PostAsync("/bifrost/v1/jobs:start-batch", JsonContent(jobBatch)))
+        {
+            await Assert.That(jobBatchResp.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
+        }
+
+        await WaitDispatcherCompletedAsync(dispatcher, 200);
+
+        var workflowTasks = Enumerable.Range(1, 50)
+            .Select(idx => StartAndAttachAsync(client, $"pool-wf-{idx}", schemaVersion: 1))
+            .ToArray();
+        var snapshots = await Task.WhenAll(workflowTasks);
+        for (int i = 0; i < snapshots.Length; i++)
+        {
+            await Assert.That(snapshots[i].Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+            await Assert.That(ReadCompletedSteps(snapshots[i].State)).IsEqualTo(3);
+        }
+
+        await Assert.That(executor.OpenedSessionCount).IsLessThanOrEqualTo(32);
+        await Assert.That(executor.ReusedSessionExecutionCount).IsGreaterThanOrEqualTo(218);
+        await Assert.That(executor.ContinuedSessionStepCount).IsEqualTo(100);
+
+        Volatile.Write(ref failNextJob, 1);
+        using (var failJobResp = await client.PostAsync(
+            "/bifrost/v1/jobs:start",
+            JsonContent(new ServerJobStartRequest
+            {
+                JobName = "echo-standalone",
+                JobVersion = 1,
+                OperationKey = "op-pool-fault-then-retry",
+                DeploymentId = "dep-reusable",
+                Input = -1,
+            })))
+        {
+            await Assert.That(failJobResp.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
+        }
+
+        await WaitDispatcherCompletedAsync(dispatcher, 201);
+
+        using (var startCancelResp = await client.PostAsync(
+            "/bifrost/v1/workflows:start",
+            JsonContent(new ServerWorkflowStartRequest
+            {
+                WorkflowName = "three-steps",
+                WorkflowVersion = 1,
+                Scope = "pooled-cancel-run",
+                OperationKey = "op-pooled-cancel-run",
+                InitialState = MakeFlowEnvelope(999, completedSteps: 0, schemaVersion: 1),
+            })))
+        {
+            await Assert.That(startCancelResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        }
+
+        await pauseEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        using (var pauseResp = await client.PostAsync(
+            "/bifrost/v1/workflows:pause",
+            JsonContent(new ServerWorkflowPauseRequest
+            {
+                WorkflowName = "three-steps",
+                WorkflowVersion = 1,
+                Scope = "pooled-cancel-run",
+                Actor = "ops-test",
+                Reason = "cancel active pooled session",
+            })))
+        {
+            await Assert.That(pauseResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        }
+
+        var postFaultAndCancel = await StartAndAttachAsync(client, "pool-wf-after-cancel", schemaVersion: 1);
+        await Assert.That(postFaultAndCancel.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(ReadCompletedSteps(postFaultAndCancel.State)).IsEqualTo(3);
+    }
+
+    [Test]
+    public async Task KeyedRelaxedServerPoolDrainsKeyedJobsWithZeroOpenWorkWritesAndEnforcesPerKeyConcurrency()
+    {
+        if (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is not { Length: > 0 } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        var activePerKey = new System.Collections.Concurrent.ConcurrentDictionary<int, int>();
+        int maxObservedPerKey = 0;
+
+        await using var server = await StartKeyedRelaxedServerHostAsync(db.ConnectionString, keyConcurrency: 4);
+        await using var worker = await StartThreeStepWorkerAsync(
+            "keyed-relaxed-worker",
+            server.BaseUri,
+            enableFusedSession: true,
+            registerStartDescriptor: true,
+            registerStandaloneEchoJob: async (keyOrdinal, ct) =>
+            {
+                int current = activePerKey.AddOrUpdate(keyOrdinal, 1, static (_, c) => c + 1);
+                int snapshotMax;
+                do
+                {
+                    snapshotMax = Volatile.Read(ref maxObservedPerKey);
+                }
+                while (current > snapshotMax && Interlocked.CompareExchange(ref maxObservedPerKey, current, snapshotMax) != snapshotMax);
+
+                try
+                {
+                    await Task.Delay(2, ct);
+                    return keyOrdinal;
+                }
+                finally
+                {
+                    activePerKey.AddOrUpdate(keyOrdinal, 0, static (_, c) => c - 1);
+                }
+            });
+
+        using var client = CreateHttp2Client(server.BaseUri, "tenant-keyed");
+        await RegisterDeploymentAsync(client, "dep-keyed", worker.BaseUri);
+
+        var dispatcher = server.App.Services.GetRequiredKeyedService<Bifrost.Durable.Allocation.PostgresWorkDispatcher>("default");
+        var executor = server.App.Services.GetRequiredService<HttpStepExecutor>();
+
+        long writesBefore = await ReadLegacyWorkTableWritesAsync(db.ConnectionString);
+        var keyedJobs = Enumerable.Range(0, 96)
+            .Select(idx =>
+            {
+                int keyOrd = idx % 6;
+                return new ServerJobStartRequest
+                {
+                    JobName = "echo-standalone",
+                    JobVersion = 1,
+                    FairnessKey = $"key-{keyOrd}",
+                    OperationKey = $"op-keyed-{idx}",
+                    DeploymentId = "dep-keyed",
+                    Input = keyOrd,
+                };
+            })
+            .ToArray();
+        using (var startResp = await client.PostAsync("/bifrost/v1/jobs:start-batch", JsonContent(keyedJobs)))
+        {
+            await Assert.That(startResp.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
+        }
+
+        await WaitDispatcherCompletedAsync(dispatcher, 96);
+        await Task.Delay(100);
+        long writesAfter = await ReadLegacyWorkTableWritesAsync(db.ConnectionString);
+
+        await Assert.That(writesAfter - writesBefore).IsEqualTo(0);
+        await Assert.That(Volatile.Read(ref maxObservedPerKey)).IsLessThanOrEqualTo(4);
+        await Assert.That(executor.ReusedSessionExecutionCount).IsGreaterThan(0);
+    }
+
     private static async Task RegisterDeploymentAsync(HttpClient client, string deploymentId, Uri workerBaseUri)
     {
         using var regResp = await client.PostAsync(
@@ -424,13 +635,89 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
+    private static async Task WaitDispatcherCompletedAsync(
+        Bifrost.Durable.Allocation.PostgresWorkDispatcher dispatcher,
+        long target)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        while (dispatcher.CompletedCount < target)
+        {
+            await Task.Delay(5, cts.Token);
+        }
+    }
+
+    private static async Task<long> ReadLegacyWorkTableWritesAsync(string connectionString)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync();
+        await using var flush = new NpgsqlCommand("SELECT pg_stat_force_next_flush()", conn);
+        await flush.ExecuteNonQueryAsync();
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::bigint
+            FROM pg_stat_user_tables
+            WHERE schemaname = 'bifrost_allocation' AND relname IN ('open_work', 'work_history')
+            """,
+            conn);
+        return (long)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    private static async Task<RunningApp> StartKeyedRelaxedServerHostAsync(string connectionString, int keyConcurrency)
+    {
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
+        });
+        builder.Services.AddBifrostServer(connectionString, opts =>
+        {
+            opts.UseInsecureDevelopmentDefaults();
+            opts.DefaultPoolCapacity = 32;
+            opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
+        });
+
+        var limits = new Bifrost.Durable.Allocation.AllocationLimits
+        {
+            Pool = 32,
+            PerTenant = 32,
+            FairnessKey = new() { Pending = 4096, Concurrency = keyConcurrency },
+            RelaxedPriority = new(4, 16),
+        };
+        var original = builder.Services.Single(d => d.ServiceType == typeof(Bifrost.Durable.Allocation.PostgresWorkDispatcher) && Equals(d.ServiceKey, "default"));
+        builder.Services.Remove(original);
+        builder.Services.AddKeyedSingleton("default", (provider, _) =>
+        {
+            ServerWorkflowRuntime? cachedRuntime = null;
+            return ServerWorkflowRuntime.CreateCommittedPoolDispatcher(
+                provider.GetRequiredService<NpgsqlDataSource>(),
+                "default",
+                limits,
+                (grant, ct) => (cachedRuntime ??= provider.GetRequiredService<ServerWorkflowRuntime>()).ExecuteDispatchedGrantAsync(grant, ct),
+                new Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions
+                {
+                    WorkerCount = 32,
+                    PrefetchPerWorker = 1,
+                    LeaseDuration = TimeSpan.FromSeconds(30),
+                    WakeNotifier = provider.GetRequiredService<Bifrost.Durable.Allocation.IPoolWakeNotifier>(),
+                });
+        });
+
+        var app = builder.Build();
+        app.MapBifrostServer();
+        await app.StartAsync();
+        return new RunningApp(app, new Uri(app.Urls.First()));
+    }
+
     private static async Task<RunningApp> StartThreeStepWorkerAsync(
         string deploymentName,
         Uri serverBaseUri,
         bool enableFusedSession,
         bool registerStartDescriptor,
         Action? onWorkflowEvaluatorStart = null,
-        Func<HandlerAttemptContext, StepInput, CancellationToken, Task>? customStepHook = null)
+        Func<HandlerAttemptContext, StepInput, CancellationToken, Task>? customStepHook = null,
+        Func<int, CancellationToken, ValueTask<int>>? registerStandaloneEchoJob = null,
+        Func<string, CancellationToken, Task>? onStep2ScopeHook = null)
     {
         string portableJson = BuildPortableServiceJson();
         string deadlineUtc = DateTimeOffset.UtcNow.AddHours(1).ToString("O", CultureInfo.InvariantCulture);
@@ -470,6 +757,14 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
                         ConstantInput = JsonSerializer.SerializeToElement(new StepInput(1), WireOptions),
                         DefaultDeadlineSeconds = 3600,
                     });
+                }
+
+                if (registerStandaloneEchoJob is not null)
+                {
+                    registry.AddJobHandler<int, int>(
+                        "echo-standalone",
+                        1,
+                        (_, input, ct) => registerStandaloneEchoJob(input, ct));
                 }
 
                 registry
@@ -515,6 +810,11 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
                             if (customStepHook is not null)
                             {
                                 await customStepHook(ctx, req, ct);
+                            }
+
+                            if (onStep2ScopeHook is not null && req.StepOrdinal == 2 && ctx.ContinuationContext is { } scopeCont)
+                            {
+                                await onStep2ScopeHook(scopeCont.Scope, ct);
                             }
 
                             if (ctx.ContinuationContext is { } cont)

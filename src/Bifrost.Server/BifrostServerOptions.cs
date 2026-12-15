@@ -293,6 +293,7 @@ public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolv
 {
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId), Uri> byDeployment = new();
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId), bool> fusedSessionDeployments = new();
+    private readonly ConcurrentDictionary<(string Tenant, string DeploymentId), bool> reusableSessionDeployments = new();
     private readonly ConcurrentDictionary<(string Tenant, string JobKey), Uri> byJob = new();
     private Uri? defaultUri;
     private Func<string, CancellationToken, Task>? tenantSyncCallback;
@@ -382,6 +383,18 @@ public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolv
     internal bool SupportsFusedStepSession(string tenant, string? deploymentId) =>
         !string.IsNullOrWhiteSpace(deploymentId) &&
         this.fusedSessionDeployments.TryGetValue((tenant, deploymentId), out bool supported) &&
+        supported;
+
+    internal void SetDeploymentReusableStepSession(string tenant, string deploymentId, bool supported)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
+        this.reusableSessionDeployments[(tenant, deploymentId)] = supported;
+    }
+
+    internal bool SupportsReusableStepSession(string tenant, string? deploymentId) =>
+        !string.IsNullOrWhiteSpace(deploymentId) &&
+        this.reusableSessionDeployments.TryGetValue((tenant, deploymentId), out bool supported) &&
         supported;
 
     internal ValueTask<Uri> ResolveEndpointAsync(

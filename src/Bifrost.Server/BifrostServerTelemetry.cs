@@ -45,24 +45,31 @@ public static class BifrostServerTelemetry
         return Source.StartActivity(operationName, ActivityKind.Client);
     }
 
-    internal static void InjectTraceContext(HttpRequestMessage request, Activity? activity, out string? traceparent, out string? tracestate)
+    internal static void ExtractOutboundTraceContext(Activity? activity, out string? traceparent, out string? tracestate)
     {
         var source = activity ?? Activity.Current;
         if (source is { IdFormat: ActivityIdFormat.W3C, Id: { Length: > 0 } id })
         {
             traceparent = id;
             tracestate = string.IsNullOrWhiteSpace(source.TraceStateString) ? null : source.TraceStateString;
-            request.Headers.TryAddWithoutValidation("traceparent", id);
-            if (tracestate is not null)
-            {
-                request.Headers.TryAddWithoutValidation("tracestate", tracestate);
-            }
-
             return;
         }
 
         traceparent = null;
         tracestate = null;
+    }
+
+    internal static void InjectTraceContext(HttpRequestMessage request, Activity? activity, out string? traceparent, out string? tracestate)
+    {
+        ExtractOutboundTraceContext(activity, out traceparent, out tracestate);
+        if (traceparent is not null)
+        {
+            request.Headers.TryAddWithoutValidation("traceparent", traceparent);
+            if (tracestate is not null)
+            {
+                request.Headers.TryAddWithoutValidation("tracestate", tracestate);
+            }
+        }
     }
 
     internal static bool TryExtractHttpParent(HttpContext httpContext, out ActivityContext parentContext)
