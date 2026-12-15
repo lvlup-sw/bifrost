@@ -342,6 +342,8 @@ public sealed partial class DurableStandaloneJobStore(
         if (routes.HasBatches && await session.LoadAsync<WorkflowBatchItem>(id, cancellationToken) is { } member)
             return ReplayMember(member, principal, key);
         var visit = await session.LoadAsync<WorkflowVisitDocument>(id, cancellationToken);
+        if (visit is null && !routes.HasBatches && await session.LoadAsync<WorkflowBatchItem>(id, cancellationToken) is { } retained)
+            return ReplayMember(retained, principal, key);
         if (visit?.Origin?.Key != key || visit.Visit.Intent.Run.Tenant != principal.TenantId)
         {
             return new JobStartResult.Rejected(JobStartFailure.NotFound);
@@ -353,27 +355,37 @@ public sealed partial class DurableStandaloneJobStore(
     }
 
     /// <inheritdoc />
-    public async ValueTask<JobStatusV1?> GetStatusAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken)
+    public async ValueTask<JobStatusV1?> GetStatusAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken) =>
+        principal is null ? null : (await this.ReadStatusAsync(principal, job, workId, cancellationToken)).Status;
+
+    private async ValueTask<(JobStatusV1? Status, WorkflowBatchItem? Member)> ReadStatusAsync(
+        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken)
     {
         if (await this.DenialAsync(principal, job, JobStartOperation.Read, cancellationToken) is not null)
-        {
-            return null;
-        }
+            return default;
 
         await using var session = documents.QuerySession();
         if (routes.HasBatches && await session.LoadAsync<WorkflowBatchItem>(workId, cancellationToken) is { } member)
-            return member.Visible(principal, job) ? member.Status : null;
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
-        await using var tx = await connection.BeginTransactionAsync(cancellationToken);
-        var id = await PostgresAllocator.FindRetainedInvocationAsync(tx, principal.TenantId, workId, cancellationToken);
-        var visit = id is { } invocation ? await session.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken) : null;
-        if (visit?.Origin?.Key.Job != job || visit.Visit.Intent.Node == "batch" || visit.Visit.Intent.Run.Tenant != principal.TenantId || visit.Visit.WorkId != workId)
+            return member.Visible(principal, job) ? (member.Status, member) : default;
+        await using (var connection = await database.OpenConnectionAsync(cancellationToken))
+        await using (var tx = await connection.BeginTransactionAsync(cancellationToken))
         {
-            return null;
+            var id = await PostgresAllocator.FindRetainedInvocationAsync(tx, principal.TenantId, workId, cancellationToken);
+            if (id is { } invocation)
+            {
+                var visit = await session.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken);
+                if (visit?.Origin?.Key.Job != job || visit.Visit.Intent.Node == "batch" ||
+                    visit.Visit.Intent.Run.Tenant != principal.TenantId || visit.Visit.WorkId != workId)
+                    return default;
+                var status = await allocator.FindStatusAsync(tx, visit.Visit.Intent, visit.Route.Pool, cancellationToken);
+                return status is null ? default : (DurableRemoteJobAdmission.Status(status, ProducerReceipt(visit, status.Receipt)), null);
+            }
         }
 
-        var status = await allocator.FindStatusAsync(tx, visit.Visit.Intent, visit.Route.Pool, cancellationToken);
-        return status is null ? null : DurableRemoteJobAdmission.Status(status, ProducerReceipt(visit, status.Receipt));
+        if (!routes.HasBatches && await session.LoadAsync<WorkflowBatchItem>(workId, cancellationToken) is { } retained &&
+            retained.Visible(principal, job))
+            return (retained.Status, retained);
+        return default;
     }
 
     /// <inheritdoc />
@@ -381,7 +393,7 @@ public sealed partial class DurableStandaloneJobStore(
     {
         ArgumentNullException.ThrowIfNull(principal);
 
-        var status = await this.GetStatusAsync(principal, job, workId, cancellationToken);
+        var (status, member) = await this.ReadStatusAsync(principal, job, workId, cancellationToken);
         if (status is null || status.Revision < 1)
         {
             return null;
@@ -403,14 +415,14 @@ public sealed partial class DurableStandaloneJobStore(
 
         var receipt = status.Receipt;
         var id = WorkflowResultDocument.Key(workId, status.Revision);
-        await using var session = documents.QuerySession();
-        if (routes.HasBatches && await session.LoadAsync<WorkflowBatchItem>(workId, cancellationToken) is { } member)
+        if (member is not null)
         {
             if (!member.Visible(principal, job) || member.Pending || member.State != status.State) return null;
             return new(1, job, principal.TenantId, receipt.InvocationId, receipt.WorkId, receipt.Generation, status.Revision,
                 kind.Value, member.Value is null ? null : member.ResultSchema, member.Value is null ? default : JsonElement.Parse(member.Value), null);
         }
 
+        await using var session = documents.QuerySession();
         var stored = await session.LoadAsync<WorkflowResultDocument>(id, cancellationToken);
         var evidence = await session.LoadAsync<WorkflowInferenceEvidenceDocument>(id, cancellationToken);
         if (kind == OutcomeKindV1.Succeeded && stored is null && evidence?.Artifact is null)

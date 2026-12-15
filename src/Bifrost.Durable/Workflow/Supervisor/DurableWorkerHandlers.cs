@@ -191,7 +191,8 @@ public sealed partial class DurableWorkerHandlerBuilder
             }
 
             invokers.AddRange(bound.Select(entry =>
-                (served.Activation.Identity, entry.Binding.CreateInvoker(built, entry.Contract, served.Activation.GetExecutable(entry.Contract.Key)))));
+                (served.Activation.Identity, entry.Binding.CreateInvoker(built, entry.Contract, served.Activation.GetExecutable(entry.Contract.Key))
+                    with { Graph = served.Activation.GraphDigest })));
         }
 
         return new(invokers, stepMemoizer);
@@ -265,7 +266,10 @@ public sealed class ScopedDurableJobBinding<TRequest, TResult>
     }
 }
 
-internal sealed record DurableJobInvoker(WorkerJobContract Job, string? Policy, Func<JobAttemptContext, JsonElement, CancellationToken, ValueTask<JsonElement>> Invoke);
+internal sealed record DurableJobInvoker(WorkerJobContract Job, string? Policy, Func<JobAttemptContext, JsonElement, CancellationToken, ValueTask<JsonElement>> Invoke)
+{
+    internal string? Graph { get; init; }
+}
 
 /// <summary>Runs a scoped typed handler on an isolated worker after the provider accepts its fenced launch.</summary>
 public sealed class DurableWorkerHandlers
@@ -288,11 +292,21 @@ public sealed class DurableWorkerHandlers
     public ValueTask<JsonElement> InvokeAsync(IsolatedWorkerRequest request, CancellationToken cancellationToken = default) =>
         this.InvokeAsync(request, null, null, cancellationToken);
 
-    internal bool SupportsOperations(DurableJobRoute route) =>
-        this.stepMemoizer is PostgresAttemptStepMemoizer && this.activations.Values.Any(jobs =>
-            jobs.TryGetValue(route.Job, out var job) && job.Policy == route.HandlerReentryPolicy &&
-            !job.Job.OperationDependencies.IsDefaultOrEmpty &&
-            job.Job.OperationDependencies.ToHashSet(StringComparer.Ordinal).SetEquals(route.OperationBindings.Keys));
+    internal bool SupportsOperations(DurableJobRoute route)
+    {
+        if (this.stepMemoizer is not PostgresAttemptStepMemoizer) return false;
+        bool found = false;
+        foreach (var jobs in this.activations.Values)
+        {
+            if (!jobs.TryGetValue(route.Job, out var job) || job.Graph != route.GraphDigest) continue;
+            if (job.Policy != route.HandlerReentryPolicy || job.Job.OperationDependencies.IsDefaultOrEmpty ||
+                !job.Job.OperationDependencies.ToHashSet(StringComparer.Ordinal).SetEquals(route.OperationBindings.Keys))
+                return false;
+            found = true;
+        }
+
+        return found;
+    }
 
     internal ValueTask<JsonElement> InvokeAsync(IsolatedWorkerRequest request, IServiceScopeFactory? scopes,
         SupervisedClaim? claim, CancellationToken cancellationToken)

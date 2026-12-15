@@ -128,7 +128,7 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
             }
 
             if (this.retained.Remove(key, out var node)) this.inactive.Remove(node);
-            this.effects.TryRemove(key, out _);
+            this.RemoveEffect(key);
         }
     }
 
@@ -155,7 +155,7 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
             }
 
             this.active.Remove(key);
-            if (pins.Release) this.effects.TryRemove(key, out _);
+            if (pins.Release) this.RemoveEffect(key);
             else if (this.effects.ContainsKey(key)) this.Retain(key);
         }
     }
@@ -173,6 +173,15 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
         }
     }
 
+    // Under the retention lock, only after the last pin and its sibling callbacks drain.
+    private void RemoveEffect(EffectScope key)
+    {
+        if (this.effects.TryRemove(key, out var entries))
+        {
+            foreach (var pair in entries) pair.Value.Operation?.Gate.Dispose();
+        }
+    }
+
     private void Retain(EffectScope scope)
     {
         this.retained.Add(scope, this.inactive.AddLast(scope));
@@ -180,7 +189,7 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
         {
             this.inactive.RemoveFirst();
             this.retained.Remove(oldest.Value);
-            this.effects.TryRemove(oldest.Value, out _);
+            this.RemoveEffect(oldest.Value);
         }
     }
 

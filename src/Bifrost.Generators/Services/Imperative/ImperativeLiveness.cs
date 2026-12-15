@@ -89,6 +89,23 @@ internal static class ImperativeLiveness
             }
         }
 
+        foreach (var block in graph.Blocks)
+        {
+            foreach (var operation in block.Operations)
+            {
+                foreach (var arm in operation.DescendantsAndSelf().OfType<IFlowAnonymousFunctionOperation>())
+                {
+                    if (arm.Symbol.IsAsync)
+                    {
+                        foreach (var entry in Analyze(graph.GetAnonymousFunctionControlFlowGraph(arm, ct), ct))
+                        {
+                            result[entry.Key] = entry.Value;
+                        }
+                    }
+                }
+            }
+        }
+
         return result;
     }
 

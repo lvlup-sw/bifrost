@@ -112,6 +112,7 @@ public sealed partial class WorkflowCoordinatorTests
         var token = timeout.Token;
         var service = Compile(terminalFirst: true, supervisedRetry: true, operations: ["supplier"]);
         var quota = new DurableDependencyQuota { MaximumConcurrent = 2, Burst = 1, StartsPerSecond = 2 };
+        Fixture? clock = null;
         var sends = new ConcurrentQueue<(Guid Effect, string Step, DateTimeOffset Sent)>();
         int active = 0;
         int violations = 0;
@@ -129,7 +130,7 @@ public sealed partial class WorkflowCoordinatorTests
                     _ = await attempt.RunAsync(step, new OperationDependency("supplier"), FixtureFairnessJson.Default.Int32,
                         async signal =>
                         {
-                            sends.Enqueue((attempt.EffectId, step, DateTimeOffset.UtcNow));
+                            sends.Enqueue((attempt.EffectId, step, await DatabaseNowAsync(clock ?? throw new InvalidOperationException())));
                             if (input == 3)
                             {
                                 unrelated.TrySetResult();
@@ -158,6 +159,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 return input;
             });
+        clock = fixture;
         var first = await StartSupervisedAsync(fixture);
         var second = await StartSupervisedAsync(fixture);
         var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-test"), Json(3), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;

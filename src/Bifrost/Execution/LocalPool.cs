@@ -452,7 +452,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             return new(LocalAdmissionOutcome.DeadlineElapsed);
         }
 
-        if (this.pending >= limits.Pending)
+        if (this.pending + this.parkingReserve >= limits.Pending)
         {
             return new(LocalAdmissionOutcome.PoolFull);
         }
@@ -473,7 +473,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             tenant = this.RentTenantQueue(request.Tenant);
             this.tenants.Add(request.Tenant, tenant);
         }
-        else if (tenant.Pending >= ceiling)
+        else if (tenant.Pending + tenant.ParkingReserve >= ceiling)
         {
             return new(LocalAdmissionOutcome.TenantFull);
         }
@@ -573,7 +573,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             return Reject(LocalAdmissionOutcome.DeadlineElapsed);
         }
 
-        if (this.pending >= limits.Pending)
+        if (this.pending + this.parkingReserve >= limits.Pending)
         {
             return Reject(LocalAdmissionOutcome.PoolFull);
         }
@@ -594,7 +594,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             tenant = this.RentTenantQueue(request.Tenant);
             this.tenants.Add(request.Tenant, tenant);
         }
-        else if (tenant.Pending >= ceiling)
+        else if (tenant.Pending + tenant.ParkingReserve >= ceiling)
         {
             return Reject(LocalAdmissionOutcome.TenantFull);
         }
@@ -959,7 +959,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         {
             cancellationToken.ThrowIfCancellationRequested();
             this.fastEngine?.MarkDrainObserver();
-            if (this.TotalPending == 0 && this.TotalActive == 0)
+            if (this.TotalPending == 0 && this.parkingReserve == 0 && this.TotalActive == 0)
             {
                 this.fastEngine?.SweepDrainedTenants(clearAll: this.stopped);
                 if (!this.stopped)
@@ -1561,7 +1561,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             tenant.RecycleKeyQueue(key);
         }
 
-        if (tenant.Active == 0 && tenant.Pending == 0)
+        if (tenant.Active == 0 && tenant.Pending == 0 && tenant.ParkingReserve == 0)
         {
             this.tenants.Remove(tenant.Name);
             this.recycledTenant = tenant;
@@ -1713,7 +1713,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     private void SignalDrained()
     {
-        if (this.TotalActive == 0 && this.TotalPending == 0)
+        if (this.TotalActive == 0 && this.TotalPending == 0 && this.parkingReserve == 0)
         {
             this.ClearCallerRelays();
             this.fastEngine?.SweepDrainedTenants(clearAll: this.stopped);
@@ -1743,6 +1743,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         internal int Active { get; set; }
 
         internal int Pending { get; set; }
+
+        internal int ParkingReserve { get; set; }
 
         internal int ReadyPending { get; set; }
 

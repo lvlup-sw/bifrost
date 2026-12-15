@@ -58,14 +58,17 @@ public sealed partial class WorkflowCoordinatorTests
             options.DeploymentName = "metered";
             options.ServerBaseUri = settings.Server;
             options.TransportSigningKey = settings.Shared;
-        }, registry => registry.AddMeteredJobHandler<int, int>("execute", 1, EffectFreeReentryPlan.Policy,
-            settings.Activation, (context, input, token) => context.RunAsync("first", new HandlerOperationDependency("supplier"),
+        }, registry => registry.AddMeteredJobHandler<int, int>("execute", 1, new()
+        {
+            OperationPolicy = EffectFreeReentryPlan.Policy, ActivationId = settings.Activation,
+            InputSchemaId = Schema, ResultSchemaId = Schema,
+        }, (context, input, token) => context.RunAsync("first", new HandlerOperationDependency("supplier"),
                 FixtureFairnessJson.Default.Int32, async ct =>
                 {
                     using var response = await http.PostAsync("provider/" + context.EffectScope, null, ct);
                     response.EnsureSuccessStatusCode();
                     return input + 1;
-                }, Schema, token), Schema, Schema));
+                }, Schema, token)));
         await using var worker = sdk.Build();
         worker.MapBifrostHandlerSdk();
         await worker.StartAsync(timeout.Token);

@@ -252,6 +252,10 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(decResult.Diagnostics).IsEmpty();
         await Assert.That(impResult.Diagnostics).IsEmpty();
         await Assert.That(Artifacts(impResult)).IsEqualTo(Artifacts(decResult));
+        if (role == "Coordinator")
+        {
+            await Assert.That(string.Join("\n", impResult.GeneratedTrees)).Contains("Enum.IsDefined(selected)");
+        }
     }
 
     [Test]
@@ -610,9 +614,12 @@ public sealed partial class ServiceDeclarationTests
                         Merge,
                         async (w, s) =>
                         {
-                            await w.DispatchAsync("left", StructuredCatalog.Work, s.Id, s.Deadline,
+                            var amount = await w.DispatchAsync("left", StructuredCatalog.Work, s.Id, s.Deadline,
                                 onSuccess: static (st, r) => st with { Sum = r },
                                 onReviewRequired: Review);
+                            await w.DispatchAsync("second-left", StructuredCatalog.Work, s.Id, s.Deadline,
+                                onReviewRequired: Review);
+                            s = w.Step("record", s with { Sum = amount + 1 });
                             return s;
                         },
                         async (w, s) =>
@@ -634,6 +641,15 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(artifacts).Contains("Subworkflow");
         await Assert.That(artifacts).Contains("Fork");
         await Assert.That(artifacts).Contains("Join");
+        await Assert.That(artifacts).Contains("record");
+        var assigned = RunForRole("Coordinator", source
+            .Replace("Job<int, int>", "Job<int, ParentState>", StringComparison.Ordinal)
+            .Replace("var amount = await", "s = await", StringComparison.Ordinal)
+            .Replace("Sum = r", "Sum = r.Sum", StringComparison.Ordinal)
+            .Replace("amount + 1", "s.Sum + 1", StringComparison.Ordinal));
+        await Assert.That(assigned.Diagnostics.Any(d => d.Id == "BF124")).IsTrue();
+        var captured = RunForRole("Coordinator", source.Replace("s = w.Step", "state = w.Step", StringComparison.Ordinal));
+        await Assert.That(captured.Diagnostics.Any(d => d.Id == "BF125")).IsTrue();
     }
 
     [Test]
@@ -704,6 +720,9 @@ public sealed partial class ServiceDeclarationTests
         var artifacts = Artifacts(result);
         await Assert.That(artifacts).Contains("operationKey");
         await Assert.That(artifacts).Contains("manual-review");
+        await Assert.That(artifacts).Contains("approved-after-review:state");
+        var unsupported = RunForRole("Coordinator", source.Replace("case DispatchOutcome<string>.Failed:", "default:", StringComparison.Ordinal));
+        await Assert.That(unsupported.Diagnostics.Any(d => d.Id == "BF124")).IsTrue();
         await Assert.That(artifacts).Contains("ReviewRequired");
     }
 
@@ -765,6 +784,11 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(result.Diagnostics).IsEmpty();
         var allGenerated = string.Join("\n", result.GeneratedTrees.Select(t => t.ToString()));
         await Assert.That(allGenerated).Contains("@Receipt)!");
+        var overwritten = RunForRole("Coordinator", source.Replace(
+            "var payment =", "state = workflow.Step(\"overwrite\", state with { Receipt = null }); var payment =", StringComparison.Ordinal));
+        await Assert.That(overwritten.Diagnostics.Any(d => d.Id == "BF123")).IsTrue();
+        var unwritten = RunForRole("Coordinator", source.Replace("Receipt = r, ", "", StringComparison.Ordinal));
+        await Assert.That(unwritten.Diagnostics.Any(d => d.Id == "BF123")).IsTrue();
     }
 
     [Test]
@@ -1243,5 +1267,51 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(dec.Diagnostics).IsEmpty();
         await Assert.That(imp.Diagnostics).IsEmpty();
         await Assert.That(Artifacts(imp)).IsEqualTo(Artifacts(dec));
+    }
+
+    [Test]
+    [Arguments("payload")]
+    [Arguments("_ignored")]
+    public async Task ImperativeSignalPreservesStepAndDisambiguatesReducerNames(string parameter)
+    {
+        var source = SharedInvoiceHeader + """
+            public sealed class Reminder : IWorkflow<Invoice>
+            {
+                [DurableBody("reminder", 1, "invoice.receipt.v1")]
+                private static async WorkflowTask<Invoice> ExecuteAsync(WorkflowContext<Invoice> workflow, Invoice current)
+                {
+                    var payment = await workflow.WaitForSignalAsync("payment", Billing.Payment, TimeSpan.FromDays(7));
+                    if (payment.Received)
+                    {
+                        current = workflow.Step("mark", current with { Status = "received" });
+                        return workflow.Finish("settled", current);
+                    }
+                    else
+                    {
+                        return workflow.Finish("unpaid", current);
+                    }
+                }
+            }
+            """.Replace("current", parameter, StringComparison.Ordinal);
+        var result = RunForRole("Coordinator", source);
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(Artifacts(result)).Contains("mark");
+        var inline = RunForRole("Coordinator", source.Replace(
+            "workflow.Step(\"mark\", " + parameter + " with { Status = \"received\" })",
+            parameter + " with { Balance = payment.Value }", StringComparison.Ordinal));
+        await Assert.That(inline.Diagnostics).IsEmpty();
+        await Assert.That(string.Join("\n", inline.GeneratedTrees)).DoesNotContain("@payload, int @payload");
+    }
+
+    [Test]
+    public async Task ImperativeExplicitNullClearsGroupedOutcome()
+    {
+        var baseline = ImperativeInvoice.Replace("onFailure: InvoiceBindings.Failed, ", "", StringComparison.Ordinal);
+        var overridden = baseline.Replace("onCancelled: InvoiceBindings.Cancelled,",
+            "outcomes: new DispatchOutcomeHandlers<Invoice>(OnFailure: InvoiceBindings.Failed) { OnFailure = null }, onCancelled: InvoiceBindings.Cancelled,",
+            StringComparison.Ordinal);
+        var result = RunForRole("Coordinator", overridden);
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(Artifacts(result)).IsEqualTo(Artifacts(RunForRole("Coordinator", baseline)));
     }
 }
