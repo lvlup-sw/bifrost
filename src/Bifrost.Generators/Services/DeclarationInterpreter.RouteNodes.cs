@@ -253,19 +253,9 @@ internal sealed partial class DeclarationInterpreter
 
     private static void ValidateBudget(RetryPolicy budget, JobBuilder<object, object>? job, IOperation attempts, IOperation delay)
     {
-        if (budget.MaxAttempts is < 1 or > Retry.MaximumAttempts)
+        if (Retry.Error(budget.MaxAttempts, budget.Delay, job?.Build().Recovery) is { } error)
         {
-            throw Unsupported(attempts, Retry.AttemptRange);
-        }
-
-        if (budget.Delay.Ticks is < 0 or > Retry.MaximumDelayTicks)
-        {
-            throw Unsupported(delay, Retry.DelayRange);
-        }
-
-        if (budget.MaxAttempts > 1 && job is not null && job.Build().Recovery != JobRecovery.Idempotent)
-        {
-            throw Unsupported(attempts, Retry.UnsafeRecovery);
+            throw Unsupported(error == Retry.DelayRange ? delay : attempts, error);
         }
     }
 
@@ -288,7 +278,9 @@ internal sealed partial class DeclarationInterpreter
         }
 
         RequirePositional(creation);
-        return new(this.ConstructorArg<int>(creation, 0), this.ConstructorArg<TimeSpan>(creation, 1));
+        var policy = new RetryPolicy(this.ConstructorArg<int>(creation, 0), this.ConstructorArg<TimeSpan>(creation, 1));
+        ValidateBudget(policy, job, creation, creation);
+        return policy;
     }
 
     private WorkflowActionReference? RouteActionReference(

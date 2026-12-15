@@ -645,6 +645,7 @@ public sealed class UnifiedFlowParityTests
                     InputSchema = "count.v1",
                     ResultSchema = "count.v1",
                     Pool = Counts,
+                    Recovery = JobRecovery.Idempotent,
                     HandlerKey = "count.handle",
                 };
                 public static VisitPolicy<int> StandardDispatchPolicy { get; } = new(

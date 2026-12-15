@@ -6,6 +6,9 @@
 
 using System.Diagnostics;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using System.Runtime.Versioning;
 
 namespace Bifrost.Generators.Tests.Services;
 
@@ -164,11 +167,10 @@ public sealed partial class ServiceDeclarationTests
                   </PropertyGroup>
                   <ItemGroup>
                     <CompilerVisibleProperty Include="BifrostServiceRole" />
-                    <ProjectReference Include="$(Repo)/src/Bifrost/Bifrost.csproj" Condition="'$(TargetFramework)' == 'net11.0'" />
-                    <!-- The concurrent baseline gate deliberately mutates the net10.0 API file. Consume the tested binary. -->
-                    <Reference Include="$(TestBin)/Bifrost.dll" Condition="'$(TargetFramework)' == 'net10.0'" />
-                    <ProjectReference Include="$(Repo)/contracts/Bifrost.Contracts.csproj" Condition="'$(TargetFramework)' == 'net10.0'" />
-                    <ProjectReference Include="$(Repo)/src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" Condition="'$(TargetFramework)' == 'net10.0'" />
+                    <!-- The API gate mutates the baseline concurrently. Only the nested library build skips analyzers. -->
+                    <ProjectReference Include="$(Repo)/src/Bifrost/Bifrost.csproj" AdditionalProperties="RunAnalyzers=false" />
+                    <ProjectReference Include="$(Repo)/contracts/Bifrost.Contracts.csproj" AdditionalProperties="RunAnalyzers=false" />
+                    <ProjectReference Include="$(Repo)/src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" AdditionalProperties="RunAnalyzers=false" />
                     <ProjectReference Include="$(Repo)/src/Bifrost.Generators/Bifrost.Generators.csproj"
                                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
                   </ItemGroup>
@@ -178,10 +180,12 @@ public sealed partial class ServiceDeclarationTests
             File.Copy(sample, Path.Combine(temp.FullName, "Cases.cs"));
             var repo = "-p:Repo=" + root.FullName;
             var configuration = typeof(ServiceDeclarationTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
-            var testBin = "-p:TestBin=" + Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
-            var build = await RunPaymentProbe(root.FullName, "build", project, repo, testBin, "-c", configuration, "--nologo");
+            var artifacts = "-p:ArtifactsPath=" + Path.Combine(temp.FullName, "artifacts");
+            var build = await RunPaymentProbe(root.FullName, "build", project, repo, artifacts, "-c", configuration, "--nologo");
             await Assert.That(build.Exit).IsEqualTo(0).Because(build.Text);
-            string Binary(string target) => Path.Combine(temp.FullName, "bin", configuration, target, "Probe.dll");
+            string Binary(string target) => Path.Combine(
+                temp.FullName, "artifacts", "bin", "Probe", configuration.ToLowerInvariant() + "_" + target, "Probe.dll");
+            await VerifyPaymentReferences(Binary("net10.0"), ".NETCoreApp,Version=v10.0");
             var legacy = await RunPaymentProbe(root.FullName, Binary("net10.0"), fixture);
             await Assert.That(legacy.Exit).IsEqualTo(0).Because(legacy.Text);
             await Assert.That(legacy.Text).Contains(" approved ").And.Contains(" refused ").And.Contains(" manual ");
@@ -189,6 +193,7 @@ public sealed partial class ServiceDeclarationTests
             await Assert.That(sdk.Exit).IsEqualTo(0).Because(sdk.Text);
             if (!sdk.Text.Trim().StartsWith("10.", StringComparison.Ordinal))
             {
+                await VerifyPaymentReferences(Binary("net11.0"), ".NETCoreApp,Version=v11.0");
                 var checkpoints = Path.Combine(temp.FullName, "orders.txt");
                 await File.WriteAllTextAsync(checkpoints, legacy.Text);
                 var native = await RunPaymentProbe(root.FullName, Binary("net11.0"), fixture, checkpoints);
@@ -197,8 +202,25 @@ public sealed partial class ServiceDeclarationTests
                 await File.WriteAllTextAsync(checkpoints, native.Text);
                 var replay = await RunPaymentProbe(root.FullName, Binary("net10.0"), fixture, checkpoints);
                 await Assert.That(replay.Exit).IsEqualTo(0).Because(replay.Text);
+                await Assert.That(replay.Text).IsEqualTo(native.Text);
                 await File.AppendAllTextAsync(program, """
 
+                    public union FieldOnly(Authorized, Declined);
+                    public sealed record FieldReceipt
+                    {
+                        [JsonInclude] public FieldOnly Decision;
+                    }
+
+                    public union Conditional(Authorized, Declined);
+                    public union DeepDecision(Authorized, Declined);
+                    public union SequenceDecision(Authorized, Declined);
+                    public union MemoryDecision(Authorized, Declined);
+                    public union NullableDecision(Authorized, Declined);
+                    public sealed class Expanding<T>
+                    {
+                        public Expanding<List<T>>? More { get; init; }
+                    }
+                    public record Link<T>(T Value, Link<T>? Next);
                     public union Unversioned(Authorized, Declined);
                     public union InheritedDecision(Authorized, Declined);
                     [JsonConverter(typeof(string))]
@@ -222,6 +244,14 @@ public sealed partial class ServiceDeclarationTests
                     public sealed class Receipt
                     {
                         public Unversioned Decision { get; init; }
+                        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+                        public Conditional Optional { get; init; }
+                        public Link<Dictionary<string, DeepDecision[]>>? Chain { get; init; }
+                        public IEnumerable<SequenceDecision>? Decisions { get; init; }
+                        public ReadOnlyMemory<MemoryDecision> Buffer { get; init; }
+                        public NullableDecision? OptionalDecision { get; init; }
+                        public Expanding<string>? Unsupported { get; init; }
+                        [JsonIgnore, JsonInclude] public IgnoredDecision IgnoredField;
                         public InvalidConverter Invalid { get; init; }
                         public WrongTarget Other { get; init; }
                         [JsonIgnore] public IgnoredDecision Ignored { get; init; }
@@ -231,23 +261,51 @@ public sealed partial class ServiceDeclarationTests
                 await File.WriteAllTextAsync(program, (await File.ReadAllTextAsync(program))
                     .Replace("IncludesWorkflow<Pay>", "IncludesWorkflow<Pay>, IncludesWorkflow<Audit>", StringComparison.Ordinal)
                     .Replace("public static Job<string, PaymentDecision> Charge", """
+                        public static Job<FieldReceipt, string> Field { get; } = new("field", 1)
+                            { Pool = Billing, InputSchema = "field", ResultSchema = "id", HandlerKey = "field" };
                         public static Job<string, Receipt> Bad { get; } = new("bad", 1)
                             { Pool = Billing, InputSchema = "id", ResultSchema = "bad", HandlerKey = "bad" };
                         public static Job<string, PaymentDecision> Charge
                         """, StringComparison.Ordinal));
-                var rejected = await RunPaymentProbe(root.FullName, "build", project, repo, testBin, "-c", configuration, "--no-restore", "-f", "net11.0");
-                await Assert.That(rejected.Exit).IsNotEqualTo(0);
-                await Assert.That(rejected.Text).Contains("BF119").Because(rejected.Text);
-                var diagnostics = rejected.Text.Split('\n').Where(line => line.Contains("BF119", StringComparison.Ordinal));
-                var messages = string.Join("\n", diagnostics);
-                await Assert.That(messages).Contains("'Unversioned'").And.Contains("'InheritedDecision'");
-                await Assert.That(messages).Contains("'InvalidConverter'").And.Contains("'WrongTarget'");
-                await Assert.That(messages).DoesNotContain("'IgnoredDecision'");
+                foreach (var role in new[] { "Coordinator", "Dispatcher", "Worker" })
+                {
+                    var rejected = await RunPaymentProbe(root.FullName, "build", project, repo, artifacts, "-c", configuration,
+                        "--no-restore", "-f", "net11.0", "-p:BifrostServiceRole=" + role);
+                    await Assert.That(rejected.Exit).IsNotEqualTo(0);
+                    await Assert.That(rejected.Text).Contains("BF119").Because(rejected.Text);
+                    var diagnostics = rejected.Text.Split('\n').Where(line => line.Contains("BF119", StringComparison.Ordinal));
+                    var messages = string.Join("\n", diagnostics);
+                    await Assert.That(messages).Contains("'Unversioned'").And.Contains("'InheritedDecision'");
+                    await Assert.That(messages).Contains("'InvalidConverter'").And.Contains("'WrongTarget'");
+                    await Assert.That(messages).Contains("'FieldOnly'").And.Contains("'Conditional'").And.Contains("'DeepDecision'");
+                    await Assert.That(messages).Contains("'SequenceDecision'").And.Contains("'Expanding'");
+                    await Assert.That(messages).Contains("'MemoryDecision'").And.Contains("'NullableDecision'");
+                    await Assert.That(messages).DoesNotContain("'IgnoredDecision'");
+                }
             }
         }
         finally
         {
             temp.Delete(true);
+        }
+    }
+
+    private static async Task VerifyPaymentReferences(string binary, string framework)
+    {
+        foreach (var name in new[] { "Bifrost", "Bifrost.Contracts", "Bifrost.Platform.Contracts" })
+        {
+            var path = Path.Combine(Path.GetDirectoryName(binary)!, name + ".dll");
+            using var stream = File.OpenRead(path);
+            using var image = new PEReader(stream);
+            var metadata = image.GetMetadataReader();
+            var attribute = metadata.GetAssemblyDefinition().GetCustomAttributes()
+                .Select(metadata.GetCustomAttribute)
+                .Single(item => item.Constructor.Kind == HandleKind.MemberReference
+                    && metadata.GetMemberReference((MemberReferenceHandle)item.Constructor).Parent is { Kind: HandleKind.TypeReference } parent
+                    && metadata.StringComparer.Equals(metadata.GetTypeReference((TypeReferenceHandle)parent).Name, nameof(TargetFrameworkAttribute)));
+            var value = metadata.GetBlobReader(attribute.Value);
+            await Assert.That(value.ReadUInt16()).IsEqualTo((ushort)1);
+            await Assert.That(value.ReadSerializedString()).IsEqualTo(framework).Because(path);
         }
     }
 

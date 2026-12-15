@@ -20,7 +20,7 @@
       "pool": "counts",
       "inputSchema": "count.v1",
       "resultSchema": "count.v1",
-      "recovery": "Reconcile",
+      "recovery": "Idempotent",
       "handler": {
         "id": "count.handle",
         "inputSchemas": [

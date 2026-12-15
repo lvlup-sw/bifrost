@@ -55,6 +55,71 @@ public sealed partial class ServiceDeclarationTests
         ];
     }
 
+    private sealed class KeyedRetryProbe(JobRecovery recovery, RetryPolicy budget, bool compensate) : Workflow<int>
+    {
+        private readonly Job<int, int> job = new("send", 1) { Pool = new Pool("main"), Recovery = recovery };
+
+        public override WorkflowPlan<int> Flow =>
+        [
+            Dispatch("send", this.job, static s => s, static _ => DateTimeOffset.MaxValue, static (s, value) => s + value,
+                policy: compensate
+                    ? new(Compensation: CompensateJob("undo", this.job, static (s, _) => s, retry: budget))
+                    : new(Retry: budget)),
+            Finish("done"),
+        ];
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task RetryKeyedDispatchAndCompensationValidateConstructedBudgets(bool compensate)
+    {
+        await Assert.That(() => new KeyedRetryProbe(JobRecovery.Reconcile, new(2, TimeSpan.Zero), compensate).Flow)
+            .Throws<ArgumentException>();
+        await Assert.That(() => new KeyedRetryProbe(JobRecovery.Idempotent, new(33, TimeSpan.Zero), compensate).Flow)
+            .Throws<ArgumentOutOfRangeException>();
+        await Assert.That(new KeyedRetryProbe(JobRecovery.Reconcile, new(1, TimeSpan.Zero), compensate).Flow.Count).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments("Coordinator")]
+    [Arguments("Dispatcher")]
+    [Arguments("Worker")]
+    public async Task RetryFragmentCannotBypassRecoveryWithAKeyedDispatch(string role)
+    {
+        var fragment = RetrySource("policy: new(Retry: new RetryPolicy(2, TimeSpan.Zero))", "Reconcile")
+            .Replace("Dispatch(Shipping.Send,", "Dispatch(\"send\", Shipping.Send,", StringComparison.Ordinal)
+            .Replace("public override WorkflowPlan<int> Flow =>",
+                "public override WorkflowPlan<int> Flow => [.. Fragment]; private static WorkflowPlan<int> Fragment =>", StringComparison.Ordinal);
+        var rejected = RunForRole(role, fragment);
+        await Assert.That(rejected.GeneratedTrees).IsEmpty();
+        await Assert.That(rejected.Diagnostics.Any(d => d.GetMessage().Contains("JobRecovery.Idempotent", StringComparison.Ordinal))).IsTrue();
+        var accepted = RunForRole(role, fragment.Replace("JobRecovery.Reconcile", "JobRecovery.Idempotent", StringComparison.Ordinal));
+        await Assert.That(accepted.Diagnostics).IsEmpty();
+        await Assert.That(accepted.GeneratedTrees).IsNotEmpty();
+    }
+
+    [Test]
+    public async Task RetryRetainedCoordinatorKeepsItsPolicyButNewImportsMustBeSafe()
+    {
+        const string digest = "42c611ef1d739b188732876495822cb162095e0e3b8ee6decd7931d1712f1169";
+        var legacy = Fixture("workflow-policies.service.json").Replace("Idempotent", "Reconcile", StringComparison.Ordinal);
+        var definition = GraphValidator.Normalize(ServiceCompiler.ReadPortableJson(legacy, out _)!);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(definition, CompilerJsonContext.Default.ServiceDefinition);
+        await Assert.That(PortablePlatform.Sha256Hex(bytes)).IsEqualTo(digest);
+        var artifact = RoleArtifacts.Coordinator(definition, digest);
+        var retained = RoleArtifacts.ReadCoordinator(RoleArtifacts.Write(artifact), artifact.Header.RoleSchemaVersion, digest);
+        var table = RoleArtifacts.TransitionsFor(retained, new("process", 1));
+        await Assert.That(table.Nodes["dispatch"].Retry).IsEqualTo(new RetryPolicy(3, TimeSpan.FromSeconds(4)));
+        await Assert.That(table.FindEdge("dispatch", EdgeKind.Success)!.Target).IsEqualTo("decision");
+        var refused = ServiceCompiler.CompileJson(legacy);
+        await Assert.That(refused.Service).IsNull();
+        await Assert.That(refused.Diagnostics.Single().Message).Contains("JobRecovery.Idempotent");
+        var generated = RunForRole("Coordinator", "", new TestFile("legacy.service.json", legacy));
+        await Assert.That(generated.Diagnostics.Single().Id).IsEqualTo("BF103");
+        await Assert.That(generated.GeneratedTrees).IsEmpty();
+    }
+
     [Test]
     public async Task RetryRuntimeRejectsConflictingOrUnsafeDispatchAndPreservesPolicy()
     {
@@ -87,6 +152,7 @@ public sealed partial class ServiceDeclarationTests
 
     [Test]
     [Arguments("retry: Retry.UpTo(0)", "Idempotent", "1 to 32", "0")]
+    [Arguments("policy: new(Retry: new RetryPolicy(33, TimeSpan.Zero))", "Idempotent", "1 to 32", "new RetryPolicy(33, TimeSpan.Zero)")]
     [Arguments("retry: Retry.UpTo(33)", "Idempotent", "1 to 32", "33")]
     [Arguments("retry: Retry.UpTo(2, TimeSpan.FromTicks(-1))", "Idempotent", "delay", "FromTicks")]
     [Arguments("retry: Retry.UpTo(2, TimeSpan.FromTicks(42949672940001L))", "Idempotent", "delay", "FromTicks")]
@@ -117,9 +183,13 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(direct.Transitions.Single().Nodes["send"].Context).IsEqualTo("tracking");
 
         var route = Fixture("WorkflowPoliciesRoutes.cs.txt") + "\n" + Fixture("WorkflowPoliciesBindings.cs.txt");
-        var factory = route.Replace("Retry = new(", "Retry = Retry.UpTo(", StringComparison.Ordinal);
-        await Assert.That(Run(factory).Diagnostics.Single().GetMessage()).Contains("JobRecovery.Idempotent");
-        var safe = factory.Replace("Pool = Counts,", "Pool = Counts, Recovery = JobRecovery.Idempotent,", StringComparison.Ordinal);
+        var safe = route.Replace("Retry = new(", "Retry = Retry.UpTo(", StringComparison.Ordinal);
+        foreach (var declaration in new[] { route, safe })
+        {
+            var unsafeRoute = declaration.Replace("JobRecovery.Idempotent", "JobRecovery.Reconcile", StringComparison.Ordinal);
+            await Assert.That(Run(unsafeRoute).Diagnostics.Single().GetMessage()).Contains("JobRecovery.Idempotent");
+        }
+
         var explicitRoute = safe.Replace("Retry = Retry.UpTo(", "Retry = new(", StringComparison.Ordinal);
         await Assert.That(PortableJson(RunForRole("Coordinator", safe))).IsEqualTo(PortableJson(RunForRole("Coordinator", explicitRoute)));
     }
@@ -127,10 +197,14 @@ public sealed partial class ServiceDeclarationTests
     [Test]
     public async Task RetryValidatesTheCompensatingJobAndKeyedReducerIndependently()
     {
-        var compensation = Fixture("CompensationDispatchRoutes.cs.txt")
-            .Replace("new RetryPolicy(", "Retry.UpTo(", StringComparison.Ordinal);
-        await Assert.That(Run(compensation).Diagnostics.Single(error => error.Id == "BF002").GetMessage()).Contains("JobRecovery.Idempotent");
-        var safe = compensation.Replace("HandlerKey = \"reserve.release\",", "HandlerKey = \"reserve.release\", Recovery = JobRecovery.Idempotent,", StringComparison.Ordinal);
+        var compensation = Fixture("CompensationDispatchRoutes.cs.txt");
+        var safe = compensation.Replace("new RetryPolicy(", "Retry.UpTo(", StringComparison.Ordinal);
+        foreach (var declaration in new[] { compensation, safe })
+        {
+            var unsafeRoute = declaration.Replace("JobRecovery.Idempotent", "JobRecovery.Reconcile", StringComparison.Ordinal);
+            await Assert.That(Run(unsafeRoute).Diagnostics.Single(error => error.Id == "BF002").GetMessage()).Contains("JobRecovery.Idempotent");
+        }
+
         var service = ServiceCompiler.CompileJson(PortableJson(RunForRole("Coordinator", safe))).Service!;
         var dispatch = service.Transitions.Single().Nodes["reserve-step"];
         await Assert.That(dispatch.Retry).IsNull();
@@ -189,7 +263,7 @@ public sealed partial class ServiceDeclarationTests
         var services = await VerifyServiceInputs(role, "WorkflowPolicies", "workflow-policies", "\n" + Fixture("WorkflowPoliciesBindings.cs.txt"));
         foreach (var service in services)
         {
-            await Assert.That(service.Digest).IsEqualTo("42c611ef1d739b188732876495822cb162095e0e3b8ee6decd7931d1712f1169");
+            await Assert.That(service.Digest).IsEqualTo("29651bbe26544766a0a435672810c0cae8e9fefb66f893e16156e95c9f80fe9e");
             var flow = service.Transitions.Single();
             var fork = flow.FindFork("fork")!;
             await Assert.That(string.Join(",", fork.Arms.Select(arm => arm.Label))).IsEqualTo("right,left");

@@ -38,7 +38,7 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
         var intSchema = new Schema<int>(IntSchemaId);
 
         var applyJob = svc.Job("apply", 1, intSchema, intSchema).In(pool).Handler("worker.apply");
-        var undoJob = svc.Job("undo", 1, intSchema, intSchema).In(pool).Handler("worker.undo");
+        var undoJob = svc.Job("undo", 1, intSchema, intSchema).In(pool).Recovery(JobRecovery.Idempotent).Handler("worker.undo");
         var failJob = svc.Job("fail", 1, intSchema, intSchema).In(pool).Handler("worker.fail");
 
         svc.Workflow("saga", 1, stateSchema)

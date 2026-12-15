@@ -85,10 +85,19 @@ internal static partial class GraphValidator
                 Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}", "A stable portable identifier is required.");
             }
 
-            if (!IsDefinedNodeKind(node.Kind) || node.Timeout is { Ticks: <= 0 } ||
-                node.Retry is { MaxAttempts: <= 0 } or { Delay.Ticks: < 0 })
+            if (!IsDefinedNodeKind(node.Kind) || node.Timeout is { Ticks: <= 0 })
             {
-                Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}", "The node's kind, timeout or retry policy is invalid.");
+                Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}", "The node's kind or timeout is invalid.");
+            }
+
+            if (node.Retry is { } retry)
+            {
+                var recovery = node.Dispatch?.Job is { } keyRef && jobs.TryGetValue(keyRef, out var job)
+                    ? job.Recovery : (JobRecovery?)null;
+                if (Retry.Error(retry.MaxAttempts, retry.Delay, recovery) is { } error)
+                {
+                    Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}/retry", error);
+                }
             }
 
             ValidateEdges(node, nodes, joinPredecessors, wfPrefix, errors);
@@ -122,17 +131,17 @@ internal static partial class GraphValidator
                 }
                 else if (compensation.Dispatch is { } compDispatch)
                 {
-                    if (compDispatch.Retry is { MaxAttempts: <= 0 } or { Delay.Ticks: < 0 })
-                    {
-                        Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/dispatch/retry", "The compensation retry policy is invalid.");
-                    }
-
                     if (compDispatch.Job is not { } compJobKey || !jobs.TryGetValue(compJobKey, out var compJob))
                     {
                         Add(errors, "BF104", $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/dispatch/job", "The versioned compensation job was not declared.");
                     }
                     else
                     {
+                        if (compDispatch.Retry is { } budget && Retry.Error(budget.MaxAttempts, budget.Delay, compJob.Recovery) is { } error)
+                        {
+                            Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/dispatch/retry", error);
+                        }
+
                         if (!IsValidBinding2(compDispatch.Request, compJob.InputSchema, workflow.StateSchema, PlatformSchemas.Compensation))
                         {
                             BindingSlow(compDispatch.Request, $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/dispatch/request", compJob.InputSchema, errors,

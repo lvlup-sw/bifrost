@@ -313,6 +313,7 @@ public sealed class WorkflowDispatchItem<TState, TRequest, TResult> : WorkflowDi
             successLabel,
             policy)
     {
+        Services.Retry.Validate(policy?.Retry, job.Recovery);
         Job = job;
         Request = request;
         OperationKey = operationKey;
@@ -912,7 +913,7 @@ public abstract class Workflow<TState> : IWorkflow<TState>
         Dispatch(
             (job ?? throw new ArgumentNullException(nameof(job))).Key, job, request, operationKey: (Func<TState, OperationKey>?)null, deadline, onSuccess,
             onFailure, onCancelled, onSuperseded, onReviewRequired, ifFailed, ifCancelled, ifSuperseded,
-            ifReviewRequired, successLabel, Retry.Apply(job, policy, retry));
+            ifReviewRequired, successLabel, Retry.Apply(policy, retry));
 
     /// <summary>Reduces all dispatch outcomes with one named static switch expression.</summary>
     /// <typeparam name="TRequest">The job request type.</typeparam>
@@ -952,7 +953,7 @@ public abstract class Workflow<TState> : IWorkflow<TState>
             (state, cancellation) => reduce(state, new DispatchOutcome<TResult>.Cancelled(cancellation)),
             (state, supersession) => reduce(state, new DispatchOutcome<TResult>.Superseded(supersession)),
             (state, review) => reduce(state, new DispatchOutcome<TResult>.ReviewRequired(review)),
-            ifFailed, ifCancelled, ifSuperseded, ifReviewRequired, successLabel, Retry.Apply(job, policy, retry));
+            ifFailed, ifCancelled, ifSuperseded, ifReviewRequired, successLabel, Retry.Apply(policy, retry));
     }
 
     /// <summary>Dispatches a typed catalog job without an operation key selector.</summary>
@@ -1428,8 +1429,11 @@ public abstract class Workflow<TState> : IWorkflow<TState>
         Func<TState, CompensationContext, OperationKey>? operationKey = null,
         Func<TState, CompensationContext, DateTimeOffset>? admissionDeadline = null,
         RetryPolicy? retry = null,
-        WorkflowActionReference? inverseAction = null) =>
-        Routes.Compensation<TState>.FromJob(
+        WorkflowActionReference? inverseAction = null)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        Retry.Validate(retry, job.Recovery);
+        return Routes.Compensation<TState>.FromJob(
             key,
             job,
             request,
@@ -1438,6 +1442,7 @@ public abstract class Workflow<TState> : IWorkflow<TState>
             admissionDeadline,
             retry,
             inverseAction);
+    }
 
     /// <summary>Prefixes the occurrence keys of a reusable linear fragment without changing the original plan.</summary>
     /// <param name="scope">A stable name for this use of the fragment.</param>

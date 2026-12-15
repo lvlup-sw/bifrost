@@ -31,7 +31,7 @@ public enum LocalApprovalDecision
     /// <summary>Advance along the rejected edge.</summary>
     Rejected,
 
-    /// <summary>Advance along the timed-out edge.</summary>
+    /// <summary>Record a timeout and advance along the rejected edge.</summary>
     TimedOut,
 }
 
@@ -618,22 +618,7 @@ public sealed class LocalWorkflowRunner
                     var decision = await this.approvalHandler(
                         new LocalApprovalPrompt(table.Key, node, definition.ApprovalGrant ?? string.Empty, definition.Timeout, state),
                         cancellationToken);
-                    var edgeKind = decision switch
-                    {
-                        LocalApprovalDecision.Approved => EdgeKind.Approved,
-                        LocalApprovalDecision.Rejected => EdgeKind.Rejected,
-                        LocalApprovalDecision.TimedOut => EdgeKind.Failure,
-                        _ => throw new InvalidOperationException($"Unsupported approval decision '{decision}'."),
-                    };
-                    var edge = table.FindEdge(node, edgeKind)
-                        ?? throw new InvalidOperationException($"Approval node '{node}' has no '{edgeKind}' edge.");
-                    if (edge.Function is { } approvalReducer)
-                    {
-                        state = edgeKind == EdgeKind.Failure
-                            ? this.bindings.Invoke(approvalReducer, [state, OutcomePayload(EdgeKind.Failure, "approval-timeout")]).Clone()
-                            : this.bindings.Invoke(approvalReducer, [state]).Clone();
-                    }
-
+                    var edge = ApprovalResolution.Resolve(table, node, decision);
                     node = edge.Target;
                     break;
                 }

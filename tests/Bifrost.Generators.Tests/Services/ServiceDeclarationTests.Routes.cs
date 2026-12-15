@@ -308,4 +308,25 @@ public sealed partial class ServiceDeclarationTests
             .GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>()
             .Single(call => call.Expression.ToString().EndsWith(".CompileJson", StringComparison.Ordinal))
             .ArgumentList.Arguments.First().Expression.GetFirstToken().ValueText;
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task TypedBranchRefusesUnverifiedSelectorConversions(bool named)
+    {
+        var routes = named ? PaymentRoutes.Replace("static s => SELECTOR", "Choose", StringComparison.Ordinal) : PaymentRoutes;
+        var source = PaymentBranch(routes)
+            .Replace("public sealed record State", """
+                public sealed record Token(string Id)
+                {
+                    public static implicit operator Decision(Token token) => DateTimeOffset.UtcNow.Second == 0 ? Decision.Authorized : Decision.Declined;
+                }
+
+                public sealed record State
+                """, StringComparison.Ordinal)
+            .Replace(PaymentChoice, "(s.Code == null ? null : new Token(s.Id)) ?? Decision.Declined", StringComparison.Ordinal);
+        var run = RunForRole("Coordinator", source);
+        await Assert.That(run.Diagnostics.Single().Id).IsEqualTo("BF114");
+        await Assert.That(run.GeneratedTrees).IsEmpty();
+    }
 }

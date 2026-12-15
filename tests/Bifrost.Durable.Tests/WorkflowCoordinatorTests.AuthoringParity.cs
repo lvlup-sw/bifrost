@@ -161,7 +161,7 @@ public sealed partial class WorkflowCoordinatorTests
             Inputs(initial.Deadline)))!;
 
     private static async Task<OutcomeNotification> ChargeAsync(Fixture fixture, DispatchIntent intent, ParityPayment? result,
-        bool review = false, bool checkInvalidResults = false)
+        bool review = false, string? invalidResultProbeSchema = null)
     {
         var work = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!.WorkId;
         var lease = (await fixture.ClaimAsync(intent.Run.Tenant, work))!;
@@ -181,9 +181,13 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(repeated.Case!.Id).IsEqualTo(effect.Id);
         }
 
-        if (checkInvalidResults)
+        if (invalidResultProbeSchema is { } schema)
         {
             var before = (await fixture.ReadRunAsync(intent.Run))!;
+            var outboxSql = $"SELECT count(*) FROM {schema}msg.wolverine_outgoing_envelopes";
+            var outbox = (long)(await fixture.ExecuteEffectFixtureSqlAsync(outboxSql))!;
+            var effects = await fixture.Effects.ListVisitAsync(intent.Address);
+            await Assert.That(effects.Count).IsEqualTo(1);
             using var corpus = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "payment-union.json")));
             foreach (var invalid in corpus.RootElement.GetProperty("invalid").EnumerateArray())
             {
@@ -196,6 +200,11 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(unchanged.Revision).IsEqualTo(before.Revision);
             await Assert.That(JsonElement.DeepEquals(unchanged.State, before.State)).IsTrue();
             await Assert.That(unchanged.TerminalOutcome).IsNull();
+            var after = await fixture.Effects.ListVisitAsync(intent.Address);
+            await Assert.That(after.Count).IsEqualTo(effects.Count);
+            await Assert.That(after.Single().Id).IsEqualTo(effects.Single().Id);
+            await Assert.That(after.Single().Revision).IsEqualTo(effects.Single().Revision);
+            await Assert.That((long)(await fixture.ExecuteEffectFixtureSqlAsync(outboxSql))!).IsEqualTo(outbox);
         }
 
         var outcome = await fixture.Writer.CompleteAsync(intent.Address, work, lease.LeaseId,
@@ -383,33 +392,40 @@ public sealed partial class WorkflowCoordinatorTests
         WorkflowActivation retained;
         WorkflowRunIdentity run;
         OutcomeNotification notice;
-        await using (var original = await StartParityAsync(originalBindings, schema))
+        try
         {
-            using var scope = original.OpenEffectScope();
-            retained = scope.ServiceProvider.GetRequiredService<WorkflowActivationCatalog>().Current;
-            run = original.NewRun() with { Workflow = new("pay", 1) };
-            var intent = await StartOrderAsync(original, run, initial);
-            notice = await ChargeAsync(original, intent, payment, checkInvalidResults: true);
-        }
+            await using (var original = await StartParityAsync(originalBindings, schema))
+            {
+                using var scope = original.OpenEffectScope();
+                retained = scope.ServiceProvider.GetRequiredService<WorkflowActivationCatalog>().Current;
+                run = original.NewRun() with { Workflow = new("pay", 1) };
+                var intent = await StartOrderAsync(original, run, initial);
+                notice = await ChargeAsync(original, intent, payment, invalidResultProbeSchema: schema);
+            }
 
-        var before = originalBindings.Calls.Count;
-        await using var upgraded = await StartParityAsync(nextBindings, schema, "replacement", retained);
-        using var upgradedScope = upgraded.OpenEffectScope();
-        var active = upgradedScope.ServiceProvider.GetRequiredService<WorkflowActivationCatalog>().Current;
-        await Assert.That(active.Manifest.Identity).IsNotEqualTo(retained.Manifest.Identity);
-        var resumed = await upgraded.Coordinator.ResumeAsync(notice);
-        await Assert.That(resumed.Disposition).IsEqualTo(ContinuationDisposition.Selected);
-        var saved = (await upgraded.ReadRunAsync(run))!;
-        await Assert.That(saved.Run.ActivationId).IsEqualTo(retained.Manifest.Identity);
-        await Assert.That(saved.State.Deserialize(ParityJson.Default.ParityOrder))
-            .IsEqualTo(initial with { Decision = payment, Status = "approved" });
-        await Assert.That(originalBindings.Calls.Count).IsGreaterThan(before);
-        var after = originalBindings.Calls.Count;
-        var replay = await upgraded.Coordinator.ResumeAsync(notice);
-        await Assert.That(replay.Disposition).IsEqualTo(ContinuationDisposition.Ignored);
-        await Assert.That(originalBindings.Calls.Count).IsEqualTo(after);
-        await Assert.That(nextBindings.Calls.Count).IsEqualTo(0);
-        await Assert.That((await upgraded.ReadRunAsync(run))!.Revision).IsEqualTo(saved.Revision);
-        await Assert.That(await upgraded.CountIntentsAsync(run)).IsEqualTo(1L);
+            var before = originalBindings.Calls.Count;
+            await using var upgraded = await StartParityAsync(nextBindings, schema, "replacement", retained);
+            using var upgradedScope = upgraded.OpenEffectScope();
+            var active = upgradedScope.ServiceProvider.GetRequiredService<WorkflowActivationCatalog>().Current;
+            await Assert.That(active.Manifest.Identity).IsNotEqualTo(retained.Manifest.Identity);
+            var resumed = await upgraded.Coordinator.ResumeAsync(notice);
+            await Assert.That(resumed.Disposition).IsEqualTo(ContinuationDisposition.Selected);
+            var saved = (await upgraded.ReadRunAsync(run))!;
+            await Assert.That(saved.Run.ActivationId).IsEqualTo(retained.Manifest.Identity);
+            await Assert.That(saved.State.Deserialize(ParityJson.Default.ParityOrder))
+                .IsEqualTo(initial with { Decision = payment, Status = "approved" });
+            await Assert.That(originalBindings.Calls.Count).IsGreaterThan(before);
+            var after = originalBindings.Calls.Count;
+            var replay = await upgraded.Coordinator.ResumeAsync(notice);
+            await Assert.That(replay.Disposition).IsEqualTo(ContinuationDisposition.Ignored);
+            await Assert.That(originalBindings.Calls.Count).IsEqualTo(after);
+            await Assert.That(nextBindings.Calls.Count).IsEqualTo(0);
+            await Assert.That((await upgraded.ReadRunAsync(run))!.Revision).IsEqualTo(saved.Revision);
+            await Assert.That(await upgraded.CountIntentsAsync(run)).IsEqualTo(1L);
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
     }
 }

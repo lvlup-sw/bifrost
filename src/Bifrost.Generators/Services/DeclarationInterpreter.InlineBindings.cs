@@ -39,25 +39,14 @@ internal sealed partial class DeclarationInterpreter
             return this.RouteFunction(argument, output, inputs);
         }
 
-        if (!lambda.Symbol.IsStatic || lambda.Symbol.IsAsync || lambda.Syntax is not LambdaExpressionSyntax { Body: ExpressionSyntax })
-        {
-            throw UnsafeBinding(lambda);
-        }
-
-        var unsafePart = lambda.Body.DescendantsAndSelf().Where(operation => !this.IsDeterministic(operation))
-            .OrderBy(operation => operation.Syntax.SpanStart).ThenBy(operation => operation.Syntax.Span.Length).FirstOrDefault();
-        if (unsafePart is not null)
-        {
-            throw UnsafeBinding(unsafePart);
-        }
-
+        var expression = CheckedInlineExpression.Lower(this, lambda);
         var binding = lambda.Symbol.GetAttributes().FirstOrDefault(a =>
             a.AttributeClass is { } type && this.IsType(type, Routes + "BindingAttribute"));
         var workflow = ctx.Flow.Key;
         var identity = FormattableString.Invariant($"wf:{workflow.Name.Length}:{workflow.Name}:{workflow.Version}:{key.Length}:{key}:{role}");
         var id = binding?.ConstructorArguments[0].Value as string ??
             (identity.Length <= 128 ? identity : "wf:" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(identity)));
-        return ServiceBuilder.DeclareBinding(this.RegisterBinding(id, lambda.Symbol, ServiceRole.Coordinator, lambda), output, inputs);
+        return ServiceBuilder.DeclareBinding(this.RegisterBinding(id, expression, ServiceRole.Coordinator, lambda), output, inputs);
     }
 
     private static DeclarationException UnsafeBinding(IOperation operation)
@@ -68,50 +57,60 @@ internal sealed partial class DeclarationInterpreter
             { Source = Source(location) }, location);
     }
 
-    private bool IsDeterministic(IOperation operation) => operation switch
+    private static readonly string[] FrameworkValueRecords =
+    [
+        "Bifrost.Services.OperationKey",
+        "Bifrost.Services.VersionedKey",
+        "Bifrost.Services.DispatchFailure",
+        "Bifrost.Services.DispatchCancellation",
+        "Bifrost.Services.DispatchSupersession",
+        "Bifrost.Services.DispatchReviewRequired",
+        "Bifrost.Services.CompensationContext",
+        "Bifrost.Services.JoinedWorkflowArm`1",
+        "Bifrost.Services.CompletionReceipt",
+        "Bifrost.Services.TerminalApproval",
+        "Bifrost.Services.ScheduleOccurrence",
+        "Bifrost.Services.DispatchOutcome`1+Succeeded",
+        "Bifrost.Services.DispatchOutcome`1+Failed",
+        "Bifrost.Services.DispatchOutcome`1+Cancelled",
+        "Bifrost.Services.DispatchOutcome`1+Superseded",
+        "Bifrost.Services.DispatchOutcome`1+ReviewRequired",
+    ];
+
+    private bool IsFrameworkValueRecord(INamedTypeSymbol type)
     {
-        IBlockOperation or IReturnOperation or IInstanceReferenceOperation => operation.IsImplicit,
-        IParameterReferenceOperation or ILiteralOperation or IDefaultValueOperation or IArgumentOperation => true,
-        IFieldReferenceOperation field => field.Field.HasConstantValue &&
-            (field.Field.Type.TypeKind != TypeKind.Enum || this.compilation.IsSymbolAccessibleWithin(field.Field, this.compilation.Assembly)),
-        IPropertyReferenceOperation property => property.Instance is not null && this.IsRecordProperty(property.Property),
-        IObjectCreationOperation creation => creation.Constructor is { } ctor && this.IsDataRecord(ctor.ContainingType)
-            && ctor.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is RecordDeclarationSyntax,
-        IWithOperation { Type: INamedTypeSymbol type } => this.IsDataRecord(type),
-        IObjectOrCollectionInitializerOperation => true,
-        ISimpleAssignmentOperation { Parent: IObjectOrCollectionInitializerOperation,
-            Target: IPropertyReferenceOperation { Instance: IInstanceReferenceOperation { IsImplicit: true } } } => true,
-        IConversionOperation conversion => conversion.OperatorMethod is null && !conversion.Conversion.IsUserDefined,
-        IBinaryOperation binary => binary.OperatorMethod is null && binary.Type?.TypeKind != TypeKind.Dynamic
-            && (binary.Type?.SpecialType != SpecialType.System_String ||
-                (binary.LeftOperand.Type?.SpecialType == SpecialType.System_String && binary.RightOperand.Type?.SpecialType == SpecialType.System_String)),
-        IUnaryOperation unary => unary.OperatorMethod is null && unary.Type?.TypeKind != TypeKind.Dynamic,
-        IConditionalOperation or ICoalesceOperation or IIsPatternOperation or IConstantPatternOperation
-            or IDiscardPatternOperation or ITypePatternOperation or IRelationalPatternOperation => true,
-        ISwitchExpressionOperation choice => choice.IsExhaustive,
-        ISwitchExpressionArmOperation arm => arm.Guard is null,
-        IInvocationOperation call => call.TargetMethod.IsStatic && this.IsType(call.TargetMethod.ContainingType, "System.TimeSpan")
-            && call.TargetMethod.Name is "FromDays" or "FromHours" or "FromMinutes" or "FromSeconds" or "FromMilliseconds" or "FromTicks",
-        _ => false,
-    };
+        var definition = type.OriginalDefinition;
+        foreach (var metadataName in FrameworkValueRecords)
+        {
+            if (this.IsType(definition, metadataName))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private bool IsRecordProperty(IPropertySymbol property) =>
-        !property.IsVirtual && !property.IsOverride && !property.IsIndexer &&
+        !property.IsVirtual && !property.IsOverride && !property.IsIndexer && !property.IsPartialDefinition &&
+        property.PartialDefinitionPart is null && !property.IsExtern && !property.IsAbstract &&
         property.ContainingType.IsRecord && property.GetMethod is { } getter &&
         this.compilation.IsSymbolAccessibleWithin(getter, this.compilation.Assembly) &&
-        (property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() switch
-        {
-            ParameterSyntax => true,
-            PropertyDeclarationSyntax { AccessorList: { } list } => list.Accessors.All(a => a.Body is null && a.ExpressionBody is null),
-            _ => false,
-        });
+        (this.IsFrameworkValueRecord(property.ContainingType) ||
+            property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() switch
+            {
+                ParameterSyntax => true,
+                PropertyDeclarationSyntax { AccessorList: { } list } => list.Accessors.All(a => a.Body is null && a.ExpressionBody is null),
+                _ => false,
+            });
 
     private bool IsDataRecord(INamedTypeSymbol type) =>
-        type is { IsRecord: true, IsSealed: true } && (type.IsValueType || type.BaseType?.SpecialType == SpecialType.System_Object)
-        && this.compilation.IsSymbolAccessibleWithin(type, this.compilation.Assembly)
-        && type.DeclaringSyntaxReferences.Length != 0
-        && type.DeclaringSyntaxReferences.All(r => r.GetSyntax() is RecordDeclarationSyntax declaration &&
-            declaration.Members.All(member => member is MethodDeclarationSyntax ||
-                member is PropertyDeclarationSyntax { Initializer: null, AccessorList: { } list } &&
-                list.Accessors.All(a => a.Body is null && a.ExpressionBody is null)));
+        (this.IsFrameworkValueRecord(type) && this.CanName(type)) ||
+        (type is { IsRecord: true, IsSealed: true } && (type.IsValueType || type.BaseType?.SpecialType == SpecialType.System_Object)
+            && this.compilation.IsSymbolAccessibleWithin(type, this.compilation.Assembly)
+            && type.DeclaringSyntaxReferences.Length != 0
+            && type.DeclaringSyntaxReferences.All(r => r.GetSyntax() is RecordDeclarationSyntax declaration &&
+                declaration.Members.All(member => member is MethodDeclarationSyntax ||
+                    member is PropertyDeclarationSyntax { Initializer: null, AccessorList: { } list } &&
+                    list.Accessors.All(a => a.Body is null && a.ExpressionBody is null))));
 }

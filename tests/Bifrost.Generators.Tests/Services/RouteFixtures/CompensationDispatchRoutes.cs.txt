@@ -59,6 +59,7 @@ internal static partial class CompensationCatalog
         InputSchema = "reserve.v1",
         ResultSchema = "reserve.v1",
         Pool = Reservations,
+        Recovery = JobRecovery.Idempotent,
         HandlerKey = "reserve.release",
     };
 }

@@ -1,6 +1,8 @@
 using Npgsql;
 
+using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Execution;
 using Bifrost.Testing;
 
@@ -8,6 +10,84 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ApprovalWinnerAloneAdvancesTheCursorWhileTheOtherDecisionIsInFlight(bool timeoutFirst)
+    {
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+        var ct = timeout.Token;
+        var harness = new ExecutionHarness(DateTimeOffset.UtcNow);
+        await using var fixture = await Fixture.StartAsync(approvalTimeout: TimeSpan.FromHours(1), effects: true, transactionObserver: harness);
+        var run = fixture.NewRun();
+        await fixture.Coordinator.StartAsync(run, Json(4), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+        var open = (await fixture.ReadRunAsync(run))!;
+        var ticket = (await ReadApprovalAsync(fixture, open.CursorId!.Value))!;
+        if (timeoutFirst)
+        {
+            await StoreDocumentAsync(fixture, ticket with { Deadline = ticket.OpenedAt });
+        }
+
+        var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "reviewer", true, new HashSet<string> { "review.accept" });
+        Task<DurableApprovalResult> Decide() => fixture.Coordinator.DecideApprovalAsync(open.Run, ticket.Id, decision, ct);
+        Task<DurableApprovalResult> Expire() => fixture.Coordinator.ExpireApprovalAsync(
+            new(open.Run, ticket.Id, ticket.WakeToken!.Value), cancellationToken: ct);
+
+        var invocation = ticket.Id.ToString("N");
+        var written = harness.StopAt(new(ExecutionTransaction.Resume, TransactionMoment.AfterWrite, invocation, "approval-decision"));
+        var winner = timeoutFirst ? Expire() : Decide();
+        Task<DurableApprovalResult> loser;
+        try
+        {
+            await written.Reached.WaitAsync(ct);
+            var starting = harness.StopAt(new(ExecutionTransaction.Resume, TransactionMoment.BeforeBegin, invocation));
+            try
+            {
+                loser = timeoutFirst ? Decide() : Expire();
+                await starting.Reached.WaitAsync(ct);
+            }
+            finally
+            {
+                starting.Continue();
+            }
+        }
+        finally
+        {
+            written.Continue();
+        }
+
+        var result = await winner;
+        var ignored = await loser;
+        await Assert.That(result.Receipt!.Outcome).IsEqualTo(timeoutFirst ? DurableApprovalOutcome.TimedOut : DurableApprovalOutcome.Approved);
+        await Assert.That(result.NextIntent!.Node).IsEqualTo(timeoutFirst ? "rejected" : "approved");
+        await Assert.That(ignored.Receipt).IsEqualTo(result.Receipt);
+        await Assert.That(ignored.NextIntent).IsNull();
+        var saved = (await fixture.ReadRunAsync(run))!;
+        await Assert.That(saved.Revision).IsEqualTo(open.Revision + 1);
+        await Assert.That(saved.CurrentInvocation).IsEqualTo(result.NextIntent.InvocationId);
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
+
+        var intent = result.NextIntent;
+        var work = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!.WorkId;
+        var lease = (await fixture.ClaimAsync(run.Tenant, work))!;
+        var claim = new WorkflowEffectClaim(intent.Address, work, lease.LeaseId);
+        var request = NewEffect("approval-winner");
+        var authorized = await fixture.Effects.AuthorizeExternalAsync(claim, request, ct);
+        await Assert.That(authorized.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
+        var effect = authorized.Case!;
+        await fixture.Effects.ObserveAsync(claim, effect.Id, effect.Revision, Applied(effect), ct);
+        var repeat = await fixture.Effects.AuthorizeExternalAsync(claim, request, ct);
+        await Assert.That(repeat.Disposition).IsEqualTo(WorkflowEffectDisposition.Existing);
+        await Assert.That(repeat.Case!.Id).IsEqualTo(effect.Id);
+        var completion = await fixture.Writer.CompleteAsync(intent.Address, work, lease.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(7)));
+        await fixture.Coordinator.ResumeAsync(new(intent.Address, work, completion.Receipt!.Revision));
+        await Assert.That((await fixture.ReadRunAsync(run))!.State.GetInt32()).IsEqualTo(7);
+        await Assert.That((await fixture.Effects.ListVisitAsync(intent.Address)).Single().Observation is WorkflowEffectObservation.Applied).IsTrue();
+        await Assert.That((await (timeoutFirst ? Decide() : Expire())).NextIntent).IsNull();
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
+    }
+
     [Test]
     public async Task BlockedApprovalReadsPostgresTimeAfterTheGenerationLock()
     {

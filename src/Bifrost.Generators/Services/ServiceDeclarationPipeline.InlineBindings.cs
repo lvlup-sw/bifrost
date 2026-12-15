@@ -6,17 +6,17 @@
 
 using System.Globalization;
 
+using Node = Bifrost.Generators.Services.DeclarationInterpreter.CheckedInlineExpression.Node;
+
 namespace Bifrost.Generators.Services;
 
 internal static partial class ServiceDeclarationPipeline
 {
-    private static BindingCall EmitInlineBinding(Compilation compilation, IMethodSymbol method, int index, StringBuilder accessors)
+    private static BindingCall EmitInlineBinding(DeclarationInterpreter.CheckedInlineExpression inline, int index, StringBuilder accessors)
     {
-        var lambda = (LambdaExpressionSyntax)method.DeclaringSyntaxReferences.Single().GetSyntax();
-        var model = compilation.GetSemanticModel(lambda.SyntaxTree);
         var name = "Inline" + index.ToString(CultureInfo.InvariantCulture);
-        var names = new HashSet<string>(method.Parameters.Select(p => p.Name), StringComparer.Ordinal);
-        var parameters = method.Parameters.Select(p =>
+        var names = new HashSet<string>(inline.Parameters.Select(p => p.Name), StringComparer.Ordinal);
+        var parameters = inline.Parameters.Select(p =>
         {
             var parameterName = p.Name;
             if (p.IsDiscard)
@@ -30,61 +30,72 @@ internal static partial class ServiceDeclarationPipeline
 
             return p.Type.ToDisplayString(BindingTypeFormat) + " @" + parameterName;
         });
-        var expression = new InlineNames(model).Visit(lambda.Body)!.NormalizeWhitespace().ToFullString();
-        accessors.Append("        private static ").Append(method.ReturnType.ToDisplayString(BindingTypeFormat))
+        var expression = RenderInline(inline.Body);
+        accessors.Append("        private static ").Append(inline.ReturnType.ToDisplayString(BindingTypeFormat))
             .Append(' ').Append(name).Append('(').Append(string.Join(", ", parameters)).Append(") => ")
             .Append(expression).Append(";\n");
         return new(name, false, null);
     }
 
-    /// <summary>Preserves symbols when moving an expression from its source file into the catalog namespace.</summary>
-    private sealed class InlineNames(SemanticModel model) : CSharpSyntaxRewriter
+    private static string RenderInline(Node node)
     {
-        private static string ConstantExpression(IFieldSymbol field)
-        {
-            var value = field.ConstantValue;
-            var literal = value switch
-            {
-                null => "null",
-                decimal number => SyntaxFactory.Literal(number).Text,
-                double number when double.IsNaN(number) => "double.NaN",
-                double number when double.IsPositiveInfinity(number) => "double.PositiveInfinity",
-                double number when double.IsNegativeInfinity(number) => "double.NegativeInfinity",
-                float number when float.IsNaN(number) => "float.NaN",
-                float number when float.IsPositiveInfinity(number) => "float.PositiveInfinity",
-                float number when float.IsNegativeInfinity(number) => "float.NegativeInfinity",
-                double number => SyntaxFactory.Literal(number).Text,
-                float number => SyntaxFactory.Literal(number).Text,
-                long number => SyntaxFactory.Literal(number).Text,
-                uint number => SyntaxFactory.Literal(number).Text,
-                ulong number => SyntaxFactory.Literal(number).Text,
-                _ => SymbolDisplay.FormatPrimitive(value, true, false),
-            };
-            return "((" + field.Type.ToDisplayString(BindingTypeFormat) + ")" + literal + ")";
-        }
+        var parts = node.Children;
+        string Child(int index) => RenderInline(parts[index]);
+        string TypeName() => node.Type!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        string Operator() => SyntaxFacts.GetText(node.Token);
+        string Numeric(string operation) => (node.Checked ? "checked(" : "unchecked(") + operation + ")";
+        string Arguments() => "(" + string.Join(", ", parts.Where(p => p.Kind == OperationKind.Argument).Select(RenderInline)) + ")";
 
-        public override SyntaxNode? Visit(SyntaxNode? node)
+        var expression = node.Kind switch
         {
-            if (node is ExpressionSyntax expression && node is IdentifierNameSyntax or QualifiedNameSyntax
-                or AliasQualifiedNameSyntax or GenericNameSyntax or MemberAccessExpressionSyntax)
-            {
-                switch (model.GetSymbolInfo(expression).Symbol)
-                {
-                    case INamedTypeSymbol type:
-                        return SyntaxFactory.ParseTypeName(type.ToDisplayString(BindingTypeFormat)).WithTriviaFrom(node);
-                    case IFieldSymbol { HasConstantValue: true, Type.TypeKind: TypeKind.Enum } member:
-                        return SyntaxFactory.ParseExpression(member.ContainingType.ToDisplayString(BindingTypeFormat) + ".@" + member.Name)
-                            .WithTriviaFrom(node);
-                    case IFieldSymbol { HasConstantValue: true } field:
-                        return SyntaxFactory.ParseExpression(ConstantExpression(field))
-                            .WithTriviaFrom(node);
-                    case IMethodSymbol { IsStatic: true } method when node.Parent is InvocationExpressionSyntax:
-                        return SyntaxFactory.ParseExpression(method.ContainingType.ToDisplayString(BindingTypeFormat) + "." + method.Name)
-                            .WithTriviaFrom(node);
-                }
-            }
-
-            return base.Visit(node);
-        }
+            OperationKind.ParameterReference => "@" + node.Symbol!.Name,
+            OperationKind.Literal => Literal(node.Constant),
+            OperationKind.DefaultValue => "default(" + TypeName() + ")",
+            OperationKind.FieldReference when node.Type!.TypeKind == TypeKind.Enum => TypeName() + ".@" + node.Symbol!.Name,
+            OperationKind.FieldReference => "((" + TypeName() + ")" + Literal(node.Constant) + ")",
+            OperationKind.PropertyReference => (parts[0].Kind == OperationKind.InstanceReference ? string.Empty : "(" + Child(0) + ").")
+                + "@" + node.Symbol!.Name,
+            OperationKind.ObjectCreation => "new " + TypeName() + Arguments()
+                + (parts.LastOrDefault() is { Kind: OperationKind.ObjectOrCollectionInitializer } init ? RenderInline(init) : string.Empty),
+            OperationKind.Argument => "@" + node.Symbol!.Name + ": " + Child(0),
+            OperationKind.With => "(" + Child(0) + " with " + Child(1) + ")",
+            OperationKind.ObjectOrCollectionInitializer => "{ " + string.Join(", ", parts.Select(RenderInline)) + " }",
+            OperationKind.SimpleAssignment => Child(0) + " = " + Child(1),
+            OperationKind.Conversion when node.Implicit => Child(0),
+            OperationKind.Conversion when node.TryCast => "(" + Child(0) + " as " + TypeName() + ")",
+            OperationKind.Conversion => Numeric("(" + node.Type!.ToDisplayString(BindingTypeFormat) + ")(" + Child(0) + ")"),
+            OperationKind.Coalesce => "(" + Child(0) + " ?? " + Child(1) + ")",
+            OperationKind.Binary => Numeric(Child(0) + " " + Operator() + " " + Child(1)),
+            OperationKind.Unary => Numeric(Operator() + "(" + Child(0) + ")"),
+            OperationKind.Conditional => "(" + Child(0) + " ? " + Child(1) + " : " + Child(2) + ")",
+            OperationKind.IsPattern => "(" + Child(0) + " is " + Child(1) + ")",
+            OperationKind.ConstantPattern => Child(0),
+            OperationKind.TypePattern => TypeName(),
+            OperationKind.RelationalPattern => Operator() + " " + Child(0),
+            OperationKind.DiscardPattern => "_",
+            OperationKind.SwitchExpression => "(" + Child(0) + " switch { " + string.Join(", ", parts.Skip(1).Select(RenderInline)) + " })",
+            OperationKind.SwitchExpressionArm => Child(0) + " => " + Child(1),
+            OperationKind.Invocation => node.Symbol!.ContainingType.ToDisplayString(BindingTypeFormat) + "." + node.Symbol.Name + Arguments(),
+            _ => throw new InvalidOperationException("Unexpected lowered expression."),
+        };
+        return node.SuppressNullableWarning ? "(" + expression + ")!" : expression;
     }
+
+    private static string Literal(object? value) => value switch
+    {
+        null => "null",
+        decimal number => SyntaxFactory.Literal(number).Text,
+        double number when double.IsNaN(number) => "double.NaN",
+        double number when double.IsPositiveInfinity(number) => "double.PositiveInfinity",
+        double number when double.IsNegativeInfinity(number) => "double.NegativeInfinity",
+        float number when float.IsNaN(number) => "float.NaN",
+        float number when float.IsPositiveInfinity(number) => "float.PositiveInfinity",
+        float number when float.IsNegativeInfinity(number) => "float.NegativeInfinity",
+        double number => SyntaxFactory.Literal(number).Text,
+        float number => SyntaxFactory.Literal(number).Text,
+        long number => SyntaxFactory.Literal(number).Text,
+        uint number => SyntaxFactory.Literal(number).Text,
+        ulong number => SyntaxFactory.Literal(number).Text,
+        _ => SymbolDisplay.FormatPrimitive(value, true, false),
+    };
 }

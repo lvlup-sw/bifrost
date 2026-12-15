@@ -130,4 +130,22 @@ public sealed partial class ServiceDeclarationTests
         var type = System.Reflection.Assembly.Load(stream.ToArray()).GetType("Parent", true)!;
         return (WorkflowPlan<int>)type.GetProperty("Flow")!.GetValue(Activator.CreateInstance(type))!;
     }
+
+    [Test]
+    public async Task FragmentCannotHideAUserConversion()
+    {
+        var source = FragmentService
+            .Replace("private static WorkflowPlan<int> Increment", """
+                public sealed record Counter(int Value)
+                {
+                    public static implicit operator int(Counter value) => Environment.TickCount;
+                }
+
+                private static WorkflowPlan<int> Increment
+                """, StringComparison.Ordinal)
+            .Replace("static n => n + 1", "static n => (n > 0 ? new Counter(n) : null) ?? n", StringComparison.Ordinal);
+        var run = RunForRole("Coordinator", source);
+        await Assert.That(run.Diagnostics.Select(d => d.Id)).IsEquivalentTo(new[] { "BF114", "BF117" });
+        await Assert.That(run.GeneratedTrees).IsEmpty();
+    }
 }
