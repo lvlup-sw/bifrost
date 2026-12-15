@@ -21,7 +21,8 @@ internal sealed partial class DurableBatchDispatcher(IServiceScopeFactory scopes
                 var store = scope.ServiceProvider.GetRequiredService<DurableStandaloneJobStore>();
                 await store.FlushBatchesAsync(32, stoppingToken);
             }
-            catch (NpgsqlException error) when (error.IsTransient && !stoppingToken.IsCancellationRequested)
+            catch (Exception error) when (!stoppingToken.IsCancellationRequested &&
+                error is NpgsqlException { IsTransient: true } or WorkflowCommitUncertainException)
             {
                 Retry(logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<DurableBatchDispatcher>.Instance, error);
             }

@@ -684,10 +684,11 @@ public sealed partial class WorkflowCoordinatorTests
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
-        public async Task<Guid> WaitForAsync(string hop, Func<Task<Guid?>> load)
+        public async Task<Guid> WaitForAsync(string hop, Func<Task<Guid?>> load, CancellationToken token = default)
         {
             var limit = TestTiming.Deadline(TimeSpan.FromSeconds(15));
-            using var timeout = new CancellationTokenSource(limit);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(limit);
             try
             {
                 while (true)
@@ -700,7 +701,7 @@ public sealed partial class WorkflowCoordinatorTests
                     await Task.Delay(50, timeout.Token);
                 }
             }
-            catch (OperationCanceledException exception) when (timeout.IsCancellationRequested)
+            catch (OperationCanceledException exception) when (timeout.IsCancellationRequested && !token.IsCancellationRequested)
             {
                 throw new TimeoutException($"The durable fixture did not observe {hop} within {limit.TotalSeconds:N0} seconds.", exception);
             }

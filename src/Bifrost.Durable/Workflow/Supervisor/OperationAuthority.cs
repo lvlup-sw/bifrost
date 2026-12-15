@@ -61,7 +61,8 @@ internal sealed class OperationAuthority(IServiceScopeFactory scopes, Supervised
         lock (this.gate)
         {
             ObjectDisposedException.ThrowIf(this.closed, this);
-            if (!this.steps.TryGetValue(stepKey, out step!))
+            if (this.steps.TryGetValue(stepKey, out var existing)) step = existing;
+            else
                 this.steps.Add(stepKey, step = new SemaphoreSlim(1, 1));
             ++this.active;
         }
@@ -97,7 +98,7 @@ internal sealed class OperationAuthority(IServiceScopeFactory scopes, Supervised
                 Sending.Value = true;
                 var value = await action(ct);
                 var result = await store.CompleteAsync(call, decision.Grant, JsonSerializer.SerializeToElement(value, typeInfo), CancellationToken.None);
-                return AttemptStepMemoizerRunner.DeserializeStepValue(result.Result!.Value, typeInfo);
+                return AttemptStepMemoizerRunner.DeserializeStepValue(result.Result ?? throw new InvalidOperationException("Missing completion result."), typeInfo);
             }
             finally
             {

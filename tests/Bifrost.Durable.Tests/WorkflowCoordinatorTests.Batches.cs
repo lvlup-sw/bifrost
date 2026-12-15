@@ -38,7 +38,7 @@ public sealed partial class WorkflowCoordinatorTests
         var schema = new Schema<int>(Schema);
         var declaration = service.Job("execute", 1, schema, schema).In(service.Pool("logical")).Handler("durable.execute").MeterOperations("supplier");
         declaration.Batch = new() { KeySelector = "customer.v1", MaxItems = 3, MaxAge = TimeSpan.FromSeconds(5), MaxBytes = 32, MaxAttempts = 2 };
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Batch compilation failed.");
         var handle = new JobHandle<int, int>(new("importer", "execute", 1), Schema, Schema);
         var caller = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "producer" };
         var binding = DurableBatchBinding.Create(handle, new BatchBinding<int>
@@ -142,12 +142,12 @@ public sealed partial class WorkflowCoordinatorTests
         var client = new JobClient(new BifrostClient(http), FixtureFairnessJson.Default.Options);
         var recovered = (JobStartResult<int>.Accepted)await client.RecoverAsync(handle, original.OperationKey, token);
         await Assert.That(recovered.Receipt).IsEqualTo(original);
-        await Assert.That((await client.GetResultAsync(recovered.Ticket, token))!.Value).IsEqualTo(10);
-        var item = (await client.GetBatchItemAsync(recovered.Ticket, token))!;
+        await Assert.That((await client.GetResultAsync(recovered.Ticket, token))?.Value).IsEqualTo(10);
+        var item = (await client.GetBatchItemAsync(recovered.Ticket, token)) ?? throw new InvalidOperationException("Missing batch receipt.");
         await Assert.That(item.FlushReason).IsEqualTo("Count");
         await Assert.That(item.Attempts).IsEqualTo(1);
         var added = (JobStartResult<int>.Accepted)await client.StartJobAsync(handle, 9, "cancel-" + original.WorkId, token);
-        var open = (await client.GetBatchItemAsync(added.Ticket, token))!;
+        var open = (await client.GetBatchItemAsync(added.Ticket, token)) ?? throw new InvalidOperationException("Missing batch receipt.");
         await Assert.That(open.EligibleAt).IsNotNull();
         await Assert.That(open.FlushReason).IsNull();
         foreach (var denied in new[] { "other-actor-fixture", "other-tenant-fixture" })
@@ -158,10 +158,10 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
-        var stopped = (await client.CancelBatchItemAsync(added.Ticket, token))!;
+        var stopped = (await client.CancelBatchItemAsync(added.Ticket, token)) ?? throw new InvalidOperationException("Missing batch receipt.");
         await Assert.That(stopped.Status.State).IsEqualTo(JobStateV1.Cancelled);
         await Assert.That(stopped.Attempts).IsZero();
         await Assert.That(await client.CancelBatchItemAsync(added.Ticket, token)).IsEqualTo(stopped);
-        await Assert.That((await client.GetResultAsync(added.Ticket, token))!.Outcome).IsEqualTo(OutcomeKindV1.Cancelled);
+        await Assert.That((await client.GetResultAsync(added.Ticket, token))?.Outcome).IsEqualTo(OutcomeKindV1.Cancelled);
     }
 }

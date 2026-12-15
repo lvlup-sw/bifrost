@@ -36,7 +36,7 @@ public sealed class DurableBatchBinding
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(binding);
         return new(job.Key, job.InputSchema, job.ResultSchema, binding.Validate,
-            bytes => binding.Select(JsonSerializer.Deserialize(bytes, binding.Input)!), binding.Pending, binding.PendingPerKey);
+            bytes => binding.Select(JsonSerializer.Deserialize(bytes, binding.Input) ?? throw new JsonException("Missing batch member.")), binding.Pending, binding.PendingPerKey);
     }
 
     internal void Validate(BatchPolicy policy, string service, VersionedKey key, string inputSchema)

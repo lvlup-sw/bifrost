@@ -170,6 +170,7 @@ internal sealed partial class SupervisorStore
             .OrderBy(item => item.RetryAt).Take(8).ToListAsync(token);
         foreach (var waiter in waiting)
         {
+            if (waiter.RetryAt is not { } retryAt) continue;
             await using var wake = new NpgsqlCommand("""
                 UPDATE bifrost_allocation.intent SET external_recheck_at = $3, supervisor_retry_at = $3
                 WHERE (tenant,work_id) IN (SELECT tenant,work_id FROM bifrost_allocation.intent
@@ -180,7 +181,7 @@ internal sealed partial class SupervisorStore
             wake.Parameters.AddWithValue(waiter.Tenant);
             wake.Parameters.AddWithValue(waiter.WorkId);
             wake.Parameters.AddWithValue(now);
-            wake.Parameters.AddWithValue(waiter.RetryAt!.Value);
+            wake.Parameters.AddWithValue(retryAt);
             if (await wake.ExecuteScalarAsync(token) is string pool)
             {
                 context.StagePoolWake(pool);

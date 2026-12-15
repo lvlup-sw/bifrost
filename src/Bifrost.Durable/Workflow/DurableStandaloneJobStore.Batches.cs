@@ -112,7 +112,16 @@ public sealed partial class DurableStandaloneJobStore
         if (payload.Length > policy.MaxBytes || binding.Result != intent.ResultSchema ||
             visit.Submission is { NotBefore: not null } or { MaximumFailures: not null } or { ReplayExpiredClaims: true })
             throw new AdmissionRejected(JobStartFailure.InvalidRequest);
-        var projected = binding.Select(payload);
+        string projected;
+        try
+        {
+            projected = binding.Select(payload);
+        }
+        catch (JsonException)
+        {
+            throw new AdmissionRejected(JobStartFailure.InvalidRequest);
+        }
+
         if (!BatchRules.IsKey(projected)) throw new AdmissionRejected(JobStartFailure.InvalidRequest);
         var budget = WorkflowBatchGroup.Digest(job.Service, job.Job, job.Version.ToString(CultureInfo.InvariantCulture));
         var operations = route.Operations?.OrderBy(pair => pair.Key, StringComparer.Ordinal)
@@ -161,15 +170,49 @@ public sealed partial class DurableStandaloneJobStore
         await using var clock = database.CreateCommand("SELECT clock_timestamp()");
         var observed = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(token))!);
         var supported = activations.Activations.Select(entry => entry.Manifest.Identity).ToArray();
-        var due = await read.Query<WorkflowBatchGroup>().Where(group => group.CheckAt <= observed &&
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        var query = read.Query<WorkflowBatchGroup>().Where(group => group.CheckAt <= observed &&
             supported.Contains(group.Template.Visit.Intent.Run.ActivationId!))
-            .OrderBy(group => group.CheckAt).ThenBy(group => group.Id).Take(limit).ToListAsync(token);
+            .OrderBy(group => group.CheckAt).ThenBy(group => group.Id);
         int issued = 0;
-        foreach (var candidate in due)
+        int skipped = 0;
+        int attempted = 0;
+        while (attempted < limit)
+        {
+            var size = limit - attempted;
+            var due = await query.Skip(skipped).Take(size).ToListAsync(token);
+            if (due.Count == 0) break;
+            foreach (var candidate in due)
+            {
+                var intent = candidate.Template.Visit.Intent;
+                if (activations.Find(intent.Run.ActivationId!) is null || routes.Find(intent.Run.GraphDigest, intent.Job)?.Batch is null)
+                {
+                    ++skipped;
+                    continue;
+                }
+
+                try
+                {
+                    if (await TryFlushAsync(candidate)) ++issued;
+                    else ++skipped;
+                    ++attempted;
+                }
+                catch (RecoveryGateException error) when (error.ScopeQuarantined)
+                {
+                    ++skipped;
+                }
+            }
+
+            if (due.Count < size) break;
+        }
+
+        await this.CleanupBatchesAsync(observed, limit, token);
+        return issued;
+
+        Task<bool> TryFlushAsync(WorkflowBatchGroup candidate)
         {
             var intent = candidate.Template.Visit.Intent;
-            if (activations.Find(intent.Run.ActivationId!) is null || routes.Find(intent.Run.GraphDigest, intent.Job)?.Batch is null) continue;
-            if (await transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, candidate.Id, null,
+            return transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, candidate.Id, null,
                 new RecoveryScope(intent.Run.Tenant, intent.Run.Scope), async (context, ct) =>
                 {
                     if (!await WorkflowBatchGroup.LockAsync(context, candidate.Partition, false, ct)) return false;
@@ -198,10 +241,7 @@ public sealed partial class DurableStandaloneJobStore
                     if (admission.Status == AdmissionStatus.Accepted) await context.SendTracedAsync(wake);
                     await context.ObserveWriteAsync("batch-dispatched", ct);
                     return true;
-                }, token)) issued++;
+                }, token);
         }
-
-        await this.CleanupBatchesAsync(observed, limit, token);
-        return issued;
     }
 }

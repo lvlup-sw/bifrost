@@ -19,7 +19,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<OperationCall> ReserveLaunchAsync(Fixture fixture, CancellationToken token)
     {
-        var claim = await StartSupervisedAsync(fixture);
+        var claim = await StartSupervisedAsync(fixture, token: token);
         var started = await fixture.Supervisor.Operations.BeginAsync(claim, token);
         return new OperationCall(claim, started.Launch!.Request, "supplier", "send", Schema);
     }
@@ -144,11 +144,19 @@ public sealed partial class WorkflowCoordinatorTests
         var call = await ReserveLaunchAsync(fixture, CancellationToken.None);
         var memoizer = fixture.Services.GetRequiredService<IAttemptStepMemoizer>();
         var key = new AttemptStepKey(call.Claim.Address.Tenant, call.Request.EffectId.ToString("N"), call.Step);
-        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await memoizer.StoreIfAbsentAsync(key, Json(4), "bifrost:operation-quota.v1"));
-        await Assert.That(await memoizer.TryReadAsync(key)).IsNull();
+        const string legacy = "bifrost:operation-quota.v1";
         var resultKey = new AttemptStepKey(key.Tenant, key.EffectScope + "/operation.v1", key.StepKey);
-        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await memoizer.StoreIfAbsentAsync(resultKey, Json(5), Schema));
+        await memoizer.StoreIfAbsentAsync(resultKey, Json(5), legacy);
+        var store = fixture.Supervisor.Operations;
+        var decision = await store.AcquireAsync(call, default);
+        await Assert.That(decision.Result).IsNull();
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await memoizer.TryReadAsync(key));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await memoizer.StoreIfAbsentAsync(key, Json(4), legacy));
+        await store.DispatchAsync(call, decision.Grant, default);
+        var supplied = System.Text.Json.JsonElement.Parse("""{"x":1,"x":2}""");
+        await store.CompleteAsync(call, decision.Grant, supplied, default);
+        var retry = await store.CompleteAsync(call, decision.Grant, supplied, default);
+        await Assert.That(retry.Result?.GetProperty("x").GetInt32()).IsEqualTo(2);
+        await Assert.That((await memoizer.TryReadAsync(resultKey, legacy))?.GetInt32()).IsEqualTo(5);
     }
 }

@@ -40,6 +40,51 @@ public sealed partial class LocalExecutionTests
     private static readonly HashSet<string> OperationCapabilities = [OperationDependency.Capability];
 
     [Test]
+    public async Task QuotaParkingWithAFullQueueReleasesTheWorkerAndRetainsTheBound()
+    {
+        var clock = new FakeTimeProvider(Start);
+        var service = Service.Create("parking");
+        var job = TypedJob<string, string>.From(service.Job("sync", 1, ValueSchema, ValueSchema)
+            .In(service.Pool("shared").PerTenantConcurrency(1)).Handler("sync").MeterOperations("supplier"));
+        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var proceed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = new WorkerBindings(graph.Worker, graph.Digest, OperationCapabilities)
+            .BindResumable(job, "sync", async (context, input, token) =>
+            {
+                if (input == "queued") return input;
+                for (int i = 0; i < 2; ++i)
+                {
+                    await context.RunAsync($"send-{i}", Supplier, LocalCommandJson.Default.String,
+                        _ => ValueTask.FromResult(input), "v1", token);
+                    entered.TrySetResult();
+                    await proceed.Task.WaitAsync(token);
+                }
+
+                return input;
+            }).Build();
+        var limits = Limits(1, 1, 1);
+        limits["shared"] = limits["shared"] with
+        {
+            OperationQuotas = new Dictionary<string, LocalOperationQuota>
+            {
+                ["supplier"] = new() { MaximumConcurrent = 1, Burst = 1, StartsPerSecond = 1 },
+            },
+        };
+        await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock, OperationCapabilities);
+        using var timeout = new CancellationTokenSource(Timeout);
+        var active = host.TryDispatch(job, Request("a", "active", clock), timeout.Token).Ticket!;
+        await entered.Task.WaitAsync(timeout.Token);
+        var queued = host.TryDispatch(job, Request("a", "queued", clock), timeout.Token).Ticket!;
+        proceed.SetResult();
+        await queued.Completion.WaitAsync(timeout.Token);
+        await Assert.That(host.FindPoolHealth("shared")?.Pending).IsEqualTo(0);
+        await Assert.That(host.WaitForIdleAsync(timeout.Token).IsCompleted).IsFalse();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await Assert.That(await active.Completion.WaitAsync(timeout.Token)).IsEqualTo("active");
+    }
+
+    [Test]
     public async Task MeteredWaitYieldsTheOnlyLocalWorkerAndReplaysWithoutSpendingAnotherStart()
     {
         var clock = new FakeTimeProvider(Start);
@@ -80,7 +125,7 @@ public sealed partial class LocalExecutionTests
         try
         {
             await first.Task.WaitAsync(lifetime.Token);
-            var independent = host.TryDispatchValue(job, Request("a", "other", clock)).Ticket;
+            var independent = host.TryDispatchValue(job, Request("a", "other", clock), lifetime.Token).Ticket;
             await Assert.That(await independent.Completion.AsTask().WaitAsync(lifetime.Token)).IsEqualTo("independent");
             await Assert.That(pending.Completion.IsCompleted).IsFalse();
             await Assert.That(host.WaitForIdleAsync(lifetime.Token).IsCompleted).IsFalse();
@@ -267,11 +312,12 @@ public sealed partial class LocalExecutionTests
         var holding = host.TryDispatch(job, Request("a", "holding", clock), cancellation.Token).Ticket!;
         await entered.Task.WaitAsync(Timeout);
         cancellation.Cancel();
-        var next = host.TryDispatch(job, Request("b", "blocked", clock)).Ticket!;
+        using var followers = new CancellationTokenSource(Timeout);
+        var next = host.TryDispatch(job, Request("b", "blocked", clock), followers.Token).Ticket!;
         try
         {
             await blocked.Task.WaitAsync(Timeout);
-            await host.TryDispatch(job, Request("b", "other", clock)).Ticket!.Completion.WaitAsync(Timeout);
+            await host.TryDispatch(job, Request("b", "other", clock), followers.Token).Ticket!.Completion.WaitAsync(Timeout);
             await Assert.That(sends.ToArray()).IsEquivalentTo(["holding", "other"]);
         }
         finally
@@ -380,8 +426,12 @@ public sealed partial class LocalExecutionTests
         clock.Advance(TimeSpan.FromMilliseconds(500));
         await inline.Completion.WaitAsync(timeout.Token);
         await Assert.That(launch.Completion.IsCompleted).IsFalse();
+        var parked = host.TryDispatch(second, Request("a", "fourth", clock), timeout.Token).Ticket!;
+        await WaitForParkAsync(host, "inline", timeout.Token);
         clock.Advance(TimeSpan.FromMilliseconds(500));
         await launch.Completion.WaitAsync(timeout.Token);
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        await parked.Completion.WaitAsync(timeout.Token);
     }
 
     [Test]
@@ -418,7 +468,8 @@ public sealed partial class LocalExecutionTests
         {
             StepMemoizer = memoizer,
         };
-        var first = handler(issued, "first", default);
+        using var deadline = new CancellationTokenSource(Timeout);
+        var first = handler(issued, "first", deadline.Token);
         await invoked.Task.WaitAsync(Timeout);
         try
         {
@@ -427,10 +478,10 @@ public sealed partial class LocalExecutionTests
             for (int i = 0; i < 3; ++i)
                 await (issued with { EffectId = Guid.NewGuid() }).RunAsync("step", LocalCommandJson.Default.String, _ => ValueTask.FromResult("ok"));
 
-            var duplicate = handler(issued with { AttemptId = Guid.NewGuid() }, "duplicate", default);
+            var duplicate = handler(issued with { AttemptId = Guid.NewGuid() }, "duplicate", deadline.Token);
             release.TrySetResult();
-            await Assert.That(await first).IsEqualTo("first");
-            await Assert.That(await duplicate).IsEqualTo("first");
+            await Assert.That(await first.AsTask().WaitAsync(deadline.Token)).IsEqualTo("first");
+            await Assert.That(await duplicate.AsTask().WaitAsync(deadline.Token)).IsEqualTo("first");
             await Assert.That(sends).IsEqualTo(1);
         }
         finally

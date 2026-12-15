@@ -120,7 +120,7 @@ public static class MeteredHttpWorkerRegistration
                 ActivationId = launch.ActivationId,
                 GraphDigest = workers.GraphFor(launch.ActivationId),
                 Executable = launch.Executable,
-                OperationKey = launch.OperationKey!,
+                OperationKey = launch.OperationKey ?? throw new InvalidOperationException("Missing metered operation key."),
                 InputSchema = launch.InputSchema,
                 InputUtf8 = JsonMarshal.GetRawUtf8Value(launch.Input).ToArray(),
                 ResultSchema = launch.ResultSchema,
@@ -133,7 +133,7 @@ public static class MeteredHttpWorkerRegistration
                 throw new JobDeferredException(at, response.YieldReason ?? "operation-wait");
             if (response.Outcome.Kind != AllocationOutcomeKind.Succeeded || response.Result?.Schema != launch.ResultSchema)
                 throw new InvalidOperationException(response.Outcome.Reason ?? "Remote metered handler failed its result contract.");
-            return response.Result.Value.Deserialize(resultType)!;
+            return response.Result.Value.Deserialize(resultType) ?? throw new JsonException("Missing metered handler result.");
         }
     }
 

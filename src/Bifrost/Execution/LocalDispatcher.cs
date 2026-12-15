@@ -248,6 +248,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
     public LocalValueAdmission<TResult> TryDispatchValue<TRequest, TResult>(TypedJob<TRequest, TResult> job,
         LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
     {
+        if (this.batchesClosed) return new(LocalAdmissionOutcome.Stopped);
         var (route, key, handler) = this.Prepare(job, request);
         if (route.HasRetry)
         {
@@ -296,6 +297,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
     private LocalAdmission<TResult> Dispatch<TRequest, TResult>(TypedJob<TRequest, TResult> job, LocalDispatchRequest<TRequest> request,
         Func<LocalDispatchRequest<TRequest>>? restore, CancellationToken cancellationToken)
     {
+        if (this.batchesClosed) return new(LocalAdmissionOutcome.Stopped);
         var (route, key, handler) = this.Prepare(job, request);
         if (route.HasRetry)
         {
@@ -313,6 +315,15 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
     /// Pools with explicit priority admission always return immediately. Further callers receive the current full disposition. Accepted tickets retain the caller's cancellation token.</remarks>
     public ValueTask<LocalAdmission<TResult>> DispatchAsync<TRequest, TResult>(TypedJob<TRequest, TResult> job,
         LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(request);
+        if (this.batchesClosed) return new(new LocalAdmission<TResult>(LocalAdmissionOutcome.Stopped));
+        return this.DispatchAcceptedAsync(job, request, cancellationToken);
+    }
+
+    internal ValueTask<LocalAdmission<TResult>> DispatchAcceptedAsync<TRequest, TResult>(TypedJob<TRequest, TResult> job,
+        LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken)
     {
         var (route, key, handler) = this.Prepare(job, request);
         if (route.HasRetry)
@@ -344,6 +355,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
     public ValueTask<LocalValueAdmission<TResult>> DispatchValueAsync<TRequest, TResult>(TypedJob<TRequest, TResult> job,
         LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
     {
+        if (this.batchesClosed) return new(new LocalValueAdmission<TResult>(LocalAdmissionOutcome.Stopped));
         var (route, key, handler) = this.Prepare(job, request);
         if (route.HasRetry)
         {
@@ -527,7 +539,9 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
     public LocalPoolHealthSnapshot? FindPoolHealth(string pool)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
-        return this.pools.TryGetValue(pool, out var queue) ? queue.ReadHealth() : null;
+        if (!this.pools.TryGetValue(pool, out var queue)) return null;
+        var health = queue.ReadHealth();
+        return this.batchesClosed ? health with { Accepting = false } : health;
     }
 
     /// <summary>Sets the active concurrency target for the exact compiled local pool.</summary>

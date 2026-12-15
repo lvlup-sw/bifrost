@@ -150,6 +150,41 @@ public sealed class BatchConsumerTests
     }
 
     [Test]
+    public async Task ClosingDrainsAcceptedBatchesAndRejectsNewDispatch()
+    {
+        var clock = new FakeTimeProvider();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var host = Host(clock, async (_, batch, ct) =>
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(Timeout, ct);
+            return [.. batch.Members.Select(Success)];
+        });
+        var producer = Producer(host);
+        var due = clock.GetUtcNow().AddMinutes(1);
+        await Assert.That(() => producer.TrySubmit("a", "scope", "bad", null!, due)).Throws<ArgumentNullException>();
+        var item = producer.TrySubmit("a", "scope", "first", "A1", due)!;
+        var drain = host.DisposeAsync().AsTask();
+        try
+        {
+            await started.Task.WaitAsync(Timeout);
+            var request = new LocalDispatchRequest<string>("a", Guid.NewGuid(), new("late"), due, "A2");
+            await Assert.That(host.TryDispatch(Job, request).Outcome).IsEqualTo(LocalAdmissionOutcome.Stopped);
+            await Assert.That(host.TryDispatchValue(Job, request).Outcome).IsEqualTo(LocalAdmissionOutcome.Stopped);
+            await Assert.That((await host.DispatchAsync(Job, request)).Outcome).IsEqualTo(LocalAdmissionOutcome.Stopped);
+            await Assert.That((await host.DispatchValueAsync(Job, request)).Outcome).IsEqualTo(LocalAdmissionOutcome.Stopped);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await drain.WaitAsync(Timeout);
+        await Assert.That((await item.Completion.WaitAsync(Timeout)).Disposition).IsEqualTo(BatchDisposition.Succeeded);
+    }
+
+    [Test]
     public async Task ConcurrentSizeAndTimerFlushPreserveEveryAcceptedMember()
     {
         var clock = new FakeTimeProvider();

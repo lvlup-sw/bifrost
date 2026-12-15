@@ -142,6 +142,22 @@ public sealed class BifrostHandlerSdkOptions
     public X509Certificate2? ClientCertificate { get; set; }
 }
 
+/// <summary>Names the pinned activation, re-entry policy and codecs of a metered handler.</summary>
+public sealed class MeteredHandlerOptions
+{
+    /// <summary>Gets the handler re-entry policy.</summary>
+    public required string OperationPolicy { get; init; }
+
+    /// <summary>Gets the deployed activation identity.</summary>
+    public required string ActivationId { get; init; }
+
+    /// <summary>Gets the input schema identifier.</summary>
+    public required string InputSchemaId { get; init; }
+
+    /// <summary>Gets the result schema identifier.</summary>
+    public required string ResultSchemaId { get; init; }
+}
+
 /// <summary>
 /// Registry of job handlers, workflow continuation evaluators, standalone binding evaluators, portable service JSON declarations,
 /// <c>B3-lite</c> JSON Pointer hints, and <see cref="IWorkflowStateUpcaster"/> instances served by a Handler SDK worker.
@@ -178,13 +194,16 @@ public sealed class BifrostHandlerRegistry
     /// <summary>Registers a metered job whose handler may safely re-enter after a quota wait.</summary>
     /// <remarks>Use stable keys for every effect. Only signed metered requests with the same policy may run this handler.</remarks>
     public BifrostHandlerRegistry AddMeteredJobHandler<TInput, TResult>(
-        string jobName, int jobVersion, string operationPolicy, string activationId,
-        Func<HandlerAttemptContext, TInput, CancellationToken, ValueTask<TResult>> handler,
-        string inputSchemaId, string resultSchemaId)
+        string jobName, int jobVersion, MeteredHandlerOptions options,
+        Func<HandlerAttemptContext, TInput, CancellationToken, ValueTask<TResult>> handler)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(operationPolicy);
-        ArgumentException.ThrowIfNullOrWhiteSpace(activationId);
-        return this.RegisterJob(jobName, jobVersion, handler, inputSchemaId, resultSchemaId, operationPolicy, activationId);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.OperationPolicy);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.ActivationId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.InputSchemaId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.ResultSchemaId);
+        return this.RegisterJob(jobName, jobVersion, handler, options.InputSchemaId, options.ResultSchemaId,
+            options.OperationPolicy, options.ActivationId);
     }
 
     private BifrostHandlerRegistry RegisterJob<TInput, TResult>(
