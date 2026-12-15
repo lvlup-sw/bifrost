@@ -1,7 +1,7 @@
 # Retained activations on workers, version-free reads and the run census: consumer-upgrade notice
 
 **Date:** 2026-12-10
-**Status:** Prepared for the next release candidate. Requires `LevelUp.Bifrost.Contracts` 0.25.0.
+**Status:** Shipped in 4.1.0-rc.8. Requires `LevelUp.Bifrost.Contracts` 0.25.0.
 **Source:** gaps H6, O1 and N6 of the 4.1.0-rc.7 consumer report; design [2026-12-10-retained-activation-workers](../designs/2026-12-10-retained-activation-workers.md).
 
 A worker can now serve the jobs of a retained activation, so an old graph can finish its runs after a deployment. Tenant counts and work search accept retained and version-free jobs. A run census shows which activations still have unfinished runs. The guide [Change a deployed workflow](../src/content/docs/guide/change-a-workflow.md) shows the full procedure. No stored data changes, and no graph digest changes.
