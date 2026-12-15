@@ -292,6 +292,7 @@ internal interface IAsyncServerHandlerEndpointResolver : IServerHandlerEndpointR
 public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolver, IAsyncServerHandlerEndpointResolver
 {
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId), Uri> byDeployment = new();
+    private readonly ConcurrentDictionary<(string Tenant, string DeploymentId), bool> fusedSessionDeployments = new();
     private readonly ConcurrentDictionary<(string Tenant, string JobKey), Uri> byJob = new();
     private Uri? defaultUri;
     private Func<string, CancellationToken, Task>? tenantSyncCallback;
@@ -370,6 +371,18 @@ public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolv
         ArgumentNullException.ThrowIfNull(callback);
         Volatile.Write(ref this.tenantSyncCallback, callback);
     }
+
+    internal void SetDeploymentFusedStepSession(string tenant, string deploymentId, bool supported)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
+        this.fusedSessionDeployments[(tenant, deploymentId)] = supported;
+    }
+
+    internal bool SupportsFusedStepSession(string tenant, string? deploymentId) =>
+        !string.IsNullOrWhiteSpace(deploymentId) &&
+        this.fusedSessionDeployments.TryGetValue((tenant, deploymentId), out bool supported) &&
+        supported;
 
     internal ValueTask<Uri> ResolveEndpointAsync(
         string tenant,

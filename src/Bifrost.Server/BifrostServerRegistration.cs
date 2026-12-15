@@ -869,12 +869,15 @@ public static class BifrostServerRegistration
         {
             var clock = provider.GetService<TimeProvider>();
             var clients = CreateStripedHttp2Clients(options, clock);
+            bool allowDuplexSessions = options.HandlerTransportSigningKey.IsEmpty &&
+                options.HandlerHttpMessageHandlerFactory is null;
             return new HttpStepExecutor(
                 clients,
                 ownsHttpClient: true,
                 provider.GetRequiredService<IServerHandlerEndpointResolver>(),
                 provider.GetRequiredService<ServerStepStore>(),
-                provider.GetRequiredService<ServerLeaseTokenCodec>());
+                provider.GetRequiredService<ServerLeaseTokenCodec>(),
+                allowDuplexSessions);
         });
         services.Replace(ServiceDescriptor.Singleton<IStepExecutor>(provider => provider.GetRequiredService<HttpStepExecutor>()));
 

@@ -1,1 +1,4 @@
 #nullable enable
+Bifrost.Server.Sdk.BifrostHandlerRegistry.AddWorkflowStartDescriptor(Bifrost.Contracts.Generated.HandlerWorkflowStartDescriptorV1! descriptor) -> Bifrost.Server.Sdk.BifrostHandlerRegistry!
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.EnableFusedStepSession.get -> bool
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.EnableFusedStepSession.set -> void
