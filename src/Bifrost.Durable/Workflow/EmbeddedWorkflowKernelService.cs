@@ -315,6 +315,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+    /// <remarks>Drain any sweep already claiming leases before taking the final snapshot of running tasks.</remarks>
     public async Task StoppingAsync(CancellationToken cancellationToken)
     {
         this.isReady = false;
@@ -323,6 +324,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             await cts.CancelAsync();
         }
 
+        await this.sweepGate.WaitAsync(cancellationToken);
+        this.sweepGate.Release();
         var remaining = this.runningTasks.Values.ToArray();
         if (remaining.Length > 0)
         {
@@ -706,6 +709,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     private async Task SweepSinglePoolCoreAsync(EmbeddedPoolKernel poolKernel, bool reclaimExpired, CancellationToken cancellationToken)
     {
+        if (!this.isReady)
+        {
+            return;
+        }
+
         if (reclaimExpired)
         {
             int room = poolKernel.SlotTracker.AvailableSlots;
@@ -1035,11 +1043,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         ExecutionDeadline = deadline,
                     };
 
-                    if (leaseCts.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
+                    leaseCts.Token.ThrowIfCancellationRequested();
                     stepOutcome = await this.stepExecutor!.ExecuteAsync(request, leaseCts.Token);
                 }
 
