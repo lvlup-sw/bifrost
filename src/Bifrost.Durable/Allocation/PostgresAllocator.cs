@@ -804,7 +804,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         }
 
         var topology = limits.RelaxedPriority?.Bind();
-        if (!workflow && (topology is not null || limits.VirtualPriority is not null || limits.FirstInFirstOut))
+        if (!workflow && (limits.Capacity is not null || topology is not null || limits.VirtualPriority is not null || limits.FirstInFirstOut))
         {
             throw new ArgumentException("Configured queue ordering requires a recorded workflow reservation.", nameof(limits));
         }
@@ -897,6 +897,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
     private static void ValidateLimits(AllocationLimits limits)
     {
+        if (limits.Capacity is not null) _ = limits.OrderingIdentity;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limits.Pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limits.PerTenant);
         if (limits.ReceiptRetention is { } retention)

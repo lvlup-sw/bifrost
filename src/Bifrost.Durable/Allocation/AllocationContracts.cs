@@ -202,7 +202,10 @@ public readonly record struct AllocationLimits
 
     internal bool RotatesFairnessKeys => FairnessKey is not null && !FirstInFirstOut && VirtualPriority?.PoolWide != true;
 
-    internal string OrderingIdentity => FirstInFirstOut ? "fifo:1" : VirtualPriority?.Identity ?? string.Empty;
+    /// <summary>Optional versioned tenant and key guarantees. Requires exact rotation and workflow reservations.</summary>
+    public TenantCapacityPolicy? Capacity { get; init; }
+
+    internal string OrderingIdentity => Capacity is not null ? CapacityDeployment.Identity(this) : FirstInFirstOut ? "fifo:1" : VirtualPriority?.Identity ?? string.Empty;
 
     /// <summary>Opt-in virtual time at reservation. Omit to retain the deployed absolute integer priorities.</summary>
     public DurableVirtualPriority? VirtualPriority { get; init; }

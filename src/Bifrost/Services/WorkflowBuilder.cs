@@ -228,6 +228,23 @@ internal sealed class WorkflowBuilder<TState>
         return this.Add(new(key, NodeKind.Subworkflow, [Edge(EdgeKind.Next, "next", next)], Subworkflow: definition), policy);
     }
 
+#if !BIFROST_ANALYZER
+    internal WorkflowBuilder<TState> AwaitFirstChild<TChild>(
+        string key, WorkflowBuilder<TChild> workflow, int limit,
+        string selector, Func<TState, ChildSelection<TChild>> select,
+        string reducer, Func<TState, ChildCompletion<TChild>, TState> onFirst, string? next = null)
+    {
+        this.Service.RequireOwn(workflow.Service);
+        var definition = new SubworkflowDefinition(workflow.Key,
+            ServiceBuilder.Bind(selector, select, SubworkflowDefinition.SelectionSchema(workflow.State.Id), this.State.Id),
+            ServiceBuilder.Bind(reducer, onFirst, this.State.Id, this.State.Id, SubworkflowDefinition.CompletionSchema(workflow.State.Id)))
+        {
+            MaxOutstanding = limit,
+        };
+        return this.Add(new(key, NodeKind.Subworkflow, [Edge(EdgeKind.Next, "next", next)], Subworkflow: definition), null);
+    }
+#endif
+
     /// <summary>Names a terminal node.</summary>
     public WorkflowBuilder<TState> End(string key) => this.Add(new(key, NodeKind.End, []));
 

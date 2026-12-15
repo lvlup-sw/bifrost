@@ -166,10 +166,7 @@ public sealed partial class DurableOutcomeWriter
 
                 if (visit.Origin is not null)
                 {
-                    var phase = entry.OutcomeKind == AllocationOutcomeKind.ReviewRequired
-                        ? DispatchPhase.AwaitingReview
-                        : DispatchPhase.Completed;
-                    context.Documents.Store(visit with { Visit = visit.Visit with { Phase = phase, LastOutcomeRevision = revision } });
+                    await CompleteStandaloneAsync(context, visit, receipt, item.Result, cancellationToken);
                     continue;
                 }
 

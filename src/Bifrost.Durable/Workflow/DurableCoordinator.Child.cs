@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
@@ -15,11 +16,21 @@ namespace Bifrost.Durable.Workflow;
 
 /// <summary>The immutable link owned by one parent cursor and its child run.</summary>
 public sealed record WorkflowChildCallDocument(
-    Guid Id, WorkflowRunIdentity Parent, string ParentNode, WorkflowRunIdentity Child, string ChildStateSchema);
+    Guid Id, WorkflowRunIdentity Parent, string ParentNode, WorkflowRunIdentity Child, string ChildStateSchema)
+{
+    /// <summary>Parent-local logical handle for a member of a bounded child set.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ItemKey { get; init; }
+}
 
 /// <summary>The child's first committed terminal disposition, with state in its pinned schema.</summary>
 public sealed record WorkflowChildTerminalDocument(
-    Guid Id, WorkflowRunIdentity Child, string StateSchema, EdgeKind Outcome, JsonElement State, DateTimeOffset RecordedAt);
+    Guid Id, WorkflowRunIdentity Child, string StateSchema, EdgeKind Outcome, JsonElement State, DateTimeOffset RecordedAt)
+{
+    /// <summary>Parent-scoped terminal commit order. Ordinary single calls have no sequence.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long Sequence { get; init; }
+}
 
 /// <summary>Wakes the parent to read its own child's authoritative terminal receipt.</summary>
 public sealed record DurableChildOutcomeMessage(WorkflowRunIdentity Parent, Guid CallId);
@@ -92,6 +103,11 @@ public sealed partial class DurableCoordinator
 
         var parent = await WorkflowActivationStore.LoadRunWithCursorAsync(
             context, WorkflowRunDocument.Key(call.Parent), cancellationToken);
+        if (parent?.Run == call.Parent && parent.NextNode == call.ParentNode && call.ItemKey is not null)
+        {
+            return await this.ResumeFirstChildAsync(context, parent, call, cancellationToken);
+        }
+
         if (parent?.Run != call.Parent || parent.CursorId != call.Id || parent.NextNode != call.ParentNode)
         {
             return ContinuationDisposition.Ignored;
@@ -138,13 +154,14 @@ public sealed partial class DurableCoordinator
 
     private async Task<DispatchIntent?> EnterChildAsync(
         WorkflowTransactionContext context, CoordinatorExecution parentExecution, WorkflowRunIdentity parent,
-        string node, Cursor cursor, Guid callId, DateTimeOffset recordedAt, CancellationToken cancellationToken)
+        string node, Cursor cursor, Guid callId, DateTimeOffset recordedAt, CancellationToken cancellationToken,
+        ChildStart<JsonElement>? start = null)
     {
         var link = parentExecution.Table.Nodes[node].Subworkflow!;
         var child = parent with { Scope = $"{ChildScopePrefix}{callId:N}", Generation = 1, Workflow = link.Workflow };
         var execution = this.GetExecution(parentExecution.Activation, child, parentExecution.Inputs, recordedAt, parentExecution.IngressActor,
             parentExecution.WorkClass);
-        var input = parentExecution.Bindings.Invoke(link.Input, [cursor.State]).Clone();
+        var input = (start?.Input ?? parentExecution.Bindings.Invoke(link.Input, [cursor.State])).Clone();
         if (input.ValueKind == JsonValueKind.Undefined)
         {
             throw new InvalidOperationException("The subworkflow input must be valid state for the pinned schema.");
@@ -162,7 +179,7 @@ public sealed partial class DurableCoordinator
             transactions.DocumentStore,
             execution.Activation.Manifest,
             cancellationToken);
-        var call = new WorkflowChildCallDocument(callId, parent, node, child, execution.Table.StateSchema);
+        var call = new WorkflowChildCallDocument(callId, parent, node, child, execution.Table.StateSchema) { ItemKey = start?.Key };
         context.Documents.Insert(call);
         var first = ResolveCursor(execution, execution.Table.Entry, input, ImmutableDictionary<string, int>.Empty);
         var entry = await this.EnterCursorAsync(context, execution, child, 1, first, null, null, recordedAt, cancellationToken);
@@ -205,7 +222,11 @@ public sealed partial class DurableCoordinator
             throw new InvalidOperationException("The terminal child outcome has no matching parent call.");
         }
 
-        context.Documents.Insert(new WorkflowChildTerminalDocument(call.Id, child.Run, call.ChildStateSchema, outcome, child.State, recordedAt));
+        var order = call.ItemKey is null ? 0 : await NextChildSequenceAsync(context, call.Parent, cancellationToken);
+        context.Documents.Insert(new WorkflowChildTerminalDocument(call.Id, child.Run, call.ChildStateSchema, outcome, child.State, recordedAt)
+        {
+            Sequence = order,
+        });
         await context.SendTracedAsync(new DurableChildOutcomeMessage(call.Parent, call.Id));
         await context.ObserveWriteAsync("workflow-child-result", cancellationToken);
     }

@@ -15,23 +15,36 @@ internal static partial class ServiceDeclarationPipeline
     private static BindingCall EmitInlineBinding(DeclarationInterpreter.CheckedInlineExpression inline, int index, StringBuilder accessors)
     {
         var name = "Inline" + index.ToString(CultureInfo.InvariantCulture);
-        var names = new HashSet<string>(inline.Parameters.Select(p => p.Name), StringComparer.Ordinal);
-        var parameters = inline.Parameters.Select(p =>
+        IEnumerable<string> parameters;
+        ITypeSymbol returnType;
+        if (!inline.SyntheticParameters.IsDefaultOrEmpty)
         {
-            var parameterName = p.Name;
-            if (p.IsDiscard)
+            parameters = inline.SyntheticParameters.Select(p =>
+                p.Type.ToDisplayString(BindingTypeFormat) + " @" + p.Name);
+            returnType = inline.SyntheticReturnType ?? inline.ReturnType;
+        }
+        else
+        {
+            var names = new HashSet<string>(inline.Parameters.Select(p => p.Name), StringComparer.Ordinal);
+            parameters = inline.Parameters.Select(p =>
             {
-                parameterName = "discard" + p.Ordinal.ToString(CultureInfo.InvariantCulture);
-                while (!names.Add(parameterName))
+                var parameterName = p.Name;
+                if (p.IsDiscard)
                 {
-                    parameterName += "_";
+                    parameterName = "discard" + p.Ordinal.ToString(CultureInfo.InvariantCulture);
+                    while (!names.Add(parameterName))
+                    {
+                        parameterName += "_";
+                    }
                 }
-            }
 
-            return p.Type.ToDisplayString(BindingTypeFormat) + " @" + parameterName;
-        });
+                return p.Type.ToDisplayString(BindingTypeFormat) + " @" + parameterName;
+            });
+            returnType = inline.ReturnType;
+        }
+
         var expression = RenderInline(inline.Body);
-        accessors.Append("        private static ").Append(inline.ReturnType.ToDisplayString(BindingTypeFormat))
+        accessors.Append("        private static ").Append(returnType.ToDisplayString(BindingTypeFormat))
             .Append(' ').Append(name).Append('(').Append(string.Join(", ", parameters)).Append(") => ")
             .Append(expression).Append(";\n");
         return new(name, false, null);
@@ -48,7 +61,7 @@ internal static partial class ServiceDeclarationPipeline
 
         var expression = node.Kind switch
         {
-            OperationKind.ParameterReference => "@" + node.Symbol!.Name,
+            OperationKind.ParameterReference => "@" + (node.Constant as string ?? node.Symbol!.Name),
             OperationKind.Literal => Literal(node.Constant),
             OperationKind.DefaultValue => "default(" + TypeName() + ")",
             OperationKind.FieldReference when node.Type!.TypeKind == TypeKind.Enum => TypeName() + ".@" + node.Symbol!.Name,

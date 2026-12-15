@@ -439,6 +439,11 @@ public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolv
 /// <summary>Immutable claims bound inside a signed scoped step lease token.</summary>
 public sealed record ScopedLeaseTokenClaims
 {
+    [JsonInclude]
+    [JsonPropertyName("op")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal Guid? MeteredLaunch { get; init; }
+
     /// <summary>Gets the owning tenant identifier.</summary>
     [JsonPropertyName("t")]
     public required string Tenant { get; init; }
@@ -504,7 +509,7 @@ public sealed class ServerLeaseTokenCodec
             claims.WorkId,
             claims.LeaseId,
             claims.Generation,
-            claims.ExpiresAtUtc);
+            claims.ExpiresAtUtc, claims.MeteredLaunch);
     }
 
     internal string Mint(
@@ -515,7 +520,7 @@ public sealed class ServerLeaseTokenCodec
         Guid workId,
         Guid leaseId,
         long generation,
-        DateTimeOffset expiresAtUtc)
+        DateTimeOffset expiresAtUtc, Guid? meteredLaunch = null)
     {
         using var buffer = new HttpStepExecutor.PooledUtf8BufferWriter(512);
         HttpStepExecutor.WriteLeaseTokenClaimsToBuffer(
@@ -527,7 +532,7 @@ public sealed class ServerLeaseTokenCodec
             workId,
             leaseId,
             generation,
-            expiresAtUtc);
+            expiresAtUtc, meteredLaunch);
         ReadOnlySpan<byte> payloadBytes = buffer.WrittenSpan;
 
         Span<byte> mac = stackalloc byte[HMACSHA256.HashSizeInBytes];

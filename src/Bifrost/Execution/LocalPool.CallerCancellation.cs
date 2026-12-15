@@ -317,7 +317,7 @@ internal sealed partial class LocalPool
                     this.pending -= keyCancelled;
                     totalCancelled += keyCancelled;
                     this.UpdateTurnCore(tenant, key, removeEmpty: false);
-                    if (key.Active == 0 && key.Count == 0)
+                    if (key.Active == 0 && key.Count == 0 && key.Parked == 0)
                     {
                         (emptyKeys ??= []).Add(key.Name);
                     }

@@ -1,0 +1,34 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "OperationCallbackResponseV1.json",
+    "type": "object",
+    "properties": {
+        "protocolVersion": {
+            "type": "string",
+            "const": "1.0"
+        },
+        "disposition": {
+            "type": "string",
+            "minLength": 1,
+            "description": "One of reserved, dispatched, replay or deferred."
+        },
+        "grantId": {
+            "type": "string"
+        },
+        "resultJson": {
+            "type": "string"
+        },
+        "recheckAtUtc": {
+            "type": "string"
+        },
+        "reason": {
+            "type": "string"
+        }
+    },
+    "required": [
+        "protocolVersion",
+        "disposition"
+    ],
+    "description": "Only a dispatched reply authorizes a send. A replay returns its committed result.",
+    "additionalProperties": true
+}

@@ -36,7 +36,7 @@ public enum LeaseFenceStatus
 /// Persists lease-token-fenced remote handler sub-step memos in <c>bifrost_effects.attempt_step_memo</c>
 /// and pre-authorized non-idempotent external effects in <c>bifrost_effects.review_case</c>.
 /// </summary>
-public sealed class ServerStepStore
+public sealed partial class ServerStepStore
 {
     private const short ExternalEffectKind = 1;
     private const short ObservationUncertain = 1;
@@ -45,7 +45,8 @@ public sealed class ServerStepStore
     private static readonly long DefaultReplayTicks = TimeSpan.FromDays(7).Ticks;
 
     private const string LoadMemosSql = """
-        SELECT step_key, schema_id, payload::text
+        SELECT step_key, schema_id,
+               CASE WHEN schema_id = 'bifrost:operation-quota.v1' THEN 'true' ELSE payload::text END
         FROM bifrost_effects.attempt_step_memo
         WHERE tenant = $1 AND effect_scope = $2
         ORDER BY step_key
@@ -269,6 +270,7 @@ public sealed class ServerStepStore
             return (check, null, null);
         }
 
+        if (request.SchemaId == "bifrost:operation-quota.v1") return (LeaseFenceStatus.Forbidden, null, null);
         string rawValueJson = request.Value switch
         {
             null => "null",
@@ -296,6 +298,7 @@ public sealed class ServerStepStore
 
         string storedText = reader.GetString(1);
         string? storedSchemaId = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetString(2);
+        if (storedSchemaId == "bifrost:operation-quota.v1") return (LeaseFenceStatus.Forbidden, null, null);
         using var parsed = JsonDocument.Parse(storedText);
         return (LeaseFenceStatus.Applied, parsed.RootElement.Clone(), storedSchemaId);
     }
@@ -323,6 +326,7 @@ public sealed class ServerStepStore
             return (check, null);
         }
 
+        if (claims.MeteredLaunch.HasValue) return (LeaseFenceStatus.Forbidden, null);
         Guid occurrenceId = DeriveDeterministicGuid("effect-scope", claims.Tenant, claims.EffectScope);
         Guid caseId = DeriveDeterministicGuid("effect-case", claims.Tenant, occurrenceId.ToString("N"), request.EffectKey);
         activity?.SetTag("bifrost.invocation.id", claims.InvocationId);

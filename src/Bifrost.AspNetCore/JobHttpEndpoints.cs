@@ -121,6 +121,16 @@ public static partial class JobHttpEndpoints
                 (HttpContext context, string service, string job, long version) => ReadCapabilitiesAsync(context, new(service, job, version)));
         }
 
+        if (registered?.IsService(typeof(IBatchItemStore)) == true)
+        {
+            group.MapGet(JobHttpProtocol.BatchItemPattern,
+                (HttpContext context, string service, string job, long version, Guid workId) =>
+                    BatchItemAsync(context, new(service, job, version), workId, false));
+            group.MapDelete(JobHttpProtocol.BatchItemPattern,
+                (HttpContext context, string service, string job, long version, Guid workId) =>
+                    BatchItemAsync(context, new(service, job, version), workId, true));
+        }
+
         if (registered?.IsService(typeof(IStandaloneJobStore)) == true)
         {
             group.MapGet(JobHttpProtocol.StandaloneResultPattern, (HttpContext context, string service, string job, long version, Guid workId) =>

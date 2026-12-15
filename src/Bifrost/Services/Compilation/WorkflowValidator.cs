@@ -137,6 +137,8 @@ internal static partial class GraphValidator
                     }
                     else
                     {
+                        if (compJob.Batch is not null)
+                            Add(errors, "BF121", $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/dispatch/job", "A batch job cannot serve as compensation.");
                         if (compDispatch.Retry is { } budget && Retry.Error(budget.MaxAttempts, budget.Delay, compJob.Recovery) is { } error)
                         {
                             Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/dispatch/retry", error);
@@ -528,14 +530,22 @@ internal static partial class GraphValidator
                 }
                 else
                 {
-                    if (!IsValidBinding1(link.Input, child.StateSchema, state))
+                    if (link.MaxOutstanding is < 1 or > 128)
                     {
-                        BindingSlow(link.Input, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/subworkflow/input", child.StateSchema, errors, state);
+                        Add(errors, "BF122", $"{wfPrefix}/nodes/{DisplayId(node.Key)}/subworkflow/maxOutstanding",
+                            "AwaitFirstChild requires a limit from 1 through 128.");
                     }
 
-                    if (!IsValidBinding2(link.Completion, state, state, child.StateSchema))
+                    var selection = link.MaxOutstanding is null ? child.StateSchema : SubworkflowDefinition.SelectionSchema(child.StateSchema);
+                    var result = link.MaxOutstanding is null ? child.StateSchema : SubworkflowDefinition.CompletionSchema(child.StateSchema);
+                    if (!IsValidBinding1(link.Input, selection, state))
                     {
-                        BindingSlow(link.Completion, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/subworkflow/completion", state, errors, state, child.StateSchema);
+                        BindingSlow(link.Input, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/subworkflow/input", selection, errors, state);
+                    }
+
+                    if (!IsValidBinding2(link.Completion, state, state, result))
+                    {
+                        BindingSlow(link.Completion, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/subworkflow/completion", state, errors, state, result);
                     }
                 }
 
@@ -649,6 +659,9 @@ internal static partial class GraphValidator
             Add(errors, "BF104", $"{wfPrefix}/nodes/{DisplayId(node.Key)}/job", "The versioned dispatch job was not declared.");
             return;
         }
+
+        if (job.Batch is not null)
+            Add(errors, "BF121", $"{wfPrefix}/nodes/{DisplayId(node.Key)}/job", "A batch job accepts independent producer submissions only.");
 
         if (!IsValidBinding1(dispatch.Request, job.InputSchema, state))
         {

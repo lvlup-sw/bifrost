@@ -15,6 +15,9 @@ public sealed record LocalPoolLimits
     /// <summary>Gets the number of handlers that may run in parallel.</summary>
     public required int Concurrency { get; init; }
 
+    /// <summary>Gets the optional tenant and key guarantees for exact tenant rotation.</summary>
+    public TenantCapacityPolicy? Capacity { get; init; }
+
     /// <summary>Gets how far to advance an interactive admission within its tenant's ranking. Zero, the default, gives no boost.</summary>
     public TimeSpan InteractiveBoost { get; init; }
 
@@ -39,6 +42,9 @@ public sealed record LocalPoolLimits
     /// <summary>Positive concurrent handler limits for compiled named dependencies used by this pool.
     /// Pools sharing a dependency within the dispatcher must declare the same limit.</summary>
     public IReadOnlyDictionary<string, int>? DependencyLimits { get; init; }
+
+    /// <summary>Gets the shared rate and concurrency budgets for this pool's declared operation dependencies.</summary>
+    public IReadOnlyDictionary<string, LocalOperationQuota>? OperationQuotas { get; init; }
 
     /// <summary>Overrides the automatic stripe count for a pool declaring relaxed priority.</summary>
     public int? RelaxedStripeCount { get; init; }

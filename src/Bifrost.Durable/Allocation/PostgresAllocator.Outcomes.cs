@@ -157,6 +157,16 @@ public sealed partial class PostgresAllocator
         FOR NO KEY UPDATE OF i
         """;
 
+    private const string LockClaimScopeSql = """
+        SELECT g.generation, i.invocation_id, i.pool, p.virtual_policy
+        FROM bifrost_allocation.intent AS i
+        LEFT JOIN bifrost_allocation.pool p ON p.pool = i.pool
+        JOIN bifrost_allocation.generation AS g ON g.tenant = i.tenant AND g.scope = i.scope
+        WHERE i.tenant = $1 AND i.work_id = $2
+        FOR SHARE OF g
+        FOR NO KEY UPDATE OF i
+        """;
+
     /// <summary>Claims admitted work or replaces an expired worker lease with a new fence.</summary>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
     /// <param name="tenant">Authorized tenant.</param>
@@ -180,10 +190,13 @@ public sealed partial class PostgresAllocator
         bool supervised = false)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(duration, TimeSpan.FromMicroseconds(1));
-        if (await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken) is not { } scope)
+        if (await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken, forClaim: true) is not { } scope)
         {
             return default;
         }
+
+        if (scope.Policy?.StartsWith(CapacityDeployment.Prefix, StringComparison.Ordinal) == true &&
+            !await CanClaimCapacityAsync(transaction, scope.Pool, scope.Policy, workId, cancellationToken)) return default;
 
         var leaseId = Guid.NewGuid();
         await using var claim = Command(transaction, ClaimWithTimingSql);
@@ -571,20 +584,23 @@ public sealed partial class PostgresAllocator
     }
 
     private static async Task<WorkScope?> LockWorkScopeAsync(
-        NpgsqlTransaction transaction, string tenant, Guid workId, CancellationToken cancellationToken)
+        NpgsqlTransaction transaction, string tenant, Guid workId, CancellationToken cancellationToken, bool forClaim = false)
     {
         ValidateKey(tenant, nameof(tenant));
         ValidateId(workId, nameof(workId));
-        await using var scope = Command(transaction, LockWorkScopeSql);
+        await using var scope = Command(transaction, forClaim ? LockClaimScopeSql : LockWorkScopeSql);
         AddTextParam(scope, tenant);
         AddGuidParam(scope, workId);
         await using var reader = await scope.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken)
-            ? new WorkScope(reader.GetInt64(0), reader.GetGuid(1))
-            : null;
+        if (!await reader.ReadAsync(cancellationToken)) return null;
+        var generation = reader.GetInt64(0);
+        var invocation = reader.GetGuid(1);
+        return forClaim
+            ? new WorkScope(generation, invocation, reader.GetString(2), await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3))
+            : new WorkScope(generation, invocation);
     }
 
-    private readonly record struct WorkScope(long Generation, Guid InvocationId);
+    private readonly record struct WorkScope(long Generation, Guid InvocationId, string Pool = "", string? Policy = null);
 
     // How a cancelled replacement proves that the work never started.
     private enum UnstartedProof : short

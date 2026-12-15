@@ -68,9 +68,40 @@ public sealed record JobAttemptContext(
     /// <summary>The immutable worker implementation and reader digests expected by the admitted visit.</summary>
     public ActivatedJobExecutable? Executable { get; init; }
 
+    // Keep one reference per attempt. A metered scope already owns the original memoizer.
+    private readonly object? replay;
+
     /// <summary>Optional durable or in-process step memoizer preserving sub-step outcomes across retries of <see cref="EffectId"/>.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public IAttemptStepMemoizer? StepMemoizer { get; init; }
+    public IAttemptStepMemoizer? StepMemoizer
+    {
+        get => this.replay is IAttemptOperations operations ? operations.Memoizer : (IAttemptStepMemoizer?)this.replay;
+        init => this.replay = value;
+    }
+
+    internal IAttemptOperations? Operations
+    {
+        get => this.replay as IAttemptOperations;
+        init => this.replay = value;
+    }
+
+    /// <summary>Charges one start for a single supplier call and replays the committed result on retry.</summary>
+    /// <remarks>Keep redirects and transport retries outside the callback. Reuse a step key only with the same supplier and schema.</remarks>
+    public ValueTask<T> RunAsync<T>(string stepKey, OperationDependency dependency, JsonTypeInfo<T> typeInfo,
+        Func<CancellationToken, ValueTask<T>> action, string schemaId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stepKey);
+        ArgumentNullException.ThrowIfNull(dependency);
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        ArgumentNullException.ThrowIfNull(action);
+        ArgumentException.ThrowIfNullOrWhiteSpace(schemaId);
+        if (this.Operations is null || this.StepMemoizer is null)
+        {
+            throw new InvalidOperationException("Metered operations require an authorized dispatcher and replay support.");
+        }
+
+        return this.Operations.RunAsync(this, stepKey, dependency, typeInfo, action, schemaId, cancellationToken);
+    }
 
     /// <summary>Executes <paramref name="action"/> once per <paramref name="stepKey"/> under this attempt's <see cref="EffectId"/> and replays the stored result on retry.</summary>
     public ValueTask<T> RunAsync<T>(
@@ -173,8 +204,32 @@ public sealed class WorkerBindings
         Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler)
         => this.BindLocal(job, handlerBinding, handler, null);
 
+    /// <summary>Registers a metered handler that can safely run again after a quota wait.</summary>
+    /// <remarks>Use stable step keys for all effects. Re-entry starts at the beginning of the handler
+    /// with the same effect identity and does not count as a failed attempt.</remarks>
+    public WorkerBindings BindResumable<TRequest, TResult>(
+        TypedJob<TRequest, TResult> job,
+        string handlerBinding,
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler)
+        => this.BindLocal(job, handlerBinding, handler, null, resumable: true);
+
+    /// <summary>Registers a batch handler. Metered batches must be safe to re-enter with the same membership.</summary>
+    public WorkerBindings AddBatchHandler<T, TResult>(TypedJob<T, TResult> job, string handlerBinding,
+        Func<JobAttemptContext, BatchRequest<T>, CancellationToken, ValueTask<ImmutableArray<BatchOutcome<TResult>>>> handler)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(handler);
+        var contract = contracts[job.Key];
+        return this.BindLocal(LocalBatchWork<T>.Job(job), handlerBinding, async (context, work, ct) =>
+        {
+            var batch = work.Begin();
+            if (batch.Members.IsEmpty) return [];
+            return await handler(context, batch, ct);
+        }, null, resumable: !contract.OperationDependencies.IsDefaultOrEmpty, batch: true);
+    }
+
     internal WorkerBindings BindLocal<TRequest, TResult>(TypedJob<TRequest, TResult> job, string handlerBinding,
-        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, LocalHandlerRetry? retry)
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, LocalHandlerRetry? retry, bool resumable = false, bool batch = false)
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(handler);
@@ -187,6 +242,15 @@ public sealed class WorkerBindings
             !StringComparer.Ordinal.Equals(contract.Handler.OutputSchema, job.Result.Id))
         {
             throw new InvalidOperationException("The named handler does not match the job contract in the worker manifest.");
+        }
+
+        if (batch != (contract.Batch is not null) ||
+            (batch && !manifest.Header.RequiredCapabilities.Contains(BatchPolicy.Capability)))
+            throw new InvalidOperationException("Batch jobs require an explicit batch handler and matching capability.");
+
+        if (resumable != !contract.OperationDependencies.IsDefaultOrEmpty)
+        {
+            throw new InvalidOperationException("Use BindResumable for metered jobs and Bind for ordinary jobs.");
         }
 
         if (!handlers.TryAdd(job.Key, new HandlerBinding<TRequest, TResult>(job, handler) { Retry = retry }))

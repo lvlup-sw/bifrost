@@ -18,7 +18,7 @@ public sealed record WorkflowHistoryEntry(long Sequence, string Kind, string Nod
 public sealed record WorkflowHistoryPage(WorkflowRunIdentity Run, string? NextNode, IReadOnlyList<WorkflowHistoryEntry> Entries, bool HasMore);
 
 /// <summary>Reads durable history for a run in the tenant and scope authorized by the caller.</summary>
-public sealed class WorkflowHistoryReader(IDocumentStore documents)
+public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
 {
     /// <summary>Returns entries after an exclusive sequence, or null when this scope does not contain the run.</summary>
     public async Task<WorkflowHistoryPage?> ReadAsync(string tenant, string scope, Guid runId, long after = 0,

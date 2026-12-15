@@ -712,6 +712,21 @@ public static class BifrostServerRegistration
             };
         });
 
+        group.MapPost("/operations:advance", async (
+            HttpContext http, BifrostServerOptions serverOptions, ServerStepStore stepStore, CancellationToken cancellationToken) =>
+        {
+            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.callback.operation");
+            if (serverOptions.HandlerTransportSigningKey.IsEmpty)
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var transportFailure = await VerifyHandlerCallbackTransportAsync(http, serverOptions);
+            if (transportFailure is not null) return transportFailure;
+            var request = await JsonSerializer.DeserializeAsync<OperationCallbackRequestV1>(http.Request.Body, WireOptions, cancellationToken);
+            if (request is null) return Results.BadRequest();
+            activity?.SetTag("bifrost.operation.transition", request.Transition);
+            activity?.SetTag("bifrost.operation.grant", request.GrantId);
+            return await stepStore.AdvanceOperationAsync(http.RequestServices, request, cancellationToken);
+        });
+
         group.MapPost("/effects:authorize", async (
             HttpContext http,
             BifrostServerOptions serverOptions,

@@ -15,6 +15,7 @@ public enum JobStartOperation
 {
     Start,
     Read,
+    CancelBatchItem,
 }
 
 /// <summary>The application's authorization decision including its resource concealment policy.</summary>
@@ -39,6 +40,16 @@ public interface IStandaloneJobStore
 
     /// <summary>Authorizes and reads a standalone result or immutable result reference within its retention horizon.</summary>
     ValueTask<JobResultV1?> GetResultAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken);
+}
+
+/// <summary>Access to the authenticated producer's own batch item. Neither method reveals other members.</summary>
+public interface IBatchItemStore
+{
+    /// <summary>Looks up one member and the reason its group sealed.</summary>
+    ValueTask<BatchItemStatusV1?> GetBatchItemAsync(RemoteJobPrincipal caller, JobKeyV1 job, Guid id, CancellationToken cancellationToken);
+
+    /// <summary>Requests cancellation. Consult the returned state to distinguish requested from confirmed.</summary>
+    ValueTask<BatchItemStatusV1?> CancelBatchItemAsync(RemoteJobPrincipal caller, JobKeyV1 job, Guid id, CancellationToken cancellationToken);
 }
 
 /// <summary>Discovers job guarantees using the identity established by the receiving transport.</summary>

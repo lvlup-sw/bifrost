@@ -16,6 +16,8 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 public sealed class AttemptSupervisor
 {
     private readonly SupervisorStore store;
+
+    internal SupervisorStore Operations => this.store;
     private readonly IWorkerHandlerReentryPlan? reentry;
     private readonly DurableOutcomeWriter outcomes;
     private const int MaxExternalReferenceBytes = 512;
@@ -818,7 +820,9 @@ public sealed class AttemptSupervisor
         try
         {
             using var json = JsonDocument.Parse(result.GetRawText(), new JsonDocumentOptions { AllowDuplicateProperties = false });
-            return this.readers.Accepts(request.ResultSchema, request.Executable.ResultReaderDigest, json.RootElement);
+            return request.IsBatch
+                ? WorkflowBatchGroup.Accepts(json.RootElement, this.readers, request.ResultSchema, request.Executable.ResultReaderDigest)
+                : this.readers.Accepts(request.ResultSchema, request.Executable.ResultReaderDigest, json.RootElement);
         }
         catch (JsonException)
         {

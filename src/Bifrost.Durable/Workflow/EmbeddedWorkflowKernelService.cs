@@ -252,7 +252,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             if (resolvedRoutes.GetBatchLimits(pool) is not { } allocLimits ||
                 resolvedRoutes.GetUniformPendingLimits(pool) is not { } pendingLimits ||
-                allocLimits.FirstInFirstOut ||
+                allocLimits.Capacity is not null || allocLimits.FirstInFirstOut ||
                 allocLimits.RelaxedPriority is not null ||
                 allocLimits.FairnessKey is not null ||
                 allocLimits.VirtualPriority is not null ||
@@ -315,6 +315,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+    /// <remarks>Drain any sweep already claiming leases before taking the final snapshot of running tasks.</remarks>
     public async Task StoppingAsync(CancellationToken cancellationToken)
     {
         this.isReady = false;
@@ -323,6 +324,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             await cts.CancelAsync();
         }
 
+        await this.sweepGate.WaitAsync(cancellationToken);
+        this.sweepGate.Release();
         var remaining = this.runningTasks.Values.ToArray();
         if (remaining.Length > 0)
         {
@@ -413,6 +416,23 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
                     break;
 
+                case NodeKind.Step:
+                    if (node.Compensation is not null || node.Retry is { MaxAttempts: > 1 })
+                    {
+                        return ineligible;
+                    }
+
+                    foreach (var edge in node.Edges)
+                    {
+                        if (edge?.Target is { } target && visited.Add(target))
+                        {
+                            queue.Enqueue(target);
+                        }
+                    }
+
+                    break;
+
+                case NodeKind.Branch:
                 case NodeKind.Loop:
                     foreach (var edge in node.Edges)
                     {
@@ -689,6 +709,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     private async Task SweepSinglePoolCoreAsync(EmbeddedPoolKernel poolKernel, bool reclaimExpired, CancellationToken cancellationToken)
     {
+        if (!this.isReady)
+        {
+            return;
+        }
+
         if (reclaimExpired)
         {
             int room = poolKernel.SlotTracker.AvailableSlots;
@@ -1018,11 +1043,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         ExecutionDeadline = deadline,
                     };
 
-                    if (leaseCts.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
+                    leaseCts.Token.ThrowIfCancellationRequested();
                     stepOutcome = await this.stepExecutor!.ExecuteAsync(request, leaseCts.Token);
                 }
 
