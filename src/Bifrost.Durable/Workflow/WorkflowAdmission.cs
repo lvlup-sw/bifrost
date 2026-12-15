@@ -284,9 +284,14 @@ public sealed partial class DurableCoordinator
                         if (existingDoc is not null)
                         {
                             kernelService.RecordDocumentScopeMode(key);
-                            if (existingDoc.Run != request.Proposed)
+                            if (existingDoc.Run.Scope != scope || existingDoc.Run.Generation != grant.Generation)
                             {
                                 return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+                            }
+
+                            if (audience is StartAudience.Typed)
+                            {
+                                return null;
                             }
 
                             skipKernelForExistingDocument = true;
