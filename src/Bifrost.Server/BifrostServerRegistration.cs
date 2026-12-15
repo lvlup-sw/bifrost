@@ -867,9 +867,10 @@ public static class BifrostServerRegistration
 
         services.AddSingleton(provider =>
         {
-            var client = CreateHttp2Client(options, provider.GetService<TimeProvider>());
+            var clock = provider.GetService<TimeProvider>();
+            var clients = CreateStripedHttp2Clients(options, clock);
             return new HttpStepExecutor(
-                client,
+                clients,
                 ownsHttpClient: true,
                 provider.GetRequiredService<IServerHandlerEndpointResolver>(),
                 provider.GetRequiredService<ServerStepStore>(),
@@ -879,9 +880,10 @@ public static class BifrostServerRegistration
 
         services.AddSingleton(provider =>
         {
-            var client = CreateHttp2Client(options, provider.GetService<TimeProvider>());
+            var clock = provider.GetService<TimeProvider>();
+            var clients = CreateStripedHttp2Clients(options, clock);
             return new HttpRemoteContinuationBindings(
-                client,
+                clients,
                 ownsHttpClient: true,
                 provider.GetRequiredService<IServerHandlerEndpointResolver>(),
                 options.MaxBindingBatchSize,
@@ -1082,6 +1084,18 @@ public static class BifrostServerRegistration
         }
 
         return null;
+    }
+
+    private static HttpClient[] CreateStripedHttp2Clients(BifrostServerOptions options, TimeProvider? timeProvider)
+    {
+        int stripeCount = options.HandlerHttpMessageHandlerFactory is not null ? 1 : 2;
+        var clients = new HttpClient[stripeCount];
+        for (int i = 0; i < stripeCount; i++)
+        {
+            clients[i] = CreateHttp2Client(options, timeProvider);
+        }
+
+        return clients;
     }
 
     private static HttpClient CreateHttp2Client(BifrostServerOptions options, TimeProvider? timeProvider)

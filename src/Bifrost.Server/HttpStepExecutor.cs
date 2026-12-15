@@ -45,7 +45,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];
 
-    private readonly HttpClient httpClient;
+    private readonly HttpClient[] httpClients;
     private readonly bool ownsHttpClient;
     private readonly IServerHandlerEndpointResolver endpointResolver;
     private readonly ServerStepStore stepStore;
@@ -53,8 +53,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     private readonly ConcurrentDictionary<Uri, Uri> executeUris = new();
     private readonly ConcurrentDictionary<(string Name, int Version), string> jobKeys = new();
     private readonly Lock heartbeatGate = new();
-    private readonly Dictionary<Guid, Dictionary<CancellationTokenSource, DateTimeOffset>> latestHeartbeats = new();
-    private readonly ConcurrentDictionary<CancellationTokenSource, ActiveStreamEntry> activeStreams = new(concurrencyLevel: 64, capacity: 256);
+    private readonly Dictionary<Guid, Dictionary<ActiveStreamHandle, DateTimeOffset>> latestHeartbeats = new();
+    private readonly ConcurrentDictionary<ActiveStreamHandle, byte> activeStreams = new(concurrencyLevel: 64, capacity: 256);
+    private readonly ConcurrentQueue<ActiveStreamHandle> streamHandlePool = new();
+    private int streamHandlePoolCount;
+    private int clientStripeCursor;
 
     /// <summary>Initializes a new instance of the <see cref="HttpStepExecutor"/> class.</summary>
     /// <param name="httpClient">The HTTP/2 client used to invoke Handler SDK endpoints.</param>
@@ -76,17 +79,38 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         IServerHandlerEndpointResolver endpointResolver,
         ServerStepStore stepStore,
         ServerLeaseTokenCodec tokenCodec)
+        : this([httpClient ?? throw new ArgumentNullException(nameof(httpClient))], ownsHttpClient, endpointResolver, stepStore, tokenCodec)
     {
-        ArgumentNullException.ThrowIfNull(httpClient);
+    }
+
+    internal HttpStepExecutor(
+        HttpClient[] httpClients,
+        bool ownsHttpClient,
+        IServerHandlerEndpointResolver endpointResolver,
+        ServerStepStore stepStore,
+        ServerLeaseTokenCodec tokenCodec)
+    {
+        ArgumentNullException.ThrowIfNull(httpClients);
+        ArgumentOutOfRangeException.ThrowIfZero(httpClients.Length);
+        for (int i = 0; i < httpClients.Length; i++)
+        {
+            ArgumentNullException.ThrowIfNull(httpClients[i]);
+        }
+
         ArgumentNullException.ThrowIfNull(endpointResolver);
         ArgumentNullException.ThrowIfNull(stepStore);
         ArgumentNullException.ThrowIfNull(tokenCodec);
-        this.httpClient = httpClient;
+        this.httpClients = httpClients;
         this.ownsHttpClient = ownsHttpClient;
         this.endpointResolver = endpointResolver;
         this.stepStore = stepStore;
         this.tokenCodec = tokenCodec;
     }
+
+    private HttpClient SelectHttpClient() =>
+        this.httpClients.Length == 1
+            ? this.httpClients[0]
+            : this.httpClients[(uint)Interlocked.Increment(ref this.clientStripeCursor) % (uint)this.httpClients.Length];
 
     internal ServerStepStore StepStore => this.stepStore;
 
@@ -151,19 +175,10 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         int cancelled = 0;
         foreach (var pair in this.activeStreams)
         {
-            var entry = pair.Value;
-            if (string.Equals(entry.Tenant, tenant, StringComparison.Ordinal) &&
-                string.Equals(entry.Scope, scope, StringComparison.Ordinal) &&
-                entry.Generation <= maxSupersededGeneration)
+            var handle = pair.Key;
+            if (handle.Matches(tenant, scope, maxSupersededGeneration) && handle.TryCancel())
             {
-                try
-                {
-                    pair.Key.Cancel();
-                    cancelled++;
-                }
-                catch (ObjectDisposedException)
-                {
-                }
+                cancelled++;
             }
         }
 
@@ -342,19 +357,20 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
         httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
 
-        using var streamCts = cancellationToken.CanBeCanceled
-            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
-            : new CancellationTokenSource();
-        var streamToken = streamCts.Token;
-        bool hasHeartbeat = false;
-        this.activeStreams[streamCts] = new ActiveStreamEntry(
+        var streamHandle = this.RentStreamHandle(
             request.Address.Tenant,
             request.Address.Scope,
             request.Address.Generation);
+        using var outerCancelReg = cancellationToken.CanBeCanceled
+            ? cancellationToken.UnsafeRegister(static s => ((ActiveStreamHandle)s!).CancelFromCaller(), streamHandle)
+            : default;
+        var streamToken = streamHandle.Cts.Token;
+        bool hasHeartbeat = false;
+        this.activeStreams[streamHandle] = 0;
 
         try
         {
-            using var response = await this.httpClient.SendAsync(
+            using var response = await this.SelectHttpClient().SendAsync(
                 httpRequest,
                 HttpCompletionOption.ResponseHeadersRead,
                 streamToken);
@@ -513,7 +529,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                                         this.latestHeartbeats.Add(request.WorkId, streams);
                                     }
 
-                                    streams[streamCts] = hbTime;
+                                    streams[streamHandle] = hbTime;
                                     hasHeartbeat = true;
                                 }
                             }
@@ -652,34 +668,141 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         }
         finally
         {
-            this.activeStreams.TryRemove(streamCts, out _);
+            this.activeStreams.TryRemove(streamHandle, out _);
             if (hasHeartbeat)
             {
                 lock (this.heartbeatGate)
                 {
                     var streams = this.latestHeartbeats[request.WorkId];
-                    streams.Remove(streamCts);
+                    streams.Remove(streamHandle);
                     if (streams.Count == 0)
                     {
                         this.latestHeartbeats.Remove(request.WorkId);
                     }
                 }
             }
+
+            await outerCancelReg.DisposeAsync();
+            this.ReturnStreamHandle(streamHandle);
         }
     }
 
+    private ActiveStreamHandle RentStreamHandle(string tenant, string scope, long generation)
+    {
+        if (this.streamHandlePool.TryDequeue(out var handle))
+        {
+            Interlocked.Decrement(ref this.streamHandlePoolCount);
+            handle.Activate(tenant, scope, generation);
+            return handle;
+        }
+
+        var created = new ActiveStreamHandle();
+        created.Activate(tenant, scope, generation);
+        return created;
+    }
+
+    private void ReturnStreamHandle(ActiveStreamHandle handle)
+    {
+        handle.Deactivate();
+        if (handle.Cts.TryReset() && Volatile.Read(ref this.streamHandlePoolCount) < 256)
+        {
+            Interlocked.Increment(ref this.streamHandlePoolCount);
+            this.streamHandlePool.Enqueue(handle);
+            return;
+        }
+
+        handle.Cts.Dispose();
+    }
+
     /// <summary>
-    /// A work ID can have overlapping leases during recovery. The linked cancellation source
-    /// identifies the actual HTTP stream, even when the caller reuses the request.
+    /// A work ID can have overlapping leases during recovery. The pooled handle and its resettable
+    /// cancellation source identify the active HTTP stream without per-step CTS allocations.
     /// </summary>
-    private readonly record struct ActiveStreamEntry(string Tenant, string Scope, long Generation);
+    private sealed class ActiveStreamHandle
+    {
+        private readonly Lock gate = new();
+        private string tenant = string.Empty;
+        private string scope = string.Empty;
+        private long generation;
+        private bool active;
+
+        public CancellationTokenSource Cts { get; } = new();
+
+        public void Activate(string targetTenant, string targetScope, long targetGeneration)
+        {
+            lock (this.gate)
+            {
+                this.tenant = targetTenant;
+                this.scope = targetScope;
+                this.generation = targetGeneration;
+                this.active = true;
+            }
+        }
+
+        public void Deactivate()
+        {
+            lock (this.gate)
+            {
+                this.active = false;
+                this.tenant = string.Empty;
+                this.scope = string.Empty;
+                this.generation = 0;
+            }
+        }
+
+        public bool Matches(string targetTenant, string targetScope, long maxSupersededGeneration)
+        {
+            lock (this.gate)
+            {
+                return this.active &&
+                    this.generation <= maxSupersededGeneration &&
+                    string.Equals(this.tenant, targetTenant, StringComparison.Ordinal) &&
+                    string.Equals(this.scope, targetScope, StringComparison.Ordinal);
+            }
+        }
+
+        public bool TryCancel()
+        {
+            lock (this.gate)
+            {
+                if (!this.active)
+                {
+                    return false;
+                }
+            }
+
+            try
+            {
+                this.Cts.Cancel();
+                return true;
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
+        }
+
+        public void CancelFromCaller()
+        {
+            _ = this.TryCancel();
+        }
+    }
 
     /// <inheritdoc/>
     public void Dispose()
     {
+        while (this.streamHandlePool.TryDequeue(out var pooled))
+        {
+            Interlocked.Decrement(ref this.streamHandlePoolCount);
+            pooled.Cts.Dispose();
+        }
+
         if (this.ownsHttpClient)
         {
-            this.httpClient.Dispose();
+            for (int i = 0; i < this.httpClients.Length; i++)
+            {
+                this.httpClients[i].Dispose();
+            }
         }
     }
 

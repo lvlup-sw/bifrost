@@ -64,6 +64,10 @@ internal abstract partial class WorkflowKernel
 
     protected virtual int InProcessStartTargetWaitMicroseconds => 0;
 
+    protected virtual int EffectiveLowDepthBypassThreshold => LaneRoundMinimumStarts;
+
+    protected virtual int EffectiveRoundCouplingMinimumStarts => LaneRoundMinimumStarts;
+
     protected abstract string SerializeCarrierStubPayload(string workflowName, int workflowVersion);
 
     internal sealed class QueueFullException(string pool, string tenant)

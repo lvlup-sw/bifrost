@@ -1694,11 +1694,62 @@ public sealed partial class ServerWorkflowRuntime
         });
     }
 
+    private long settledWorkflowRunCount;
+    private readonly Lock settledWorkflowGate = new();
+    private readonly List<(long TargetCount, TaskCompletionSource<long> Tcs)> settledWorkflowWaiters = [];
+
+    internal long SettledWorkflowRunCount => Interlocked.Read(ref this.settledWorkflowRunCount);
+
+    internal Task<long> WaitForSettledWorkflowCountAsync(long targetCount, CancellationToken cancellationToken = default)
+    {
+        long current = Interlocked.Read(ref this.settledWorkflowRunCount);
+        if (current >= targetCount)
+        {
+            return Task.FromResult(current);
+        }
+
+        var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (this.settledWorkflowGate)
+        {
+            current = Interlocked.Read(ref this.settledWorkflowRunCount);
+            if (current >= targetCount)
+            {
+                return Task.FromResult(current);
+            }
+
+            this.settledWorkflowWaiters.Add((targetCount, tcs));
+        }
+
+        return cancellationToken.CanBeCanceled ? tcs.Task.WaitAsync(cancellationToken) : tcs.Task;
+    }
+
     private void PulseAttachWaiters(string tenant, string workflowName, int workflowVersion, string scope)
     {
         if (this.attachWaiters.TryRemove((tenant, workflowName, workflowVersion, scope), out var tcs))
         {
             tcs.TrySetResult(true);
+        }
+
+        long settled = Interlocked.Increment(ref this.settledWorkflowRunCount);
+        List<TaskCompletionSource<long>>? ready = null;
+        lock (this.settledWorkflowGate)
+        {
+            for (int i = this.settledWorkflowWaiters.Count - 1; i >= 0; i--)
+            {
+                if (settled >= this.settledWorkflowWaiters[i].TargetCount)
+                {
+                    (ready ??= []).Add(this.settledWorkflowWaiters[i].Tcs);
+                    this.settledWorkflowWaiters.RemoveAt(i);
+                }
+            }
+        }
+
+        if (ready is not null)
+        {
+            for (int i = 0; i < ready.Count; i++)
+            {
+                ready[i].TrySetResult(settled);
+            }
         }
     }
 
