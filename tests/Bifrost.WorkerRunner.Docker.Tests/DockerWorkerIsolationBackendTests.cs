@@ -39,7 +39,13 @@ public class DockerWorkerIsolationBackendTests
             var host = container.GetProperty("HostConfig");
             await Assert.That(host.GetProperty("NetworkMode").GetString()).IsEqualTo("none");
             await Assert.That(host.GetProperty("ReadonlyRootfs").GetBoolean()).IsTrue();
-            await Assert.That(host.GetProperty("CapDrop").EnumerateArray().Select(value => value.GetString())).Contains("ALL");
+            await Assert.That(host.GetProperty("CapDrop").GetArrayLength()).IsGreaterThan(0);
+            string status = DockerFixture.Docker("exec", backend.ContainerName(launch.Request.LaunchId), "cat", "/proc/1/status");
+            foreach (string field in new[] { "CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb" })
+            {
+                await Assert.That(status).Contains($"{field}:\t0000000000000000");
+            }
+
             await Assert.That(host.GetProperty("SecurityOpt").EnumerateArray().Select(value => value.GetString())).Contains("no-new-privileges");
             await Assert.That(container.GetProperty("Config").GetProperty("User").GetString()).IsEqualTo("65534:65534");
             string[] environment = container.GetProperty("Config").GetProperty("Env").EnumerateArray().Select(value => value.GetString()!).ToArray();
