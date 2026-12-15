@@ -30,6 +30,8 @@ To separate workers, keep the explicit role registrations and bind only the work
 
 ## Admit and reconnect
 
+[Follow the complete invoice example](/bifrost/examples/invoice-payment/) to see both transaction modes and the reconnect path.
+
 1. Resolve `IWorkflowRunClient` in the current caller's scope. Call `StartAsync` with a generated workflow handle, initial state and stable delivery key. Inspect `WorkflowStartResult<TState>.Rejected.Reason` for an expected refusal. Infrastructure failures propagate.
 2. On `Accepted`, keep the original receipt and `Replayed` flag. Admission may precede any work. Store `Run.Id`, never the client, credentials or live run. A replay still requires authorization.
 3. In a fresh scope call `GetRunAsync(handle, id, ct)`. A missing, inaccessible or mismatched run returns null. The lookup checks tenant, scope, generation, service, workflow version, graph, state schema and retained activation. Never silently start a replacement on a failed lookup.

@@ -1,27 +1,116 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="348" viewBox="0 0 960 348" role="img" aria-labelledby="title desc">
-  <title id="title">Completed three-step workflows per second</title>
-  <desc id="desc">Five-round qualification medians for 2,048 workflows. Embedded rose from 1,270.8 to 6,138.5 runs per second. Server rose from 1,472.7 to 3,388.4.</desc>
-  <rect width="960" height="348" rx="16" fill="#FCF9F4"/>
-  <g font-family="DejaVu Sans, sans-serif" fill="#19264F">
-    <text x="32" y="35" font-size="14" font-weight="700" text-anchor="start" fill="#A4460A">QUALIFICATION   /   14 DEC 2026</text>
-    <text x="32" y="73" font-size="28" font-weight="700" text-anchor="start" fill="#19264F">Three-step workflows per second</text>
-    <rect x="612" y="57" width="18" height="18" rx="4" fill="#69789B"/>
-    <text x="639" y="72" font-size="16" font-weight="700" text-anchor="start" fill="#19264F">v4.2.0</text>
-    <rect x="738" y="57" width="18" height="18" rx="4" fill="#DF752C"/>
-    <text x="765" y="72" font-size="16" font-weight="700" text-anchor="start" fill="#19264F">25fe4c34</text>
-    <text x="32" y="133" font-size="18" font-weight="700" text-anchor="start" fill="#19264F">Embedded</text>
-    <rect x="218" y="110" width="543.02" height="25" rx="4" fill="#DF752C"/>
-    <text x="773.02" y="129" font-size="18" font-weight="700" text-anchor="start" fill="#19264F">6,138.5</text>
-    <rect x="218" y="144" width="112.42" height="25" rx="4" fill="#69789B"/>
-    <text x="342.42" y="163" font-size="18" font-weight="700" text-anchor="start" fill="#19264F">1,270.8</text>
-    <text x="32" y="161" font-size="16" font-weight="700" text-anchor="start" fill="#A4460A">4.830× baseline</text>
-    <text x="32" y="234" font-size="18" font-weight="700" text-anchor="start" fill="#19264F">HTTP/2 server</text>
-    <rect x="218" y="211" width="299.74" height="25" rx="4" fill="#DF752C"/>
-    <text x="529.74" y="230" font-size="18" font-weight="700" text-anchor="start" fill="#19264F">3,388.4</text>
-    <rect x="218" y="245" width="130.28" height="25" rx="4" fill="#69789B"/>
-    <text x="360.28" y="264" font-size="18" font-weight="700" text-anchor="start" fill="#19264F">1,472.7</text>
-    <text x="32" y="262" font-size="16" font-weight="700" text-anchor="start" fill="#A4460A">2.301× baseline</text>
-    <rect x="32" y="296" width="896" height="1" rx="0" fill="#D2D6E1"/>
-    <text x="32" y="327" font-size="16" font-weight="400" text-anchor="start" fill="#495475">2,048 runs   ·   64 warmups   ·   Median of five rounds   ·   Embedded kernel enabled</text>
+<svg viewBox="0 0 1280 452" width="1280" height="452" role="img" aria-labelledby="bench-title bench-desc" xmlns="http://www.w3.org/2000/svg">
+  <title id="bench-title">Durable jobs per second, 20,000-job drain</title>
+  <desc id="bench-desc">Median durable jobs per second across five rounds. Bifrost FIFO (Embedded, PostgreSQL 16) 26,424, Bifrost Relaxed (Embedded, PostgreSQL 16) 15,716, Bifrost.Server (HTTP/2, PostgreSQL 16) 11,544, Bifrost KeyedRelaxed (Embedded, per-key limits) 11,436, Restate 1.8.1 (Go SDK, RocksDB) 5,706, Restate 1.8.1 (.NET SDK, RocksDB) 4,858, DBOS 1.10.0 (Go SDK, PostgreSQL 16) 4,092.</desc>
+  <style>
+    .paper { fill: #FCF9F4; }
+    .tt { font: 600 20px Georgia, serif; fill: #212E5E; letter-spacing: -0.015em; }
+    .kicker { font: 700 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; letter-spacing: 0.12em; }
+    .hair { stroke: #C9CDE0; stroke-width: 1; }
+    .grid { stroke: rgba(33,46,94,0.08); stroke-width: 0.8; }
+    .axis { stroke: rgba(33,46,94,0.30); stroke-width: 1; }
+    .rl { font: 700 15px "Figtree", ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #212E5E; text-anchor: end; }
+    .rs { font: 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; text-anchor: end; }
+    .tick { font: 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #7A82A3; text-anchor: middle; }
+    .axt { font: 600 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #7A82A3; text-anchor: middle; letter-spacing: 0.12em; }
+    .val { font: 600 13px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .val-f { font: 700 13px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; }
+    .b-focal { fill: #DF752C; stroke: #B85A1C; stroke-width: 1; }
+    .b-tint { fill: rgba(223,117,44,0.14); stroke: #B85A1C; stroke-width: 1.2; }
+    .b-other { fill: rgba(74,84,120,0.12); stroke: #4A5478; stroke-width: 1; }
+    .big { font: 600 40px Georgia, serif; fill: #212E5E; letter-spacing: -0.02em; }
+    .big-acc { font: 600 40px Georgia, serif; fill: #B85A1C; letter-spacing: -0.02em; }
+    .bl { font: 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .src { font: 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .lvlup-body { fill: #2E2438; }
+    .lvlup-shade { fill: #1A1023; }
+    .lvlup-wing { fill: #E45A22; }
+    .lvlup-wing-shade { fill: #C0450C; }
+  </style>
+  <defs>
+    <clipPath id="bench-lvlup-body-clip"><path d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/></clipPath>
+    <clipPath id="bench-lvlup-underside-zone"><path d="M-8 -8L72 -8L72 72L-8 72ZM-8 72L-8 55L19 28L24 33L24 72Z" clip-rule="evenodd"/></clipPath>
+    <clipPath id="bench-lvlup-wing-clip"><path d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/></clipPath>
+  </defs>
+
+  <rect class="paper" width="1280" height="452"/>
+
+  <!-- Masthead: Bifrost mark, title, BIFROST BY LVLUP kicker, lvlup Split-Wing mark -->
+  <g transform="translate(16, 12) scale(0.25)">
+    <rect width="128" height="128" rx="28" fill="#212E5E"/>
+    <path fill="#ED8236" d="M 16.2 47.2 Q 64 31.2 111.8 47.2 Q 114.5 48.1 113.5 50.8 L 111.8 56.6 Q 111.0 59.2 108.3 58.3 Q 64 43.6 19.7 58.3 Q 17.0 59.2 16.2 56.6 L 14.5 50.8 Q 13.5 48.1 16.2 47.2 Z"/>
+    <path fill="#FCF9F4" fill-rule="evenodd" d="M 15 66.5 Q 15 64.2 17.2 63.5 Q 64 48.5 110.8 63.5 Q 113 64.2 113 66.5 L 113 97.5 Q 113 101 109.5 101 L 97.5 101 Q 94.2 101 93.7 97.8 C 89 72, 39 72, 34.3 97.8 Q 33.8 101 30.5 101 L 18.5 101 Q 15 101 15 97.5 Z M 24.5 70.2 Q 34 66.8 44 64.8 L 44 75.5 C 36.2 78.5, 29.5 83.8, 24.5 90.5 Z M 103.5 70.2 Q 94 66.8 84 64.8 L 84 75.5 C 91.8 78.5, 98.5 83.8, 103.5 90.5 Z"/>
   </g>
+  <text class="tt" x="60" y="35">Durable jobs per second, 20,000-job drain</text>
+  <text class="kicker" x="1232" y="32" text-anchor="end">BIFROST BY LVLUP</text>
+  <g transform="translate(1242, 16) scale(0.34375)">
+    <path class="lvlup-body" d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/>
+    <path class="lvlup-wing" d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/>
+    <g clip-path="url(#bench-lvlup-body-clip)" class="lvlup-shade">
+      <path d="M-8 -8L72 -8L72 72L-8 72ZM3.77 30.77L10.23 37.23Q12 39 13.77 37.23L18.23 32.77Q20 31 20 33.5L20 52.5Q20 55 22.5 55L33.5 55Q36 55 36 52.5L36 42.5Q36 40 34.23 38.23L15.27 19.27Q13.5 17.5 11.73 19.27L3.77 27.23Q2 29 3.77 30.77Z" fill-rule="evenodd" clip-path="url(#bench-lvlup-underside-zone)"/>
+      <path d="M12.5 38.5L18.73 32.27Q20.5 30.5 22.27 32.27L22.94 32.94Q24 34 24 35.5L24 46L4 46Z"/>
+    </g>
+    <path class="lvlup-wing-shade" d="M-8 -8L72 -8L72 72L-8 72ZM26.23 4.77L19.77 11.23Q18 13 19.77 14.77L42.23 37.23Q44 39 45.77 37.23L52.23 30.77Q54 29 52.23 27.23L29.77 4.77Q28 3 26.23 4.77Z" fill-rule="evenodd" clip-path="url(#bench-lvlup-wing-clip)"/>
+  </g>
+  <line class="hair" x1="16" y1="54" x2="1264" y2="54"/>
+
+  <!-- Value axis: 0 to 28,000 jobs/s, zero-based -->
+  <line class="grid" x1="422" y1="80" x2="422" y2="352"/>
+  <line class="grid" x1="497" y1="80" x2="497" y2="352"/>
+  <line class="grid" x1="571" y1="80" x2="571" y2="352"/>
+  <line class="grid" x1="645" y1="80" x2="645" y2="352"/>
+  <line class="grid" x1="719" y1="80" x2="719" y2="352"/>
+  <line class="grid" x1="794" y1="80" x2="794" y2="352"/>
+  <line class="grid" x1="868" y1="80" x2="868" y2="352"/>
+  <line class="axis" x1="348" y1="80" x2="348" y2="352"/>
+  <text class="tick" x="348" y="372">0</text>
+  <text class="tick" x="422" y="372">4k</text>
+  <text class="tick" x="497" y="372">8k</text>
+  <text class="tick" x="571" y="372">12k</text>
+  <text class="tick" x="645" y="372">16k</text>
+  <text class="tick" x="719" y="372">20k</text>
+  <text class="tick" x="794" y="372">24k</text>
+  <text class="tick" x="868" y="372">28k</text>
+  <text class="axt" x="608" y="392">DURABLE COMPLETIONS PER SECOND</text>
+
+  <!-- Bars, sorted by throughput -->
+  <text class="rl" x="332" y="97">Bifrost FIFO</text>
+  <text class="rs" x="332" y="113">Embedded, PostgreSQL 16</text>
+  <rect class="b-focal" x="348" y="87" width="491" height="24" rx="2"/>
+  <text class="val-f" x="849" y="104">26,424</text>
+  <text class="rl" x="332" y="136">Bifrost Relaxed</text>
+  <text class="rs" x="332" y="152">Embedded, PostgreSQL 16</text>
+  <rect class="b-tint" x="348" y="126" width="292" height="24" rx="2"/>
+  <text class="val-f" x="650" y="143">15,716</text>
+  <text class="rl" x="332" y="175">Bifrost.Server</text>
+  <text class="rs" x="332" y="191">HTTP/2, PostgreSQL 16</text>
+  <rect class="b-focal" x="348" y="165" width="214" height="24" rx="2"/>
+  <text class="val-f" x="572" y="182">11,544</text>
+  <text class="rl" x="332" y="214">Bifrost KeyedRelaxed</text>
+  <text class="rs" x="332" y="230">Embedded, per-key limits</text>
+  <rect class="b-tint" x="348" y="204" width="212" height="24" rx="2"/>
+  <text class="val-f" x="570" y="221">11,436</text>
+  <text class="rl" x="332" y="253">Restate 1.8.1</text>
+  <text class="rs" x="332" y="269">Go SDK, RocksDB</text>
+  <rect class="b-other" x="348" y="243" width="106" height="24" rx="2"/>
+  <text class="val" x="464" y="260">5,706</text>
+  <text class="rl" x="332" y="292">Restate 1.8.1</text>
+  <text class="rs" x="332" y="308">.NET SDK, RocksDB</text>
+  <rect class="b-other" x="348" y="282" width="90" height="24" rx="2"/>
+  <text class="val" x="448" y="299">4,858</text>
+  <text class="rl" x="332" y="331">DBOS 1.10.0</text>
+  <text class="rs" x="332" y="347">Go SDK, PostgreSQL 16</text>
+  <rect class="b-other" x="348" y="321" width="76" height="24" rx="2"/>
+  <text class="val" x="434" y="338">4,092</text>
+
+  <!-- Callouts -->
+  <line class="hair" x1="928" y1="80" x2="928" y2="352"/>
+  <text class="big-acc" x="960" y="124">2.38×</text>
+  <text class="bl" x="960" y="148">Server vs. Restate .NET, jobs/s</text>
+  <text class="big" x="960" y="216">2.02×</text>
+  <text class="bl" x="960" y="240">Server vs. Restate Go, jobs/s</text>
+  <text class="big" x="960" y="308">635 B</text>
+  <text class="bl" x="960" y="332">PostgreSQL WAL per FIFO job</text>
+
+  <line class="hair" x1="16" y1="412" x2="1264" y2="412"/>
+  <text class="src" x="16" y="436">Median of 5 rounds on December 14, 2026. Storage and workers each used 2 pinned vCPUs. All jobs were unkeyed except KeyedRelaxed.</text>
 </svg>

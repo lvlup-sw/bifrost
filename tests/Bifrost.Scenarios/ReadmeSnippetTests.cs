@@ -14,9 +14,9 @@ public sealed partial class ReadmeSnippetTests
     private static readonly string Root = FindRoot();
 
     [Test]
-    public async Task RootReadmeCoversBothInvoiceTransactionModesAndReconnect()
+    public async Task InvoiceExampleCoversBothTransactionModesAndReconnect()
     {
-        var snippets = File.ReadLines(Path.Combine(Root, "README.md"))
+        var snippets = File.ReadLines(Path.Combine(Root, "docs", "src", "content", "docs", "examples", "invoice-payment.md"))
             .Select(line => Marker().Match(line))
             .Where(marker => marker.Success)
             .SelectMany(marker => marker.Groups[1].Value.Split(',', StringSplitOptions.TrimEntries))

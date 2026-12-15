@@ -67,12 +67,12 @@ const groups = [100,1000,4000].map(offered => ({
 }));
 const server = groups[1].arms[0];
 ---
-<Layout title="Bifrost workflow qualification" description="December 14 T2 qualification against v4.2.0 and separate same-host comparisons with Restate and DBOS.">
+<Layout title="Bifrost workflow benchmarks" description="December 14 benchmarks against v4.2.0 and separate same-host comparisons with Restate and DBOS.">
   <div class="v42">
     <section class="page-intro">
       <h1>How fast can Bifrost finish a three-step workflow?</h1>
       <p>On December 14, 2026, we tested the shared workflow kernel at commit <code>25fe4c34</code>
-      against v4.2.0. These provisional results use five interleaved rounds with 64 warmup runs.
+      against v4.2.0. We ran five interleaved rounds with 64 warmup runs.
       The embedded host opted into the kernel. It remains off by default.</p>
       <div class="kpis">
         {results.slice(0,2).map(row => <div class="kpi"><b>{format(row.candidate)}/s</b><span>{row.name} · {(row.candidate / row.baseline).toFixed(3)}× baseline</span></div>)}
@@ -80,11 +80,11 @@ const server = groups[1].arms[0];
       </div>
     </section>
     <section class="panel">
-      <h2>Qualification against v4.2.0</h2>
+      <h2>Throughput against v4.2.0</h2>
       <p>Each rate counts completed workflows or individual jobs per second. The last column gives PostgreSQL write-ahead log bytes per completion. All values are medians.</p>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>Workload</th>{['v4.2.0','Candidate','Ratio','Candidate WAL (B)'].map(label => <th class="num">{label}</th>)}</tr></thead>
+          <thead><tr><th>Workload</th>{['v4.2.0','25fe4c34','Ratio','WAL (B)'].map(label => <th class="num">{label}</th>)}</tr></thead>
           <tbody>{results.map(row => <tr><th scope="row">{row.name}</th>
             <td class="num">{format(row.baseline)}</td><td class="num">{format(row.candidate)}</td>
             <td class="num">{(row.candidate/row.baseline).toFixed(3)}×</td><td class="num">{format(row.wal)}</td></tr>)}</tbody>
@@ -93,7 +93,7 @@ const server = groups[1].arms[0];
       <p>Embedded passed both targets at 2,048 runs with {median('emb:2048','cand','stmts_per_job').toFixed(3)} SQL statements per run.
       Server beat the 5,400-byte workflow budget but narrowly missed the 2.31× rate target.
       Single-job server WAL exceeded 900 bytes per job. KeyedRelaxed lost about 17% against v4.2.0, beyond the 3% allowance.</p>
-      <a href={source+'528-t07-t2-gate-ab.csv'}>Qualification rounds</a> · <a href={source+'2026-12-14-t2-kernel-certification.md'}>Targets, host settings and warm runs</a>
+      <a href={source+'528-t07-t2-gate-ab.csv'}>Raw benchmark rounds</a> · <a href={source+'2026-12-14-t2-kernel-certification.md'}>Targets, host settings and warm runs</a>
     </section>
     <section class="panel">
       <h2>Separate multi-engine test</h2>

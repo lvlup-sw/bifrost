@@ -13,6 +13,6 @@ title: "Configure durable execution"
 
 `DurableWorkflowOptions.UseWorkflowKernel` defaults to `false`. Enabling it lets eligible embedded runs use compact PostgreSQL rows. The coordinator checks the activated graph and routes. Keep the standard coordinator available for other runs.
 
-Start with consecutive dispatches in one pool and allocation class and a silent end. The eligibility check can follow loop edges. Signal waits, approvals, emitting ends, compensation, multi-attempt dispatches and supervised routes exclude the graph. The invoice tutorial therefore exercises a different path from the qualification workload.
+Start with consecutive dispatches in one pool and allocation class and a silent end. The eligibility check can follow loop edges. Signal waits, approvals, emitting ends, compensation, multi-attempt dispatches and supervised routes exclude the graph. The invoice tutorial therefore exercises a different path from the benchmark workload.
 
 Compare completed runs, tail latency and WAL bytes on your own route mix. Verify recovery with pending work before widening deployment. See the [kernel checks](https://github.com/lvlup-sw/bifrost/blob/main/src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelService.cs) and [PostgreSQL recovery procedure](https://github.com/lvlup-sw/bifrost/blob/main/docs/operations/postgresql-recovery.md).

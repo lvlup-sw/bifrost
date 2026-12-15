@@ -11,16 +11,16 @@
 
 **Run durable jobs and workflows in .NET 10 or .NET 11 with PostgreSQL.** Limit how much work each tenant can run, pause for a decision, and reconnect after a restart using the saved run ID.
 
-[Run the invoice example](docs/src/content/docs/guide/first-workflow.md) · [Read the docs](https://lvlup-sw.github.io/bifrost/) · [Explore the qualification results](https://bifrost.lvlup.software/v4-2)
+[Run the invoice example](docs/src/content/docs/guide/first-workflow.md) · [Read the docs](https://lvlup-sw.github.io/bifrost/) · [Explore the benchmarks](https://bifrost.lvlup.software/v4-2)
 
 <a href="https://bifrost.lvlup.software/v4-2">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-snapshot-dark.svg">
-    <img src="docs/images/benchmark-snapshot.svg" alt="Provisional three-step workflows per second for 2,048 runs. Embedded rose from 1,270.8 to 6,138.5 with the kernel enabled. HTTP/2 server rose from 1,472.7 to 3,388.4 compared with v4.2.0." width="960">
+    <img src="docs/images/benchmark-snapshot.svg" alt="Median durable jobs per second across five rounds. Bifrost FIFO (Embedded, PostgreSQL 16) 26,424, Bifrost Relaxed (Embedded, PostgreSQL 16) 15,716, Bifrost.Server (HTTP/2, PostgreSQL 16) 11,544, Bifrost KeyedRelaxed (Embedded, per-key limits) 11,436, Restate 1.8.1 (Go SDK, RocksDB) 5,706, Restate 1.8.1 (.NET SDK, RocksDB) 4,858, DBOS 1.10.0 (Go SDK, PostgreSQL 16) 4,092." width="960">
   </picture>
 </a>
 
-[Benchmark conditions and missed targets](#benchmarks)
+[How we measured throughput](#benchmarks)
 
 ## Cap concurrent work with a bounded pool
 
@@ -38,7 +38,7 @@ Run handlers in your application with [embedded PostgreSQL](docs/src/content/doc
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/execution-ownership-dark.svg">
-  <img src="docs/images/execution-ownership.svg" alt="An embedded host runs the coordinator and handler in one process. Bifrost.Server dispatches to SDK workers over HTTP/2. Both store receipts, leases and workflow state in PostgreSQL." width="960">
+  <img src="docs/images/execution-ownership.svg" alt="Embedded Bifrost admits on-demand and scheduled jobs to a bounded pool. A leased handler commits state and outbox messages together. The workflow can wait for approval or dispatch another job." width="960">
 </picture>
 
 When a single job grows into a multi-step business process, keep the same runtime:
@@ -54,28 +54,7 @@ Start with `LevelUp.Bifrost` in a single process:
 dotnet add package LevelUp.Bifrost
 ```
 
-Declare a job once and bind a handler to it. The generator emits the typed handle `Documents.Jobs.RenderV1`, so callers and handlers can't drift apart. The wire schemas and handler key default from the job's key and version, and `Use<T>()` registers the handler. [Declare, bind and submit](eng/packaging/Bifrost/README.md#declare-bind-and-submit)
-
-<!-- snippet: local-declare, local-register -->
-```csharp
-[Service("documents")]
-public static partial class Documents
-{
-    public static Pool Renders { get; } = new("renders");
-
-    public static Job<RenderRequest, Pdf> Render { get; } = new("render", 1) { Pool = Renders };
-}
-
-public sealed class PdfRenderer(IRenderer renderer) : IJobHandler<RenderRequest, Pdf>
-{
-    public ValueTask<Pdf> HandleAsync(RenderRequest request, JobAttemptContext context, CancellationToken cancellationToken) =>
-        renderer.RenderAsync(request, cancellationToken);
-}
-
-builder.Services.AddBifrost(Documents.CompiledService, AppJson.Default)
-    .UseLocalExecution()
-    .For(Documents.Jobs.RenderV1).Use<PdfRenderer>();
-```
+[Declare, bind and submit a job](eng/packaging/Bifrost/README.md#declare-bind-and-submit) or [start a workflow and reconnect after a restart](docs/src/content/docs/examples/invoice-payment.md).
 
 Add packages as the service grows:
 
@@ -91,111 +70,6 @@ Add packages as the service grows:
 | `LevelUp.Bifrost.Agents` | Workflows call LLMs and need reproducible audit trails. |
 
 The [package reference](docs/src/content/docs/reference/packages.md) lists every package, including Aspire, the Inspector, the knowledge ontology, MCP, contracts, and the schema and recovery tools.
-
-
-## Resume a workflow after a restart
-
-A customer may pay days after you issue an invoice. Declare one typed signal for both the workflow and the code that records payment.
-
-<!-- snippet: payments-declare -->
-```csharp
-public sealed record Invoice(string Id, string? PaidBy = null);
-
-public sealed record Payment(string Reference);
-
-[Service("payments")]
-[IncludesWorkflow<CollectPayment>]
-public static partial class Payments
-{
-    public static MessageContract<Payment> Contract { get; } = new("payment.v1", 1);
-    public static WorkflowSignal<Payment> Received { get; } = new("payment-received", Contract);
-}
-
-[Workflow("collect", 1, "invoice.v1")]
-public sealed class CollectPayment : Workflow<Invoice>
-{
-    public override WorkflowPlan<Invoice> Flow =>
-    [
-        AwaitSignal("wait", Payments.Received, static (s, payment) => s with { PaidBy = payment.Reference }),
-        Finish("paid"),
-    ];
-}
-```
-
-Configure a [PostgreSQL host](docs/src/content/docs/guide/workflow-consumption.md) with an authenticated principal, admission and run access policies, and `AddWorkflowHistory()`. Resolve `IWorkflowRunClient` in the caller's scope. Bifrost commits the start and handles delivery. Keep the invoice ID stable on retries and save the accepted run ID.
-
-<!-- snippet: payments-start -->
-```csharp
-internal static async Task<WorkflowRunId> StartAsync(
-    IWorkflowRunClient workflows, Invoice invoice, CancellationToken ct)
-{
-    var start = await workflows.StartAsync(Payments.Workflows.CollectV1, invoice, deliveryKey: invoice.Id, cancellationToken: ct);
-    return start switch
-    {
-        WorkflowStartResult<Invoice>.Accepted accepted => accepted.Run.Id,
-        WorkflowStartResult<Invoice>.Rejected rejected => throw new InvalidOperationException(rejected.Reason.ToString()),
-        _ => throw new InvalidOperationException(),
-    };
-}
-```
-
-After a restart, pass the saved ID to a fresh client. Each operation checks authorization. Use the same payment reference when retrying a signal. The watch reads committed updates through completion. Cancelling the watch stops the observer and leaves the workflow running.
-
-<!-- snippet: payments-resume -->
-```csharp
-internal static async Task<WorkflowSnapshot<Invoice>> RecordPaymentAsync(
-    IWorkflowRunClient workflows, WorkflowRunId id, Payment payment, Action<WorkflowUpdate> report, CancellationToken ct)
-{
-    var run = await workflows.GetRunAsync(Payments.Workflows.CollectV1, id, ct)
-        ?? throw new InvalidOperationException("Invoice unavailable.");
-    var delivery = await run.SignalAsync(Payments.Received, payment, deliveryKey: payment.Reference, cancellationToken: ct);
-    if (delivery is WorkflowSignalDisposition.Conflict or WorkflowSignalDisposition.Ignored)
-    {
-        throw new InvalidOperationException(delivery.ToString());
-    }
-
-    await foreach (var update in run.WatchAsync(cancellationToken: ct))
-    {
-        report(update);
-    }
-
-    return await run.GetSnapshotAsync(ct);
-}
-```
-
-<details>
-<summary>Commit a new invoice and its workflow together</summary>
-
-If you own the transaction, resolve `DurableWorkflowClient` and use an open connection to the same PostgreSQL database. This example assumes a new invoice with a unique ID. The run ID stays provisional until commit. Disposing an uncommitted transaction rolls it back.
-
-<!-- snippet: payments-stage -->
-```csharp
-internal static async Task<WorkflowRunId> SaveAndStartAsync(
-    DurableWorkflowClient client, NpgsqlConnection connection, Invoice invoice, CancellationToken ct)
-{
-    await using var transaction = await connection.BeginTransactionAsync(ct);
-    var start = await client.StageStartAsync(Payments.Workflows.CollectV1, invoice, invoice.Id, transaction, ct);
-    if (start is not StagedWorkflowStart<Invoice>.Accepted accepted)
-    {
-        throw new InvalidOperationException("Invoice admission failed.");
-    }
-
-    await using var insert = new NpgsqlCommand(
-        "INSERT INTO invoices (id, run_id) VALUES ($1, $2)", connection, transaction);
-    insert.Parameters.AddWithValue(invoice.Id);
-    insert.Parameters.AddWithValue(accepted.Id.Value);
-    await insert.ExecuteNonQueryAsync(ct);
-    await transaction.CommitAsync(ct);
-    await accepted.AfterCommitAsync();
-    return accepted.Id;
-}
-```
-
-Call `AfterCommitAsync()` only after confirmed commit. If the connection drops during commit, check the invoice row before retrying. Reuse the original input and delivery key to recover an authorized start.
-
-</details>
-
-The [compiled scenario](tests/Bifrost.Scenarios/GettingStarted/WorkflowConsumption.cs) and [PostgreSQL test](tests/Bifrost.Scenarios/WorkflowConsumptionTests.cs) exercise both paths and verify the paid invoice in a fresh host.
 
 ## Choose a dispatch policy
 
@@ -217,9 +91,11 @@ Switch the pool to keyed priority to put interactive turns ahead of background s
 
 ## Benchmarks
 
-In the [December 14 qualification run](docs/architecture/benchmarks/2026-12-14-t2-kernel-certification.md), candidate `25fe4c34` completed **6,138.5 embedded** and **3,388.4 HTTP/2 server workflows per second**. These are five-round medians for 2,048 three-step workflows with 64 warmup runs. The embedded host opted into the shared kernel.
+**Jobs.** In the [20,000-job comparison](docs/architecture/benchmarks/postgres-dispatch-2026-12-14-t2-summary.csv), embedded FIFO drained **26,424 jobs/s**. Over HTTP/2, Bifrost.Server drained **11,544 jobs/s**, 2.38× the throughput of Restate’s .NET worker and 2.02× its Go worker.
 
-Compared with v4.2.0, the rates were 4.830× and 2.301× respectively. The server narrowly missed its 2.31× target. The server wrote 920.1 bytes of write-ahead log per job against a 900-byte target. KeyedRelaxed throughput fell about 17%. See the [raw rounds](docs/architecture/benchmarks/528-t07-t2-gate-ab.csv) and [kernel eligibility](docs/src/content/docs/reference/configuration.md) before applying these provisional results to your workload.
+**Workflows.** In a separate [comparison with v4.2.0](docs/architecture/benchmarks/528-t07-t2-gate-ab.csv), Bifrost completed **6,138.5 three-step workflows/s embedded** and **3,388.4/s over HTTP/2**. That’s 4.83× and 2.30× the respective baselines. Each round ran 2,048 workflows after 64 warmups. The embedded host enabled the [shared kernel](docs/src/content/docs/reference/configuration.md).
+
+Both benchmarks report five-round medians from December 14, 2026 at `25fe4c34`. The server fell just short of its 2.31× workflow target. Its single-job WAL usage was 920.1 bytes against a 900-byte target, and embedded KeyedRelaxed throughput fell 17% from v4.2.0. [Method and full results](docs/architecture/benchmarks/2026-12-14-t2-kernel-certification.md)
 
 ## Licensing
 
