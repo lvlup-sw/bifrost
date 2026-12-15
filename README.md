@@ -11,9 +11,9 @@
 
 **Run durable jobs and workflows in .NET 10 or .NET 11 with PostgreSQL.** Limit how much work each tenant can run, pause for a decision, and reconnect after a restart using the saved run ID.
 
-[Run the invoice example](docs/src/content/docs/guide/first-workflow.md) · [Read the docs](https://lvlup-sw.github.io/bifrost/) · [Explore the benchmarks](https://bifrost.lvlup.software/v4-2)
+[Run the invoice example](docs/src/content/docs/guide/first-workflow.md) · [Read the docs](https://lvlup-sw.github.io/bifrost/) · [Explore the benchmarks](https://bifrost.lvlup.software/)
 
-<a href="https://bifrost.lvlup.software/v4-2">
+<a href="https://bifrost.lvlup.software/">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/workflow-throughput-dark.svg">
   <img src="docs/images/workflow-throughput.svg" alt="Three-step workflows/s at 2,048 and 20,000 runs respectively. Bifrost embedded 6,084.4 and 7,096.5. Bifrost.Server 3,355.2 and 4,273.9. Restate .NET 3,681.5 and 3,573.1. Restate Go 2,209.0 and 1,979.8. DBOS Go 933.5 and 1,670.0." width="960">

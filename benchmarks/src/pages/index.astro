@@ -1,198 +1,179 @@
 ---
 import Layout from '../layouts/Layout.astro';
-import AllResultsTable from '../components/AllResultsTable.astro';
-import FairnessLead from '../components/FairnessLead.astro';
-import HeroStats from '../components/HeroStats.astro';
-import migrationReplayData from '../data/migration-replay.json';
-import type { MigrationReplayDataset } from '../lib/types';
+import LatencyDots from '../components/LatencyDots.astro';
+import RankedBars from '../components/RankedBars.astro';
 
-const replay = migrationReplayData as MigrationReplayDataset;
-const env = replay.environment;
+import comparisonCsv from '../../../docs/architecture/benchmarks/postgres-dispatch-2026-12-14-t2-summary.csv?raw';
+import latencyCsv from '../../../docs/architecture/benchmarks/postgres-dispatch-2026-12-14-t2-latency-summary.csv?raw';
 
-const embedded = replay.workflowResults?.find((cell) => cell.arm === 'bifrost-workflow' && cell.depth === 20000);
-const server = replay.workflowResults?.find((cell) => cell.arm === 'bifrost-server-workflow' && cell.depth === 20000);
-const methodologyUrl =
-  'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-comparison.md';
+const source = 'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/';
+// These harness exports contain simple, unquoted fields.
+function readRows(csv: string) {
+  const [header, ...lines] = csv.trim().split(/\r?\n/);
+  const keys = header.split(',');
+  return lines.map(line => {
+    const fields = line.split(',');
+    if (line.includes('"') || fields.length !== keys.length) throw new Error('Unexpected T2 CSV format');
+    return Object.fromEntries(keys.map((key, i) => [key, fields[i]]));
+  });
+}
+function metric(value: string) {
+  if (!value || !Number.isFinite(Number(value))) throw new Error('Missing T2 measurement');
+  return Number(value);
+}
+const format = (n: number) => n.toLocaleString('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1});
+const engines: Record<string, [string, string]> = {
+  'Bifrost Fifo': ['Bifrost FIFO', 'Embedded'],
+  'Bifrost Relaxed': ['Bifrost Relaxed', 'Embedded'],
+  'Bifrost KeyedRelaxed': ['Bifrost KeyedRelaxed', 'Embedded'],
+  'bifrost-workflow': ['Bifrost embedded', 'Shared kernel'],
+  'bifrost-server-workflow': ['Bifrost.Server', 'HTTP/2'],
+  'bifrost-server': ['Bifrost.Server', 'HTTP/2'],
+  'bifrost-server-keyed': ['Bifrost.Server', 'HTTP/2'],
+  'restate-workflow': ['Restate .NET', '1.8.1'],
+  'restate-default': ['Restate .NET', '1.8.1'],
+  'restate-keyed-rules': ['Restate .NET', '1.8.1 · rules'],
+  'restate-go-workflow': ['Restate Go', '1.8.1'],
+  'restate-go-default': ['Restate Go', '1.8.1'],
+  'dbos-workflow': ['DBOS Go', '1.10.0'],
+  'dbos-default': ['DBOS Go', '1.10.0'],
+  'dbos-keyed-local': ['DBOS Go', '1.10.0 · local limits'],
+};
+const comparison = readRows(comparisonCsv);
+function rates(arms: string[], sizes: number[], field: 'completed_workflows_per_s' | 'drain_per_s') {
+  return arms.map(arm => {
+    const [name, note] = engines[arm];
+    const samples = sizes.map(size => {
+      const matches = comparison.filter(r => r.arm === arm && Number(r.jobs) === size);
+      const [row] = matches;
+      if (matches.length !== 1 || row.runs !== '5') throw new Error('Incomplete comparison: ' + arm);
+      const value = metric(row[field + '_median']);
+      const min = metric(row[field + '_min']);
+      const max = metric(row[field + '_max']);
+      if (!(0 < min && min <= value && value <= max)) throw new Error('Invalid range: ' + arm);
+      return { value, label: format(value), range: format(min) + '–' + format(max) };
+    });
+    return { arm, name, note, samples, bifrost: /^bifrost/i.test(arm) };
+  });
+}
+const workflows = ['bifrost-workflow','bifrost-server-workflow','restate-workflow','restate-go-workflow','dbos-workflow'];
+const latency = readRows(latencyCsv);
+const groups = [100,1000,4000].map(offered => ({
+  offered,
+  arms: [['bifrost-server', 'Bifrost.Server'], ['restate-latency', 'Restate .NET'], ['dbos-latency', 'DBOS Go']].map(([id, name]) => {
+    const matches = latency.filter(r => r.arm === id && Number(r.offered_per_s) === offered);
+    const [row] = matches;
+    if (matches.length !== 1 || row.runs !== '5' || row.saturated_runs !== '0') throw new Error('Invalid latency sample: ' + id);
+    return { id, name,
+      kind: id === 'bifrost-server' ? 'server' as const : 'rival' as const,
+      p50: metric(row.complete_p50_ms_median), p99: metric(row.complete_p99_ms_median) };
+  }),
+}));
+const workflowRows = rates(workflows, [2048, 20000], 'completed_workflows_per_s');
+const largeBatch = Object.fromEntries(workflowRows.map(row => [row.arm, row.samples[1]]));
+function jobs(arms: string[]) {
+  return rates(arms, [20000], 'drain_per_s').sort((a,b) => b.samples[0].value - a.samples[0].value);
+}
+const unkeyed = jobs(['Bifrost Fifo','Bifrost Relaxed','bifrost-server','restate-default','restate-go-default','dbos-default']);
+const jobRates = Object.fromEntries(unkeyed.map(row => [row.arm, row.samples[0].value]));
+const ratio = (arm: string) => (jobRates['bifrost-server'] / jobRates[arm]).toFixed(2);
+const keyed = jobs(['Bifrost KeyedRelaxed','bifrost-server-keyed','restate-keyed-rules','dbos-keyed-local']);
+const csv = source + 'postgres-dispatch-2026-12-14-t2-';
 ---
+<Layout title="Bifrost, Restate and DBOS benchmarks">
+  <article>
+    <header>
+      <div class="eyebrow">Performance report &nbsp; / &nbsp; 14 December 2026</div>
+      <h1>Bifrost, Restate and DBOS</h1>
+      <p>At 20,000 workflows, Bifrost embedded completed <strong>{largeBatch['bifrost-workflow'].label}</strong> workflows/s,
+        Bifrost.Server <strong>{largeBatch['bifrost-server-workflow'].label}</strong>, Restate .NET <strong>{largeBatch['restate-workflow'].label}</strong>,
+        Restate Go <strong>{largeBatch['restate-go-workflow'].label}</strong>, and DBOS Go <strong>{largeBatch['dbos-workflow'].label}</strong>.</p>
+    </header>
 
-<Layout title="Bifrost benchmarks">
-  <section class="hero">
-    <div class="hero-copy">
-      <h1>Durable dispatch and completed workflows on PostgreSQL.</h1>
-      <p class="lead">
-        Dispatch measures how quickly workers drain a backlog of single jobs. A completed workflow includes
-        submission, three durable steps and a successful terminal record.
-        {embedded && server && <span> At 20,000 runs, Bifrost completed {embedded.completedPerSec.toLocaleString('en-US')}
-          {' '}workflows/s embedded and {server.completedPerSec.toLocaleString('en-US')} over HTTP/2.</span>}
-      </p>
-      <p class="hero-actions">
-        <a class="button button-primary" href="https://lvlup-sw.github.io/bifrost/">Read the docs</a>
-        <a class="button" href="https://github.com/lvlup-sw/bifrost">View on GitHub</a>
-      </p>
-    </div>
-    <HeroStats replay={replay} />
-  </section>
+    <section id="workflows">
+      <div class="eyebrow">01 &nbsp; / &nbsp; Workflows/s · Median of five rounds · Higher is better</div>
+      <h2>Three-step workflows per second</h2>
+      <p>We timed each workflow from submission through three durable steps to the final success record.</p>
+      <label><input type="checkbox" /> Show ranges</label>
+      <RankedBars columns={['2,048 workflows','20,000 workflows']} rows={workflowRows} step={2000}/>
+      <aside>Bifrost embedded led at both sizes. Restate .NET finished more workflows per second than
+        Bifrost.Server at 2,048 workflows. At 20,000, Bifrost.Server had the higher median,
+        with a wide range of {largeBatch['bifrost-server-workflow'].range} workflows/s.</aside>
+    </section>
 
-  {replay.workflowResults?.length && (
-    <section class="panel method-panel" aria-labelledby="workflows-title">
-      <h2 id="workflows-title">Completed three-step workflows per second</h2>
-      <p>Each run needs a successful terminal record. Live runs include submission. Parked runs start with queued work. Compare rates within each starting condition.
-        The range covers all {env.repeats} rounds.</p>
-      <div style="overflow-x:auto">
-        <table>
-          <thead>
-            <tr><th>Configuration</th><th>Start</th><th>Runs offered</th><th>Median workflows/s</th>
-              <th>Range</th><th>Store CPU ms/run</th><th>WAL bytes/run</th></tr>
-          </thead>
-          <tbody>
-            {replay.workflowResults.map((cell) => (
-              <tr><th scope="row">{cell.arm}</th><td>{cell.workload}</td><td>{cell.depth.toLocaleString('en-US')}</td>
-                <td>{cell.completedPerSec}</td><td>{cell.minimum}–{cell.maximum}</td>
-                <td>{cell.storeCpuMs ?? '—'}</td><td>{cell.walBytes ?? '—'}</td></tr>
-            ))}
-          </tbody>
-        </table>
+    <section id="jobs">
+      <div class="eyebrow">02 &nbsp; / &nbsp; Jobs/s · Median of five rounds · Higher is better</div>
+      <h2>Durable jobs per second</h2>
+      <p>Each engine started with 20,000 single jobs waiting. The bars show how quickly workers cleared the backlog.</p>
+      <label><input type="checkbox" /> Show ranges</label>
+      <RankedBars columns={['Unkeyed jobs']} rows={unkeyed} step={7000}/>
+      <aside>Bifrost.Server cleared unkeyed jobs at <strong>{ratio('restate-default')}×</strong> the rate of Restate .NET, <strong>{ratio('restate-go-default')}×</strong> the rate of Restate Go, and <strong>{ratio('dbos-default')}×</strong> the rate of DBOS Go.</aside>
+      <details>
+        <summary>Compare jobs with per-key limits</summary>
+        <p>DBOS enforces limits locally. These rates measure throughput and cannot establish fairness across tenants.</p>
+        <RankedBars columns={['Keyed jobs']} rows={keyed} step={3000}/>
+      </details>
+    </section>
+
+    <section id="latency">
+      <div class="eyebrow">03 &nbsp; / &nbsp; Milliseconds · Median of five rounds · Lower is better</div>
+      <h2>Job latency under steady arrivals</h2>
+      <p>Time starts at the scheduled arrival and ends at durable completion. Each line connects the median
+        (p50) to the 99th percentile (p99) on a logarithmic scale. All three engines kept up at every rate.</p>
+      <LatencyDots groups={groups}/>
+      <aside>Restate .NET had the lowest p99 at 100 jobs/s. Bifrost.Server had the lowest p99 at 1,000 and 4,000 jobs/s.</aside>
+    </section>
+
+    <section id="method">
+      <div class="eyebrow">Method &amp; data</div>
+      <h2>How we measured performance</h2>
+      <p>We randomized the order of engines in each of five rounds. Charts show the median across rounds for each rate or percentile.</p>
+      <dl>
+        <dt>Host</dt><dd>Azure Standard_FX8mds_v2, Intel Xeon Platinum 8573C. We pinned storage to two vCPUs and workers to two more.</dd>
+        <dt>Bifrost</dt><dd>Commit <a href="https://github.com/lvlup-sw/bifrost/commit/25fe4c34">25fe4c34</a>.
+          The embedded host used the shared workflow kernel. Bifrost.Server called handlers over HTTP/2.</dd>
+        <dt>Concurrency</dt><dd>Bifrost allowed 128 workflows in flight. Embedded job drains allowed 64 jobs in flight and Bifrost.Server allowed 128.
+          Restate and DBOS used no in-flight limit for workflows or unkeyed jobs and a limit of 128 for keyed jobs.</dd>
+        <dt>Storage</dt><dd>Bifrost and DBOS Go 1.10.0 used PostgreSQL 16 with fsync and synchronous commit enabled.
+          Restate 1.8.1 used RocksDB with .NET and Go handlers.</dd>
+      </dl>
+      <div class="links">
+        <a href={csv+'summary.csv'}>Throughput summary</a>
+        <a href={csv+'unified.csv'}>Throughput rounds</a>
+        <a href={csv+'latency-summary.csv'}>Latency summary</a>
+        <a href={csv+'latency.csv'}>Latency rounds</a>
       </div>
     </section>
-  )}
-  <FairnessLead replay={replay} />
-  <AllResultsTable replay={replay} />
-
-  {replay.pacedResults?.length && (
-    <section class="panel method-panel" aria-labelledby="latency-title">
-      <h2 id="latency-title">Time from scheduled arrival to durable completion</h2>
-      <p>Percentiles show the median round. Saturation means a growing backlog, a missed completion or less than 95% of the offered rate.</p>
-      <div style="overflow-x:auto">
-        <table>
-          <thead><tr><th>Configuration</th><th>Offered jobs/s</th><th>p50 ms</th><th>p99 ms</th>
-            <th>Worst p99 ms</th><th>Saturated rounds</th></tr></thead>
-          <tbody>
-            {replay.pacedResults.map((cell) => (
-              <tr><th scope="row">{cell.arm}</th><td>{cell.rate}</td><td>{cell.p50Ms}</td>
-                <td>{cell.p99Ms}</td><td>{cell.worstP99Ms}</td><td>{cell.saturated}/{env.repeats}</td></tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  )}
-
-  <section id="method" class="panel method-panel" aria-labelledby="method-title">
-    <div class="panel-header">
-      <div>
-        <h2 id="method-title">How we measured</h2>
-        <p class="panel-subtitle">
-          Each store ran with synchronous durability on the same pinned CPUs. The tables distinguish backlog drains,
-          workflow completions and scheduled arrivals. Warp has no paced or workflow arm in this comparison.
-        </p>
-      </div>
-    </div>
-    <dl class="method">
-      <dt>Host</dt>
-      <dd>{env.cpu}</dd>
-      <dt>Container</dt>
-      <dd><code>{env.containerSpec}</code></dd>
-      <dt>Database</dt>
-      <dd>{env.postgresVersion}, <code>{env.durabilityFlags}</code></dd>
-      <dt>Restate</dt>
-      <dd>{env.restateVersion.split(' (')[0]}, with its replicated loglet and RocksDB, log-server WAL fsync on</dd>
-      <dt>DBOS</dt>
-      <dd>{env.dbosVersion}, on the same PostgreSQL container</dd>
-      <dt>Runtime</dt>
-      <dd>{env.runtime}</dd>
-      <dt>Transport</dt>
-      <dd>Embedded Bifrost workers connect directly to PostgreSQL. Bifrost Server uses loopback HTTP/2 to reach the worker. Restate dispatches each job over loopback HTTP/2, to the community .NET SDK and to the official Go SDK. DBOS has no official .NET SDK, so its worker is a Go process that calls PostgreSQL directly.</dd>
-      <dt>Session</dt>
-      <dd>{env.session ?? 'unrecorded'}, median of {env.repeats ?? 1} interleaved rounds, a fresh store per engine per round</dd>
-      {env.build && <><dt>Build</dt><dd>{env.build} <code>{env.commit}</code></dd></>}
-      {env.walSegmentMb && <><dt>WAL</dt><dd>{env.walSegmentMb} MiB segments, {env.recycledWal ? 'precycled' : 'fresh cluster per block'}</dd></>}
-      <dt>Reproduce</dt>
-      <dd><code>{env.reproduceCommand}</code></dd>
-    </dl>
-    <p class="method-link"><a href={methodologyUrl}>Full methodology and per-engine notes</a></p>
-  </section>
+  </article>
 </Layout>
-
 <style>
-  .hero {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
-    gap: 3rem;
-    align-items: center;
-    padding: 3rem 0 2rem;
+  article { --orange:#b44810; }
+  :global([data-theme=dark]) article { --orange:#ffa76b; }
+  header { padding:clamp(1.3rem,3vw,2rem) 0 0; }
+  .eyebrow { color:var(--orange); font:700 .78rem/1.6 var(--font-mono); text-transform:uppercase; letter-spacing:.09em; }
+  h1,h2 { font-family:Georgia,serif; line-height:1.1; letter-spacing:-.035em; margin:.65rem 0; text-wrap:balance; }
+  h1 { font-size:clamp(2.25rem,4vw,3.4rem); }
+  h2 { font-size:clamp(1.7rem,3vw,2.35rem); }
+  p { max-width:75ch; color:var(--muted); margin:.75rem 0 1.2rem; }
+  header p { font-size:1.12rem; max-width:88ch; }
+  strong { color:var(--text); }
+  a,summary { color:var(--accent); font-weight:700; text-underline-offset:.25em; }
+  a:hover,summary:hover { color:var(--orange); }
+  section { position:relative; background:var(--surface); border:1px solid var(--border); margin:1.6rem 0; padding:clamp(1rem,3vw,2.5rem); border-radius:10px; }
+  label { display:flex; align-items:center; gap:.5rem; cursor:pointer; width:fit-content; color:var(--muted); font-size:.92rem; margin-bottom:1.5rem; }
+  input { accent-color:var(--orange); width:1rem; height:1rem; margin:0; }
+  aside,details,.links { margin-top:1.65rem; border-top:1px solid var(--border); padding-top:1.25rem; }
+  summary { cursor:pointer; }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:1rem 2rem; }
+  dt { font-weight:700; }
+  dd { margin:0; color:var(--muted); overflow-wrap:anywhere; }
+  .links { display:flex; flex-wrap:wrap; gap:.8rem 1.75rem; }
+  .links a::after { content:' CSV ↗'; font:600 .75rem var(--font-mono); color:var(--orange); }
+  @media(min-width:951px) {
+    label { position:absolute; right:2.5rem; top:2.4rem; }
   }
-
-  .hero h1 {
-    margin: 0;
-    font-size: clamp(1.9rem, 3.5vw, 2.7rem);
-    font-weight: 800;
-    letter-spacing: -0.035em;
-    line-height: 1.05;
-  }
-
-  .lead {
-    margin: 1.25rem 0 0;
-    max-width: 52ch;
-    font-size: 1.05rem;
-    color: var(--muted);
-  }
-
-  .hero-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.75rem;
-    margin: 1.75rem 0 0;
-  }
-
-  .button {
-    display: inline-block;
-    padding: 0.65rem 1.1rem;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    font-weight: 600;
-    color: inherit;
-    text-decoration: none;
-  }
-
-  .button:hover {
-    border-color: var(--ember);
-  }
-
-  .button-primary {
-    border-color: var(--ember);
-    background: var(--ember);
-    /* Dark text keeps 4.5:1 contrast on both theme embers; white falls short. */
-    color: #1a1023;
-  }
-
-  @media (max-width: 900px) {
-    .hero {
-      grid-template-columns: 1fr;
-      gap: 2rem;
-    }
-  }
-
-  .method {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    gap: 0.5rem 1.5rem;
-    margin: 0;
-    font-size: 0.9rem;
-  }
-
-  .method dt {
-    font-weight: 600;
-    color: var(--muted);
-  }
-
-  .method dd {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .method-link {
-    margin: 1.1rem 0 0;
-    font-size: 0.875rem;
-    font-weight: 600;
+  @media(max-width:600px) {
+    dl { display:block; }
+    dt { margin-top:1rem; }
   }
 </style>
