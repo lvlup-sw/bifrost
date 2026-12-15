@@ -1193,6 +1193,22 @@ public abstract class Workflow<TState> : IWorkflow<TState>
         return AwaitSignal(key, signalName, contract.Schema, onSignaled, timeout, onTimedOut, ifTimedOut, signaledLabel, timedOutLabel, policy);
     }
 
+    /// <summary>Suspends until the shared typed signal arrives or the optional timeout elapses.</summary>
+    protected static WorkflowSignalItem<TState, TPayload> AwaitSignal<TPayload>(
+        string key,
+        Execution.WorkflowSignal<TPayload> signal,
+        Func<TState, TPayload, TState> onSignaled,
+        TimeSpan? timeout = null,
+        Func<TState, TState>? onTimedOut = null,
+        WorkflowFlowBranch<TState>? ifTimedOut = null,
+        string? signaledLabel = null,
+        string? timedOutLabel = null,
+        VisitPolicy<TState>? policy = null)
+    {
+        ArgumentNullException.ThrowIfNull(signal);
+        return AwaitSignal(key, signal.Name, signal.Contract, onSignaled, timeout, onTimedOut, ifTimedOut, signaledLabel, timedOutLabel, policy);
+    }
+
     /// <summary>Executes ordered arms in parallel and synchronizes them at a named join.</summary>
     /// <param name="key">The stable portable fork key.</param>
     /// <param name="joinKey">The stable portable join key.</param>

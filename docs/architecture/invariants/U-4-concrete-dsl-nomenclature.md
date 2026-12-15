@@ -1,22 +1,21 @@
 # U-4: Fluent workflow DSL uses concrete domain nomenclature
 
-The public workflow DSL surface — `IWorkflowBuilder`, `Workflow<TState>`, step types, fluent extension methods — uses words that workflow *authors* think in: `StartWith`, `Then`, `Branch`, `Fork`, `Join`, `RepeatUntil`, `AwaitApproval`, `OnFailure`. It does **not** use graph-theory terms (`Node`, `Edge`, `Vertex`, `Graph`) on the public authoring surface.
+The authoring surface uses verbs such as `Dispatch`, `Delay` and `AwaitSignal`. Each declaration describes work synchronously. The [shared vocabulary](../../../eng/api/workflow-vocabulary.yml) lists plan and route helpers, generated handles and the published route exceptions. Review a new verb against the [rendered guide](../../src/content/docs/guide/workflow-vocabulary.md) and document a reason and migration decision for each exception.
 
-The ontology DSL is a *different* surface. `Object`, `Property`, `Link`, `HasOne`, `HasMany`, `Edge` there are Foundry-style domain modeling terms, not graph-theory leaks. The scope of this invariant is the workflow DSL only — `Bifrost/Builders/`, `Bifrost/Abstractions/`, `Bifrost/Definitions/`.
+This applies to protected helpers on `Workflow<TState>`, workflow extensions, `Bifrost.Services.Routes` and generated catalog members. The ontology DSL has its own domain vocabulary, including `Edge`. Runtime calls follow [U-9](U-9-idiomatic-dotnet-public-api.md).
 
 ## Acceptance questions
 
-- Does the proposal introduce a public type, method, or member under `Bifrost/Builders/`, `Bifrost/Abstractions/`, or `Bifrost/Definitions/` whose name contains `Node`, `Edge`, `Vertex`, or `Graph`?
+- Does the proposal introduce a public type, method, or member on the workflow authoring surface whose name contains `Node`, `Edge`, `Vertex`, or `Graph`?
 - If the proposed name describes a structural concept (compiler-internal), is there a domain-aligned alternative — something a workflow author would naturally reach for?
 - Is the name borrowed from how the SG happens to model the workflow internally, rather than from what the author is doing?
 - Does a diagnostic, exception message, or trace name expose graph-theory terms to consumers?
 
 ## Repo-grounded checks
 
-- `src/Bifrost/Abstractions/IWorkflowBuilder.cs:30-320` — full DSL surface (`StartWith`, `Then`, `Finally`, `Branch`, `Fork`, `Join`, `RepeatUntil`, `AwaitApproval`, `OnFailure`)
-- `src/Bifrost/Builders/Workflow.cs:25-42` — static entry `Workflow<TState>.Create(name)`
-- `grep -rinE '\b(graph|node|edge|vertex)\b' src/Bifrost/{Builders,Abstractions,Definitions}/ --include='*.cs' | grep -vE '^[^:]+:[0-9]+:\s*(//|\*)'` returns zero non-comment hits
-- `src/Bifrost.Generators/Emitters/MermaidEmitter.cs` exists for internal diagram output — internal, not DSL
+- [WorkflowVocabularyTests](../../../tests/Bifrost.Architecture.Tests/WorkflowVocabularyTests.cs) inspects the public and protected authoring symbols recorded by PublicApiAnalyzers for both target frameworks.
+- [UnifiedFlowParityTests](../../../tests/Bifrost.Generators.Tests/Services/UnifiedFlowParityTests.cs) compiles consumer examples and inspects protected methods, extensions and generated handles with Roslyn. The fixtures include a deliberately misnamed catalog entry.
+- [Check 4.1](deterministic-checks.md) also scans the builder, abstraction and definition directories.
 
 ## Cross-cutting overlap
 

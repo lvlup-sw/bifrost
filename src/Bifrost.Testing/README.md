@@ -29,3 +29,39 @@ delivery results. `ObserveFaults` reports delivery faults for a trusted host
 operator. Use the journal's occurrence history for retained work IDs and
 PostgreSQL history across process restarts. Application authorization still
 owns access to schedule operations.
+
+## Test a compiled workflow
+
+Use one `WorkflowHarness<TState>` per run. Pass the compiled service,
+continuation bindings, serializer options, generated workflow handle,
+initial state and UTC start instant. The harness uses the real
+`LocalWorkflowRunner` and dispatcher. It snapshots the initial state
+and inputs with the application's JSON metadata.
+
+Register each job with `Fake(job, request => result)` or supply a test
+handler using `Fake(job, handler.HandleAsync)` for retries and attempt
+memoization. Handlers can read `Clock.GetUtcNow()`. Each handler must
+finish independently of the driver. Inspect `Invocations(job)` for
+the typed requests in attempt order, including retries.
+
+- `AdvanceAsync(duration, maxSteps)` stops at the target instant, firing
+  deadlines in order. Use this to stop immediately before a timeout.
+- `RunUntilIdleAsync(maxSteps)` follows timers until completion or an
+  external wait. Starting the workflow costs one step. Each subsequent
+  workflow deadline costs one more. A zero budget inspects the current
+  run. Check `BudgetExhausted` before relying on the result. It is true
+  only when more steps are required for the requested drive.
+- Read `NextTimer` for the next virtual deadline. A null deadline can mean
+  the run has finished or is waiting for an external input. Use
+  `DecideAsync` to approve or reject the pending `Approval`.
+- Deliver a typed signal via `SignalAsync(signal, payload, deliveryKey)`.
+  Generated bindings provide the reader. For a manually bound signal,
+  call `AddSignal(signal)` before driving the run. Delivery before start
+  uses the same mailbox as delivery during a wait.
+
+Drive operations sequentially and dispose the harness with `await using`.
+`RestartAsync` creates a fresh local runner, restores virtual time and
+replays retained test inputs, including recorded job results and failures.
+It checks job requests during replay and avoids issuing completed effects
+again. These records live in memory for the test. Use a PostgreSQL
+integration test to verify actual process recovery and transaction safety.

@@ -14,6 +14,18 @@ public sealed partial class ReadmeSnippetTests
     private static readonly string Root = FindRoot();
 
     [Test]
+    public async Task RootReadmeCoversBothInvoiceTransactionModesAndReconnect()
+    {
+        var snippets = File.ReadLines(Path.Combine(Root, "README.md"))
+            .Select(line => Marker().Match(line))
+            .Where(marker => marker.Success)
+            .SelectMany(marker => marker.Groups[1].Value.Split(',', StringSplitOptions.TrimEntries))
+            .ToHashSet(StringComparer.Ordinal);
+        string[] required = ["payments-declare", "payments-start", "payments-resume", "payments-stage"];
+        await Assert.That(required.Except(snippets, StringComparer.Ordinal)).IsEmpty();
+    }
+
+    [Test]
     public async Task EveryMarkedReadmeBlockMatchesItsScenario()
     {
         var snippets = ReadSnippets();

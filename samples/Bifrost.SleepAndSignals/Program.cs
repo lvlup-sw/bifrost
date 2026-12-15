@@ -1,115 +1,69 @@
-using Bifrost.Contracts;
 using Bifrost.Execution;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.SleepAndSignals;
+using Bifrost.Testing;
 
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Time.Testing;
-
-var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
+var start = new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero);
 var mailer = new Mailer();
 var ledger = new Ledger();
-const string Tenant = "contoso";
-
-var builder = Host.CreateApplicationBuilder(args);
-builder.Logging.SetMinimumLevel(LogLevel.Warning);
-builder.Services.AddBifrostHostProfile(HostProfile.Development);
-builder.Services.AddSingleton<TimeProvider>(clock);
-builder.Services.AddSingleton(mailer);
-builder.Services.AddSingleton(ledger);
-builder.Services.AddSingleton<IJobStartPolicy, WorkflowStartsOnly>();
-builder.Services.AddScoped<SendReminder>();
-builder.Services.AddBifrost(ReminderCatalog.CompiledService, ReminderJson.Default.Options)
-    .UseLocalExecution(options => options.ConfigurePool(ReminderCatalog.Billing,
-        limits => limits with { Pending = 16, PendingPerTenant = 16, Concurrency = 4, TerminalHistoryCapacity = 64 }))
-    .For(ReminderCatalog.Jobs.SendReminderV1).Use<SendReminder>();
-
-var host = builder.Build();
-await using var owner = (IAsyncDisposable)host;
-await host.StartAsync();
-var runner = new LocalWorkflowRunner(
-    ReminderCatalog.CompiledService,
-    new ReminderCatalogContinuationBindings(ReminderJson.Default.Options),
-    host.Services.GetRequiredService<LocalDispatcher>(),
-    new LocalWorkflowJobs().Bind(ReminderCatalog.SendReminder.ToTypedJob(), ReminderJson.Default.ReminderRequest, ReminderJson.Default.ReminderReceipt),
-    clock);
-var workflow = ReminderCatalog.CompiledService.Transitions.Single().Key;
+var send = ReminderCatalog.SendReminder.ToTypedJob();
 var passed = true;
 
-try
+await using (var run = Create("INV-1001", "acme", 250m))
 {
-    var result = await RunUntilDoneAsync(new InvoiceState("INV-1001", "acme", 250m, Deadline()), afterReminder: async () =>
-        await PayAsync("INV-1001", "payment-7781", 250m));
-    Check("paid after reminder", result.Outcome == EdgeKind.Success && result.State.Status == "paid" && result.State.AmountPaid == 250m);
-    Check("reminder e-mailed once across the ledger retry", mailer.SentTo("acme") == 1 && ledger.WritesFor("INV-1001") == 2);
+    var pending = await run.AdvanceAsync(TimeSpan.FromDays(InvoiceReminderWorkflow.GraceDays), maxSteps: 2);
+    Check("waiting for payment", !pending.BudgetExhausted &&
+        pending.NextTimer == start.AddDays(InvoiceReminderWorkflow.GraceDays + InvoiceReminderWorkflow.PaymentWindowDays));
+    await run.RestartAsync();
+    var payment = new PaymentReceived(250m, "payment-7781");
+    var delivery = await run.SignalAsync(ReminderCatalog.PaymentReceived, payment, deliveryKey: payment.Reference);
+    Check("payment consumed", delivery == WorkflowSignalDisposition.Consumed);
+    var result = await FinishAsync(run);
+    Check("paid after reminder", result.Outcome == EdgeKind.Success && result.State is { Status: "paid", AmountPaid: 250m });
+    Check("one e-mail across retry and restart", run.Invocations(send).Length == 2 &&
+        mailer.SentTo("acme") == 1 && ledger.WritesFor("INV-1001") == 2);
     Console.WriteLine($"INV-1001: {result.State.Status} after the reminder, 1 e-mail, {ledger.WritesFor("INV-1001")} ledger attempts");
-
-    var early = await PayAsync("INV-1002", "payment-7782", 90m);
-    var redelivered = await PayAsync("INV-1002", "payment-7782", 90m);
-    Check("early payment buffered, redelivery ignored",
-        early.Disposition == LocalSignalDeliveryDisposition.Buffered && redelivered.Disposition == LocalSignalDeliveryDisposition.Duplicate);
-    var bufferedResult = await RunUntilDoneAsync(new InvoiceState("INV-1002", "globex", 90m, Deadline()));
-    Check("buffered payment consumed once", bufferedResult.State is { Status: "paid", AmountPaid: 90m });
-    Console.WriteLine($"INV-1002: {bufferedResult.State.Status}, signal {early.Disposition} then {redelivered.Disposition}");
-
-    var started = clock.GetUtcNow();
-    var overdue = await RunUntilDoneAsync(new InvoiceState("INV-1003", "initech", 1_500m, Deadline()));
-    var waited = clock.GetUtcNow() - started;
-    var expected = TimeSpan.FromDays(InvoiceReminderWorkflow.GraceDays + InvoiceReminderWorkflow.PaymentWindowDays + 1);
-    Check("unpaid invoice sent to collections after the cooldown",
-        overdue.State.Status == "overdue" && waited >= expected && waited < expected + TimeSpan.FromHours(2));
-    Console.WriteLine($"INV-1003: {overdue.State.Status} ({overdue.Outcome}) after {waited.TotalDays:F1} simulated days");
 }
-finally
+
+await using (var run = Create("INV-1002", "globex", 90m))
 {
-    await host.StopAsync();
+    var payment = new PaymentReceived(90m, "payment-7782");
+    var early = await run.SignalAsync(ReminderCatalog.PaymentReceived, payment, deliveryKey: payment.Reference);
+    var duplicate = await run.SignalAsync(ReminderCatalog.PaymentReceived, payment, deliveryKey: payment.Reference);
+    Check("early payment buffered, redelivery ignored",
+        early == WorkflowSignalDisposition.Buffered && duplicate == WorkflowSignalDisposition.Duplicate);
+    var result = await FinishAsync(run);
+    Check("buffered payment consumed once", result.State is { Status: "paid", AmountPaid: 90m });
+    Console.WriteLine($"INV-1002: {result.State.Status}, signal {early} then {duplicate}");
+}
+
+await using (var run = Create("INV-1003", "initech", 1_500m))
+{
+    var overdue = await FinishAsync(run);
+    var waited = run.Clock.GetUtcNow() - start;
+    var expected = TimeSpan.FromDays(InvoiceReminderWorkflow.GraceDays + InvoiceReminderWorkflow.PaymentWindowDays + 1);
+    Check("unpaid invoice sent to collections after the cooldown", overdue.State.Status == "overdue" && waited == expected);
+    Console.WriteLine($"INV-1003: {overdue.State.Status} ({overdue.Outcome}) after {waited.TotalDays:F1} simulated days");
 }
 
 Console.WriteLine(passed ? "PASS" : "FAIL");
 return passed ? 0 : 1;
 
-DateTimeOffset Deadline() => clock.GetUtcNow().AddDays(30);
-
-ValueTask<LocalSignalDeliveryResult> PayAsync(string invoice, string deliveryId, decimal amount) =>
-    runner.DeliverSignalAsync(
-        new LocalWorkflowScope { Tenant = Tenant, Scope = invoice },
-        new WorkflowSignal { Name = ReminderCatalog.PaymentSignal, DeliveryKey = deliveryId, PayloadSchema = ReminderCatalog.PaymentSchemaId },
-        new PaymentReceived(amount, deliveryId),
-        ReminderJson.Default.PaymentReceived);
-
-async Task AdvanceUntilAsync(Func<bool> done)
+WorkflowHarness<InvoiceState> Create(string id, string customer, decimal amount)
 {
-    for (int hour = 0; hour < 24 * 30 && !done(); hour++)
-    {
-        await Task.Delay(5);
-        clock.Advance(TimeSpan.FromHours(1));
-    }
-
-    for (int wait = 0; wait < 200 && !done(); wait++)
-    {
-        await Task.Delay(10);
-    }
-
-    if (!done())
-    {
-        throw new TimeoutException("The workflow did not reach the expected checkpoint.");
-    }
+    var json = ReminderJson.Default.Options;
+    var run = new WorkflowHarness<InvoiceState>(
+        ReminderCatalog.CompiledService, new ReminderCatalogContinuationBindings(json), json,
+        ReminderCatalog.Workflows.InvoiceReminderV1, new InvoiceState(id, customer, amount, start.AddDays(30)), start,
+        new LocalWorkflowScope { Tenant = "contoso", Scope = id });
+    return run.Fake(send, new SendReminder(mailer, ledger, run.Clock).HandleAsync);
 }
 
-async Task<LocalWorkflowRunResult<InvoiceState>> RunUntilDoneAsync(InvoiceState invoice, Func<Task>? afterReminder = null)
+static async Task<LocalWorkflowRunResult<InvoiceState>> FinishAsync(WorkflowHarness<InvoiceState> run)
 {
-    var run = runner.RunAsync(workflow, new LocalWorkflowScope { Tenant = Tenant, Scope = invoice.InvoiceId }, invoice, ReminderJson.Default.InvoiceState);
-    if (afterReminder is not null)
-    {
-        await AdvanceUntilAsync(() => mailer.SentTo(invoice.Customer) == 1);
-        await afterReminder();
-    }
-
-    await AdvanceUntilAsync(() => run.IsCompleted);
-    return await run;
+    var progress = await run.RunUntilIdleAsync(maxSteps: 4);
+    return progress.Result ?? throw new InvalidOperationException($"Invoice unfinished. Budget exhausted = {progress.BudgetExhausted}");
 }
 
 void Check(string name, bool condition)
@@ -119,11 +73,4 @@ void Check(string name, bool condition)
     {
         Console.WriteLine($"FAILED: {name}");
     }
-}
-
-/// <summary>Jobs here start only from the workflow, so the host conceals every remote start.</summary>
-internal sealed class WorkflowStartsOnly : IJobStartPolicy
-{
-    public ValueTask<JobStartAccess> AuthorizeAsync(RemoteJobPrincipal principal, JobKeyV1 job, JobStartOperation operation,
-        CancellationToken cancellationToken) => ValueTask.FromResult(JobStartAccess.Concealed);
 }

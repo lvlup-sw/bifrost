@@ -1,14 +1,90 @@
 {
-  "planHelpers": [
-    "Step", "Dispatch", "Delay", "AwaitSignal", "Approve", "Branch", "Call", "Finish",
-    "Scope", "Parallel", "Arm", "RepeatWhile", "Switch", "When", "Emit", "Compensate", "CompensateJob"
-  ],
-  "routeHelpers": [
-    "StartWith", "From", "IfRejectedOrTimedOut", "Then", "FinishWith", "Complete",
-    "IfTimedOut", "IfFailed", "IfCancelled", "IfSuperseded", "IfReviewRequired",
-    "ForkTo", "WaitFor", "When", "Otherwise", "Iterate", "ExitTo"
-  ],
   "forbiddenTerms": ["Graph", "Edge", "Node", "Vertex", "Vertices"],
   "forbiddenSuffix": "Async",
-  "shippedRouteExceptions": ["NodeAttribute", "WorkflowNode", "WorkflowNode<TState>", "ApprovalReviewContract.Node"]
+  "declarations": [
+    {
+      "concept": "Describe a plan",
+      "receiver": "Workflow<TState>",
+      "members": [
+        "Step", "Dispatch", "Delay", "AwaitSignal", "Approve", "Branch", "Call", "Finish",
+        "Scope", "Parallel", "Arm", "RepeatWhile", "Switch", "When", "Emit", "Compensate", "CompensateJob"
+      ],
+      "returns": "Synchronous plan, item, case or compensation"
+    },
+    {
+      "concept": "Describe a route",
+      "receiver": "Routes.*Route",
+      "members": [
+        "StartWith", "From", "IfRejectedOrTimedOut", "Then", "FinishWith", "Complete",
+        "IfTimedOut", "IfFailed", "IfCancelled", "IfSuperseded", "IfReviewRequired",
+        "ForkTo", "WaitFor", "When", "Otherwise", "Iterate", "ExitTo"
+      ],
+      "returns": "Synchronous route or destination"
+    },
+    {
+      "concept": "Select a workflow by its declared name",
+      "receiver": "Generated catalog",
+      "members": ["<WorkflowName>"],
+      "returns": "WorkflowHandle<TState>"
+    }
+  ],
+  "operations": [
+    {"concept":"Start or replay admission","receiver":"Bifrost.Execution.IWorkflowRunClient","member":"StartAsync","returns":"ValueTask<WorkflowStartResult<TState>>"},
+    {"concept":"Reconnect to one run","receiver":"Bifrost.Execution.IWorkflowRunClient","member":"GetRunAsync","returns":"ValueTask<WorkflowRun<TState>?>"},
+    {"concept":"Read the current state","receiver":"Bifrost.Execution.WorkflowRun","member":"GetSnapshotAsync","returns":"ValueTask<WorkflowSnapshot<TState>>"},
+    {"concept":"Wait for a terminal result","receiver":"Bifrost.Execution.WorkflowRun","member":"WaitForCompletionAsync","returns":"ValueTask<WorkflowCompletion<TState>>"},
+    {"concept":"Request cancellation","receiver":"Bifrost.Execution.WorkflowRun","member":"RequestCancellationAsync","returns":"ValueTask<WorkflowCancellationResult<TState>>"},
+    {"concept":"Deliver a typed signal","receiver":"Bifrost.Execution.WorkflowRun","member":"SignalAsync","returns":"ValueTask<WorkflowSignalDisposition>"},
+    {"concept":"Read a bounded history","receiver":"Bifrost.Execution.WorkflowRun","member":"ReadHistoryAsync","returns":"IAsyncEnumerable<WorkflowUpdate>"},
+    {"concept":"Follow committed updates","receiver":"Bifrost.Execution.WorkflowRun","member":"WatchAsync","returns":"IAsyncEnumerable<WorkflowUpdate>"},
+    {"concept":"Check access for a run operation","receiver":"Bifrost.Execution.IWorkflowRunAccess","member":"AuthorizeAsync","returns":"ValueTask<bool>"},
+    {"concept":"Stage a caller-owned admission","receiver":"Bifrost.Durable.Workflow.DurableWorkflowClient","member":"StageStartAsync","returns":"ValueTask<StagedWorkflowStart<TState>>"},
+    {"concept":"Notify after confirmed commit","receiver":"Bifrost.Durable.Workflow.StagedWorkflowStart.Accepted","member":"AfterCommitAsync","returns":"Task"},
+    {"concept":"Notify after confirmed commit","receiver":"Bifrost.Durable.Workflow.CallerTransactionCommit","member":"AfterCommitAsync","returns":"Task"}
+  ],
+  "registration": {
+    "concept":"Register services or select a backend",
+    "receivers":["Microsoft.Extensions.DependencyInjection.IServiceCollection", "Wolverine.WolverineOptions", "Bifrost.Execution.BifrostServiceBuilder", "Bifrost.Durable.Workflow.PostgresWorkflowBuilder", "Bifrost.Durable.Workflow.WorkflowDeployment", "Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder", "Bifrost.Durable.Workflow.DurableJobProducerBuilder"],
+    "prefixes":["Add", "Use"],
+    "returns":"Receiver or builder",
+    "examples":["AddBifrost", "UseLocalExecution", "AddLocalWorkflows", "UsePostgres", "AddRetainedActivation", "AddAllRoles", "AddSignal", "AddDurableWorkflowStarts", "AddBifrostDurableRole"]
+  },
+  "exceptions": [
+    {
+      "receiver":"Bifrost.Services.Routes",
+      "members":["NodeAttribute", "WorkflowNode", "WorkflowNode<TState>", "ApprovalReviewContract.Node"],
+      "reason":"Published route types and review metadata retain structural names.",
+      "migration":"Keep existing contracts. Use plan and route verbs for new declarations."
+    },
+    {
+      "receiver":"Bifrost.Durable.Workflow.DurableWorkflowClient",
+      "members":["StartWorkflowAsync", "SendSignalAsync"],
+      "reason":"Existing durable callers use explicit receipts, transactions or signal metadata.",
+      "migration":"Use StartAsync or StageStartAsync for admission and SignalAsync on a typed run."
+    },
+    {
+      "receiver":"Bifrost.Execution.LocalWorkflowRunner",
+      "members":["RunAsync", "RunJsonAsync", "DeliverSignalAsync", "DeliverSignalJsonAsync"],
+      "reason":"These local operations take explicit state or signal metadata and support JSON callers.",
+      "migration":"Keep them for direct local execution. Prefer the registered typed client for applications."
+    },
+    {
+      "receiver":"Bifrost.Execution.BifrostServiceBuilder",
+      "members":["Bind", "BindPipeline", "For"],
+      "reason":"These configure a particular job handler.",
+      "migration":"Retain job bindings. Use Add or Use for new host registrations."
+    },
+    {
+      "receiver":"Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder",
+      "members":["Bind", "BindResumable", "For", "Retain", "WithCapabilities"],
+      "reason":"These configure worker handlers, retained activations and capabilities.",
+      "migration":"Retain explicit worker configuration. Use Add or Use for new host registrations."
+    },
+    {
+      "receiver":"Bifrost.Durable.Workflow.DurableJobProducerBuilder",
+      "members":["BindInput"],
+      "reason":"This binds the job input serializer.",
+      "migration":"Keep explicit input binding. Use Add or Use for new host registrations."
+    }
+  ]
 }

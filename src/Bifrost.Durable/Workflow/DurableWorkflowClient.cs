@@ -42,8 +42,12 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
     RemoteJobPrincipal principal, JsonSerializerOptions serializers) : IWorkflowClient
 {
     /// <inheritdoc />
-    public async ValueTask<WorkflowStartResult> StartWorkflowAsync<TState>(WorkflowHandle<TState> workflow, TState initialState,
-        string deliveryKey, CancellationToken cancellationToken = default)
+    public ValueTask<WorkflowStartResult> StartWorkflowAsync<TState>(WorkflowHandle<TState> workflow, TState initialState,
+        string deliveryKey, CancellationToken cancellationToken = default) =>
+        this.StartAuthorizedAsync(workflow, initialState, deliveryKey, null, cancellationToken);
+
+    internal async ValueTask<WorkflowStartResult> StartAuthorizedAsync<TState>(WorkflowHandle<TState> workflow, TState initialState,
+        string deliveryKey, WorkflowRunAccess? access, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(workflow);
 
@@ -79,7 +83,12 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
             return new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest);
         }
 
-        return await coordinator.StartProducerAsync(principal, job, key, workflow.StateSchema, state, deliveryKey, grant, cancellationToken);
+        if (access is not null && principal != access.Principal)
+        {
+            return new WorkflowStartResult.Rejected(JobStartFailure.NotFound);
+        }
+
+        return await coordinator.StartProducerAsync(principal, job, key, workflow.StateSchema, state, deliveryKey, grant, cancellationToken, access);
     }
 
     /// <summary>
@@ -194,7 +203,7 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
 public sealed partial class DurableCoordinator
 {
     internal Task<WorkflowStartResult> StartProducerAsync(RemoteJobPrincipal principal, JobKeyV1 job, VersionedKey key, string stateSchema,
-        JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, CancellationToken cancellationToken)
+        JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, CancellationToken cancellationToken, WorkflowRunAccess? access = null)
     {
         var delivery = DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey);
         var scope = grant.Scope ?? $"workflow-start-{delivery:N}";
@@ -207,7 +216,8 @@ public sealed partial class DurableCoordinator
         var run = new WorkflowRunIdentity(principal.TenantId, scope, grant.Generation, key, activation.GraphDigest) { ActivationId = activation.Identity };
         var id = WorkflowRunDocument.Key(run);
         var origin = new WorkflowProducerOrigin(deliveryKey, stateSchema);
-        if (transactions.EmbeddedKernel is { IsReady: true } kernelService &&
+        if (access is null &&
+            transactions.EmbeddedKernel is { IsReady: true } kernelService &&
             transactions.FastPathEnabled &&
             !transactions.RecordHistoryEnabled &&
             grant.Generation == 1 &&
@@ -256,7 +266,8 @@ public sealed partial class DurableCoordinator
                     cancellationToken));
         }
 
-        if (transactions.FastPathEnabled &&
+        if (access is null &&
+            transactions.FastPathEnabled &&
             !transactions.RecordHistoryEnabled &&
             transactions.BatchDispatchAvailable &&
             transactions.StartBatch is { } startBatch &&
@@ -296,7 +307,7 @@ public sealed partial class DurableCoordinator
             delivery,
             () => transactions.ExecuteScopedAsync<WorkflowStartResult>(ExecutionTransaction.Request, delivery, null,
                 new RecoveryScope(principal.TenantId, scope),
-                (context, token) => this.StageProducerStartAsync(context, principal, job, key, stateSchema, state, deliveryKey, grant, delivery, scope, activation, run, id, origin, token),
+                (context, token) => this.StageProducerStartAsync(context, principal, job, key, stateSchema, state, deliveryKey, grant, delivery, scope, activation, run, id, origin, token, access),
                 cancellationToken));
     }
 
@@ -402,9 +413,10 @@ public sealed partial class DurableCoordinator
     private async Task<WorkflowStartResult> StageProducerStartAsync(
         WorkflowTransactionContext context, RemoteJobPrincipal principal, JobKeyV1 job, VersionedKey key, string stateSchema,
         JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, Guid delivery, string scope,
-        ActivationManifest activation, WorkflowRunIdentity run, Guid id, WorkflowProducerOrigin origin, CancellationToken token)
+        ActivationManifest activation, WorkflowRunIdentity run, Guid id, WorkflowProducerOrigin origin, CancellationToken token, WorkflowRunAccess? access = null)
     {
-        bool canUseFastNewScope = transactions.FastPathEnabled
+        bool canUseFastNewScope = access is null
+            && transactions.FastPathEnabled
             && grant.Generation == 1
             && (grant.Scope is null || string.Equals(grant.Scope, deliveryKey, StringComparison.Ordinal))
             && job.Service == activation.Service
@@ -425,6 +437,7 @@ public sealed partial class DurableCoordinator
                 DispatchIntent? fastFirst;
                 try
                 {
+                    context.Record(run, "WorkflowStarted", key.Name, fastNow, delivery);
                     fastFirst = await this.StartCoreAsync(
                         context,
                         id,
@@ -468,6 +481,11 @@ public sealed partial class DurableCoordinator
         }
 
         var saved = await context.Documents.LoadAsync<WorkflowDeliveryDocument>(delivery, token);
+        if (access is not null && !await access.CanConnectAsync(saved?.Run ?? run, job.Service, stateSchema, token))
+        {
+            return new WorkflowStartResult.Rejected(JobStartFailure.NotFound);
+        }
+
         if (saved is not null)
         {
             var prior = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(saved.Run), token);
@@ -523,6 +541,7 @@ public sealed partial class DurableCoordinator
         DispatchIntent? first;
         try
         {
+            context.Record(run, "WorkflowStarted", key.Name, now, delivery);
             first = await this.StartCoreAsync(context, id, run, state, WorkflowActivationInputs.Capture(now, facts),
                 principal.ActorId, token, origin, generation, grant.WorkClass);
         }
