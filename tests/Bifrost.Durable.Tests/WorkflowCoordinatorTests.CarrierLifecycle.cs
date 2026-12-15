@@ -14,6 +14,7 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Marten;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -84,6 +85,49 @@ public sealed partial class WorkflowCoordinatorTests
             Guid before = effects.Single(e => e.Host == "host1" && e.Input == heldInput).EffectId;
             Guid after = effects.Single(e => e.Host == "host2" && e.Input == heldInput).EffectId;
             await Assert.That(after).IsEqualTo(before).Because("the resumed attempt keeps the step's effect identity");
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+    }
+
+    /// <summary>The direct pool pump can still request a sweep between kernel shutdown and host stop.</summary>
+    [Test]
+    public async Task StoppingKernelLeavesTheInterruptedStepExpiredForItsSuccessor()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        string schema = "p" + Guid.NewGuid().ToString("N");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await using var host = await StartCarrierHostAsync(CompileThreeStepWorkflow(), schema, async (input, _, token) =>
+            {
+                if (input == 15)
+                {
+                    entered.TrySetResult();
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                }
+
+                return input + 10;
+            }, useWorkflowKernel: true);
+            var run = host.NewRun();
+            var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+            await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+            await entered.Task.WaitAsync(ct);
+            await kernel.StoppingAsync(ct);
+            await kernel.SweepPoolAsync(host.PhysicalPool, reclaimExpired: true, ct);
+
+            await using var check = host.Database.CreateCommand("""
+                SELECT lease_expires_at <= clock_timestamp()
+                FROM bifrost_server.workflow_run
+                WHERE tenant = $1 AND scope = $2 AND status = 'Running'
+                """);
+            check.Parameters.AddWithValue(run.Tenant);
+            check.Parameters.AddWithValue(run.Scope);
+            await Assert.That(await check.ExecuteScalarAsync(ct) is true).IsTrue()
+                .Because("the replacement host must be able to reclaim the interrupted step immediately");
         }
         finally
         {
