@@ -56,9 +56,16 @@ public sealed partial class WorkflowCoordinatorTests
             effectPlan: new FixtureRerunEffectPlan(), inProcessWorker: async (input, _, token) =>
             {
                 entered.TrySetResult();
-                using var registration = token.Register(() => cancelled.TrySetResult());
-                await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token);
-                return input;
+                try
+                {
+                    await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token);
+                    return input;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    cancelled.TrySetResult();
+                    throw;
+                }
             });
         var claim = await StartSupervisedAsync(fixture);
         var launch = (await fixture.Supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;

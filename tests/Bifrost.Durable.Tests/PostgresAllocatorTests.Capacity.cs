@@ -36,6 +36,18 @@ public sealed partial class PostgresAllocatorTests
         });
 
         await Enqueue("A", slots + (slots == 550 ? 401 : 4));
+        await using (var held = await left.BeginTransactionAsync())
+        {
+            await using var hold = left.CreateCommand();
+            hold.Transaction = held;
+            hold.CommandText = "SELECT pool FROM bifrost_allocation.pool WHERE pool = $1 FOR UPDATE";
+            hold.Parameters.AddWithValue(pool);
+            await Assert.That((string?)await hold.ExecuteScalarAsync()).IsEqualTo(pool);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await Assert.That(await this.allocator.GrantBatchAsync(right, pool, slots, limits, lease, deadline.Token)).IsEmpty();
+            await held.RollbackAsync();
+        }
+
         var batches = await Task.WhenAll(this.allocator.GrantBatchAsync(left, pool, slots, limits, lease),
             this.allocator.GrantBatchAsync(right, pool, slots, limits, lease));
         var hot = batches.SelectMany(batch => batch).ToArray();
