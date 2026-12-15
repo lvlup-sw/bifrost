@@ -89,10 +89,7 @@ public sealed partial class WorkflowCoordinatorTests
             },
         };
         var local = await RunChargeLocallyAsync(method, scenario, charge);
-        if (scenario != "timed-out")
-        {
-            await Assert.That(local).IsEqualTo(expected);
-        }
+        await Assert.That(local).IsEqualTo(expected);
 
         string schema = "p" + Guid.NewGuid().ToString("N");
         DispatchIntent intent;
@@ -157,7 +154,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         var terminal = (await final.ReadRunAsync(run))!;
         var snapshot = new RunPosition(terminal, false).Snapshot<Order>(JsonSerializerOptions.Web);
-        await Assert.That(snapshot.State).IsEqualTo(expected);
+        await Assert.That(snapshot.State).IsEqualTo(local);
         await Assert.That(snapshot.Completion is WorkflowCompletion<Order>.Succeeded).IsTrue();
         await Assert.That(terminal.NextNode).IsNull();
         await Assert.That(terminal.CurrentInvocation).IsNull();
@@ -245,8 +242,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await host.ReadRunAsync(run))!.Revision).IsEqualTo(waiting.Revision + 1);
     }
 
-    /// <remarks>The existing two-edge approval has no Failure edge for a local timeout.</remarks>
-    private static async Task<Order?> RunChargeLocallyAsync(bool method, string scenario, Payment charge)
+    private static async Task<Order> RunChargeLocallyAsync(bool method, string scenario, Payment charge)
     {
         var graph = ChargeGraph(method);
         var job = new TypedJob<int, Payment>(new("charge", 1), new(Schema), new("payment.decision.v1"));
@@ -266,8 +262,11 @@ public sealed partial class WorkflowCoordinatorTests
                 return input == Probe.Open.Id ? ValueTask.FromResult(charge) : throw new InvalidOperationException("Wrong order.");
             }
 
-            await context.RunAsync("charge", Probe.Metadata<Payment>(), Apply, cancellationToken: token);
-            return await context.RunAsync("charge", Probe.Metadata<Payment>(), Apply, cancellationToken: token);
+            ValueTask<Payment> RunStepAsync() =>
+                context.RunAsync("charge", Probe.Metadata<Payment>(), Apply, cancellationToken: token);
+
+            await RunStepAsync();
+            return await RunStepAsync();
         }).Build();
         var clock = new ProbeClock();
         await using var dispatcher = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest,
@@ -282,19 +281,9 @@ public sealed partial class WorkflowCoordinatorTests
         var runner = new LocalWorkflowRunner(graph, ChargeBindings(method), dispatcher,
             new LocalWorkflowJobs().Bind(job, Probe.Metadata<int>(), Probe.Metadata<Payment>()), clock, desk.DecideAsync);
         using var stop = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
-        Order? terminal = null;
-        try
-        {
-            var scope = new LocalWorkflowScope { Tenant = Probe.Tenant, Scope = scenario };
-            var result = await runner.RunAsync(new("pay", 1), scope, Probe.Open, Probe.Metadata<Order>(), stop.Token);
-            await Assert.That(result.Outcome).IsEqualTo(scenario == "failed" ? EdgeKind.Failure : EdgeKind.Success);
-            terminal = result.State;
-        }
-        catch (InvalidOperationException error) when (scenario == "timed-out" && error.Message == "Approval node 'review' has no 'Failure' edge.")
-        {
-        }
-
-        await Assert.That(terminal is null).IsEqualTo(scenario == "timed-out");
+        var scope = new LocalWorkflowScope { Tenant = Probe.Tenant, Scope = scenario };
+        var result = await runner.RunAsync(new("pay", 1), scope, Probe.Open, Probe.Metadata<Order>(), stop.Token);
+        await Assert.That(result.Outcome).IsEqualTo(scenario == "failed" ? EdgeKind.Failure : EdgeKind.Success);
         await Assert.That(attempts).IsEqualTo(scenario == "failed" ? 3 : 1);
         await Assert.That(effects).IsEqualTo(scenario == "failed" ? 0 : 1);
         await Assert.That(desk.Prompt is not null).IsEqualTo(scenario is "approved" or "rejected" or "timed-out");
@@ -309,7 +298,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(denied.Prompt).IsNull();
         }
 
-        return terminal;
+        return result.State;
     }
 
     [Test]

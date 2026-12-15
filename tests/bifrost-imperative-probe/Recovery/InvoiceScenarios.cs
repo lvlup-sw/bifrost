@@ -95,7 +95,12 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(await fixture.ReadExactEffectAsync(notice)).IsEqualTo(recorded ? applied.Id.ToString("N") : null);
                 using var session = fixture.Documents.QuerySession();
                 var result = await session.LoadAsync<WorkflowResultDocument>(WorkflowResultDocument.Key(work, 1));
-                await Assert.That(result?.Json).IsEqualTo(recorded ? Encoding.UTF8.GetString(payload) : null);
+                await Assert.That(result is not null).IsEqualTo(recorded);
+                if (recorded)
+                {
+                    await Assert.That(JsonElement.DeepEquals(result!.ReadValue(), JsonElement.Parse(payload))).IsTrue();
+                }
+
                 if (reason is not null)
                 {
                     rejected.Add(new

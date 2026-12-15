@@ -137,7 +137,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(stored.Address).IsEqualTo(visit.Intent.Address);
         await Assert.That(stored.ActivationId).IsEqualTo(run.ActivationId);
         await Assert.That(stored.Schema).IsEqualTo("reminder.receipt.v1");
-        await Assert.That(stored.Json).IsEqualTo(Probe.Json(Probe.Sent).GetRawText());
+        await Assert.That(JsonElement.DeepEquals(stored.ReadValue(), Probe.Json(Probe.Sent))).IsTrue();
         await Assert.That(await host.CountIntentsAsync(run)).IsEqualTo(1L);
         if (journal)
         {

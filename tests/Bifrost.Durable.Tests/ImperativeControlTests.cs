@@ -68,11 +68,9 @@ public sealed partial class WorkflowCoordinatorTests
             static input => input + 1, count);
 
     /// <remarks>
-    /// Characterize the known defect separately. No local terminal state exists here.
     /// A root approval ending directly at Finish has a null stored outcome.
     /// The public snapshot contract treats the exhausted cursor as success.
     /// Durable active delivery first validates its payload against the reducer.
-    /// Unlike the local runner, durable timeout advances through rejection.
     /// The two independent hosts mint distinct invocation GUIDs. Match them by
     /// dispatch occurrence after checking uniqueness and ordered input values.
     /// </remarks>
@@ -104,8 +102,11 @@ public sealed partial class WorkflowCoordinatorTests
                     return ValueTask.FromResult(execute(input));
                 }
 
-                await context.RunAsync("apply", Probe.Metadata<TResult>(), Apply, cancellationToken: token);
-                return await context.RunAsync("apply", Probe.Metadata<TResult>(), Apply, cancellationToken: token);
+                ValueTask<TResult> RunStepAsync() =>
+                    context.RunAsync("apply", Probe.Metadata<TResult>(), Apply, cancellationToken: token);
+
+                await RunStepAsync();
+                return await RunStepAsync();
             }).Build();
         await using var dispatcher = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest,
             new Dictionary<string, LocalPoolLimits> { ["billing"] = new() { Pending = 4, PendingPerTenant = 4, Concurrency = 1 } }, clock);
@@ -137,20 +138,9 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
-        const string mismatch = "Approval node 'review' has no 'Failure' edge.";
-        JsonElement? localTerminal = null;
-        try
-        {
-            var completed = await running;
-            localTerminal = Probe.Json(completed.State);
-            await Assert.That(completed.State).IsEqualTo(expected);
-            await Assert.That(completed.Outcome).IsEqualTo(EdgeKind.Success);
-        }
-        catch (InvalidOperationException error) when (scenario == "timed-out" && error.Message == mismatch)
-        {
-        }
-
-        await Assert.That(localTerminal is null).IsEqualTo(scenario == "timed-out");
+        var completed = await running;
+        await Assert.That(completed.State).IsEqualTo(expected);
+        await Assert.That(completed.Outcome).IsEqualTo(EdgeKind.Success);
 
         var start = WorkflowActivationInputs.Capture(Probe.Start, Probe.Json(Probe.Deadline));
         var intent = await fixture.Coordinator.StartAsync(run, Probe.Json(initial), start, ct);
@@ -247,7 +237,6 @@ public sealed partial class WorkflowCoordinatorTests
             .SequenceEqual(Enumerable.Range(1, history.Entries.Count).Select(i => (long)i))).IsTrue();
         var expectedCalls = local.Calls.Select(c => c.Id).ToList();
         if (scenario == "paid") expectedCalls.Add("invoice.paid");
-        if (scenario == "timed-out") expectedCalls.Add("order.rejected");
         await Assert.That(durable.Calls.Select(c => c.Id).SequenceEqual(expectedCalls)).IsTrue();
         await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo((long)count);
         await Assert.That(localInvocations.Distinct().Count()).IsEqualTo(count);
@@ -264,8 +253,7 @@ public sealed partial class WorkflowCoordinatorTests
                 local.Calls,
                 localInvocations,
                 localEffects,
-                State = localTerminal,
-                KnownDefect = scenario == "timed-out" ? mismatch : null,
+                State = Probe.Json(completed.State),
             },
             Postgres = new
             {
