@@ -137,6 +137,7 @@ function number(value: string) {
   return Number(value);
 }
 
+/** Follow compare.py and calculate round rates from elapsed time before rounding. */
 export const reports = specs.map((spec) => {
   const paced = spec.id === 'latency';
   const sizes = paced ? [100, 1000, 4000] : [64, 2048, 20000];
@@ -167,8 +168,6 @@ export const reports = specs.map((spec) => {
           throw Error('Invalid saturation count');
         const measurements = spec.metrics.map(({ field, digits }) => {
           const median = number(summary[0][field + '_median']);
-          // Match compare.py write_summary_csv. The exported drain_per_s column
-          // uses different rounding, so calculate rates from elapsed time.
           const rounds = rows.map((row) => {
             if (['drain_per_s', 'completed_workflows_per_s', 'steps_per_s'].includes(field)) {
               if (!(+row.drain_s > 0)) throw Error('Invalid elapsed time');
