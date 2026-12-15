@@ -50,6 +50,6 @@ public class WorkerIsolationConformanceTests
     {
         var names = WorkerIsolationConformance.Cases.Select(entry => entry.Name).ToList();
         await Assert.That(names.Distinct().Count()).IsEqualTo(names.Count);
-        await Assert.That(names.Count).IsEqualTo(11);
+        await Assert.That(names.Count).IsEqualTo(13);
     }
 }

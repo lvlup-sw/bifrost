@@ -1075,6 +1075,10 @@ public sealed partial class WorkflowCoordinatorTests
     {
         private ExecutionTransaction? cut;
         private string? write;
+        private ExecutionTransaction? holdTransaction;
+        private string? holdWrite;
+        private TaskCompletionSource? reached;
+        private TaskCompletionSource? release;
 
         public void Cut(ExecutionTransaction transaction, string? afterWrite = null)
         {
@@ -1082,7 +1086,16 @@ public sealed partial class WorkflowCoordinatorTests
             this.write = afterWrite;
         }
 
-        public ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
+        public (Task Reached, Action Release) Hold(ExecutionTransaction transaction, string afterWrite)
+        {
+            this.reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            this.release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            this.holdTransaction = transaction;
+            this.holdWrite = afterWrite;
+            return (this.reached.Task, () => this.release.TrySetResult());
+        }
+
+        public async ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
         {
             bool matchingPoint = this.write is null
                 ? checkpoint.Moment == TransactionMoment.BeforeCommit
@@ -1094,7 +1107,17 @@ public sealed partial class WorkflowCoordinatorTests
                 throw new FixtureFault();
             }
 
-            return ValueTask.CompletedTask;
+            if (checkpoint.Transaction == this.holdTransaction &&
+                checkpoint.Moment == TransactionMoment.AfterWrite &&
+                checkpoint.Write == this.holdWrite)
+            {
+                var reachedTcs = this.reached!;
+                var releaseTcs = this.release!;
+                this.holdTransaction = null;
+                this.holdWrite = null;
+                reachedTcs.TrySetResult();
+                await releaseTcs.Task.WaitAsync(cancellationToken);
+            }
         }
     }
 

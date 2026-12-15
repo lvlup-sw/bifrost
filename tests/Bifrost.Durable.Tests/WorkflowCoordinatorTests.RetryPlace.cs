@@ -1,8 +1,12 @@
 using Marten;
 
+using Microsoft.Extensions.DependencyInjection;
+
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
+using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Tests;
 
@@ -115,6 +119,102 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(retried.Disposition).IsEqualTo(SupervisorDisposition.Waiting);
         await Assert.That(retried.LaunchId).IsNotEqualTo(firstLaunch);
         await Assert.That(await AdvanceUntilSettledAsync(fixture, claim, ct)).IsEqualTo(SupervisorDisposition.Committed);
+    }
+
+    /// <summary>
+    /// On a relaxed-priority pool with PerTenant = 1, a due supervised retry serializes its place check and retry-mark
+    /// clear with relaxed shard grants so a second scope of the same tenant cannot slip in concurrently.
+    /// </summary>
+    [Test]
+    public async Task DueRetrySerializesWithRelaxedGrantOfSameTenant()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        int failing = 1;
+        var relaxedOnePerTenant = new AllocationLimits { Pool = 4, PerTenant = 1, RelaxedPriority = new(4, 4) };
+        var relaxedService = Compile(supervisedRetry: true, terminalFirst: true, relaxed: true, retryDelay: TimeSpan.FromMinutes(5));
+        var role = Fixture.Check(RoleArtifacts.Requirements(relaxedService.Dispatcher));
+        await using var fixture = await Fixture.StartAsync(supervisedLimits: NewSupervisorLimits(), terminalFirst: true, effects: true,
+            service: relaxedService,
+            effectPlan: new FixtureRerunEffectPlan(), allocationLimits: relaxedOnePerTenant,
+            inProcessWorker: (input, _, _) => Interlocked.Exchange(ref failing, 0) == 1
+                ? throw new InvalidOperationException("provider unavailable")
+                : ValueTask.FromResult(input));
+
+        var parked = await StartSupervisedAsync(fixture);
+        var topology = relaxedOnePerTenant.RelaxedPriority!.Bind();
+        await using (var ensure = fixture.Database.CreateCommand(PostgresAllocator.EnsurePoolShardsSql))
+        {
+            ensure.Parameters.AddWithValue(fixture.PhysicalPool);
+            ensure.Parameters.AddWithValue(1);
+            ensure.Parameters.AddWithValue(relaxedOnePerTenant.Pool);
+            ensure.Parameters.AddWithValue(relaxedOnePerTenant.PerTenant);
+            ensure.Parameters.AddWithValue(0);
+            ensure.Parameters.AddWithValue(0);
+            ensure.Parameters.AddWithValue(relaxedOnePerTenant.OrderingIdentity);
+            ensure.Parameters.AddWithValue(RelaxedDispatchTopology.AlgorithmVersion);
+            ensure.Parameters.AddWithValue(topology.SizingInput);
+            ensure.Parameters.AddWithValue(topology.ExplicitSizing);
+            ensure.Parameters.AddWithValue(topology.StripeCount);
+            await ensure.ExecuteNonQueryAsync(ct);
+        }
+
+        var firstLaunch = (await fixture.Supervisor.AdvanceAsync(parked, ct)).LaunchId!.Value;
+        await Assert.That((await ReadClosedRetryAsync(fixture, parked, firstLaunch, ct)).RetryAt).IsNotNull();
+        await MakeRetryDueAsync(fixture, firstLaunch, ct);
+
+        var competing = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-test"), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+
+        var (reached, release) = fixture.Fault.Hold(ExecutionTransaction.Admit, "supervisor-launch-reserved");
+        var retryTask = fixture.Supervisor.AdvanceAsync(parked, ct);
+        await reached.WaitAsync(ct);
+
+        var grantTask = Task.Run(async () =>
+        {
+            await using var grant = fixture.Database.CreateCommand(PostgresAllocator.GrantRelaxedShardSql);
+            grant.Parameters.AddWithValue(fixture.PhysicalPool);
+            grant.Parameters.AddWithValue(0);
+            grant.Parameters.AddWithValue(4);
+            grant.Parameters.AddWithValue(0);
+            grant.Parameters.AddWithValue(TimeSpan.FromHours(1));
+            grant.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Interval, DBNull.Value);
+            grant.Parameters.AddWithValue(true);
+            grant.Parameters.AddWithValue(BatchLease);
+            int rows = 0;
+            await using var reader = await grant.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                rows++;
+            }
+
+            return rows;
+        }, ct);
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(150), ct);
+            await Assert.That(grantTask.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            release();
+            await retryTask;
+        }
+
+        var retried = await retryTask;
+        var grantedCount = await grantTask;
+
+        await Assert.That(retried.LaunchId).IsNotEqualTo(firstLaunch);
+        await Assert.That(grantedCount).IsEqualTo(0);
+        await Assert.That((await fixture.ReadVisitAsync(competing.InvocationId))?.Visit.WorkId).IsNull();
+
+        await using var cmd = fixture.Database.CreateCommand(
+            "SELECT coalesce(sum(active_count), 0)::integer FROM bifrost_allocation.pool_shard_key WHERE pool = $1 AND tenant = $2");
+        cmd.Parameters.AddWithValue(fixture.PhysicalPool);
+        cmd.Parameters.AddWithValue("tenant-test");
+        var activeCount = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
+        await Assert.That(activeCount).IsEqualTo(1);
+
+        await Assert.That(await AdvanceUntilSettledAsync(fixture, parked, ct)).IsEqualTo(SupervisorDisposition.Committed);
     }
 
     private static async Task<WorkflowSupervisorLaunch> ReadClosedRetryAsync(

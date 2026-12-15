@@ -1,1 +1,16 @@
 #nullable enable
+Bifrost.Client.BifrostWorkActionAuditClient.GetActionAuditAsync(Bifrost.Client.WorkDecisionTarget! target, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Contracts.JobActionAuditV1?>!
+*REMOVED*Bifrost.Client.BifrostWorkActionAuditClient.GetActionAuditAsync(Bifrost.Contracts.JobKeyV1! job, System.Guid workId, System.Guid decisionId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Contracts.JobActionAuditV1?>!
+Bifrost.Client.BifrostWorkReviewClient.ResolveReviewAsync(Bifrost.Client.WorkDecisionTarget! target, long expectedRevision, Bifrost.Execution.RemoteJobReviewOutcome outcome, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.RemoteJobWorkReviewResolution!>!
+*REMOVED*Bifrost.Client.BifrostWorkReviewClient.ResolveReviewAsync(Bifrost.Contracts.JobKeyV1! job, System.Guid workId, System.Guid decisionId, long expectedRevision, Bifrost.Execution.RemoteJobReviewOutcome outcome, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.RemoteJobWorkReviewResolution!>!
+Bifrost.Client.BifrostWorkStopClient.RequestStopAsync(Bifrost.Client.WorkDecisionTarget! target, long expectedRevision, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.RemoteJobWorkStop!>!
+Bifrost.Client.BifrostWorkStopClient.RequestStopAsync(Bifrost.Client.WorkDecisionTarget! target, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.RemoteJobWorkStop!>!
+*REMOVED*Bifrost.Client.BifrostWorkStopClient.RequestStopAsync(Bifrost.Contracts.JobKeyV1! job, System.Guid workId, System.Guid decisionId, long expectedRevision, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.RemoteJobWorkStop!>!
+*REMOVED*Bifrost.Client.BifrostWorkStopClient.RequestStopAsync(Bifrost.Contracts.JobKeyV1! job, System.Guid workId, System.Guid decisionId, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.RemoteJobWorkStop!>!
+Bifrost.Client.WorkDecisionTarget
+Bifrost.Client.WorkDecisionTarget.DecisionId.get -> System.Guid
+Bifrost.Client.WorkDecisionTarget.DecisionId.init -> void
+Bifrost.Client.WorkDecisionTarget.Job.get -> Bifrost.Contracts.JobKeyV1!
+Bifrost.Client.WorkDecisionTarget.Job.init -> void
+Bifrost.Client.WorkDecisionTarget.WorkId.get -> System.Guid
+Bifrost.Client.WorkDecisionTarget.WorkId.init -> void

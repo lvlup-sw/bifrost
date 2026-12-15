@@ -44,7 +44,7 @@ public class DockerWorkerIsolationBackendTests
             await Assert.That(container.GetProperty("Config").GetProperty("User").GetString()).IsEqualTo("65534:65534");
             string[] environment = container.GetProperty("Config").GetProperty("Env").EnumerateArray().Select(value => value.GetString()!).ToArray();
             await Assert.That(environment.Where(entry => entry.StartsWith("BIFROST_", StringComparison.Ordinal)))
-                .IsEquivalentTo(["BIFROST_REQUEST=/bifrost/request.json", "BIFROST_RESULT=/bifrost/out/result.json"]);
+                .IsEquivalentTo(["BIFROST_REQUEST=/bifrost/request.json", "BIFROST_RESULT=/bifrost/out/result.json", "BIFROST_OUTCOME=/bifrost/out/outcome.json"]);
         }
         finally
         {
@@ -204,6 +204,30 @@ public class DockerWorkerIsolationBackendTests
         await using var provider = services.BuildServiceProvider();
         await Assert.That(() => provider.GetRequiredService<IOptions<DockerWorkerIsolationOptions>>().Value)
             .Throws<OptionsValidationException>();
+    }
+
+    /// <summary>The portable worker outcome protocol round-trips deferrals and final failures with string enums.</summary>
+    /// <returns>A task.</returns>
+    [Test]
+    public async Task WorkerIsolationProtocol_Outcome_RoundTripsDeferredAndFinalFailure()
+    {
+        var retryAt = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var deferred = new IsolatedWorkerOutcome(IsolatedWorkerOutcomeKind.Deferred, retryAt, "rate-limited");
+        var deferredJson = JsonSerializer.Serialize(deferred, WorkerIsolationProtocol.Outcome);
+        await Assert.That(deferredJson).Contains("\"kind\":\"Deferred\"");
+        var parsedDeferred = JsonSerializer.Deserialize(deferredJson, WorkerIsolationProtocol.Outcome);
+        await Assert.That(parsedDeferred).IsEqualTo(deferred);
+
+        var finalFailure = new IsolatedWorkerOutcome(IsolatedWorkerOutcomeKind.FinalFailure, Reason: "invalid-payload");
+        var finalJson = JsonSerializer.Serialize(finalFailure, WorkerIsolationProtocol.Outcome);
+        await Assert.That(finalJson).Contains("\"kind\":\"FinalFailure\"");
+        var parsedFinal = JsonSerializer.Deserialize(finalJson, WorkerIsolationProtocol.Outcome);
+        await Assert.That(parsedFinal).IsEqualTo(finalFailure);
+
+        var shellDeferred = JsonSerializer.Deserialize(
+            "{\"kind\":\"deferred\",\"retryAt\":\"2099-01-01T00:00:00Z\",\"reason\":\"conformance-defer\"}",
+            WorkerIsolationProtocol.Outcome);
+        await Assert.That(shellDeferred).IsEqualTo(new IsolatedWorkerOutcome(IsolatedWorkerOutcomeKind.Deferred, retryAt, "conformance-defer"));
     }
 
     private static async Task StopAsync(DockerWorkerIsolationBackend backend, WorkerIsolationLaunch launch)

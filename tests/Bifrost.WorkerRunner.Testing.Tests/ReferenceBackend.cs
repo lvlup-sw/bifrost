@@ -106,6 +106,16 @@ internal sealed class ReferenceBackend(ReferenceProvider provider, BackendDefect
             return new IsolatedWorkerObservation(IsolatedWorkerState.Failed, 0);
         }
 
+        if (behavior == "defer")
+        {
+            return IsolatedWorkerObservation.Deferred(DateTimeOffset.UtcNow.AddMinutes(5), "reference-defer");
+        }
+
+        if (behavior == "finalfailure")
+        {
+            return IsolatedWorkerObservation.FinalFailure("reference-final", actualSpend: 0);
+        }
+
         byte[] bytes = Encoding.UTF8.GetBytes($$"""{"echo":"{{request.Input.GetProperty("nonce").GetString()}}"}""");
         string sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
         return new IsolatedWorkerObservation(IsolatedWorkerState.Succeeded, 0,

@@ -19,17 +19,21 @@ public sealed class BifrostWorkStopClient
         this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
 
     /// <summary>Records a stop or retrieves its original receipt after a retry.</summary>
-    public Task<RemoteJobWorkStop> RequestStopAsync(JobKeyV1 job, Guid workId, Guid decisionId, string reason,
-        CancellationToken cancellationToken = default) =>
-        this.SendStopAsync(job, workId, decisionId, null, reason, cancellationToken);
-
-    /// <summary>Stops work at the specified wire outcome revision or reports a conflict.</summary>
-    public Task<RemoteJobWorkStop> RequestStopAsync(JobKeyV1 job, Guid workId, Guid decisionId, long expectedRevision, string reason,
+    public Task<RemoteJobWorkStop> RequestStopAsync(WorkDecisionTarget target, string reason,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(target);
+        return this.SendStopAsync(target.Job, target.WorkId, target.DecisionId, null, reason, cancellationToken);
+    }
+
+    /// <summary>Stops work at the specified wire outcome revision or reports a conflict.</summary>
+    public Task<RemoteJobWorkStop> RequestStopAsync(WorkDecisionTarget target, long expectedRevision, string reason,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(target);
         ArgumentOutOfRangeException.ThrowIfNegative(expectedRevision);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(expectedRevision, 9_007_199_254_740_991L);
-        return this.SendStopAsync(job, workId, decisionId, expectedRevision, reason, cancellationToken);
+        return this.SendStopAsync(target.Job, target.WorkId, target.DecisionId, expectedRevision, reason, cancellationToken);
     }
 
     private async Task<RemoteJobWorkStop> SendStopAsync(JobKeyV1 job, Guid workId, Guid decisionId, long? expectedRevision, string reason,
