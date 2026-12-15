@@ -1,0 +1,22 @@
+fdatasync 28.0 -> 40.0 us (drift 43%)  ** SESSION INVALID: check disk drift and cell qualification **
+srv:64                 a90ae807       median     1216.2  [1149.2..1377.7]  x1.000  cv 0.120  baseline   worker_cpu_ms=1.489  store_cpu_ms=0.487  wal_b=4156.1  stmts=0.5  commits=0.766
+srv:64                 pr573          median     1384.6  [1331.6..1558.4]  x1.138  cv 0.120  no-signal  worker_cpu_ms=1.328  store_cpu_ms=0.461  wal_b=4142.9  stmts=0.375  commits=0.469
+srv:64                 pr580          median     2203.8  [1781.5..2615.3]  x1.812  cv 0.120  keep       worker_cpu_ms=0.665  store_cpu_ms=0.396  wal_b=4148.8  stmts=0.391  commits=0.359
+srv:2048               a90ae807       median     2487.1  [2344.1..2678.6]  x1.000  cv 0.050  baseline   worker_cpu_ms=0.705  store_cpu_ms=0.299  wal_b=4135.5  stmts=0.519  commits=0.024
+srv:2048               pr573          median     2743.8  [2611.3..2843.3]  x1.103  cv 0.050  keep       worker_cpu_ms=0.663  store_cpu_ms=0.256  wal_b=4119.7  stmts=0.295  commits=0.017
+srv:2048               pr580          median     3619.0  [3505.9..3787.4]  x1.455  cv 0.050  keep       worker_cpu_ms=0.505  store_cpu_ms=0.251  wal_b=4108.8  stmts=0.312  commits=0.018
+srv:20000              a90ae807       median     3268.7  [2797.4..3283.4]  x1.000  cv 0.273  baseline   worker_cpu_ms=0.571  store_cpu_ms=0.285  wal_b=4140.5  stmts=0.515  commits=0.509
+srv:20000              pr573          median     2652.7  [1876.8..3705.6]  x0.812  cv 0.273  regress    worker_cpu_ms=0.546  store_cpu_ms=0.469  wal_b=4167.8  stmts=0.277  commits=0.243
+srv:20000              pr580          median     4168.1  [1823.0..4358.4]  x1.275  cv 0.273  no-signal  worker_cpu_ms=0.448  store_cpu_ms=0.238  wal_b=4122.0  stmts=0.294  commits=0.247
+srvdrain:64            a90ae807       median     1544.9  [1486.8..1588.0]  x1.000  cv 0.062  baseline   worker_cpu_ms=0.592  store_cpu_ms=0.953  wal_b=862.1  stmts=1.172  commits=4.719
+srvdrain:64            pr573          median     2982.4  [2689.2..3179.7]  x1.930  cv 0.062  keep       worker_cpu_ms=0.432  store_cpu_ms=0.217  wal_b=799.7  stmts=0.109  commits=0.031
+srvdrain:64            pr580          median     2938.5  [2627.9..3121.6]  x1.902  cv 0.062  keep       worker_cpu_ms=0.425  store_cpu_ms=0.239  wal_b=799.4  stmts=0.109  commits=0.031
+srvdrain:20000         a90ae807       median     9088.9  [6704.9..9168.2]  x1.000  cv 0.110  baseline   worker_cpu_ms=0.123  store_cpu_ms=0.111  wal_b=918.6  stmts=1.032  commits=0.937
+srvdrain:20000         pr573          median    10693.2  [10473.4..10792.1]  x1.177  cv 0.110  no-signal  worker_cpu_ms=0.082  store_cpu_ms=0.068  wal_b=810.4  stmts=0.032  commits=0.015
+srvdrain:20000         pr580          median    10614.0  [10269.8..10737.6]  x1.168  cv 0.110  no-signal  worker_cpu_ms=0.084  store_cpu_ms=0.069  wal_b=811.3  stmts=0.032  commits=0.015
+emb:64                 a90ae807       median     2002.7  [1770.1..2042.1]  x1.000  cv 0.116  baseline   worker_cpu_ms=0.672  store_cpu_ms=0.463  wal_b=4471.9  stmts=0.328  commits=0.078
+emb:64                 pr573          median     2098.6  [1868.4..2258.6]  x1.048  cv 0.116  no-signal  worker_cpu_ms=0.708  store_cpu_ms=0.47  wal_b=4400.0  stmts=0.328  commits=0.078
+emb:64                 pr580          median     1973.0  [1707.6..2418.8]  x0.985  cv 0.116  no-signal  worker_cpu_ms=0.711  store_cpu_ms=0.484  wal_b=4417.1  stmts=0.391  commits=0.078
+emb:2048               a90ae807       median     4498.2  [3857.7..4704.2]  x1.000  cv 0.067  baseline   worker_cpu_ms=0.236  store_cpu_ms=0.219  wal_b=4302.2  stmts=0.182  commits=0.01
+emb:2048               pr573          median     4608.9  [4458.4..4675.5]  x1.025  cv 0.067  no-signal  worker_cpu_ms=0.233  store_cpu_ms=0.213  wal_b=4343.2  stmts=0.175  commits=0.008
+emb:2048               pr580          median     4625.1  [4564.5..4667.9]  x1.028  cv 0.067  no-signal  worker_cpu_ms=0.23  store_cpu_ms=0.213  wal_b=4344.5  stmts=0.182  commits=0.008
