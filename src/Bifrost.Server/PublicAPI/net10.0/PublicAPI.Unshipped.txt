@@ -1,3 +1,4 @@
 #nullable enable
 Bifrost.Server.MeteredHttpWorkerRegistration
+Bifrost.Server.ServerWorkflowRuntime.StartWorkflowBatchAsync(string! tenant, System.Collections.Generic.IReadOnlyList<Bifrost.Server.ServerWorkflowStartRequest!>! requests, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Bifrost.Server.ServerWorkflowSnapshot!>!>
 static Bifrost.Server.MeteredHttpWorkerRegistration.AddMeteredHttpHandler<TRequest, TResult>(this Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder! workers, Bifrost.Contracts.JobHandle<TRequest, TResult>! job, string! operationPolicy, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TResult>! resultType) -> Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder!

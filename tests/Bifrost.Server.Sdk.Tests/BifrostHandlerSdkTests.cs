@@ -83,6 +83,14 @@ public sealed class BifrostHandlerSdkTests
         var metered = request with { OperationPolicy = "reentry-v1", OperationActivationId = "active" };
         await Assert.That(await PostAsync("executeMetered", metered with { JobName = "legacy" })).IsEqualTo(HttpStatusCode.Conflict);
         await Assert.That(await PostAsync("executeMetered", metered with { OperationPolicy = "stale" })).IsEqualTo(HttpStatusCode.Conflict);
+        await using var unsignedWorker = await StartSdkWorkerAsync(
+            options => options.DeploymentName = "session-worker",
+            registry => registry.AddMeteredJobHandler<int, int>("metered", 1, new() { OperationPolicy = "reentry-v1", ActivationId = "active", InputSchemaId = "number", ResultSchemaId = "number" }, Handle),
+            null);
+        using var unsignedClient = CreateHttp2Client(unsignedWorker.BaseUri);
+        using var command = new StringContent(JsonSerializer.Serialize(request, WireOptions) + "\n");
+        using var session = await unsignedClient.PostAsync("/bifrost/v1/steps:session", command);
+        await Assert.That(session.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
         await Assert.That(calls).IsZero();
         await Assert.That(await PostAsync("executeMetered", metered)).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(calls).IsEqualTo(1);
@@ -839,6 +847,61 @@ public sealed class BifrostHandlerSdkTests
         intentCmd.Parameters.AddWithValue(workId);
         intentCmd.Parameters.AddWithValue(leaseId);
         await intentCmd.ExecuteNonQueryAsync();
+    }
+
+    [Test]
+    public async Task DiscoveryAdvertisesFusedStepSessionCapabilityAndWorkflowStartsUnlessHmacSigningOrDisabled()
+    {
+        await using var defaultWorker = await StartSdkWorkerAsync(
+            configureOptions: opts => opts.DeploymentName = "sdk-cap-default",
+            configureHandlers: registry =>
+            {
+                registry
+                    .AddPortableServiceJson("""{"format":1,"service":"orders","version":1}""")
+                    .AddWorkflowStartDescriptor(new HandlerWorkflowStartDescriptorV1
+                    {
+                        WorkflowName = "checkout",
+                        WorkflowVersion = 1,
+                        StateSchemaId = "orders.state",
+                        StateSchemaVersion = 1,
+                        EntryNode = "charge",
+                        JobName = "charge-card",
+                        JobVersion = 1,
+                        RequestSchemaId = "orders.charge",
+                        OperationKey = "op-charge",
+                        InputJsonPointer = "/payment",
+                    });
+            },
+            resolveLateServerUri: null);
+
+        using var defaultClient = CreateHttp2Client(defaultWorker.BaseUri);
+        using var resp = await defaultClient.GetAsync("/bifrost/v1/discovery");
+        await Assert.That(resp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var manifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(await resp.Content.ReadAsStringAsync(), WireOptions);
+        await Assert.That(manifest).IsNotNull();
+        await Assert.That(manifest!.Capabilities).IsNotNull();
+        await Assert.That(manifest.Capabilities!).Contains("fused-step-session.v1");
+        await Assert.That(manifest.WorkflowStarts).IsNotNull();
+        await Assert.That(manifest.WorkflowStarts![0].InputJsonPointer).IsEqualTo("/payment");
+
+        await using var disabledWorker = await StartSdkWorkerAsync(
+            configureOptions: opts =>
+            {
+                opts.DeploymentName = "sdk-cap-disabled";
+                opts.EnableFusedStepSession = false;
+            },
+            configureHandlers: registry => registry.AddPortableServiceJson("""{"format":1,"service":"orders","version":1}"""),
+            resolveLateServerUri: null);
+
+        using var disabledClient = CreateHttp2Client(disabledWorker.BaseUri);
+        using var disabledResp = await disabledClient.GetAsync("/bifrost/v1/discovery");
+        await Assert.That(disabledResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var disabledManifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(await disabledResp.Content.ReadAsStringAsync(), WireOptions);
+        await Assert.That(disabledManifest).IsNotNull();
+        await Assert.That(disabledManifest!.Capabilities).IsNull();
+
+        using var badSessionResp = await disabledClient.PostAsync("/bifrost/v1/steps:session", JsonContent(new { }));
+        await Assert.That(badSessionResp.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
     }
 
     private static async Task RotateActiveAllocatorLeaseAsync(

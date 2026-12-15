@@ -263,6 +263,42 @@ public static class BifrostServerRegistration
             }
         });
 
+        group.MapPost("/workflows:start-batch", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
+        {
+            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.workflow_start_batch");
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
+            {
+                return authFailure;
+            }
+
+            var requests = await JsonSerializer.DeserializeAsync<ServerWorkflowStartRequest[]>(http.Request.Body, WireOptions, cancellationToken);
+            if (requests is null ||
+                Array.Exists(requests, request =>
+                    request is null ||
+                    string.IsNullOrWhiteSpace(request.WorkflowName) ||
+                    request.WorkflowVersion < 1 ||
+                    string.IsNullOrWhiteSpace(request.Scope) ||
+                    request.InitialState is null))
+            {
+                return Results.BadRequest();
+            }
+
+            try
+            {
+                var snapshots = await runtime.StartWorkflowBatchAsync(tenant, requests, cancellationToken);
+                return Results.Json(new { snapshots }, WireOptions, statusCode: StatusCodes.Status201Created);
+            }
+            catch (ArgumentException invalid)
+            {
+                return Results.BadRequest(new { error = invalid.Message });
+            }
+            catch (DeploymentConflictException conflict)
+            {
+                return Results.Conflict(new { error = conflict.Message });
+            }
+        });
+
         group.MapPost("/workflows:signal-with-start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.signal_with_start");
@@ -882,21 +918,26 @@ public static class BifrostServerRegistration
 
         services.AddSingleton(provider =>
         {
-            var client = CreateHttp2Client(options, provider.GetService<TimeProvider>());
+            var clock = provider.GetService<TimeProvider>();
+            var clients = CreateStripedHttp2Clients(options, clock);
+            bool allowDuplexSessions = options.HandlerTransportSigningKey.IsEmpty &&
+                options.HandlerHttpMessageHandlerFactory is null;
             return new HttpStepExecutor(
-                client,
+                clients,
                 ownsHttpClient: true,
                 provider.GetRequiredService<IServerHandlerEndpointResolver>(),
                 provider.GetRequiredService<ServerStepStore>(),
-                provider.GetRequiredService<ServerLeaseTokenCodec>());
+                provider.GetRequiredService<ServerLeaseTokenCodec>(),
+                allowDuplexSessions);
         });
         services.Replace(ServiceDescriptor.Singleton<IStepExecutor>(provider => provider.GetRequiredService<HttpStepExecutor>()));
 
         services.AddSingleton(provider =>
         {
-            var client = CreateHttp2Client(options, provider.GetService<TimeProvider>());
+            var clock = provider.GetService<TimeProvider>();
+            var clients = CreateStripedHttp2Clients(options, clock);
             return new HttpRemoteContinuationBindings(
-                client,
+                clients,
                 ownsHttpClient: true,
                 provider.GetRequiredService<IServerHandlerEndpointResolver>(),
                 options.MaxBindingBatchSize,
@@ -1098,6 +1139,9 @@ public static class BifrostServerRegistration
 
         return null;
     }
+
+    private static HttpClient[] CreateStripedHttp2Clients(BifrostServerOptions options, TimeProvider? timeProvider) =>
+        [CreateHttp2Client(options, timeProvider)];
 
     private static HttpClient CreateHttp2Client(BifrostServerOptions options, TimeProvider? timeProvider)
     {

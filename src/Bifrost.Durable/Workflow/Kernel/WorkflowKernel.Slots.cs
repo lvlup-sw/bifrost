@@ -35,12 +35,17 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     }
 
     internal bool IsActiveAndQueuedBelowRoundMinimum() =>
-        this.IsActiveAndQueuedBelowRoundMinimum(out _);
+        this.IsActiveAndQueuedBelowThreshold(this.EffectiveLowDepthBypassThreshold, out _);
 
-    internal bool IsActiveAndQueuedBelowRoundMinimum(out int activeLeases)
+    internal bool IsActiveAndQueuedBelowRoundMinimum(out int activeLeases) =>
+        this.IsActiveAndQueuedBelowThreshold(this.EffectiveLowDepthBypassThreshold, out activeLeases);
+
+    internal bool IsActiveAndQueuedBelowRoundCoupling() =>
+        this.IsActiveAndQueuedBelowThreshold(this.EffectiveRoundCouplingMinimumStarts, out _);
+
+    private bool IsActiveAndQueuedBelowThreshold(int roundMin, out int activeLeases)
     {
         activeLeases = 0;
-        int roundMin = LaneRoundMinimumStarts;
         if (roundMin <= 0)
         {
             return false;
@@ -483,7 +488,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 Volatile.Write(ref this.lastStartBatchCount, startBatch.Count);
             }
 
-            int roundMinimum = LaneRoundMinimumStarts;
+            int roundMinimum = this.EffectiveRoundCouplingMinimumStarts;
             var round = roundMinimum > 0 && startBatch.Count >= roundMinimum
                 ? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)
                 : null;

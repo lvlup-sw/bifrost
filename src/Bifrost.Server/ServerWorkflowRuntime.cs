@@ -638,6 +638,17 @@ public sealed partial class ServerWorkflowRuntime
                 ? request.PrecomputedStart
                 : request.PrecomputedStart with { LoopIterations = snappedLoops };
         }
+        else if (this.remoteBindings.TrySynthesizeWorkflowStart(
+                     tenant,
+                     binding.DeploymentId,
+                     request.WorkflowName,
+                     request.WorkflowVersion,
+                     request.InitialState,
+                     validatedInitial.Payload,
+                     out var synthesizedStart))
+        {
+            continuation = synthesizedStart;
+        }
         else
         {
             var evalResult = await this.remoteBindings.EvaluateItemAsync(
@@ -700,6 +711,50 @@ public sealed partial class ServerWorkflowRuntime
     }
 
     /// <summary>
+    /// Starts a batch of durable workflow runs concurrently (<c>POST /bifrost/v1/workflows:start-batch</c>),
+    /// coalescing admission into batched kernel commits while returning snapshots ordered to match <paramref name="requests"/>.
+    /// </summary>
+    /// <param name="tenant">The authorized tenant.</param>
+    /// <param name="requests">The batch of workflow start requests.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The committed initial workflow snapshots in request order.</returns>
+    public async ValueTask<IReadOnlyList<ServerWorkflowSnapshot>> StartWorkflowBatchAsync(
+        string tenant,
+        IReadOnlyList<ServerWorkflowStartRequest> requests,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentNullException.ThrowIfNull(requests);
+        int count = requests.Count;
+        if (count == 0)
+        {
+            return [];
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            var item = requests[i];
+            ArgumentNullException.ThrowIfNull(item);
+            ArgumentException.ThrowIfNullOrWhiteSpace(item.WorkflowName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(item.Scope);
+            this.ValidateStateEnvelope(item.InitialState);
+        }
+
+        if (count == 1)
+        {
+            return [await this.StartWorkflowAsync(tenant, requests[0], cancellationToken)];
+        }
+
+        var tasks = new Task<ServerWorkflowSnapshot>[count];
+        for (int i = 0; i < count; i++)
+        {
+            tasks[i] = this.StartWorkflowAsync(tenant, requests[i], cancellationToken).AsTask();
+        }
+
+        return await Task.WhenAll(tasks);
+    }
+
+    /// <summary>
     /// Atomically starts a workflow run with an initial signal or delivers the signal to the existing active run
     /// (<c>POST /bifrost/v1/workflows:signal-with-start</c>).
     /// </summary>
@@ -714,35 +769,54 @@ public sealed partial class ServerWorkflowRuntime
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentNullException.ThrowIfNull(request);
-        this.ValidateStateEnvelope(request.InitialState);
+        var validatedInitial = this.ValidateAndPrepareStateEnvelope(request.InitialState);
 
         var existing = await this.QueryWorkflowStateAsync(tenant, request.WorkflowName, request.WorkflowVersion, request.Scope, cancellationToken);
         if (existing is null)
         {
             var binding = await this.ResolveWorkflowBindingAsync(tenant, request.WorkflowName, request.WorkflowVersion, request.DeploymentId, cancellationToken);
-            var startEval = await this.remoteBindings.EvaluateItemAsync(
-                tenant,
-                binding.DeploymentId,
-                binding.GraphDigest,
-                new BindingEvaluateItemV1
-                {
-                    ItemId = Guid.CreateVersion7().ToString("N"),
-                    EvaluateKind = BindingEvaluateKindV1.WorkflowStart,
-                    WorkflowName = request.WorkflowName,
-                    WorkflowVersion = request.WorkflowVersion,
-                    ExpectedRunRevision = 0,
-                    CurrentState = request.InitialState,
-                    Arguments = [],
-                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
-                    EvaluatedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-                },
-                cancellationToken);
-            if (!startEval.Succeeded || startEval.Continuation is null)
+            SpeculativeContinuationV1 startContinuation;
+            ValidatedStateEnvelope validatedStartNext;
+            if (this.remoteBindings.TrySynthesizeWorkflowStart(
+                    tenant,
+                    binding.DeploymentId,
+                    request.WorkflowName,
+                    request.WorkflowVersion,
+                    request.InitialState,
+                    validatedInitial.Payload,
+                    out var synthesizedStart))
             {
-                throw new InvalidOperationException($"SignalWithStart initial evaluation failed: {startEval.ErrorMessage}");
+                startContinuation = synthesizedStart;
+                validatedStartNext = validatedInitial;
+            }
+            else
+            {
+                var startEval = await this.remoteBindings.EvaluateItemAsync(
+                    tenant,
+                    binding.DeploymentId,
+                    binding.GraphDigest,
+                    new BindingEvaluateItemV1
+                    {
+                        ItemId = Guid.CreateVersion7().ToString("N"),
+                        EvaluateKind = BindingEvaluateKindV1.WorkflowStart,
+                        WorkflowName = request.WorkflowName,
+                        WorkflowVersion = request.WorkflowVersion,
+                        ExpectedRunRevision = 0,
+                        CurrentState = request.InitialState,
+                        Arguments = [],
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        EvaluatedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    },
+                    cancellationToken);
+                if (!startEval.Succeeded || startEval.Continuation is null)
+                {
+                    throw new InvalidOperationException($"SignalWithStart initial evaluation failed: {startEval.ErrorMessage}");
+                }
+
+                startContinuation = startEval.Continuation;
+                validatedStartNext = this.ValidateAndPrepareStateEnvelope(startContinuation.NextState);
             }
 
-            var validatedStartNext = this.ValidateAndPrepareStateEnvelope(startEval.Continuation.NextState);
             var signal = new ServerWorkflowSignalRequest
             {
                 SignalName = request.SignalName,
@@ -756,7 +830,7 @@ public sealed partial class ServerWorkflowRuntime
                 request.Scope,
                 request.SignalDeduplicationId,
                 binding,
-                startEval.Continuation,
+                startContinuation,
                 validatedStartNext,
                 signal,
                 cancellationToken);
@@ -1178,286 +1252,374 @@ public sealed partial class ServerWorkflowRuntime
         int cachedJobVer = 0;
         string? cachedExecDigest = null;
         ActivatedJobExecutable? cachedExecutable = null;
+        HttpStepExecutor.StepSession? openSession = null;
+        bool omitSpeculativeEchoOnContinue = false;
 
-        while (true)
+        try
         {
-            int attemptNumber = currentGrant.KernelLease
-                ? kernelAttemptNumber
-                : this.attemptCounts.AddOrUpdate(
-                    (currentGrant.Tenant, currentGrant.InvocationId),
-                    1,
-                    static (_, prior) => prior + 1);
-
-            Guid effectGuid = currentPayload.ParsedEffectId != Guid.Empty
-                ? currentPayload.ParsedEffectId
-                : (Guid.TryParse(currentPayload.EffectScope, out Guid parsedEffect) ? parsedEffect : currentGrant.InvocationId);
-            string? preFormattedEffectScope = currentPayload.ParsedEffectId != Guid.Empty
-                ? currentPayload.EffectScope
-                : (effectGuid != currentGrant.InvocationId && currentPayload.EffectScope is { Length: 32 } ? currentPayload.EffectScope : null);
-            string addressScope;
-            if (!string.IsNullOrWhiteSpace(currentPayload.WorkflowName) && !string.IsNullOrWhiteSpace(currentPayload.WorkflowScope))
+            while (true)
             {
-                int wfVer = currentPayload.EffectiveWorkflowVersion;
-                if (cachedAddressScope is null ||
-                    cachedWfVer != wfVer ||
-                    !string.Equals(cachedWfName, currentPayload.WorkflowName, StringComparison.Ordinal) ||
-                    !string.Equals(cachedWfScope, currentPayload.WorkflowScope, StringComparison.Ordinal))
+                int attemptNumber = currentGrant.KernelLease
+                    ? kernelAttemptNumber
+                    : this.attemptCounts.AddOrUpdate(
+                        (currentGrant.Tenant, currentGrant.InvocationId),
+                        1,
+                        static (_, prior) => prior + 1);
+
+                Guid effectGuid = currentPayload.ParsedEffectId != Guid.Empty
+                    ? currentPayload.ParsedEffectId
+                    : (Guid.TryParse(currentPayload.EffectScope, out Guid parsedEffect) ? parsedEffect : currentGrant.InvocationId);
+                string? preFormattedEffectScope = currentPayload.ParsedEffectId != Guid.Empty
+                    ? currentPayload.EffectScope
+                    : (effectGuid != currentGrant.InvocationId && currentPayload.EffectScope is { Length: 32 } ? currentPayload.EffectScope : null);
+                string addressScope;
+                if (!string.IsNullOrWhiteSpace(currentPayload.WorkflowName) && !string.IsNullOrWhiteSpace(currentPayload.WorkflowScope))
                 {
-                    cachedWfName = currentPayload.WorkflowName;
-                    cachedWfVer = wfVer;
-                    cachedWfScope = currentPayload.WorkflowScope;
-                    cachedAddressScope = FormatWorkflowAllocatorScope(cachedWfName, wfVer, cachedWfScope);
+                    int wfVer = currentPayload.EffectiveWorkflowVersion;
+                    if (cachedAddressScope is null ||
+                        cachedWfVer != wfVer ||
+                        !string.Equals(cachedWfName, currentPayload.WorkflowName, StringComparison.Ordinal) ||
+                        !string.Equals(cachedWfScope, currentPayload.WorkflowScope, StringComparison.Ordinal))
+                    {
+                        cachedWfName = currentPayload.WorkflowName;
+                        cachedWfVer = wfVer;
+                        cachedWfScope = currentPayload.WorkflowScope;
+                        cachedAddressScope = FormatWorkflowAllocatorScope(cachedWfName, wfVer, cachedWfScope);
+                    }
+
+                    addressScope = cachedAddressScope;
+                }
+                else
+                {
+                    addressScope = currentPayload.WorkflowScope ?? this.SharedStandaloneJobScope;
                 }
 
-                addressScope = cachedAddressScope;
-            }
-            else
-            {
-                addressScope = currentPayload.WorkflowScope ?? this.SharedStandaloneJobScope;
-            }
+                long generation = Math.Max(1L, currentPayload.EffectiveGeneration);
+                string? effectiveDeploymentId = !string.IsNullOrWhiteSpace(currentPayload.DeploymentId)
+                    ? currentPayload.DeploymentId
+                    : this.deploymentRegistry is not null
+                        ? await this.deploymentRegistry.TryResolveJobDeploymentForNewStartAsync(
+                            currentGrant.Tenant,
+                            currentPayload.JobName,
+                            currentPayload.JobVersion,
+                            null,
+                            cancellationToken)
+                        : null;
 
-            long generation = Math.Max(1L, currentPayload.EffectiveGeneration);
-            string? effectiveDeploymentId = !string.IsNullOrWhiteSpace(currentPayload.DeploymentId)
-                ? currentPayload.DeploymentId
-                : this.deploymentRegistry is not null
-                    ? await this.deploymentRegistry.TryResolveJobDeploymentForNewStartAsync(
-                        currentGrant.Tenant,
-                        currentPayload.JobName,
-                        currentPayload.JobVersion,
-                        null,
-                        cancellationToken)
-                    : null;
-
-            string effectiveGraphDigest = currentPayload.EffectiveGraphDigest;
-            if (cachedExecutable is null ||
-                cachedJobVer != currentPayload.JobVersion ||
-                !string.Equals(cachedJobName, currentPayload.JobName, StringComparison.Ordinal) ||
-                !string.Equals(cachedExecDigest, effectiveGraphDigest, StringComparison.Ordinal))
-            {
-                cachedJobName = currentPayload.JobName;
-                cachedJobVer = currentPayload.JobVersion;
-                cachedExecDigest = effectiveGraphDigest;
-                cachedExecutable = new ActivatedJobExecutable(
-                    new VersionedKey(cachedJobName, cachedJobVer),
-                    cachedJobName,
-                    effectiveGraphDigest,
-                    effectiveGraphDigest,
-                    effectiveGraphDigest,
-                    effectiveGraphDigest);
-            }
-
-            var stepRequest = new StepExecutionRequest
-            {
-                Address = new DispatchAddress(currentGrant.Tenant, addressScope, generation, currentGrant.InvocationId),
-                WorkId = currentGrant.WorkId,
-                LeaseId = currentLease.LeaseId,
-                AttemptId = Guid.CreateVersion7(),
-                EffectId = effectGuid,
-                ActivationId = effectiveDeploymentId ?? "server-v1",
-                GraphDigest = effectiveGraphDigest,
-                Executable = cachedExecutable,
-                OperationKey = currentPayload.OperationKey,
-                InputSchema = currentPayload.RequestSchemaId ?? "bifrost.json",
-                InputUtf8 = ReadOnlyMemory<byte>.Empty,
-                ResultSchema = "bifrost.json",
-                ExecutionDeadline = currentLease.ExpiresAt,
-                ExpectedRunRevision = currentPayload.ContinuationContext?.ExpectedRunRevision,
-            };
-
-            bool workflowStep = string.Equals(currentPayload.Kind, "workflow-step", StringComparison.Ordinal) &&
-                currentPayload.WorkflowName is not null &&
-                currentPayload.WorkflowScope is not null;
-            bool checkSuccessInBatch = !workflowStep && fromDispatcherWorker;
-            bool checkSuccessInLane = (workflowStep && currentGrant.KernelLease) || checkSuccessInBatch;
-            attempt.Reset();
-            var stepOutcome = await this.stepExecutor.ExecuteCoreInternalAsync(
-                stepRequest,
-                attemptNumber,
-                effectiveDeploymentId,
-                currentPayload.ContinuationContext,
-                currentPayload.Input,
-                checkSuccessInLane,
-                attempt,
-                cancellationToken,
-                hydratePriorMemos: currentPayload.HydratePriorMemos,
-                preFormattedEffectScope: preFormattedEffectScope);
-            var speculative = attempt.Continuation;
-
-            if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Superseded)
-            {
-                await this.LeaveLanesAsync(grant, currentGrant, currentLease, fromDispatcherWorker);
-                return stepOutcome.Outcome;
-            }
-
-            if (attempt.Retryable &&
-                stepOutcome.Outcome.Kind == AllocationOutcomeKind.Failed &&
-                attemptNumber < 4)
-            {
-                AllocationLease? rotatedLease = null;
-                if (currentGrant.KernelLease)
+                string effectiveGraphDigest = currentPayload.EffectiveGraphDigest;
+                if (cachedExecutable is null ||
+                    cachedJobVer != currentPayload.JobVersion ||
+                    !string.Equals(cachedJobName, currentPayload.JobName, StringComparison.Ordinal) ||
+                    !string.Equals(cachedExecDigest, effectiveGraphDigest, StringComparison.Ordinal))
                 {
-                    rotatedLease = await this.kernel.TryRotateKernelLeaseForRetryAsync(currentGrant, currentLease, DescribeRun(currentPayload), cancellationToken);
+                    cachedJobName = currentPayload.JobName;
+                    cachedJobVer = currentPayload.JobVersion;
+                    cachedExecDigest = effectiveGraphDigest;
+                    cachedExecutable = new ActivatedJobExecutable(
+                        new VersionedKey(cachedJobName, cachedJobVer),
+                        cachedJobName,
+                        effectiveGraphDigest,
+                        effectiveGraphDigest,
+                        effectiveGraphDigest,
+                        effectiveGraphDigest);
                 }
 
-                rotatedLease ??= await this.TryRotateStepLeaseForRetryAsync(
-                    currentGrant.Tenant,
-                    currentGrant.WorkId,
-                    currentLease.LeaseId,
-                    currentLease.Payload,
-                    workflowStep ? currentPayload : null,
-                    cancellationToken);
-                if (rotatedLease is not null)
+                var stepRequest = new StepExecutionRequest
                 {
-                    grant.ActiveLeaseOverride = (currentGrant.WorkId, rotatedLease.LeaseId);
-                    currentLease = rotatedLease;
-                    currentPayload = currentPayload with { HydratePriorMemos = true };
+                    Address = new DispatchAddress(currentGrant.Tenant, addressScope, generation, currentGrant.InvocationId),
+                    WorkId = currentGrant.WorkId,
+                    LeaseId = currentLease.LeaseId,
+                    AttemptId = Guid.CreateVersion7(),
+                    EffectId = effectGuid,
+                    ActivationId = effectiveDeploymentId ?? "server-v1",
+                    GraphDigest = effectiveGraphDigest,
+                    Executable = cachedExecutable,
+                    OperationKey = currentPayload.OperationKey,
+                    InputSchema = currentPayload.RequestSchemaId ?? "bifrost.json",
+                    InputUtf8 = ReadOnlyMemory<byte>.Empty,
+                    ResultSchema = "bifrost.json",
+                    ExecutionDeadline = currentLease.ExpiresAt,
+                    ExpectedRunRevision = currentPayload.ContinuationContext?.ExpectedRunRevision,
+                };
+
+                bool workflowStep = string.Equals(currentPayload.Kind, "workflow-step", StringComparison.Ordinal) &&
+                    currentPayload.WorkflowName is not null &&
+                    currentPayload.WorkflowScope is not null;
+                bool checkSuccessInBatch = !workflowStep && fromDispatcherWorker;
+                bool checkSuccessInLane = (workflowStep && currentGrant.KernelLease) || checkSuccessInBatch;
+                attempt.Reset();
+
+                if (openSession is not null &&
+                    (!workflowStep ||
+                     currentPayload.ContinuationContext is null ||
+                     !string.Equals(openSession.DeploymentId, effectiveDeploymentId, StringComparison.Ordinal)))
+                {
+                    await openSession.DisposeAsync();
+                    openSession = null;
+                    omitSpeculativeEchoOnContinue = false;
+                }
+
+                StepExecutionOutcome stepOutcome;
+                if (openSession is not null)
+                {
+                    bool omitEcho = omitSpeculativeEchoOnContinue &&
+                        attemptNumber == 1 &&
+                        !currentPayload.HydratePriorMemos;
+                    omitSpeculativeEchoOnContinue = false;
+                    (stepOutcome, bool keepOpen) = await openSession.ContinueAsync(
+                        stepRequest,
+                        attemptNumber,
+                        currentPayload.ContinuationContext!,
+                        currentPayload.Input,
+                        checkSuccessInLane,
+                        attempt,
+                        cancellationToken,
+                        hydratePriorMemos: currentPayload.HydratePriorMemos,
+                        preFormattedEffectScope: preFormattedEffectScope,
+                        omitSpeculativeEcho: omitEcho);
+                    if (!keepOpen)
+                    {
+                        await openSession.DisposeAsync();
+                        openSession = null;
+                    }
+                }
+                else if (workflowStep &&
+                         this.stepExecutor.CanUseFusedStepSession(
+                             currentGrant.Tenant,
+                             effectiveDeploymentId,
+                             currentPayload.ContinuationContext))
+                {
+                    (stepOutcome, openSession) = await this.stepExecutor.ExecuteOrOpenSessionAsync(
+                        stepRequest,
+                        attemptNumber,
+                        effectiveDeploymentId,
+                        currentPayload.ContinuationContext!,
+                        currentPayload.Input,
+                        checkSuccessInLane,
+                        attempt,
+                        cancellationToken,
+                        hydratePriorMemos: currentPayload.HydratePriorMemos,
+                        preFormattedEffectScope: preFormattedEffectScope);
+                }
+                else
+                {
+                    stepOutcome = await this.stepExecutor.ExecuteCoreInternalAsync(
+                        stepRequest,
+                        attemptNumber,
+                        effectiveDeploymentId,
+                        currentPayload.ContinuationContext,
+                        currentPayload.Input,
+                        checkSuccessInLane,
+                        attempt,
+                        cancellationToken,
+                        hydratePriorMemos: currentPayload.HydratePriorMemos,
+                        preFormattedEffectScope: preFormattedEffectScope);
+                }
+
+                var speculative = attempt.Continuation;
+
+                if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Superseded)
+                {
+                    await this.LeaveLanesAsync(grant, currentGrant, currentLease, fromDispatcherWorker);
+                    return stepOutcome.Outcome;
+                }
+
+                if (attempt.Retryable &&
+                    stepOutcome.Outcome.Kind == AllocationOutcomeKind.Failed &&
+                    attemptNumber < 4)
+                {
+                    if (openSession is not null)
+                    {
+                        await openSession.DisposeAsync();
+                        openSession = null;
+                    }
+
+                    AllocationLease? rotatedLease = null;
                     if (currentGrant.KernelLease)
                     {
-                        kernelAttemptNumber = attemptNumber + 1;
+                        rotatedLease = await this.kernel.TryRotateKernelLeaseForRetryAsync(currentGrant, currentLease, DescribeRun(currentPayload), cancellationToken);
                     }
 
-                    await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken);
-                    continue;
-                }
-            }
-
-            if (stepOutcome.YieldRecheckAt is { } recheckAt)
-            {
-                if (currentGrant.KernelLease)
-                {
-                    this.attemptCounts[(currentGrant.Tenant, currentGrant.InvocationId)] = attemptNumber;
-                    if (await this.kernel.TryYieldKernelLeaseAsync(currentGrant, currentLease, DescribeRun(currentPayload), recheckAt, cancellationToken))
-                    {
-                        return new AllocationOutcome(AllocationOutcomeKind.None, Reason: stepOutcome.YieldReason);
-                    }
-                }
-
-                await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-                await using var releaseCmd = new NpgsqlCommand(
-                    """
-                    UPDATE bifrost_allocation.intent
-                    SET lease_id = NULL,
-                        lease_expires_at = NULL,
-                        first_grant_after = $4
-                    WHERE tenant = $1 AND work_id = $2 AND lease_id = $3 AND outcome_kind IS NULL
-                    """,
-                    conn);
-                releaseCmd.Parameters.AddWithValue(currentGrant.Tenant);
-                releaseCmd.Parameters.AddWithValue(currentGrant.WorkId);
-                releaseCmd.Parameters.AddWithValue(currentLease.LeaseId);
-                releaseCmd.Parameters.AddWithValue(recheckAt);
-                await releaseCmd.ExecuteNonQueryAsync(cancellationToken);
-                return new AllocationOutcome(AllocationOutcomeKind.None, Reason: stepOutcome.YieldReason);
-            }
-
-            if (!currentGrant.KernelLease)
-            {
-                this.attemptCounts.TryRemove((currentGrant.Tenant, currentGrant.InvocationId), out _);
-            }
-
-            string? resultText = workflowStep
-                ? null
-                : stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded
-                    ? FormatStandaloneSucceededResult(stepOutcome.Result)
-                    : null;
-
-            if (workflowStep)
-            {
-                ValidatedStateEnvelope validatedNext = default;
-                bool canFuse = stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
-                    speculative is not null &&
-                    this.TryPrepareStateEnvelope(speculative.NextState, out validatedNext, out _);
-                if (canFuse &&
-                    speculative is { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch } &&
-                    string.IsNullOrEmpty(nextDispatch.FairnessKey) &&
-                    !IsStagedDeadlinePassed(nextDispatch, DateTimeOffset.UtcNow))
-                {
-                    var fused = await this.kernel.EnqueueFusedStepHandoffAsync(
-                        currentGrant,
-                        currentLease,
-                        DescribeRun(currentPayload),
-                        new ServerTransition(this, speculative!, validatedNext),
+                    rotatedLease ??= await this.TryRotateStepLeaseForRetryAsync(
+                        currentGrant.Tenant,
+                        currentGrant.WorkId,
+                        currentLease.LeaseId,
+                        currentLease.Payload,
+                        workflowStep ? currentPayload : null,
                         cancellationToken);
-                    if (fused is { } nextStep)
+                    if (rotatedLease is not null)
                     {
-                        grant.ActiveLeaseOverride = (nextStep.NextGrant.WorkId, nextStep.NextLease.LeaseId);
-                        currentGrant = nextStep.NextGrant;
-                        currentLease = nextStep.NextLease;
-                        currentPayload = nextStep.NextPayload;
-                        kernelAttemptNumber = 1;
+                        grant.ActiveLeaseOverride = (currentGrant.WorkId, rotatedLease.LeaseId);
+                        currentLease = rotatedLease;
+                        currentPayload = currentPayload with { HydratePriorMemos = true };
+                        if (currentGrant.KernelLease)
+                        {
+                            kernelAttemptNumber = attemptNumber + 1;
+                        }
+
+                        await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken);
                         continue;
                     }
                 }
 
-                resultText = stepOutcome.Result?.Value.GetRawText();
-                if (canFuse &&
-                    speculative is { NextDispatch: null } &&
-                    string.IsNullOrEmpty(speculative.NextNode))
+                if (stepOutcome.YieldRecheckAt is { } recheckAt)
                 {
-                    var terminalStatus = DetermineStatusFromContinuation(speculative);
-                    if (IsTerminal(terminalStatus) &&
-                        (!fromDispatcherWorker || grant.DirectSingleSlotRunToken is not null || this.dispatcher.AvailableDirectSlots >= 0) &&
-                        await this.kernel.EnqueueFusedTerminalStepAsync(
-                            grant,
+                    if (openSession is not null)
+                    {
+                        await openSession.DisposeAsync();
+                        openSession = null;
+                    }
+
+                    if (currentGrant.KernelLease)
+                    {
+                        this.attemptCounts[(currentGrant.Tenant, currentGrant.InvocationId)] = attemptNumber;
+                        if (await this.kernel.TryYieldKernelLeaseAsync(currentGrant, currentLease, DescribeRun(currentPayload), recheckAt, cancellationToken))
+                        {
+                            return new AllocationOutcome(AllocationOutcomeKind.None, Reason: stepOutcome.YieldReason);
+                        }
+                    }
+
+                    await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+                    await using var releaseCmd = new NpgsqlCommand(
+                        """
+                        UPDATE bifrost_allocation.intent
+                        SET lease_id = NULL,
+                            lease_expires_at = NULL,
+                            first_grant_after = $4
+                        WHERE tenant = $1 AND work_id = $2 AND lease_id = $3 AND outcome_kind IS NULL
+                        """,
+                        conn);
+                    releaseCmd.Parameters.AddWithValue(currentGrant.Tenant);
+                    releaseCmd.Parameters.AddWithValue(currentGrant.WorkId);
+                    releaseCmd.Parameters.AddWithValue(currentLease.LeaseId);
+                    releaseCmd.Parameters.AddWithValue(recheckAt);
+                    await releaseCmd.ExecuteNonQueryAsync(cancellationToken);
+                    return new AllocationOutcome(AllocationOutcomeKind.None, Reason: stepOutcome.YieldReason);
+                }
+
+                if (!currentGrant.KernelLease)
+                {
+                    this.attemptCounts.TryRemove((currentGrant.Tenant, currentGrant.InvocationId), out _);
+                }
+
+                string? resultText = workflowStep
+                    ? null
+                    : stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded
+                        ? FormatStandaloneSucceededResult(stepOutcome.Result)
+                        : null;
+
+                if (workflowStep)
+                {
+                    ValidatedStateEnvelope validatedNext = default;
+                    bool canFuse = stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
+                        speculative is not null &&
+                        this.TryPrepareStateEnvelope(speculative.NextState, out validatedNext, out _);
+                    if (canFuse &&
+                        speculative is { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch } &&
+                        string.IsNullOrEmpty(nextDispatch.FairnessKey) &&
+                        !IsStagedDeadlinePassed(nextDispatch, DateTimeOffset.UtcNow))
+                    {
+                        var fused = await this.kernel.EnqueueFusedStepHandoffAsync(
                             currentGrant,
                             currentLease,
                             DescribeRun(currentPayload),
-                            resultText ?? string.Empty,
-                            new ServerTransition(this, speculative, validatedNext),
-                            fromDispatcherWorker,
-                            cancellationToken))
+                            new ServerTransition(this, speculative!, validatedNext),
+                            cancellationToken);
+                        if (fused is { } nextStep)
+                        {
+                            grant.ActiveLeaseOverride = (nextStep.NextGrant.WorkId, nextStep.NextLease.LeaseId);
+                            currentGrant = nextStep.NextGrant;
+                            currentLease = nextStep.NextLease;
+                            currentPayload = nextStep.NextPayload;
+                            kernelAttemptNumber = 1;
+                            omitSpeculativeEchoOnContinue = openSession is not null;
+                            continue;
+                        }
+                    }
+
+                    if (openSession is not null)
                     {
-                        grant.CompletedInline = true;
-                        return new AllocationOutcome(
-                            AllocationOutcomeKind.Succeeded,
-                            ResultReference: resultText);
+                        await openSession.DisposeAsync();
+                        openSession = null;
+                    }
+
+                    resultText = stepOutcome.Result?.Value.GetRawText();
+                    if (canFuse &&
+                        speculative is { NextDispatch: null } &&
+                        string.IsNullOrEmpty(speculative.NextNode))
+                    {
+                        var terminalStatus = DetermineStatusFromContinuation(speculative);
+                        if (IsTerminal(terminalStatus) &&
+                            (!fromDispatcherWorker || grant.DirectSingleSlotRunToken is not null || this.dispatcher.AvailableDirectSlots >= 0) &&
+                            await this.kernel.EnqueueFusedTerminalStepAsync(
+                                grant,
+                                currentGrant,
+                                currentLease,
+                                DescribeRun(currentPayload),
+                                resultText ?? string.Empty,
+                                new ServerTransition(this, speculative, validatedNext),
+                                fromDispatcherWorker,
+                                cancellationToken))
+                        {
+                            grant.CompletedInline = true;
+                            return new AllocationOutcome(
+                                AllocationOutcomeKind.Succeeded,
+                                ResultReference: resultText);
+                        }
+                    }
+
+                    if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
+                        await this.stepExecutor.StepStore.HasUnconfirmedExternalEffectsAsync(
+                            currentGrant.Tenant, currentGrant.InvocationId, currentGrant.WorkId, cancellationToken))
+                    {
+                        stepOutcome = new StepExecutionOutcome
+                        {
+                            Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
+                        };
+                        speculative = null;
+                        resultText = null;
+                    }
+
+                    stepOutcome = await this.ApplyWorkflowStepOutcomeAsync(
+                        currentGrant,
+                        currentLease,
+                        currentPayload,
+                        stepOutcome,
+                        speculative,
+                        cancellationToken);
+                    if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.ReviewRequired)
+                    {
+                        resultText = null;
                     }
                 }
-
-                if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
-                    await this.stepExecutor.StepStore.HasUnconfirmedExternalEffectsAsync(
-                        currentGrant.Tenant, currentGrant.InvocationId, currentGrant.WorkId, cancellationToken))
+                else if (!checkSuccessInBatch &&
+                         grant.DirectSingleSlotRunToken is { } directRunToken &&
+                         stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
+                         this.directClaimSession is not null &&
+                         await this.directClaimSession.TryCompleteSingleSucceededAsync(
+                             currentGrant.Tenant,
+                             currentGrant.WorkId,
+                             currentLease.LeaseId,
+                             string.IsNullOrEmpty(resultText) ? "{}" : resultText,
+                             cancellationToken))
                 {
-                    stepOutcome = new StepExecutionOutcome
-                    {
-                        Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
-                    };
-                    speculative = null;
-                    resultText = null;
+                    this.dispatcher.RecordDirectSingleCompletion(directRunToken);
+                    grant.CompletedInline = true;
                 }
 
-                stepOutcome = await this.ApplyWorkflowStepOutcomeAsync(
-                    currentGrant,
-                    currentLease,
-                    currentPayload,
-                    stepOutcome,
-                    speculative,
-                    cancellationToken);
-                if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.ReviewRequired)
-                {
-                    resultText = null;
-                }
+                await this.LeaveLanesAsync(grant, currentGrant, currentLease, fromDispatcherWorker);
+                return new AllocationOutcome(
+                    stepOutcome.Outcome.Kind,
+                    ResultReference: resultText,
+                    Reason: stepOutcome.Outcome.Reason);
             }
-            else if (!checkSuccessInBatch &&
-                     grant.DirectSingleSlotRunToken is { } directRunToken &&
-                     stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
-                     this.directClaimSession is not null &&
-                     await this.directClaimSession.TryCompleteSingleSucceededAsync(
-                         currentGrant.Tenant,
-                         currentGrant.WorkId,
-                         currentLease.LeaseId,
-                         string.IsNullOrEmpty(resultText) ? "{}" : resultText,
-                         cancellationToken))
+        }
+        finally
+        {
+            if (openSession is not null)
             {
-                this.dispatcher.RecordDirectSingleCompletion(directRunToken);
-                grant.CompletedInline = true;
+                await openSession.DisposeAsync();
             }
-
-            await this.LeaveLanesAsync(grant, currentGrant, currentLease, fromDispatcherWorker);
-            return new AllocationOutcome(
-                stepOutcome.Outcome.Kind,
-                ResultReference: resultText,
-                Reason: stepOutcome.Outcome.Reason);
         }
     }
 
@@ -1694,11 +1856,62 @@ public sealed partial class ServerWorkflowRuntime
         });
     }
 
+    private long settledWorkflowRunCount;
+    private readonly Lock settledWorkflowGate = new();
+    private readonly List<(long TargetCount, TaskCompletionSource<long> Tcs)> settledWorkflowWaiters = [];
+
+    internal long SettledWorkflowRunCount => Interlocked.Read(ref this.settledWorkflowRunCount);
+
+    internal Task<long> WaitForSettledWorkflowCountAsync(long targetCount, CancellationToken cancellationToken = default)
+    {
+        long current = Interlocked.Read(ref this.settledWorkflowRunCount);
+        if (current >= targetCount)
+        {
+            return Task.FromResult(current);
+        }
+
+        var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (this.settledWorkflowGate)
+        {
+            current = Interlocked.Read(ref this.settledWorkflowRunCount);
+            if (current >= targetCount)
+            {
+                return Task.FromResult(current);
+            }
+
+            this.settledWorkflowWaiters.Add((targetCount, tcs));
+        }
+
+        return cancellationToken.CanBeCanceled ? tcs.Task.WaitAsync(cancellationToken) : tcs.Task;
+    }
+
     private void PulseAttachWaiters(string tenant, string workflowName, int workflowVersion, string scope)
     {
         if (this.attachWaiters.TryRemove((tenant, workflowName, workflowVersion, scope), out var tcs))
         {
             tcs.TrySetResult(true);
+        }
+
+        long settled = Interlocked.Increment(ref this.settledWorkflowRunCount);
+        List<TaskCompletionSource<long>>? ready = null;
+        lock (this.settledWorkflowGate)
+        {
+            for (int i = this.settledWorkflowWaiters.Count - 1; i >= 0; i--)
+            {
+                if (settled >= this.settledWorkflowWaiters[i].TargetCount)
+                {
+                    (ready ??= []).Add(this.settledWorkflowWaiters[i].Tcs);
+                    this.settledWorkflowWaiters.RemoveAt(i);
+                }
+            }
+        }
+
+        if (ready is not null)
+        {
+            for (int i = 0; i < ready.Count; i++)
+            {
+                ready[i].TrySetResult(settled);
+            }
         }
     }
 

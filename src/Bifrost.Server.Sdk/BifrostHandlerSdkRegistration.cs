@@ -140,6 +140,13 @@ public sealed class BifrostHandlerSdkOptions
 
     /// <summary>Gets or sets an optional X.509 client certificate presented on outbound mTLS callbacks to <c>Bifrost.Server</c>.</summary>
     public X509Certificate2? ClientCertificate { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether this worker advertises and accepts duplex fused step execution
+    /// sessions (<c>POST /bifrost/v1/steps:session</c>, capability <c>fused-step-session.v1</c>) when inbound
+    /// whole-body HMAC transport signing is not enabled. Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool EnableFusedStepSession { get; set; } = true;
 }
 
 /// <summary>Names the pinned activation, re-entry policy and codecs of a metered handler.</summary>
@@ -172,6 +179,7 @@ public sealed class BifrostHandlerRegistry
     private readonly ConcurrentDictionary<(string Name, int Version), Func<HandlerAttemptContext, StepContinuationContextV1, JsonElement, CancellationToken, ValueTask<SpeculativeContinuationV1?>>> stepContinuations = new();
     private readonly List<string> serviceDefinitionsJson = [];
     private readonly List<HandlerBindingDescriptorV1> bindingDescriptors = [];
+    private readonly List<HandlerWorkflowStartDescriptorV1> workflowStartDescriptors = [];
     private readonly List<IWorkflowStateUpcaster> upcasters = [];
 
     /// <summary>Registers a typed job handler invoked on <c>POST /bifrost/v1/steps:execute</c>.</summary>
@@ -396,6 +404,34 @@ public sealed class BifrostHandlerRegistry
         return this;
     }
 
+    /// <summary>
+    /// Registers a zero-hop <c>B3-lite</c> workflow start descriptor advertised in <c>GET /bifrost/v1/discovery</c>,
+    /// allowing <c>Bifrost.Server</c> to synthesize initial workflow entry continuations in-process when the incoming
+    /// state matches <see cref="HandlerWorkflowStartDescriptorV1.StateSchemaId"/> and
+    /// <see cref="HandlerWorkflowStartDescriptorV1.StateSchemaVersion"/>.
+    /// </summary>
+    /// <param name="descriptor">The static workflow start descriptor.</param>
+    /// <returns>This registry instance for chaining.</returns>
+    public BifrostHandlerRegistry AddWorkflowStartDescriptor(HandlerWorkflowStartDescriptorV1 descriptor)
+    {
+        ArgumentNullException.ThrowIfNull(descriptor);
+        ArgumentException.ThrowIfNullOrWhiteSpace(descriptor.WorkflowName);
+        ArgumentOutOfRangeException.ThrowIfLessThan(descriptor.WorkflowVersion, 1);
+        ArgumentException.ThrowIfNullOrWhiteSpace(descriptor.StateSchemaId);
+        ArgumentOutOfRangeException.ThrowIfLessThan(descriptor.StateSchemaVersion, 1);
+        ArgumentException.ThrowIfNullOrWhiteSpace(descriptor.EntryNode);
+        ArgumentException.ThrowIfNullOrWhiteSpace(descriptor.JobName);
+        ArgumentOutOfRangeException.ThrowIfLessThan(descriptor.JobVersion, 1);
+        ArgumentException.ThrowIfNullOrWhiteSpace(descriptor.RequestSchemaId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(descriptor.OperationKey);
+
+        this.workflowStartDescriptors.RemoveAll(existing =>
+            string.Equals(existing.WorkflowName, descriptor.WorkflowName, StringComparison.Ordinal) &&
+            existing.WorkflowVersion == descriptor.WorkflowVersion);
+        this.workflowStartDescriptors.Add(descriptor);
+        return this;
+    }
+
     internal bool TryGetJob(string jobName, int jobVersion, out RegisteredJobEntry entry) =>
         this.jobs.TryGetValue((jobName, jobVersion), out entry!);
 
@@ -426,7 +462,8 @@ public sealed class BifrostHandlerRegistry
 
     internal HandlerDiscoveryManifestV1 BuildDiscoveryManifest(
         string deploymentName,
-        WorkflowStateUpcasterChain upcasterChain) =>
+        WorkflowStateUpcasterChain upcasterChain,
+        bool enableFusedStepSession = true) =>
         new()
         {
             ProtocolVersion = "1.0",
@@ -440,7 +477,11 @@ public sealed class BifrostHandlerRegistry
                 .ToArray(),
             Bindings = this.bindingDescriptors.ToArray(),
             Upcasters = upcasterChain.ToDiscoveryDescriptors(),
+            Capabilities = enableFusedStepSession ? [FusedStepSessionCapability] : null,
+            WorkflowStarts = this.workflowStartDescriptors.Count > 0 ? this.workflowStartDescriptors.ToArray() : null,
         };
+
+    internal const string FusedStepSessionCapability = "fused-step-session.v1";
 
     private static string FormatVersionedKey(string name, int version) =>
         string.Create(CultureInfo.InvariantCulture, $"{name}@{version}");
@@ -579,7 +620,10 @@ public static class BifrostHandlerSdkRegistration
             }
 
             var chain = registry.BuildUpcasterChain(diUpcasters);
-            var manifest = registry.BuildDiscoveryManifest(options.DeploymentName, chain);
+            var manifest = registry.BuildDiscoveryManifest(
+                options.DeploymentName,
+                chain,
+                options.EnableFusedStepSession && options.TransportSigningKey.IsEmpty);
             http.Response.StatusCode = StatusCodes.Status200OK;
             http.Response.ContentType = "application/json; charset=utf-8";
             WriteJsonToPipe(http.Response.BodyWriter, manifest, SdkWireJson.HandlerDiscoveryManifestV1);
@@ -622,16 +666,6 @@ public static class BifrostHandlerSdkRegistration
                 return;
             }
 
-            using var activity = BifrostHandlerSdkTelemetry.StartInboundActivity(
-                http,
-                request.Traceparent,
-                request.Tracestate,
-                "bifrost.sdk.step.execute");
-            activity?.SetTag("bifrost.invocation.id", request.InvocationId);
-            activity?.SetTag("bifrost.work.id", request.WorkId);
-            activity?.SetTag("bifrost.job", $"{request.JobName}@{request.JobVersion}");
-            activity?.SetTag("bifrost.attempt", request.Attempt);
-
             if (!registry.TryGetJob(request.JobName, request.JobVersion, out var jobEntry))
             {
                 http.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -651,106 +685,185 @@ public static class BifrostHandlerSdkRegistration
             http.Response.StatusCode = StatusCodes.Status200OK;
             http.Response.ContentType = "application/x-ndjson";
 
-            var attemptContext = new HandlerAttemptContext(
-                request,
+            _ = await ExecuteSingleStepAttemptAsync(
+                http,
                 options,
+                registry,
                 callbackClient,
                 serverUri,
-                http.Response.BodyWriter, http.RequestAborted);
+                request,
+                jobEntry);
+        }
 
+        group.MapPost("/steps:session", async (
+            HttpContext http,
+            BifrostHandlerSdkOptions options,
+            BifrostHandlerRegistry registry,
+            ServerCallbackHttpClientHolder clientHolder) =>
+        {
+            if (!options.EnableFusedStepSession || !options.TransportSigningKey.IsEmpty)
+            {
+                http.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            if (options.RequireClientCertificate)
+            {
+                var authFailure = await VerifyInboundTransportAsync(
+                    http,
+                    options,
+                    cachedClock ?? http.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System);
+                if (authFailure is not null)
+                {
+                    await authFailure.ExecuteAsync(http);
+                    return;
+                }
+            }
+
+            StepExecuteRequestV1? currentRequest;
             try
             {
-                PeriodicTimer? heartbeatTimer = null;
-                Task? heartbeatPump = null;
-                StepStreamFrameV1 terminalFrame;
+                currentRequest = await ReadNextSessionCommandAsync(
+                    http.Request.BodyReader,
+                    ParseSessionInitialRequest,
+                    http.RequestAborted);
+            }
+            catch (JsonException)
+            {
+                http.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            if (currentRequest is null)
+            {
+                http.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            if (!registry.TryGetJob(currentRequest.JobName, currentRequest.JobVersion, out var currentJobEntry))
+            {
+                http.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            if (currentJobEntry.OperationPolicy is not null || currentRequest.OperationPolicy is not null ||
+                currentRequest.OperationActivationId is not null)
+            {
+                http.Response.StatusCode = StatusCodes.Status409Conflict;
+                return;
+            }
+
+            Uri? serverUri = options.ServerBaseUri;
+            HttpClient? callbackClient = serverUri is not null ? clientHolder.Client : null;
+            http.Response.StatusCode = StatusCodes.Status200OK;
+            http.Response.ContentType = "application/x-ndjson";
+
+            while (true)
+            {
+                var emittedFrame = await ExecuteSingleStepAttemptAsync(
+                    http,
+                    options,
+                    registry,
+                    callbackClient,
+                    serverUri,
+                    currentRequest,
+                    currentJobEntry);
+                if (emittedFrame is not StepCompletedFrameV1 completedFrame ||
+                    completedFrame.Outcome != StepAttemptOutcomeKindV1.Succeeded ||
+                    completedFrame.SpeculativeContinuation is not { NextNode: { Length: > 0 }, NextDispatch: { } stagedNext } lastSpec ||
+                    currentRequest.ContinuationContext is not { } priorContCtx)
+                {
+                    await DrainSessionRequestToEofAsync(http.Request.BodyReader, http.RequestAborted);
+                    return;
+                }
+
+                StepSessionContinueV1? nextCmd;
                 try
                 {
-                    JsonElement inputElement = WorkflowStateUpcasterChain.UnwrapOrSerializeJsonElement(request.Input);
-                    ValueTask<JsonElement> handlerVt = jobEntry.Handler(attemptContext, inputElement, http.RequestAborted);
-                    if (!handlerVt.IsCompleted && options.HeartbeatInterval > TimeSpan.Zero)
-                    {
-                        heartbeatTimer = new PeriodicTimer(options.HeartbeatInterval);
-                        heartbeatPump = RunPeriodicHeartbeatsAsync(heartbeatTimer, attemptContext, http.RequestAborted);
-                    }
-
-                    JsonElement outputElement = await handlerVt;
-                    if (metered)
-                    {
-                        await attemptContext.DrainOperationsAsync();
-                        attemptContext.ThrowIfDeferred();
-                    }
-
-                    if (outputElement.ValueKind == JsonValueKind.Undefined)
-                    {
-                        throw new InvalidOperationException(
-                            $"Job '{request.JobName}@{request.JobVersion}' returned an undefined JsonElement.");
-                    }
-
-                    if (attemptContext.SpeculativeContinuation is null &&
-                        request.ContinuationContext is { } contCtx &&
-                        registry.TryGetStepContinuation(request.JobName, request.JobVersion, out var specEval))
-                    {
-                        var computedContinuation = await specEval(attemptContext, contCtx, outputElement, http.RequestAborted);
-                        if (computedContinuation is not null)
-                        {
-                            attemptContext.SetSpeculativeContinuation(computedContinuation);
-                        }
-                    }
-
-                    terminalFrame = new StepCompletedFrameV1
-                    {
-                        Outcome = StepAttemptOutcomeKindV1.Succeeded,
-                        Result = outputElement,
-                        ResultSchemaId = jobEntry.ResultSchemaId,
-                        InferenceEvidence = attemptContext.InferenceEvidence,
-                        SpeculativeContinuation = attemptContext.SpeculativeContinuation,
-                    };
-                }
-                catch (HandlerYieldException yielded)
-                {
-                    terminalFrame = new StepYieldFrameV1
-                    {
-                        RecheckAtUtc = yielded.RecheckAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
-                        Reason = yielded.Reason,
-                    };
+                    nextCmd = await ReadNextSessionCommandAsync(
+                        http.Request.BodyReader,
+                        ParseSessionContinueCommand,
+                        http.RequestAborted);
                 }
                 catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested)
                 {
                     return;
                 }
-                catch (Exception error)
+                catch (IOException)
                 {
-                    if (http.RequestAborted.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
-                    terminalFrame = new StepCompletedFrameV1
-                    {
-                        Outcome = StepAttemptOutcomeKindV1.Failed,
-                        FailureCode = error.GetType().Name,
-                        FailureMessage = error.Message,
-                        Retryable = error is not (BifrostLeaseLostException or BifrostEffectQuarantinedException),
-                        InferenceEvidence = attemptContext.InferenceEvidence,
-                    };
+                    return;
                 }
-                finally
+                catch (JsonException parseErr)
                 {
-                    if (metered) await attemptContext.DrainOperationsAsync();
-                    heartbeatTimer?.Dispose();
-                    if (heartbeatPump is not null)
-                    {
-                        await heartbeatPump;
-                    }
+                    WriteNdjsonFrameToPipe(
+                        http.Response.BodyWriter,
+                        new StepCompletedFrameV1
+                        {
+                            Outcome = StepAttemptOutcomeKindV1.Failed,
+                            FailureCode = nameof(JsonException),
+                            FailureMessage = parseErr.Message,
+                            Retryable = false,
+                        });
+                    _ = await http.Response.BodyWriter.FlushAsync(http.RequestAborted);
+                    return;
                 }
 
-                await attemptContext.WriteTerminalFrameAsync(terminalFrame, http.RequestAborted);
+                if (nextCmd is null)
+                {
+                    return;
+                }
+
+                if (!registry.TryGetJob(nextCmd.JobName, nextCmd.JobVersion, out currentJobEntry) ||
+                    currentJobEntry.OperationPolicy is not null)
+                {
+                    WriteNdjsonFrameToPipe(
+                        http.Response.BodyWriter,
+                        new StepCompletedFrameV1
+                        {
+                            Outcome = StepAttemptOutcomeKindV1.Failed,
+                            FailureCode = "HandlerJobNotFound",
+                            FailureMessage = $"Job '{nextCmd.JobName}@{nextCmd.JobVersion}' is not available for duplex sessions on this worker.",
+                            Retryable = false,
+                        });
+                    _ = await http.Response.BodyWriter.FlushAsync(http.RequestAborted);
+                    return;
+                }
+
+                var nextContCtx = new StepContinuationContextV1
+                {
+                    WorkflowName = priorContCtx.WorkflowName,
+                    WorkflowVersion = priorContCtx.WorkflowVersion,
+                    Scope = priorContCtx.Scope,
+                    DeploymentId = priorContCtx.DeploymentId,
+                    GraphDigest = priorContCtx.GraphDigest,
+                    CurrentNode = nextCmd.CurrentNode,
+                    ExpectedRunRevision = nextCmd.ExpectedRunRevision,
+                    CurrentState = nextCmd.CurrentState ?? lastSpec.NextState,
+                    LoopIterations = nextCmd.LoopIterations ?? lastSpec.LoopIterations,
+                    ActivationInputs = priorContCtx.ActivationInputs,
+                };
+                currentRequest = new StepExecuteRequestV1
+                {
+                    ProtocolVersion = "1.0",
+                    Tenant = currentRequest.Tenant,
+                    InvocationId = nextCmd.InvocationId,
+                    WorkId = nextCmd.WorkId,
+                    EffectScope = nextCmd.EffectScope,
+                    LeaseToken = nextCmd.LeaseToken,
+                    Generation = nextCmd.Generation,
+                    Attempt = nextCmd.Attempt,
+                    JobName = nextCmd.JobName,
+                    JobVersion = nextCmd.JobVersion,
+                    OperationKey = nextCmd.OperationKey,
+                    DeadlineUtc = nextCmd.DeadlineUtc,
+                    Traceparent = nextCmd.Traceparent,
+                    Tracestate = nextCmd.Tracestate,
+                    Input = nextCmd.Input ?? stagedNext.Request,
+                    MemoSnapshot = nextCmd.MemoSnapshot,
+                    ContinuationContext = nextContCtx,
+                };
             }
-            finally
-            {
-                attemptContext.DisposeWriteGate();
-            }
-        }
+        });
 
         group.MapPost("/bindings:evaluate", async (
             HttpContext http,
@@ -813,6 +926,545 @@ public static class BifrostHandlerSdkRegistration
         });
 
         return group;
+    }
+
+    private delegate T? SessionLineParser<out T>(ReadOnlySpan<byte> utf8Line)
+        where T : class;
+
+    private static async ValueTask<StepStreamFrameV1?> ExecuteSingleStepAttemptAsync(
+        HttpContext http,
+        BifrostHandlerSdkOptions options,
+        BifrostHandlerRegistry registry,
+        HttpClient? callbackClient,
+        Uri? serverUri,
+        StepExecuteRequestV1 request,
+        BifrostHandlerRegistry.RegisteredJobEntry jobEntry)
+    {
+        using var activity = BifrostHandlerSdkTelemetry.StartInboundActivity(
+            http,
+            request.Traceparent,
+            request.Tracestate,
+            "bifrost.sdk.step.execute");
+        activity?.SetTag("bifrost.invocation.id", request.InvocationId);
+        activity?.SetTag("bifrost.work.id", request.WorkId);
+        activity?.SetTag("bifrost.job", $"{request.JobName}@{request.JobVersion}");
+        activity?.SetTag("bifrost.attempt", request.Attempt);
+
+        var attemptContext = new HandlerAttemptContext(
+            request,
+            options,
+            callbackClient,
+            serverUri,
+            http.Response.BodyWriter,
+            http.RequestAborted);
+
+        try
+        {
+            PeriodicTimer? heartbeatTimer = null;
+            Task? heartbeatPump = null;
+            StepStreamFrameV1 terminalFrame;
+            try
+            {
+                JsonElement inputElement = WorkflowStateUpcasterChain.UnwrapOrSerializeJsonElement(request.Input);
+                ValueTask<JsonElement> handlerVt = jobEntry.Handler(attemptContext, inputElement, http.RequestAborted);
+                if (!handlerVt.IsCompleted && options.HeartbeatInterval > TimeSpan.Zero)
+                {
+                    heartbeatTimer = new PeriodicTimer(options.HeartbeatInterval);
+                    heartbeatPump = RunPeriodicHeartbeatsAsync(heartbeatTimer, attemptContext, http.RequestAborted);
+                }
+
+                JsonElement outputElement = await handlerVt;
+                if (jobEntry.OperationPolicy is not null)
+                {
+                    await attemptContext.DrainOperationsAsync();
+                    attemptContext.ThrowIfDeferred();
+                }
+
+                if (outputElement.ValueKind == JsonValueKind.Undefined)
+                {
+                    throw new InvalidOperationException(
+                        $"Job '{request.JobName}@{request.JobVersion}' returned an undefined JsonElement.");
+                }
+
+                if (attemptContext.SpeculativeContinuation is null &&
+                    request.ContinuationContext is { } contCtx &&
+                    registry.TryGetStepContinuation(request.JobName, request.JobVersion, out var specEval))
+                {
+                    var computedContinuation = await specEval(attemptContext, contCtx, outputElement, http.RequestAborted);
+                    if (computedContinuation is not null)
+                    {
+                        attemptContext.SetSpeculativeContinuation(computedContinuation);
+                    }
+                }
+
+                terminalFrame = new StepCompletedFrameV1
+                {
+                    Outcome = StepAttemptOutcomeKindV1.Succeeded,
+                    Result = outputElement,
+                    ResultSchemaId = jobEntry.ResultSchemaId,
+                    InferenceEvidence = attemptContext.InferenceEvidence,
+                    SpeculativeContinuation = attemptContext.SpeculativeContinuation,
+                };
+            }
+            catch (HandlerYieldException yielded)
+            {
+                terminalFrame = new StepYieldFrameV1
+                {
+                    RecheckAtUtc = yielded.RecheckAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                    Reason = yielded.Reason,
+                };
+            }
+            catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested)
+            {
+                return null;
+            }
+            catch (Exception error)
+            {
+                if (http.RequestAborted.IsCancellationRequested)
+                {
+                    return null;
+                }
+
+                terminalFrame = new StepCompletedFrameV1
+                {
+                    Outcome = StepAttemptOutcomeKindV1.Failed,
+                    FailureCode = error.GetType().Name,
+                    FailureMessage = error.Message,
+                    Retryable = error is not (BifrostLeaseLostException or BifrostEffectQuarantinedException),
+                    InferenceEvidence = attemptContext.InferenceEvidence,
+                };
+            }
+            finally
+            {
+                if (jobEntry.OperationPolicy is not null)
+                {
+                    await attemptContext.DrainOperationsAsync();
+                }
+
+                heartbeatTimer?.Dispose();
+                if (heartbeatPump is not null)
+                {
+                    await heartbeatPump;
+                }
+            }
+
+            await attemptContext.WriteTerminalFrameAsync(terminalFrame, http.RequestAborted);
+            return terminalFrame;
+        }
+        finally
+        {
+            attemptContext.DisposeWriteGate();
+        }
+    }
+
+    private static StepExecuteRequestV1? ParseSessionInitialRequest(ReadOnlySpan<byte> utf8Line) =>
+        TryReadFastStepExecuteRequest(utf8Line, out var fast)
+            ? fast
+            : JsonSerializer.Deserialize(utf8Line, SdkWireJson.StepExecuteRequestV1);
+
+    private static StepSessionContinueV1? ParseSessionContinueCommand(ReadOnlySpan<byte> utf8Line) =>
+        TryReadFastSessionContinue(utf8Line, out var fast)
+            ? fast
+            : JsonSerializer.Deserialize(utf8Line, SdkWireJson.StepSessionContinueV1);
+
+    private static async ValueTask DrainSessionRequestToEofAsync(
+        PipeReader reader,
+        CancellationToken requestAborted)
+    {
+        if (requestAborted.IsCancellationRequested)
+        {
+            return;
+        }
+
+        try
+        {
+            while (true)
+            {
+                ReadResult read = await reader.ReadAsync(requestAborted);
+                reader.AdvanceTo(read.Buffer.End);
+                if (read.IsCompleted)
+                {
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    private static ReadOnlySpan<byte> TrimSessionLineSpan(ReadOnlySpan<byte> span)
+    {
+        if (span.StartsWith(Utf8Bom))
+        {
+            span = span[3..];
+        }
+
+        while (!span.IsEmpty && span[0] is (byte)' ' or (byte)'\t' or (byte)'\r')
+        {
+            span = span[1..];
+        }
+
+        while (!span.IsEmpty && span[^1] is (byte)' ' or (byte)'\t' or (byte)'\r')
+        {
+            span = span[..^1];
+        }
+
+        return span;
+    }
+
+    private static async ValueTask<T?> ReadNextSessionCommandAsync<T>(
+        PipeReader reader,
+        SessionLineParser<T> parser,
+        CancellationToken cancellationToken)
+        where T : class
+    {
+        while (true)
+        {
+            ReadResult read = await reader.ReadAsync(cancellationToken);
+            ReadOnlySequence<byte> buffer = read.Buffer;
+            SequencePosition? newline = buffer.PositionOf((byte)'\n');
+            if (newline is { } nlPos)
+            {
+                ReadOnlySequence<byte> lineSeq = buffer.Slice(0, nlPos);
+                SequencePosition nextStart = buffer.GetPosition(1, nlPos);
+                if (lineSeq.IsSingleSegment)
+                {
+                    ReadOnlySpan<byte> span = TrimSessionLineSpan(lineSeq.FirstSpan);
+                    if (span.IsEmpty)
+                    {
+                        reader.AdvanceTo(nextStart);
+                        continue;
+                    }
+
+                    try
+                    {
+                        return parser(span);
+                    }
+                    finally
+                    {
+                        reader.AdvanceTo(nextStart);
+                    }
+                }
+
+                int len = checked((int)lineSeq.Length);
+                byte[] rented = ArrayPool<byte>.Shared.Rent(len);
+                try
+                {
+                    lineSeq.CopyTo(rented);
+                    reader.AdvanceTo(nextStart);
+                    ReadOnlySpan<byte> span = TrimSessionLineSpan(rented.AsSpan(0, len));
+                    if (span.IsEmpty)
+                    {
+                        continue;
+                    }
+
+                    return parser(span);
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rented);
+                }
+            }
+
+            if (read.IsCompleted)
+            {
+                if (buffer.IsEmpty)
+                {
+                    reader.AdvanceTo(buffer.End);
+                    return null;
+                }
+
+                if (buffer.IsSingleSegment)
+                {
+                    ReadOnlySpan<byte> tail = TrimSessionLineSpan(buffer.FirstSpan);
+                    try
+                    {
+                        return tail.IsEmpty ? null : parser(tail);
+                    }
+                    finally
+                    {
+                        reader.AdvanceTo(buffer.End);
+                    }
+                }
+
+                int tailLen = checked((int)buffer.Length);
+                byte[] rentedTail = ArrayPool<byte>.Shared.Rent(tailLen);
+                try
+                {
+                    buffer.CopyTo(rentedTail);
+                    reader.AdvanceTo(buffer.End);
+                    ReadOnlySpan<byte> tail = TrimSessionLineSpan(rentedTail.AsSpan(0, tailLen));
+                    return tail.IsEmpty ? null : parser(tail);
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rentedTail);
+                }
+            }
+
+            reader.AdvanceTo(buffer.Start, buffer.End);
+        }
+    }
+
+    private static bool TryReadFastSessionContinue(ReadOnlySpan<byte> utf8, out StepSessionContinueV1? parsed)
+    {
+        parsed = null;
+        try
+        {
+            var reader = new Utf8JsonReader(utf8, isFinalBlock: true, state: default);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return false;
+            }
+
+            string? protocolVersion = null;
+            string? kind = null;
+            string? invocationId = null;
+            string? workId = null;
+            string? effectScope = null;
+            string? leaseToken = null;
+            bool hasGeneration = false;
+            int generation = 0;
+            bool hasAttempt = false;
+            int attempt = 0;
+            string? jobName = null;
+            bool hasJobVersion = false;
+            int jobVersion = 0;
+            string? operationKey = null;
+            string? deadlineUtc = null;
+            string? currentNode = null;
+            bool hasExpectedRevision = false;
+            int expectedRunRevision = 0;
+            string? traceparent = null;
+            string? tracestate = null;
+            object? input = null;
+
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject)
+                {
+                    if (reader.Read() ||
+                        !string.Equals(protocolVersion, "1.0", StringComparison.Ordinal) ||
+                        !string.Equals(kind, "continue", StringComparison.Ordinal) ||
+                        invocationId is null ||
+                        workId is null ||
+                        effectScope is null ||
+                        leaseToken is null ||
+                        !hasGeneration ||
+                        !hasAttempt ||
+                        jobName is null ||
+                        !hasJobVersion ||
+                        operationKey is null ||
+                        deadlineUtc is null ||
+                        currentNode is null ||
+                        !hasExpectedRevision)
+                    {
+                        return false;
+                    }
+
+                    var cmd = new StepSessionContinueV1
+                    {
+                        ProtocolVersion = "1.0",
+                        Kind = "continue",
+                        InvocationId = invocationId,
+                        WorkId = workId,
+                        EffectScope = effectScope,
+                        LeaseToken = leaseToken,
+                        Generation = generation,
+                        Attempt = attempt,
+                        JobName = jobName,
+                        JobVersion = jobVersion,
+                        OperationKey = operationKey,
+                        DeadlineUtc = deadlineUtc,
+                        CurrentNode = currentNode,
+                        ExpectedRunRevision = expectedRunRevision,
+                        Traceparent = traceparent,
+                        Tracestate = tracestate,
+                        Input = input,
+                    };
+                    ((IJsonOnDeserialized)cmd).OnDeserialized();
+                    parsed = cmd;
+                    return true;
+                }
+
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    return false;
+                }
+
+                if (reader.ValueTextEquals("protocolVersion"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                    {
+                        return false;
+                    }
+
+                    protocolVersion = reader.ValueTextEquals("1.0"u8) ? "1.0" : reader.GetString();
+                }
+                else if (reader.ValueTextEquals("kind"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                    {
+                        return false;
+                    }
+
+                    kind = reader.ValueTextEquals("continue"u8) ? "continue" : reader.GetString();
+                }
+                else if (reader.ValueTextEquals("invocationId"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                    {
+                        return false;
+                    }
+
+                    invocationId = reader.GetString();
+                }
+                else if (reader.ValueTextEquals("workId"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                    {
+                        return false;
+                    }
+
+                    workId = reader.GetString();
+                }
+                else if (reader.ValueTextEquals("effectScope"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                    {
+                        return false;
+                    }
+
+                    effectScope = reader.GetString();
+                }
+                else if (reader.ValueTextEquals("leaseToken"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                    {
+                        return false;
+                    }
+
+                    leaseToken = reader.GetString();
+                }
+                else if (reader.ValueTextEquals("generation"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out generation))
+                    {
+                        return false;
+                    }
+
+                    hasGeneration = true;
+                }
+                else if (reader.ValueTextEquals("attempt"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out attempt))
+                    {
+                        return false;
+                    }
+
+                    hasAttempt = true;
+                }
+                else if (reader.ValueTextEquals("jobName"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                    {
+                        return false;
+                    }
+
+                    jobName = reader.GetString();
+                }
+                else if (reader.ValueTextEquals("jobVersion"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out jobVersion))
+                    {
+                        return false;
+                    }
+
+                    hasJobVersion = true;
+                }
+                else if (reader.ValueTextEquals("operationKey"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                    {
+                        return false;
+                    }
+
+                    operationKey = reader.GetString();
+                }
+                else if (reader.ValueTextEquals("deadlineUtc"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                    {
+                        return false;
+                    }
+
+                    deadlineUtc = reader.GetString();
+                }
+                else if (reader.ValueTextEquals("currentNode"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+                    {
+                        return false;
+                    }
+
+                    currentNode = reader.GetString();
+                }
+                else if (reader.ValueTextEquals("expectedRunRevision"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out expectedRunRevision))
+                    {
+                        return false;
+                    }
+
+                    hasExpectedRevision = true;
+                }
+                else if (reader.ValueTextEquals("traceparent"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    traceparent = reader.TokenType == JsonTokenType.Null
+                        ? null
+                        : reader.TokenType == JsonTokenType.String ? reader.GetString() : throw new JsonException();
+                }
+                else if (reader.ValueTextEquals("tracestate"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    tracestate = reader.TokenType == JsonTokenType.Null
+                        ? null
+                        : reader.TokenType == JsonTokenType.String ? reader.GetString() : throw new JsonException();
+                }
+                else if (reader.ValueTextEquals("input"u8))
+                {
+                    if (!reader.Read())
+                    {
+                        return false;
+                    }
+
+                    input = JsonElement.ParseValue(ref reader);
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     internal static Uri BuildServerCallbackUri(Uri serverBaseUri, string serverApiPrefix, string endpoint)
@@ -2611,6 +3263,9 @@ internal static class SdkWireJson
     internal static readonly JsonTypeInfo<StepExecuteRequestV1> StepExecuteRequestV1 =
         (JsonTypeInfo<StepExecuteRequestV1>)Options.GetTypeInfo(typeof(StepExecuteRequestV1));
 
+    internal static readonly JsonTypeInfo<StepSessionContinueV1> StepSessionContinueV1 =
+        (JsonTypeInfo<StepSessionContinueV1>)Options.GetTypeInfo(typeof(StepSessionContinueV1));
+
     internal static readonly JsonTypeInfo<StepStreamFrameV1> StepStreamFrameV1 =
         (JsonTypeInfo<StepStreamFrameV1>)Options.GetTypeInfo(typeof(StepStreamFrameV1));
 
@@ -2642,6 +3297,7 @@ internal static class SdkWireJson
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     RespectNullableAnnotations = true)]
 [JsonSerializable(typeof(StepExecuteRequestV1))]
+[JsonSerializable(typeof(StepSessionContinueV1))]
 [JsonSerializable(typeof(StepStreamFrameV1))]
 [JsonSerializable(typeof(StepCompletedFrameV1))]
 [JsonSerializable(typeof(StepHeartbeatFrameV1))]
@@ -2665,6 +3321,7 @@ internal static class SdkWireJson
 [JsonSerializable(typeof(EffectObserveRequestV1))]
 [JsonSerializable(typeof(EffectObserveResponseV1))]
 [JsonSerializable(typeof(HandlerDiscoveryManifestV1))]
+[JsonSerializable(typeof(HandlerWorkflowStartDescriptorV1))]
 [JsonSerializable(typeof(Dictionary<string, int>))]
 [JsonSerializable(typeof(JsonElement))]
 internal sealed partial class SdkWireJsonContext : JsonSerializerContext;

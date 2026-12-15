@@ -1524,6 +1524,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
         DateTimeOffset registeredAt)
     {
         this.endpointRegistry.RegisterDeployment(tenant, deploymentId, baseUri);
+        bool supportsFusedStepSession = manifest.Capabilities is not null &&
+            manifest.Capabilities.Contains("fused-step-session.v1", StringComparer.Ordinal);
+        this.endpointRegistry.SetDeploymentFusedStepSession(tenant, deploymentId, supportsFusedStepSession);
         if (manifest.Bindings is not null)
         {
             foreach (var binding in manifest.Bindings)
@@ -1532,6 +1535,14 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 {
                     this.remoteBindings.RegisterJsonPointerHint(tenant, deploymentId, binding.BindingId, binding.JsonPointer);
                 }
+            }
+        }
+
+        if (manifest.WorkflowStarts is not null)
+        {
+            foreach (var startDescriptor in manifest.WorkflowStarts)
+            {
+                this.remoteBindings.RegisterWorkflowStartDescriptor(tenant, deploymentId, startDescriptor);
             }
         }
 

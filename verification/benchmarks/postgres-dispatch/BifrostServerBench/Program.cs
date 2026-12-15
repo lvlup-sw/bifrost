@@ -262,11 +262,15 @@ internal static class Program
 
             long startTick = Stopwatch.GetTimestamp();
             await startRuns("run", runs);
-            long completed;
+            long completed = 0;
             using (var runCts = new CancellationTokenSource(TimeSpan.FromMinutes(15)))
             {
                 await WaitDispatcherCompletedAsync(dispatcher, (WorkflowWarmupRuns + runs) * WorkflowSteps, runCts.Token);
+#if HISTORICAL_SERVER
                 completed = await WaitWorkflowsSucceededAsync(harnessConn, WorkflowWarmupRuns + runs, runCts.Token);
+#else
+                _ = await runtime.WaitForSettledWorkflowCountAsync(WorkflowWarmupRuns + runs, runCts.Token);
+#endif
             }
 
             double seconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
@@ -276,6 +280,12 @@ internal static class Program
             await Task.Delay(TimeSpan.FromMilliseconds(300));
             await TraceStatementsAsync(monitorConn, dbName, $"workflow/{runs}");
             var after = await ReadCountersAsync(monitorConn, dbName);
+#if !HISTORICAL_SERVER
+            using (var censusCts = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
+            {
+                completed = await WaitWorkflowsSucceededAsync(harnessConn, WorkflowWarmupRuns + runs, censusCts.Token);
+            }
+#endif
             await BenchWal.ReportAsync(harnessConn, walStart, walEnd, runs, after.WalBytes - before.WalBytes);
             await WorkflowCensus.VerifyAsync(harnessConn, WorkflowWarmupRuns + runs, WorkflowSteps, embedded: false);
             double n = runs;
@@ -627,6 +637,20 @@ internal static class Program
 
                             return ValueTask.FromResult(new BenchJobOutput(input.Index + 1));
                         })
+                    .AddWorkflowStartDescriptor(new HandlerWorkflowStartDescriptorV1
+                    {
+                        WorkflowName = "three-steps",
+                        WorkflowVersion = 1,
+                        StateSchemaId = "bench.state",
+                        StateSchemaVersion = 1,
+                        EntryNode = "step1",
+                        JobName = "wf-step-job",
+                        JobVersion = 1,
+                        RequestSchemaId = "bench.req",
+                        OperationKey = "step-1",
+                        ConstantInput = JsonSerializer.SerializeToElement(new BenchStepRequest(1), WireOptions),
+                        DefaultDeadlineSeconds = 7200,
+                    })
                     .AddWorkflowEvaluator("three-steps", 1, "bench.state", 1, (item, _) =>
                     {
                         if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)

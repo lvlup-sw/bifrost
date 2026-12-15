@@ -73,6 +73,22 @@
       }
     }
   },
+  "stepSessionContinue": {
+    "protocolVersion": "1.0",
+    "kind": "continue",
+    "invocationId": "inv-002",
+    "workId": "01950000-0000-7000-8000-000000000002",
+    "effectScope": "eff-002",
+    "leaseToken": "lt_v1_signed_token_002",
+    "generation": 1,
+    "attempt": 1,
+    "jobName": "reserve-shipment",
+    "jobVersion": 1,
+    "operationKey": "op-ord-42-ship",
+    "deadlineUtc": "2026-12-09T22:05:00Z",
+    "currentNode": "ship-order",
+    "expectedRunRevision": 2
+  },
   "streamFrames": [
     {
       "kind": "heartbeat",
@@ -270,6 +286,25 @@
         "schemaId": "orders.checkout-state",
         "fromVersion": 1,
         "toVersion": 2
+      }
+    ],
+    "capabilities": [
+      "fused-step-session.v1"
+    ],
+    "workflowStarts": [
+      {
+        "workflowName": "order-checkout",
+        "workflowVersion": 1,
+        "stateSchemaId": "orders.checkout-state",
+        "stateSchemaVersion": 2,
+        "entryNode": "charge",
+        "jobName": "charge-card",
+        "jobVersion": 1,
+        "requestSchemaId": "orders.charge-request",
+        "operationKey": "op-charge-entry",
+        "inputJsonPointer": "/orderId",
+        "fairnessKeyJsonPointer": "/customer/tier",
+        "defaultDeadlineSeconds": 3600
       }
     ]
   }

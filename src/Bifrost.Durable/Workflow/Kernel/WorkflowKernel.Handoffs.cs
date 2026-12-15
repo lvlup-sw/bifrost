@@ -55,14 +55,17 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var seenKeys = new HashSet<(string, string, int, string)>();
         while (true)
         {
-            if (!this.IsActiveAndQueuedBelowRoundMinimum())
+            if (!this.IsActiveAndQueuedBelowRoundCoupling())
             {
                 Task? roundTask = Volatile.Read(ref this.slotRound)?.Task;
                 if (roundTask is { IsCompleted: false } && this.HasQueuedHandoffs())
                 {
                     await Task.WhenAny(roundTask, Task.Delay(LaneRoundCapMilliseconds));
                 }
+            }
 
+            if (!this.IsActiveAndQueuedBelowRoundMinimum())
+            {
                 await this.PaceLaneAsync(static runtime =>
                 {
                     lock (runtime.fusedHandoffGate)
