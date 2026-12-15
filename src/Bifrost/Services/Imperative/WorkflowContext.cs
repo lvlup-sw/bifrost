@@ -23,20 +23,22 @@ public sealed class WorkflowContext<TState>
     {
     }
 
-    /// <summary>Declares a durable delay for a fixed duration.</summary>
+    /// <summary>Declares a durable delay for a fixed duration or state-computed duration.</summary>
     /// <param name="key">The stable portable operation key.</param>
     /// <param name="delay">The positive delay duration.</param>
+    /// <param name="nextLabel">Optional custom outgoing transition label.</param>
     /// <param name="policy">Optional visit-level policy.</param>
     /// <returns>Never returns; lowered at compile time.</returns>
-    public ValueTask DelayAsync(string key, TimeSpan delay, VisitPolicy<TState>? policy = null) =>
+    public ValueTask DelayAsync(string key, TimeSpan delay, string? nextLabel = null, VisitPolicy<TState>? policy = null) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
     /// <summary>Declares a durable delay until a computed timestamp.</summary>
     /// <param name="key">The stable portable operation key.</param>
     /// <param name="until">The deadline timestamp computed from workflow state.</param>
+    /// <param name="nextLabel">Optional custom outgoing transition label.</param>
     /// <param name="policy">Optional visit-level policy.</param>
     /// <returns>Never returns; lowered at compile time.</returns>
-    public ValueTask DelayUntilAsync(string key, DateTimeOffset until, VisitPolicy<TState>? policy = null) =>
+    public ValueTask DelayUntilAsync(string key, DateTimeOffset until, string? nextLabel = null, VisitPolicy<TState>? policy = null) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
     /// <summary>Declares a typed catalog job dispatch with an explicit stable operation key.</summary>
@@ -67,6 +69,7 @@ public sealed class WorkflowContext<TState>
         Func<TState, DispatchReviewRequired, TState>? onReviewRequired = null,
         DispatchOutcomeHandlers<TState>? outcomes = null,
         OperationKey? operationKey = null,
+        string? successLabel = null,
         VisitPolicy<TState>? policy = null) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
@@ -83,6 +86,7 @@ public sealed class WorkflowContext<TState>
     /// <param name="onReviewRequired">Optional reducer invoked when the dispatch requires operator review.</param>
     /// <param name="outcomes">Optional grouped non-success reducers.</param>
     /// <param name="operationKey">Optional deterministic operation key projected from workflow state.</param>
+    /// <param name="successLabel">Optional custom success transition label.</param>
     /// <param name="policy">Optional visit-level retry, timeout, or compensation policy.</param>
     /// <returns>Never returns; lowered at compile time.</returns>
     public ValueTask<TResult> DispatchAsync<TRequest, TResult>(
@@ -96,6 +100,7 @@ public sealed class WorkflowContext<TState>
         Func<TState, DispatchReviewRequired, TState>? onReviewRequired = null,
         DispatchOutcomeHandlers<TState>? outcomes = null,
         OperationKey? operationKey = null,
+        string? successLabel = null,
         VisitPolicy<TState>? policy = null) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
@@ -140,12 +145,16 @@ public sealed class WorkflowContext<TState>
     /// <param name="key">The stable portable operation key.</param>
     /// <param name="signal">The catalog signal descriptor.</param>
     /// <param name="timeout">Optional wait timeout duration.</param>
+    /// <param name="signaledLabel">Optional custom signaled edge label.</param>
+    /// <param name="timedOutLabel">Optional custom timed-out edge label.</param>
     /// <param name="policy">Optional visit-level policy.</param>
     /// <returns>Never returns; lowered at compile time.</returns>
     public ValueTask<SignalWaitOutcome<TPayload>> WaitForSignalAsync<TPayload>(
         string key,
         WorkflowSignal<TPayload> signal,
         TimeSpan? timeout = null,
+        string? signaledLabel = null,
+        string? timedOutLabel = null,
         VisitPolicy<TState>? policy = null) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
@@ -154,6 +163,8 @@ public sealed class WorkflowContext<TState>
     /// <param name="permission">The required approval permission identifier.</param>
     /// <param name="timeout">Optional approval timeout duration.</param>
     /// <param name="review">Optional structured approval review metadata contract.</param>
+    /// <param name="approvedLabel">Optional custom approved edge label.</param>
+    /// <param name="rejectedLabel">Optional custom rejected edge label.</param>
     /// <param name="policy">Optional visit-level policy.</param>
     /// <returns>Never returns; lowered at compile time.</returns>
     public ValueTask<bool> ApproveAsync(
@@ -161,15 +172,18 @@ public sealed class WorkflowContext<TState>
         string permission,
         TimeSpan? timeout = null,
         ApprovalReview? review = null,
+        string? approvedLabel = null,
+        string? rejectedLabel = null,
         VisitPolicy<TState>? policy = null) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
     /// <summary>Records a pure durable state transition step.</summary>
     /// <param name="key">The stable portable operation key.</param>
     /// <param name="nextState">The next immutable workflow state.</param>
+    /// <param name="nextLabel">Optional custom outgoing transition label.</param>
     /// <param name="policy">Optional visit-level policy.</param>
     /// <returns>Never returns; lowered at compile time.</returns>
-    public TState Step(string key, TState nextState, VisitPolicy<TState>? policy = null) =>
+    public TState Step(string key, TState nextState, string? nextLabel = null, VisitPolicy<TState>? policy = null) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
     /// <summary>Assigns a stable operation key to a closed enum switch choice.</summary>
@@ -186,20 +200,46 @@ public sealed class WorkflowContext<TState>
     public void Label(string label) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
-    /// <summary>Assigns a stable operation key to a boolean branch condition.</summary>
+    /// <summary>Assigns a stable operation key to a boolean branch condition or the first arm of an N-way predicate switch.</summary>
     /// <param name="key">The stable portable branch key.</param>
     /// <param name="condition">The boolean condition computed from workflow state.</param>
+    /// <param name="label">Optional custom edge label for the true arm.</param>
+    /// <param name="otherwiseLabel">Optional custom edge label for the final else arm.</param>
     /// <returns>Never returns; lowered at compile time.</returns>
-    public bool Decide(string key, bool condition) =>
+    public bool Decide(string key, bool condition, string? label = null, string? otherwiseLabel = null) =>
+        throw WorkflowTaskMethodBuilder<TState>.Forbidden();
+
+    /// <summary>Declares an additional <c>else if</c> predicate arm on an enclosing <see cref="Decide"/> branch node.</summary>
+    /// <param name="condition">The boolean condition computed from workflow state.</param>
+    /// <param name="label">Optional custom edge label for this arm.</param>
+    /// <returns>Never returns; lowered at compile time.</returns>
+    public bool When(bool condition, string? label = null) =>
+        throw WorkflowTaskMethodBuilder<TState>.Forbidden();
+
+    /// <summary>Inlines a reusable sub-flow fragment with every emitted node key prefixed by <paramref name="scope"/>.</summary>
+    /// <param name="scope">The stable portable scope prefix.</param>
+    /// <param name="fragment">The reusable sub-flow helper method or async block lambda.</param>
+    /// <returns>Never returns; lowered at compile time.</returns>
+    public ValueTask<TState> ScopeAsync(
+        string scope,
+        Func<WorkflowContext<TState>, TState, WorkflowTask<TState>> fragment) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
     /// <summary>Declares a bounded durable loop whose body repeats while <paramref name="condition"/> holds, up to <paramref name="maxIterations"/> iterations.</summary>
     /// <param name="key">The stable portable loop node key.</param>
     /// <param name="maxIterations">The positive upper bound on loop iterations.</param>
     /// <param name="condition">The loop continuation predicate evaluated over workflow state.</param>
+    /// <param name="iterateLabel">Optional custom iterate edge label.</param>
+    /// <param name="exitLabel">Optional custom exit edge label.</param>
     /// <param name="policy">Optional visit-level policy.</param>
     /// <returns>Never returns; lowered at compile time.</returns>
-    public bool ContinueLoop(string key, int maxIterations, bool condition, VisitPolicy<TState>? policy = null) =>
+    public bool ContinueLoop(
+        string key,
+        int maxIterations,
+        bool condition,
+        string? iterateLabel = null,
+        string? exitLabel = null,
+        VisitPolicy<TState>? policy = null) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
     /// <summary>Declares a durable child workflow invocation.</summary>
@@ -208,17 +248,19 @@ public sealed class WorkflowContext<TState>
     /// <param name="key">The stable portable call node key.</param>
     /// <param name="input">The child initial state projected from parent workflow state.</param>
     /// <param name="onCompleted">The reducer merging the child's final state into the parent state.</param>
+    /// <param name="nextLabel">Optional custom outgoing transition label.</param>
     /// <param name="policy">Optional visit-level policy.</param>
     /// <returns>Never returns; lowered at compile time.</returns>
     public ValueTask<TChild> CallAsync<TChild, TWorkflow>(
         string key,
         TChild input,
         Func<TState, TChild, TState> onCompleted,
+        string? nextLabel = null,
         VisitPolicy<TState>? policy = null)
         where TWorkflow : IWorkflow<TChild> =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 
-    /// <summary>Creates a labeled arm for <see cref="ParallelAsync(string, string, Func{TState, ImmutableArray{JoinedWorkflowArm{TState}}, TState}, VisitPolicy{TState}?, VisitPolicy{TState}?, ParallelArm{TState}[])"/>.</summary>
+    /// <summary>Creates a labeled arm for <see cref="ParallelAsync(string, string, Func{TState, ImmutableArray{JoinedWorkflowArm{TState}}, TState}, VisitPolicy{TState}?, VisitPolicy{TState}?, string?, ParallelArm{TState}[])"/>.</summary>
     /// <param name="label">The stable fork edge label.</param>
     /// <param name="body">The arm body.</param>
     /// <returns>A labeled <see cref="ParallelArm{TState}"/>.</returns>
@@ -246,6 +288,7 @@ public sealed class WorkflowContext<TState>
     /// <param name="merge">The reducer merging all completed arm states.</param>
     /// <param name="policy">Optional visit-level policy applied to the fork node.</param>
     /// <param name="joinPolicy">Optional visit-level policy applied to the join node.</param>
+    /// <param name="joinNextLabel">Optional custom outgoing transition label from the join node.</param>
     /// <param name="arms">The labeled parallel arms.</param>
     /// <returns>Never returns; lowered at compile time.</returns>
     public ValueTask ParallelAsync(
@@ -254,6 +297,7 @@ public sealed class WorkflowContext<TState>
         Func<TState, ImmutableArray<JoinedWorkflowArm<TState>>, TState> merge,
         VisitPolicy<TState>? policy = null,
         VisitPolicy<TState>? joinPolicy = null,
+        string? joinNextLabel = null,
         params ParallelArm<TState>[] arms) =>
         throw WorkflowTaskMethodBuilder<TState>.Forbidden();
 

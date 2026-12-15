@@ -24,7 +24,8 @@ internal sealed partial class DeclarationInterpreter
         IMethodSymbol body,
         IParameterSymbol workflowParameter,
         IParameterSymbol stateParameter,
-        IReadOnlyDictionary<TextSpan, ImmutableArray<ILocalSymbol>> liveAtSuspensions)
+        IReadOnlyDictionary<TextSpan, ImmutableArray<ILocalSymbol>> liveAtSuspensions,
+        string? scopePrefix = null)
     {
         internal ServiceFlowContext Flow { get; } = flow;
 
@@ -35,6 +36,10 @@ internal sealed partial class DeclarationInterpreter
         internal IParameterSymbol StateParameter { get; } = stateParameter;
 
         internal IReadOnlyDictionary<TextSpan, ImmutableArray<ILocalSymbol>> LiveAtSuspensions { get; } = liveAtSuspensions;
+
+        internal string? ScopePrefix { get; } = scopePrefix;
+
+        internal string ScopedKey(string rawKey) => this.ScopePrefix is null ? rawKey : this.ScopePrefix + ":" + rawKey;
 
         internal Dictionary<ILocalSymbol, IInvocationOperation> SignalLocals { get; } = new(SymbolEqualityComparer.Default);
 
@@ -374,14 +379,15 @@ internal sealed partial class DeclarationInterpreter
         {
             case "DelayAsync":
             {
-                var key = this.Value<string>(this.RequiredServiceArg(call, "key"));
+                var key = ictx.ScopedKey(this.Value<string>(this.RequiredServiceArg(call, "key")));
+                var nextLabel = this.OptionalServiceString(call, "nextLabel") ?? "next";
                 this.RecordOccurrence(ctx, key, nodeLocation);
                 this.locations[$"workflows/{ctx.Flow.Key.Name}:{ctx.Flow.Key.Version}/nodes/{key}"] = nodeLocation;
                 this.RecordNodeLocation(ctx.Flow.Key, key, nodeLocation);
                 var delayArg = this.RequiredServiceArg(call, "delay");
                 if (this.TryEvaluateConstantTimeSpan(delayArg, out var duration))
                 {
-                    var node = new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, "next", continuation)], Timeout: duration);
+                    var node = new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, nextLabel, continuation)], Timeout: duration);
                     node = this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state);
                     ctx.Nodes.Add(node with { Timeout = duration });
                 }
@@ -395,7 +401,7 @@ internal sealed partial class DeclarationInterpreter
                         PlatformSchemas.Duration,
                         [(ictx.StateParameter.Name, ictx.StateParameter.Type)],
                         [state]);
-                    var node = new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, "next", continuation)], Function: durationBinding);
+                    var node = new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, nextLabel, continuation)], Function: durationBinding);
                     ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state));
                 }
 
@@ -404,7 +410,8 @@ internal sealed partial class DeclarationInterpreter
 
             case "DelayUntilAsync":
             {
-                var key = this.Value<string>(this.RequiredServiceArg(call, "key"));
+                var key = ictx.ScopedKey(this.Value<string>(this.RequiredServiceArg(call, "key")));
+                var nextLabel = this.OptionalServiceString(call, "nextLabel") ?? "next";
                 this.RecordOccurrence(ctx, key, nodeLocation);
                 this.locations[$"workflows/{ctx.Flow.Key.Name}:{ctx.Flow.Key.Version}/nodes/{key}"] = nodeLocation;
                 this.RecordNodeLocation(ctx.Flow.Key, key, nodeLocation);
@@ -417,7 +424,7 @@ internal sealed partial class DeclarationInterpreter
                     PlatformSchemas.Instant,
                     [(ictx.StateParameter.Name, ictx.StateParameter.Type)],
                     [state]);
-                var node = new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, "next", continuation)], Function: untilBinding);
+                var node = new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, nextLabel, continuation)], Function: untilBinding);
                 ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state));
                 return key;
             }
@@ -431,6 +438,9 @@ internal sealed partial class DeclarationInterpreter
             case "ParallelAsync":
                 return this.LowerImperativeParallelAsync(call, continuation, ictx);
 
+            case "ScopeAsync":
+                return this.LowerImperativeScopeAsync(call, continuation, ictx);
+
             default:
                 throw ImperativeUnsupported(call.Syntax, $"Unsupported awaited WorkflowContext operation '{call.TargetMethod.Name}'.");
         }
@@ -443,7 +453,8 @@ internal sealed partial class DeclarationInterpreter
     {
         var ctx = ictx.Flow;
         var state = ctx.Flow.State.Id;
-        var key = this.Value<string>(this.RequiredServiceArg(call, "key"));
+        var key = ictx.ScopedKey(this.Value<string>(this.RequiredServiceArg(call, "key")));
+        var nextLabel = this.OptionalServiceString(call, "nextLabel") ?? "next";
         var nodeLocation = call.Syntax.GetLocation();
         this.RecordOccurrence(ctx, key, nodeLocation);
         this.locations[$"workflows/{ctx.Flow.Key.Name}:{ctx.Flow.Key.Version}/nodes/{key}"] = nodeLocation;
@@ -458,7 +469,7 @@ internal sealed partial class DeclarationInterpreter
             state,
             [(ictx.StateParameter.Name, ictx.StateParameter.Type)],
             [state]);
-        var node = new NodeDefinition(key, NodeKind.Step, [new(EdgeKind.Next, "next", continuation)], Function: run);
+        var node = new NodeDefinition(key, NodeKind.Step, [new(EdgeKind.Next, nextLabel, continuation)], Function: run);
         ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state));
         return key;
     }
@@ -472,8 +483,8 @@ internal sealed partial class DeclarationInterpreter
         var state = ctx.Flow.State.Id;
         var job = Reference(this.RequiredServiceArg(call, "job"), this.routeJobs);
         var keyArg = ServiceArgByName(call, "key");
-        var key = keyArg is null ? job.Key.Name : this.Value<string>(keyArg);
-        this.CheckImperativeDispatchOccurrence(ctx, call, job.Key.Name, keyArg is null);
+        var key = ictx.ScopedKey(keyArg is null ? job.Key.Name : this.Value<string>(keyArg));
+        this.CheckImperativeDispatchOccurrence(ctx, call, job.Key.Name, keyArg is null && ictx.ScopePrefix is null);
 
         var nodeLocation = call.Syntax.GetLocation();
         this.RecordOccurrence(ctx, key, nodeLocation);
@@ -522,9 +533,10 @@ internal sealed partial class DeclarationInterpreter
         }
 
         var dispatch = new DispatchDefinition(job.Key, request, operationKey, deadline);
+        var successLabel = this.OptionalServiceString(call, "successLabel") ?? "success";
         var explicitEdges = new List<EdgeDefinition>
         {
-            new(EdgeKind.Success, "success", continuation, Function: success),
+            new(EdgeKind.Success, successLabel, continuation, Function: success),
         };
 
         var groupedHandlers = this.TryReadOutcomeHandlers(call);
@@ -690,12 +702,14 @@ internal sealed partial class DeclarationInterpreter
                 "Branch immediately on outcome.Received using an if/else statement or a two-arm switch expression.");
         }
 
+        var signaledLabel = this.OptionalServiceString(waitCall, "signaledLabel") ?? "signaled";
+        var timedOutLabel = this.OptionalServiceString(waitCall, "timedOutLabel") ?? "timed-out";
         var node = new NodeDefinition(
             key,
             NodeKind.Signal,
             [
-                new(EdgeKind.Signaled, "signaled", signaledTarget, onSignaled),
-                new(EdgeKind.TimedOut, "timed-out", timedOutTarget, onTimedOut),
+                new(EdgeKind.Signaled, signaledLabel, signaledTarget, onSignaled),
+                new(EdgeKind.TimedOut, timedOutLabel, timedOutTarget, onTimedOut),
             ],
             Timeout: timeout)
         {
@@ -822,12 +836,14 @@ internal sealed partial class DeclarationInterpreter
                 ? this.LowerImperativeStatement(elseStmt, continuation, ictx)
                 : continuation;
 
+            var approvedLabel = this.OptionalServiceString(call, "approvedLabel") ?? "approved";
+            var rejectedLabel = this.OptionalServiceString(call, "rejectedLabel") ?? "rejected";
             var node = new NodeDefinition(
                 key,
                 NodeKind.Approval,
                 [
-                    new(EdgeKind.Approved, "approved", approvedTarget),
-                    new(EdgeKind.Rejected, "rejected", rejectedTarget),
+                    new(EdgeKind.Approved, approvedLabel, approvedTarget),
+                    new(EdgeKind.Rejected, rejectedLabel, rejectedTarget),
                 ],
                 ApprovalGrant: grant,
                 Timeout: timeout);
@@ -840,34 +856,55 @@ internal sealed partial class DeclarationInterpreter
             this.IsWorkflowContextCall(decideCall, ictx) &&
             decideCall.TargetMethod.Name == "Decide")
         {
-            var key = this.Value<string>(this.RequiredServiceArg(decideCall, "key"));
+            var key = ictx.ScopedKey(this.Value<string>(this.RequiredServiceArg(decideCall, "key")));
             var nodeLocation = decideCall.Syntax.GetLocation();
             this.RecordOccurrence(ctx, key, nodeLocation);
             this.locations[$"workflows/{ctx.Flow.Key.Name}:{ctx.Flow.Key.Version}/nodes/{key}"] = nodeLocation;
             this.RecordNodeLocation(ctx.Flow.Key, key, nodeLocation);
 
-            var predicate = this.LowerImperativeExpressionBinding(
+            var edges = new List<EdgeDefinition>();
+            var firstLabel = this.OptionalServiceString(decideCall, "label") ?? "true";
+            var otherwiseLabel = this.OptionalServiceString(decideCall, "otherwiseLabel");
+            var firstPredicate = this.LowerImperativeExpressionBinding(
                 ictx,
                 key,
-                "decide",
+                "case0",
                 this.RequiredServiceArg(decideCall, "condition"),
                 PlatformSchemas.Boolean,
                 [(ictx.StateParameter.Name, ictx.StateParameter.Type)],
                 [state]);
+            var firstTarget = this.LowerImperativeStatement(ifStmt.Statement, continuation, ictx);
+            edges.Add(new(EdgeKind.Case, firstLabel, firstTarget, firstPredicate));
 
-            var thenTarget = this.LowerImperativeStatement(ifStmt.Statement, continuation, ictx);
-            var elseTarget = ifStmt.Else is { Statement: { } elseStmt }
-                ? this.LowerImperativeStatement(elseStmt, continuation, ictx)
+            var currentElse = ifStmt.Else?.Statement;
+            var caseIndex = 1;
+            while (currentElse is IfStatementSyntax elseIf &&
+                   Unwrap(this.Operation(elseIf.Condition)) is IInvocationOperation whenCall &&
+                   this.IsWorkflowContextCall(whenCall, ictx) &&
+                   whenCall.TargetMethod.Name == "When")
+            {
+                var armLabel = this.OptionalServiceString(whenCall, "label") ?? $"case{caseIndex}";
+                var armPredicate = this.LowerImperativeExpressionBinding(
+                    ictx,
+                    key,
+                    $"case{caseIndex}",
+                    this.RequiredServiceArg(whenCall, "condition"),
+                    PlatformSchemas.Boolean,
+                    [(ictx.StateParameter.Name, ictx.StateParameter.Type)],
+                    [state]);
+                var armTarget = this.LowerImperativeStatement(elseIf.Statement, continuation, ictx);
+                edges.Add(new(EdgeKind.Case, armLabel, armTarget, armPredicate));
+                currentElse = elseIf.Else?.Statement;
+                caseIndex++;
+            }
+
+            var elseTarget = currentElse is not null
+                ? this.LowerImperativeStatement(currentElse, continuation, ictx)
                 : continuation;
+            var defaultOtherwise = caseIndex > 1 ? "otherwise" : "false";
+            edges.Add(new(EdgeKind.Otherwise, otherwiseLabel ?? defaultOtherwise, elseTarget));
 
-            var node = new NodeDefinition(
-                key,
-                NodeKind.Branch,
-                [
-                    new(EdgeKind.Case, "true", thenTarget, predicate),
-                    new(EdgeKind.Otherwise, "false", elseTarget),
-                ]);
-            ctx.Nodes.Add(node);
+            ctx.Nodes.Add(new NodeDefinition(key, NodeKind.Branch, [.. edges]));
             return key;
         }
 
@@ -1037,13 +1074,15 @@ internal sealed partial class DeclarationInterpreter
             [(ictx.StateParameter.Name, ictx.StateParameter.Type)],
             [state]);
 
+        var iterateLabel = this.OptionalServiceString(call, "iterateLabel") ?? "iterate";
+        var exitLabel = this.OptionalServiceString(call, "exitLabel") ?? "exit";
         var bodyEntry = this.LowerImperativeStatement(whileStmt.Statement, continuation: key, ictx);
         var node = new NodeDefinition(
             key,
             NodeKind.Loop,
             [
-                new(EdgeKind.Iterate, "iterate", bodyEntry, condition),
-                new(EdgeKind.Exit, "exit", continuation),
+                new(EdgeKind.Iterate, iterateLabel, bodyEntry, condition),
+                new(EdgeKind.Exit, exitLabel, continuation),
             ],
             MaxIterations: maxIterations);
         ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state));
@@ -1057,7 +1096,8 @@ internal sealed partial class DeclarationInterpreter
     {
         var ctx = ictx.Flow;
         var state = ctx.Flow.State.Id;
-        var key = this.Value<string>(this.RequiredServiceArg(call, "key"));
+        var key = ictx.ScopedKey(this.Value<string>(this.RequiredServiceArg(call, "key")));
+        var nextLabel = this.OptionalServiceString(call, "nextLabel") ?? "next";
         var childWorkflowType = call.TargetMethod.TypeArguments[1];
         if (!this.routeWorkflows.TryGetValue(childWorkflowType, out var child))
         {
@@ -1082,7 +1122,7 @@ internal sealed partial class DeclarationInterpreter
         var node = new NodeDefinition(
             key,
             NodeKind.Subworkflow,
-            [new(EdgeKind.Next, "next", continuation)],
+            [new(EdgeKind.Next, nextLabel, continuation)],
             Subworkflow: subworkflow);
         ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state));
         return key;
@@ -1163,10 +1203,11 @@ internal sealed partial class DeclarationInterpreter
         var forkNode = new NodeDefinition(forkKey, NodeKind.Fork, [.. forkEdges]);
         ctx.Nodes.Add(this.ApplyServicePolicies(forkNode, call, ctx.Flow.Key, ctx.WorkflowType, state));
         var merge = this.FlowBinding(ctx, joinKey, "merge", this.RequiredServiceArg(call, "merge"), state, state, PlatformSchemas.JoinArms);
+        var joinNextLabel = this.OptionalServiceString(call, "joinNextLabel") ?? "next";
         var joinNode = new NodeDefinition(
             joinKey,
             NodeKind.Join,
-            [new(EdgeKind.Next, "next", continuation)],
+            [new(EdgeKind.Next, joinNextLabel, continuation)],
             Function: merge,
             JoinSources: [.. joinSources]);
         ctx.Nodes.Add(this.ApplyVisitPolicy(joinNode, ServiceArgByName(call, "joinPolicy"), ctx.Flow.Key, ctx.WorkflowType, state));

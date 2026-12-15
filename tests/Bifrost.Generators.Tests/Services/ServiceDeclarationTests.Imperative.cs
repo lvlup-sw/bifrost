@@ -1011,4 +1011,237 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(imp.Diagnostics).IsEmpty();
         await Assert.That(Artifacts(imp)).IsEqualTo(Artifacts(dec));
     }
+
+    [Test]
+    public async Task ImperativeScopeAsyncMatchesDeclarativeScope()
+    {
+        const string shared = """
+            #nullable enable
+            using System;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace ScopeParityFixtures;
+
+            public sealed record JobState(int Count, DateTimeOffset Deadline);
+
+            [Service("scoped")]
+            [IncludesWorkflow<ScopedFlow>]
+            public static partial class ScopedCatalog
+            {
+                public static Pool Pool { get; } = new("scoped");
+                public static Job<int, int> Work { get; } = new("work", 1)
+                {
+                    InputSchema = "durable.value",
+                    ResultSchema = "durable.value",
+                    Pool = Pool,
+                    HandlerKey = "scoped.work",
+                    Recovery = JobRecovery.Idempotent,
+                };
+            }
+
+            public static class ScopedBindings
+            {
+                [Binding("scoped.in")] public static int In(JobState s) => s.Count;
+                [Binding("scoped.dl")] public static DateTimeOffset Dl(JobState s) => s.Deadline;
+                [Binding("scoped.ok")] public static JobState Ok(JobState s, int r) => s with { Count = r };
+                [Binding("scoped.rev")] public static JobState Rev(JobState s, DispatchReviewRequired r) => s;
+            }
+            """;
+
+        const string declarative = shared + """
+            [Workflow("scoped-flow", 1, "job.v1")]
+            public sealed class ScopedFlow : Workflow<JobState>
+            {
+                private WorkflowPlan<JobState> Phase =>
+                [
+                    Delay("pause", TimeSpan.FromSeconds(5)),
+                    Dispatch("run", ScopedCatalog.Work, ScopedBindings.In, ScopedBindings.Dl, ScopedBindings.Ok, onReviewRequired: ScopedBindings.Rev),
+                ];
+
+                public override WorkflowPlan<JobState> Flow =>
+                [
+                    .. Scope("first", Phase),
+                    .. Scope("second", Phase),
+                    Finish("done"),
+                ];
+            }
+            """;
+
+        const string imperative = shared + """
+            public sealed class ScopedFlow : IWorkflow<JobState>
+            {
+                private static async WorkflowTask<JobState> PhaseAsync(WorkflowContext<JobState> workflow, JobState state)
+                {
+                    await workflow.DelayAsync("pause", TimeSpan.FromSeconds(5));
+                    await workflow.DispatchAsync("run", ScopedCatalog.Work,
+                        ScopedBindings.In(state), ScopedBindings.Dl(state),
+                        onSuccess: ScopedBindings.Ok, onReviewRequired: ScopedBindings.Rev);
+                    return state;
+                }
+
+                [DurableBody("scoped-flow", 1, "job.v1")]
+                private static async WorkflowTask<JobState> ExecuteAsync(WorkflowContext<JobState> workflow, JobState state)
+                {
+                    state = await workflow.ScopeAsync("first", PhaseAsync);
+                    state = await workflow.ScopeAsync("second", PhaseAsync);
+                    return workflow.Finish("done", state);
+                }
+            }
+            """;
+
+        var dec = RunForRole("Coordinator", declarative);
+        var imp = RunForRole("Coordinator", imperative);
+        await Assert.That(dec.Diagnostics).IsEmpty();
+        await Assert.That(imp.Diagnostics).IsEmpty();
+        await Assert.That(Artifacts(imp)).IsEqualTo(Artifacts(dec));
+    }
+
+    [Test]
+    public async Task ImperativeDecideWhenChainMatchesDeclarativeSwitch()
+    {
+        const string shared = """
+            #nullable enable
+            using System;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace SwitchParityFixtures;
+
+            public sealed record ScoreState(int Score, string Grade = "");
+
+            [Service("grading")]
+            [IncludesWorkflow<GradeFlow>]
+            public static partial class GradeCatalog;
+
+            public static class GradeBindings
+            {
+                [Binding("grade.high")] public static bool IsHigh(ScoreState s) => s.Score >= 90;
+                [Binding("grade.mid")] public static bool IsMid(ScoreState s) => s.Score >= 70;
+                [Binding("grade.a")] public static ScoreState MarkA(ScoreState s) => s with { Grade = "A" };
+                [Binding("grade.b")] public static ScoreState MarkB(ScoreState s) => s with { Grade = "B" };
+                [Binding("grade.c")] public static ScoreState MarkC(ScoreState s) => s with { Grade = "C" };
+            }
+            """;
+
+        const string declarative = shared + """
+            [Workflow("grade", 1, "score.v1")]
+            public sealed class GradeFlow : Workflow<ScoreState>
+            {
+                public override WorkflowPlan<ScoreState> Flow =>
+                [
+                    Switch("tier",
+                        [
+                            When("high", GradeBindings.IsHigh, [Step("a", GradeBindings.MarkA), Finish("done-a")]),
+                            When("mid", GradeBindings.IsMid, [Step("b", GradeBindings.MarkB), Finish("done-b")]),
+                        ],
+                        otherwise: [Step("c", GradeBindings.MarkC), Finish("done-c")],
+                        otherwiseLabel: "low"),
+                ];
+            }
+            """;
+
+        const string imperative = shared + """
+            public sealed class GradeFlow : IWorkflow<ScoreState>
+            {
+                [DurableBody("grade", 1, "score.v1")]
+                private static async WorkflowTask<ScoreState> ExecuteAsync(WorkflowContext<ScoreState> workflow, ScoreState state)
+                {
+                    if (workflow.Decide("tier", GradeBindings.IsHigh(state), label: "high", otherwiseLabel: "low"))
+                    {
+                        state = workflow.Step("a", GradeBindings.MarkA(state));
+                        return workflow.Finish("done-a", state);
+                    }
+                    else if (workflow.When(GradeBindings.IsMid(state), label: "mid"))
+                    {
+                        state = workflow.Step("b", GradeBindings.MarkB(state));
+                        return workflow.Finish("done-b", state);
+                    }
+                    else
+                    {
+                        state = workflow.Step("c", GradeBindings.MarkC(state));
+                        return workflow.Finish("done-c", state);
+                    }
+                }
+            }
+            """;
+
+        var dec = RunForRole("Coordinator", declarative);
+        var imp = RunForRole("Coordinator", imperative);
+        await Assert.That(dec.Diagnostics).IsEmpty();
+        await Assert.That(imp.Diagnostics).IsEmpty();
+        await Assert.That(Artifacts(imp)).IsEqualTo(Artifacts(dec));
+    }
+
+    [Test]
+    public async Task ImperativeCustomEdgeLabelsMatchDeclarativeLabels()
+    {
+        const string shared = """
+            #nullable enable
+            using System;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace LabelParityFixtures;
+
+            public sealed record ReviewState(string Status);
+
+            [Service("reviews")]
+            [IncludesWorkflow<LabelFlow>]
+            public static partial class ReviewCatalog;
+
+            public static class ReviewBindings
+            {
+                [Binding("rev.prep")] public static ReviewState Prep(ReviewState s) => s with { Status = "ready" };
+                [Binding("rev.ok")] public static ReviewState Ok(ReviewState s) => s with { Status = "ok" };
+                [Binding("rev.no")] public static ReviewState No(ReviewState s) => s with { Status = "no" };
+            }
+            """;
+
+        const string declarative = shared + """
+            [Workflow("labeled", 1, "review.v1")]
+            public sealed class LabelFlow : Workflow<ReviewState>
+            {
+                public override WorkflowPlan<ReviewState> Flow =>
+                [
+                    Delay("cooldown", TimeSpan.FromMinutes(5), nextLabel: "elapsed"),
+                    Step("prep", ReviewBindings.Prep, nextLabel: "prepared"),
+                    Approve("gate", "reviews.approve", timeout: TimeSpan.FromHours(1),
+                        approvedLabel: "granted", rejectedLabel: "denied",
+                        onRejectedOrTimedOut: [Step("reject", ReviewBindings.No), Finish("end-no")]),
+                    Step("accept", ReviewBindings.Ok),
+                    Finish("end-ok"),
+                ];
+            }
+            """;
+
+        const string imperative = shared + """
+            public sealed class LabelFlow : IWorkflow<ReviewState>
+            {
+                [DurableBody("labeled", 1, "review.v1")]
+                private static async WorkflowTask<ReviewState> ExecuteAsync(WorkflowContext<ReviewState> workflow, ReviewState state)
+                {
+                    await workflow.DelayAsync("cooldown", TimeSpan.FromMinutes(5), nextLabel: "elapsed");
+                    state = workflow.Step("prep", ReviewBindings.Prep(state), nextLabel: "prepared");
+                    if (await workflow.ApproveAsync("gate", "reviews.approve", TimeSpan.FromHours(1),
+                        approvedLabel: "granted", rejectedLabel: "denied"))
+                    {
+                        state = workflow.Step("accept", ReviewBindings.Ok(state));
+                        return workflow.Finish("end-ok", state);
+                    }
+                    else
+                    {
+                        state = workflow.Step("reject", ReviewBindings.No(state));
+                        return workflow.Finish("end-no", state);
+                    }
+                }
+            }
+            """;
+
+        var dec = RunForRole("Coordinator", declarative);
+        var imp = RunForRole("Coordinator", imperative);
+        await Assert.That(dec.Diagnostics).IsEmpty();
+        await Assert.That(imp.Diagnostics).IsEmpty();
+        await Assert.That(Artifacts(imp)).IsEqualTo(Artifacts(dec));
+    }
 }

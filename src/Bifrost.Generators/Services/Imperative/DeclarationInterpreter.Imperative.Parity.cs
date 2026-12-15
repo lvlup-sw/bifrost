@@ -464,4 +464,60 @@ internal sealed partial class DeclarationInterpreter
 
         return (null, armElement);
     }
+
+    private string LowerImperativeScopeAsync(
+        IInvocationOperation call,
+        string? continuation,
+        ImperativeContext ictx)
+    {
+        var rawScope = this.Value<string>(this.RequiredServiceArg(call, "scope"));
+        var scopePrefix = ictx.ScopedKey(rawScope);
+        var fragmentArg = this.RequiredServiceArg(call, "fragment");
+        var target = Unwrap(fragmentArg) is IDelegateCreationOperation dc ? dc.Target : Unwrap(fragmentArg);
+
+        IMethodSymbol bodySymbol;
+        BlockSyntax bodyBlock;
+        if (target is IAnonymousFunctionOperation lambda &&
+            lambda.Syntax is LambdaExpressionSyntax { Block: { } lambdaBlock } &&
+            lambda.Symbol.Parameters.Length == 2)
+        {
+            bodySymbol = lambda.Symbol;
+            bodyBlock = lambdaBlock;
+        }
+        else if (target is IMethodReferenceOperation methodRef &&
+            methodRef.Method is { IsStatic: true, Parameters.Length: 2 } method &&
+            method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is MethodDeclarationSyntax { Body: { } methodBlock })
+        {
+            bodySymbol = method;
+            bodyBlock = methodBlock;
+        }
+        else
+        {
+            throw Unsupported(fragmentArg, "Pass a static helper method or async block lambda `(w, s) => { ... return s; }` to ScopeAsync.");
+        }
+
+        var statements = bodyBlock.Statements.ToList();
+        if (statements.Count > 0 &&
+            statements[statements.Count - 1] is ReturnStatementSyntax { Expression: { } retExpr } &&
+            Unwrap(this.Operation(retExpr)) is IParameterReferenceOperation retParam &&
+            AuthoringSymbols.Is(retParam.Parameter, bodySymbol.Parameters[1]))
+        {
+            statements.RemoveAt(statements.Count - 1);
+        }
+
+        if (statements.Count == 0)
+        {
+            throw Unsupported(fragmentArg, "Declare at least one workflow operation inside ScopeAsync.");
+        }
+
+        var scopedCtx = new ImperativeContext(
+            ictx.Flow,
+            bodySymbol,
+            bodySymbol.Parameters[0],
+            bodySymbol.Parameters[1],
+            ictx.LiveAtSuspensions,
+            scopePrefix);
+        return this.LowerImperativeStatements(statements, continuation, scopedCtx)
+            ?? throw Unsupported(fragmentArg, "ScopeAsync fragment must produce an entry node.");
+    }
 }
