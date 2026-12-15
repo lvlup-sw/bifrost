@@ -9,10 +9,13 @@ internal sealed class LocalDependency(int capacity, Lock gate, TimeProvider cloc
     private decimal credit = quota?.Burst ?? 0;
     private long last = clock.GetTimestamp();
     private bool preferOperation;
+    private bool choosingLaunch;
     private ITimer? refill;
 
     // All participating pools use the same gate for eligibility, selection and occupancy.
     internal bool IsAvailable => this.active < capacity && (quota is null || this.HasCredit(quota));
+
+    internal bool CanResume => !this.choosingLaunch && (this.preferOperation || this.refill is null) && this.IsAvailable;
 
     internal void Register(LocalPool pool) => this.pools.Add(pool);
 
@@ -126,10 +129,21 @@ internal sealed class LocalDependency(int capacity, Lock gate, TimeProvider cloc
     private void Wake(LocalPool? releasingPool)
     {
         if (this.preferOperation)
-            foreach (var pool in this.pools) pool.ResumeOperations();
-        foreach (var pool in this.pools) pool.RefreshDependencyEligibility();
-        int start = releasingPool is null ? -1 : this.pools.IndexOf(releasingPool);
-        for (int offset = 1; offset <= this.pools.Count && this.IsAvailable; ++offset)
-            this.pools[(start + offset) % this.pools.Count].SelectWork();
+            foreach (var pool in this.pools) pool.ResumeOperations(this);
+        this.choosingLaunch = quota is not null && !this.preferOperation;
+        try
+        {
+            foreach (var pool in this.pools) pool.RefreshDependencyEligibility();
+            int start = releasingPool is null ? -1 : this.pools.IndexOf(releasingPool);
+            for (int offset = 1; offset <= this.pools.Count && this.IsAvailable; ++offset)
+                this.pools[(start + offset) % this.pools.Count].SelectWork();
+        }
+        finally
+        {
+            this.choosingLaunch = false;
+        }
+
+        if (quota is not null && this.IsAvailable)
+            foreach (var pool in this.pools) pool.ResumeOperations(this);
     }
 }

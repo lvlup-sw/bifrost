@@ -158,11 +158,17 @@ public sealed partial class PostgresAllocator
         if (replaceOnly) wanted = Math.Min(wanted, applied.Count);
         const string savepoint = "bifrost_capacity_turn";
         var grants = new List<AllocatedWorkGrant>();
+        long dispatchRank = 0;
+        Action<long> capture = rank => dispatchRank = rank;
+        var authorization = new WorkflowGrantAuthorization(limits, DateTimeOffset.MaxValue);
+        ValueTask<WorkflowGrantAuthorization?> Authorize(DispatchAddress address, PendingIntentFacts facts, CancellationToken ct) =>
+            ValueTask.FromResult<WorkflowGrantAuthorization?>(authorization);
+
         for (int i = 0; i < wanted; ++i)
         {
             if (duration.HasValue) await tx.SaveAsync(savepoint, token);
-            var (address, admission) = await allocator.GrantNextWorkflowAsync(tx, pool, limits,
-                static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue), token);
+            var (address, admission) = await allocator.GrantAuthorizedWorkflowCoreAsync(tx, pool, limits,
+                includeFacts: false, Authorize, token, poolCeiling: null, capture);
             if (address is null || admission.Receipt is not { } receipt)
             {
                 if (duration.HasValue) await tx.ReleaseAsync(savepoint, token);
@@ -183,7 +189,7 @@ public sealed partial class PostgresAllocator
                 await tx.ReleaseAsync(savepoint, token);
             }
 
-            grants.Add(new(address.Tenant, address.InvocationId, receipt.WorkId, receipt.AdmittedAt, lease));
+            grants.Add(new(address.Tenant, address.InvocationId, receipt.WorkId, receipt.AdmittedAt, lease, dispatchRank));
         }
 
         if (owned is not null) await owned.CommitAsync(token);

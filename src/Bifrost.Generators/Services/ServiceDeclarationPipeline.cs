@@ -492,15 +492,16 @@ internal static partial class ServiceDeclarationPipeline
                 continue;
             }
 
-            var wfAttr = includedSymbol.GetAttributes().FirstOrDefault(a =>
-                AuthoringSymbols.Is(a.AttributeClass, wfAttrType) && a.ConstructorArguments.Length == 3);
-            if (wfAttr is null && durableBodyAttrType is not null)
+            AttributeData? wfAttr = null;
+            if (durableBodyAttrType is not null)
             {
                 wfAttr = includedSymbol.GetMembers()
                     .OfType<IMethodSymbol>()
                     .SelectMany(static m => m.GetAttributes())
                     .FirstOrDefault(a => AuthoringSymbols.Is(a.AttributeClass, durableBodyAttrType) && a.ConstructorArguments.Length == 3);
             }
+            wfAttr ??= includedSymbol.GetAttributes().FirstOrDefault(a =>
+                AuthoringSymbols.Is(a.AttributeClass, wfAttrType) && a.ConstructorArguments.Length == 3);
             if (wfAttr?.ConstructorArguments[0].Value is string wfName && !string.IsNullOrWhiteSpace(wfName))
             {
                 var version = wfAttr.ConstructorArguments[1].Value is int v ? v : 1;

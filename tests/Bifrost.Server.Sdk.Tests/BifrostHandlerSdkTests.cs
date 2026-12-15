@@ -47,7 +47,7 @@ public sealed class BifrostHandlerSdkTests
             options.TransportSigningKey = key;
             options.ServerBaseUri = new Uri("http://127.0.0.1:1");
         }, registry => registry
-            .AddMeteredJobHandler<int, int>("metered", 1, "reentry-v1", "active", Handle, "number", "number")
+            .AddMeteredJobHandler<int, int>("metered", 1, new() { OperationPolicy = "reentry-v1", ActivationId = "active", InputSchemaId = "number", ResultSchemaId = "number" }, Handle)
             .AddJobHandler<int, int>("legacy", 1, Handle), null);
         using var client = new HttpClient(new BifrostTransportSigningHandler(new SocketsHttpHandler(), key)) { BaseAddress = worker.BaseUri };
         var request = new StepExecuteRequestV1
@@ -85,7 +85,7 @@ public sealed class BifrostHandlerSdkTests
         await Assert.That(await PostAsync("executeMetered", metered with { OperationPolicy = "stale" })).IsEqualTo(HttpStatusCode.Conflict);
         await using var unsignedWorker = await StartSdkWorkerAsync(
             options => options.DeploymentName = "session-worker",
-            registry => registry.AddMeteredJobHandler<int, int>("metered", 1, "reentry-v1", "active", Handle, "number", "number"),
+            registry => registry.AddMeteredJobHandler<int, int>("metered", 1, new() { OperationPolicy = "reentry-v1", ActivationId = "active", InputSchemaId = "number", ResultSchemaId = "number" }, Handle),
             null);
         using var unsignedClient = CreateHttp2Client(unsignedWorker.BaseUri);
         using var command = new StringContent(JsonSerializer.Serialize(request, WireOptions) + "\n");

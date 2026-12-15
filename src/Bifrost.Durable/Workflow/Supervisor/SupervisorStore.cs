@@ -551,14 +551,16 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 return false;
             }
 
+            var closedAt = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken);
+            if (launch.Metered) await CloseOperationsAsync(context, launch, closedAt, cancellationToken);
             var retired = launch with
             {
                 Phase = SupervisorLaunchPhase.Closed,
                 ActualSpend = actualSpend,
                 Reason = "The retired launch was stopped by the supervisor.",
-                ClosedAt = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken),
+                ClosedAt = closedAt,
             };
-            retired = await RecordDependencyTransitionAsync(context, retired, retired.ClosedAt!.Value, cancellationToken);
+            retired = await RecordDependencyTransitionAsync(context, retired, closedAt, cancellationToken);
             await RecordSupervisorStateAsync(context.Transaction, retired, cancellationToken);
             await this.StoreClosureAsync(context, launch, retired, actualSpend, cancellationToken);
             await context.ObserveWriteAsync("supervisor-retired-launch-closed", cancellationToken);

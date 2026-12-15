@@ -33,6 +33,23 @@ public sealed class BifrostHandlerSdkRemediationTests
     };
 
     [Test]
+    public async Task OrdinaryMemoSchemaCannotBeMistakenForAnOperationReservation()
+    {
+        var value = JsonElement.Parse("true");
+        var ordinary = new HandlerMemoEntryV1
+        {
+            StepKey = "ordinary", SchemaId = "bifrost:operation-quota.v1",
+            Value = value, Digest = ServerStepStore.ComputePrefixedSha256(value),
+        };
+        var remote = new RemoteAttemptStepMemoizer("tenant", "effect", "lease",
+            [ordinary, ordinary with { StepKey = "reservation", Metered = true }]);
+        var key = new RemoteAttemptStepKey { Tenant = "tenant", EffectScope = "effect", StepKey = "ordinary" };
+        await Assert.That((await remote.TryReadAsync(key, ordinary.SchemaId))?.GetBoolean()).IsTrue();
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await remote.TryReadAsync(key with { StepKey = "reservation" }));
+    }
+
+    [Test]
     public async Task UntrustedCallbackHeaderIsIgnoredAndDefaultMemoizerRequiresConfiguredServerBaseUri()
     {
         int attackerCallbackHits = 0;

@@ -19,7 +19,7 @@ public sealed partial class LocalDispatcher
 {
     private readonly TimeProvider batchClock;
     private readonly Dictionary<VersionedKey, IAsyncDisposable> batchQueues = [];
-    private bool batchesClosed;
+    private volatile bool batchesClosed;
 
     /// <summary>Opens the sole producer queue for a batch job. Retention counts terminal receipts, separately from pending members.</summary>
     public LocalBatchProducer<T, TResult> AddBatchProducer<T, TResult>(TypedJob<T, TResult> job, BatchBinding<T> binding, int retainedReceipts)
@@ -93,6 +93,7 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
     public LocalBatchReceipt<TResult>? TrySubmit(string tenant, string scope, string deliveryKey, T input,
         DateTimeOffset deadline, PoolWorkClass workClass = PoolWorkClass.Batch)
     {
+        ArgumentNullException.ThrowIfNull(input);
         var delivery = new Delivery(tenant, scope, deliveryKey);
         if (!BatchRules.IsKey(tenant) || !BatchRules.IsKey(scope) || !BatchRules.IsKey(deliveryKey) ||
             workClass is not (PoolWorkClass.Batch or PoolWorkClass.Interactive or PoolWorkClass.Default))
@@ -233,7 +234,7 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
         {
             var request = new LocalDispatchRequest<LocalBatchWork<T>>(group.Partition.Tenant, group.Id, new("batch"),
                 group.Items.Max(item => item.Deadline), new(() => this.Begin(group)), group.Partition.Class);
-            var admission = await this.dispatcher.DispatchAsync(this.job, request);
+            var admission = await this.dispatcher.DispatchAcceptedAsync(this.job, request, default);
             if (admission.Ticket is { } ticket)
                 results = await ticket.Completion.WaitAsync(CancellationToken.None);
             else

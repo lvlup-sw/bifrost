@@ -45,7 +45,11 @@ public static class PostgresAttemptStepMemoizationRegistration
 public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
 {
     private const string SelectSql = """
-        SELECT payload::text, schema_id
+        SELECT payload::text, schema_id,
+            CASE WHEN schema_id = 'bifrost:operation-quota.v1' THEN EXISTS (
+                SELECT 1 FROM bifrost_effects.attempt_step_memo
+                WHERE length($2) = 32 AND tenant = $1 AND effect_scope = '' AND step_key = 'bind:' || $2 || ':' || $3
+            ) ELSE false END
         FROM bifrost_effects.attempt_step_memo
         WHERE tenant = $1 AND effect_scope = $2 AND step_key = $3
         LIMIT 1
@@ -55,7 +59,7 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         INSERT INTO bifrost_effects.attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
         VALUES ($1, $2, $3, $4, $5::jsonb)
         ON CONFLICT (tenant, effect_scope, step_key) DO NOTHING
-        RETURNING payload::text, schema_id
+        RETURNING payload::text, schema_id, false
         """;
 
     private readonly NpgsqlDataSource dataSource;
@@ -104,6 +108,8 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
             return null;
         }
 
+        if (reader.GetBoolean(2))
+            throw new InvalidOperationException("Metered step keys cannot be replayed as ordinary steps.");
         string json = reader.GetString(0);
         string? storedSchema = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1);
         ValidateSchema(key, storedSchema, expectedSchemaId);
@@ -119,8 +125,6 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
     {
         ArgumentNullException.ThrowIfNull(key);
         ValidateKey(key);
-        if (schemaId == OperationMarker)
-            throw new InvalidOperationException("The operation marker is reserved for supervised operations.");
         if (value.ValueKind == JsonValueKind.Undefined)
         {
             throw new ArgumentException("A memoized step outcome must be a defined JSON value.", nameof(value));
@@ -161,39 +165,56 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
             return null;
         }
 
+        if (reader.GetBoolean(2))
+            throw new InvalidOperationException("Metered step keys cannot be replayed as ordinary steps.");
         string json = reader.GetString(0);
         string? storedSchema = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1);
         return (json, storedSchema);
     }
 
-    // An immutable marker fences ordinary steps even while a metered step is waiting or in review.
-    // A separate result scope lets both rows use INSERT-only runtime privileges.
-    private const string OperationMarker = "bifrost:operation-quota.v1";
-    private const string OperationSuffix = "/operation.v1";
-
+    // Only ordinary keys with a nonempty scope are public. The ownership row distinguishes
+    // internal reservations from legacy user schemas. Both rows commit in the same transaction.
     internal static async Task BindOperationAsync(NpgsqlTransaction transaction, AttemptStepKey key, string identity, CancellationToken token)
     {
-        var connection = transaction.Connection!;
-        var marker = await ReadRowAsync(connection, SelectSql, key, token)
-            ?? await ReadRowAsync(connection, InsertSql, key, token, OperationMarker, JsonSerializer.Serialize(identity))
-            ?? await ReadRowAsync(connection, SelectSql, key, token);
-        if (marker is not { SchemaId: OperationMarker } row || row.Json != JsonSerializer.Serialize(identity))
+        await using var command = new NpgsqlCommand("""
+            WITH claimed AS (
+                INSERT INTO bifrost_effects.attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
+                VALUES ($1, $2, $3, 'bifrost:operation-quota.v1', to_jsonb($4::text))
+                ON CONFLICT DO NOTHING RETURNING tenant
+            )
+            INSERT INTO bifrost_effects.attempt_step_memo (tenant, effect_scope, step_key, payload)
+            SELECT tenant, '', 'bind:' || $2 || ':' || $3, to_jsonb($4::text) FROM claimed
+            """, transaction.Connection, transaction);
+        command.Parameters.AddWithValue(key.Tenant);
+        command.Parameters.AddWithValue(key.EffectScope);
+        command.Parameters.AddWithValue(key.StepKey);
+        command.Parameters.AddWithValue(identity);
+        if (await command.ExecuteNonQueryAsync(token) != 1)
             throw new InvalidOperationException("The step is already bound to another operation or ordinary memo.");
     }
 
     internal static async Task<JsonElement?> OperationResultAsync(NpgsqlTransaction transaction, AttemptStepKey key,
         string schema, JsonElement? value, CancellationToken token)
     {
-        var resultKey = new AttemptStepKey(key.Tenant, key.EffectScope + OperationSuffix, key.StepKey);
+        var resultKey = new AttemptStepKey(key.Tenant, "", $"result:{key.EffectScope}:{key.StepKey}");
         var connection = transaction.Connection!;
         var row = value is { } outcome
             ? await ReadRowAsync(connection, InsertSql, resultKey, token, schema, outcome.GetRawText())
             : null;
+        var inserted = row is not null;
         row ??= await ReadRowAsync(connection, SelectSql, resultKey, token);
         if (row is not { } stored) return null;
         var result = DurableCoordinator.ParseSingleJsonValue(Encoding.UTF8.GetBytes(stored.Json));
-        if (stored.SchemaId != schema || (value is { } supplied && !JsonElement.DeepEquals(result, supplied)))
-            throw new InvalidOperationException("Conflicting operation result or schema.");
+        if (stored.SchemaId != schema) throw new InvalidOperationException("Conflicting operation schema.");
+        if (!inserted && value is { } supplied && !JsonElement.DeepEquals(result, supplied))
+        {
+            await using var compare = new NpgsqlCommand("SELECT $1::jsonb = $2::jsonb", connection, transaction);
+            compare.Parameters.AddWithValue(stored.Json);
+            compare.Parameters.AddWithValue(supplied.GetRawText());
+            if (await compare.ExecuteScalarAsync(token) is not true)
+                throw new InvalidOperationException("Conflicting operation result.");
+        }
+
         return result;
     }
 
@@ -202,15 +223,10 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         ArgumentException.ThrowIfNullOrWhiteSpace(key.Tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(key.EffectScope);
         ArgumentException.ThrowIfNullOrWhiteSpace(key.StepKey);
-        if (key.EffectScope.Length == 32 + OperationSuffix.Length && key.EffectScope.EndsWith(OperationSuffix, StringComparison.Ordinal)
-            && Guid.TryParseExact(key.EffectScope.AsSpan(0, 32), "N", out _))
-            throw new InvalidOperationException("The operation result scope is reserved for supervised operations.");
     }
 
     private static void ValidateSchema(AttemptStepKey key, string? storedSchemaId, string? expectedSchemaId)
     {
-        if (storedSchemaId == OperationMarker)
-            throw new InvalidOperationException("Metered step keys cannot be replayed as ordinary steps.");
         if (storedSchemaId is not null
             && expectedSchemaId is not null
             && !StringComparer.Ordinal.Equals(storedSchemaId, expectedSchemaId))

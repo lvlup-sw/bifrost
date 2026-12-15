@@ -132,8 +132,11 @@ public sealed partial class WorkflowCoordinatorTests
             options.DeploymentName = "metered";
             options.ServerBaseUri = new Uri(server.Urls.Single());
             options.TransportSigningKey = shared;
-        }, registry => registry.AddMeteredJobHandler<int, int>("execute", 1, policy,
-            scenario == "wrong-activation" ? "stale" : activation, async (context, input, ct) =>
+        }, registry => registry.AddMeteredJobHandler<int, int>("execute", 1, new()
+        {
+            OperationPolicy = policy, ActivationId = scenario == "wrong-activation" ? "stale" : activation,
+            InputSchemaId = Schema, ResultSchemaId = Schema,
+        }, async (context, input, ct) =>
             {
                 var attempt = Interlocked.Increment(ref executions);
                 if (scenario == "replay" && attempt == 1)
@@ -159,7 +162,7 @@ public sealed partial class WorkflowCoordinatorTests
                         return ValueTask.FromResult(1);
                     }, Schema, ct));
                 return attempt == 1 ? await Send("blocked") : first;
-            }, Schema, Schema));
+            }));
         await using var worker = sdk.Build();
         worker.MapBifrostHandlerSdk();
         await worker.StartAsync(token);

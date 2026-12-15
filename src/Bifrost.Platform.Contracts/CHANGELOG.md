@@ -21,6 +21,7 @@ and carry a line here.
 
 - `StepSessionContinueV1` carries the next step over an open HTTP/2 session after the server commits the handoff.
 - `HandlerDiscoveryManifestV1` can advertise capabilities and workflow starts through `HandlerWorkflowStartDescriptorV1`.
+- `HandlerMemoEntryV1.metered` identifies operation reservations independently of the user schema.
 - `StepExecuteRequestV1` supports metered operations through optional policy and activation fields, `OperationCallbackRequestV1` and `OperationCallbackResponseV1`.
 
 ## [0.29.0]

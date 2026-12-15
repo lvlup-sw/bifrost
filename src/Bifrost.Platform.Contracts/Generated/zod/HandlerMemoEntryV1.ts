@@ -7,6 +7,7 @@
 import { z } from "zod";
 
 export const HandlerMemoEntryV1Schema = z.looseObject({
+    "metered": z.boolean().optional(),
     "stepKey": z.string().min(1).regex(new RegExp("\\S")),
     "schemaId": z.string().min(1).regex(new RegExp("\\S")).optional(),
     "digest": z.string().min(71).max(71).regex(new RegExp("^sha256:[0-9a-f]{64}$")),

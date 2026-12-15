@@ -92,9 +92,17 @@ public sealed partial class WorkflowCoordinatorTests
             db.Store(expired with { Receipt = expired.Receipt with { AdmissionDeadline = now } });
             var quiet = await db.Query<WorkflowBatchGroup>().SingleAsync(group => group.Open, ct);
             db.Store(quiet with { Due = now, CheckAt = now });
+            var source = quiet.Template.Visit;
+            var unroutable = source.Intent with { Job = new("unknown", 1) };
+            var skipped = quiet with
+            {
+                Id = Guid.NewGuid(), CheckAt = now.AddDays(-1),
+                Template = quiet.Template with { Visit = source with { Intent = unroutable } },
+            };
+            db.Store(skipped);
             await db.SaveChangesAsync(ct);
             first.Fault.Cut(ExecutionTransaction.Admit, "batch-dispatched");
-            await Assert.ThrowsAsync<FixtureFault>(() => store.FlushBatchesAsync(8, ct));
+            await Assert.ThrowsAsync<FixtureFault>(() => store.FlushBatchesAsync(1, ct));
         }
 
         await using var second = await HostAsync(true);
@@ -109,10 +117,10 @@ public sealed partial class WorkflowCoordinatorTests
         for (int i = 0; i < receipts.Count; i++)
         {
             var (principal, id) = receipts[i];
-            JobResultV1? result;
-            while ((result = await recovered.GetResultAsync(principal, handle.Key, id, ct)) is null)
-                await Task.Delay(25, ct);
-            await Assert.That(result.Outcome).IsEqualTo(expected[i]);
+            JobResultV1? result = null;
+            await second.WaitForAsync("batch result", async () =>
+                (result = await recovered.GetResultAsync(principal, handle.Key, id, ct)) is null ? null : id, ct);
+            await Assert.That(result?.Outcome).IsEqualTo(expected[i]);
         }
 
         await Assert.That(sends.Count).IsEqualTo(2);
@@ -122,8 +130,8 @@ public sealed partial class WorkflowCoordinatorTests
         await recovered.StartAsync(owner, Start(1234), ct);
         await Assert.That(await recovered.FlushBatchesAsync(8, ct)).IsEqualTo(1);
         var invalidId = Guid.Parse(invalid.Receipt.WorkId);
-        while (await recovered.GetResultAsync(owner, handle.Key, invalidId, ct) is null)
-            await Task.Delay(25, ct);
+        await second.WaitForAsync("review result", async () =>
+            await recovered.GetResultAsync(owner, handle.Key, invalidId, ct) is null ? null : invalidId, ct);
         await Assert.That((await recovered.GetBatchItemAsync(owner, handle.Key, invalidId, ct))!.Status.State)
             .IsEqualTo(JobStateV1.ReviewRequired);
         await recovered.CleanupBatchesAsync((await DatabaseNowAsync(second)).AddDays(1), 16, ct);

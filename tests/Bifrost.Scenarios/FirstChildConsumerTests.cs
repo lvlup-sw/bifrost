@@ -113,6 +113,47 @@ public sealed class FirstChildConsumerTests
     }
 
     [Test]
+    public async Task ThrowingFoldCancelsAndDrainsItsOutstandingSibling()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = GraphService.CompiledService;
+        var job = GraphService.Execute.ToTypedJob();
+        var worker = new WorkerBindings(service.Worker, service.Digest).Bind(job, GraphService.Execute.HandlerKey, async (_, key, ct) =>
+        {
+            if (key == "A")
+            {
+                await started.Task.WaitAsync(ct);
+                return "wrong-key";
+            }
+
+            started.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+                return key;
+            }
+            finally
+            {
+                stopped.TrySetResult();
+            }
+        }).Build();
+        await using var dispatcher = new LocalDispatcher(service.Dispatcher, worker, service.Digest, new Dictionary<string, LocalPoolLimits>
+        {
+            ["tasks"] = new() { Concurrency = 2, Pending = 8, PendingPerTenant = 8 },
+        });
+        var types = GraphJson.Default;
+        var runner = new LocalWorkflowRunner(service, new GraphServiceContinuationBindings(types.Options), dispatcher,
+            new LocalWorkflowJobs().Bind(job, types.String, types.String));
+        var graph = GraphState.Create(new("A", []), new("B", []));
+        var run = runner.RunAsync(new("graph", 1), new() { Tenant = "tenant", Scope = "fold" }, graph, types.GraphState, deadline.Token);
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => run.WaitAsync(deadline.Token));
+        await Assert.That(failure?.Message ?? string.Empty).Contains("Child task failed");
+        await Assert.That(stopped.Task.IsCompletedSuccessfully).IsTrue();
+    }
+
+    [Test]
     public async Task RefillAfterFiveSecondsWhileTheMinuteLongSiblingStillRuns()
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
