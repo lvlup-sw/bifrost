@@ -16,11 +16,11 @@
 <a href="https://bifrost.lvlup.software/v4-2">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-snapshot-dark.svg">
-    <img src="docs/images/benchmark-snapshot.svg" alt="Median durable jobs per second across five rounds. Bifrost FIFO (Embedded, PostgreSQL 16) 26,424, Bifrost Relaxed (Embedded, PostgreSQL 16) 15,716, Bifrost.Server (HTTP/2, PostgreSQL 16) 11,544, Bifrost KeyedRelaxed (Embedded, per-key limits) 11,436, Restate 1.8.1 (Go SDK, RocksDB) 5,706, Restate 1.8.1 (.NET SDK, RocksDB) 4,858, DBOS 1.10.0 (Go SDK, PostgreSQL 16) 4,092." width="960">
+    <img src="docs/images/benchmark-snapshot.svg" alt="Across 2,048 three-step workflows, Bifrost completed 6,138.5 workflows/s embedded and 3,388.4 workflows/s over HTTP/2. Server p99 was 10.17 ms at 1,000 jobs/s. Median durable jobs per second across five rounds. Bifrost FIFO (Embedded, PostgreSQL 16) 26,424, Bifrost Relaxed (Embedded, PostgreSQL 16) 15,716, Bifrost.Server (HTTP/2, PostgreSQL 16) 11,544, Bifrost KeyedRelaxed (Embedded, per-key limits) 11,436, Restate 1.8.1 (Go SDK, RocksDB) 5,706, Restate 1.8.1 (.NET SDK, RocksDB) 4,858, DBOS 1.10.0 (Go SDK, PostgreSQL 16) 4,092." width="960">
   </picture>
 </a>
 
-[How we measured throughput](#benchmarks)
+[How we measured throughput and latency](#benchmarks)
 
 ## Cap concurrent work with a bounded pool
 
@@ -91,11 +91,13 @@ Switch the pool to keyed priority to put interactive turns ahead of background s
 
 ## Benchmarks
 
+**Workflows.** In a [comparison with v4.2.0](docs/architecture/benchmarks/528-t07-t2-gate-ab.csv), Bifrost completed **6,138.5 three-step workflows/s embedded** and **3,388.4/s over HTTP/2**. That’s 4.83× and 2.30× the respective baselines. Each round ran 2,048 workflows after 64 warmups. The embedded host enabled the [shared kernel](docs/src/content/docs/reference/configuration.md).
+
 **Jobs.** In the [20,000-job comparison](docs/architecture/benchmarks/postgres-dispatch-2026-12-14-t2-summary.csv), embedded FIFO drained **26,424 jobs/s**. Over HTTP/2, Bifrost.Server drained **11,544 jobs/s**, 2.38× the throughput of Restate’s .NET worker and 2.02× its Go worker.
 
-**Workflows.** In a separate [comparison with v4.2.0](docs/architecture/benchmarks/528-t07-t2-gate-ab.csv), Bifrost completed **6,138.5 three-step workflows/s embedded** and **3,388.4/s over HTTP/2**. That’s 4.83× and 2.30× the respective baselines. Each round ran 2,048 workflows after 64 warmups. The embedded host enabled the [shared kernel](docs/src/content/docs/reference/configuration.md).
+**Latency.** At [1,000 jobs/s over HTTP/2](docs/architecture/benchmarks/postgres-dispatch-2026-12-14-t2-latency-summary.csv), Bifrost.Server completed jobs in **5.92 ms at p50** and **10.17 ms at p99**, measured from the scheduled arrival to durable completion. The server kept up in all five rounds.
 
-Both benchmarks report five-round medians from December 14, 2026 at `25fe4c34`. The server fell just short of its 2.31× workflow target. Its single-job WAL usage was 920.1 bytes against a 900-byte target, and embedded KeyedRelaxed throughput fell 17% from v4.2.0. [Method and full results](docs/architecture/benchmarks/2026-12-14-t2-kernel-certification.md)
+All three benchmarks report five-round medians from December 14, 2026 at `25fe4c34`. The server fell just short of its 2.31× workflow target. Its single-job WAL usage was 920.1 bytes against a 900-byte target, and embedded KeyedRelaxed throughput fell 17% from v4.2.0. [Method and full results](docs/architecture/benchmarks/2026-12-14-t2-kernel-certification.md)
 
 ## Licensing
 
