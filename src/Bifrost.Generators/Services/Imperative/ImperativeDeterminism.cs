@@ -20,6 +20,35 @@ internal sealed partial class DeclarationInterpreter
         var contextType = body.Parameters[0].Type;
         var stateParameter = body.Parameters[1];
 
+        IParameterSymbol? AssignmentState(IOperation assignment)
+        {
+            for (var parent = assignment.Parent; parent is not null; parent = parent.Parent)
+            {
+                if (parent is IAnonymousFunctionOperation lambda)
+                {
+                    if (lambda.Symbol.Parameters.Length != 2 ||
+                        !AuthoringSymbols.Is(lambda.Symbol.Parameters[0].Type, contextType))
+                    {
+                        return null;
+                    }
+
+                    for (var owner = lambda.Parent; owner is not null; owner = owner.Parent)
+                    {
+                        if (owner is IInvocationOperation call)
+                        {
+                            return AuthoringSymbols.Is(call.TargetMethod.ContainingType, contextType) &&
+                                call.TargetMethod.Name is "ParallelAsync" or "Arm" or "ScopeAsync"
+                                ? lambda.Symbol.Parameters[1] : null;
+                        }
+                    }
+
+                    return null;
+                }
+            }
+
+            return stateParameter;
+        }
+
         foreach (var node in block.DescendantNodes())
         {
             this.cancellationToken.ThrowIfCancellationRequested();
@@ -147,7 +176,7 @@ internal sealed partial class DeclarationInterpreter
                 case ISimpleAssignmentOperation assign when assign.Parent is not IObjectOrCollectionInitializerOperation:
                 {
                     if (assign.Target is IParameterReferenceOperation targetParam &&
-                        AuthoringSymbols.Is(targetParam.Parameter, stateParameter))
+                        AuthoringSymbols.Is(targetParam.Parameter, AssignmentState(assign)))
                     {
                         break;
                     }

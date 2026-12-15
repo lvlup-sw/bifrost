@@ -108,6 +108,15 @@ internal sealed partial class DeclarationInterpreter
 
             if (section.Labels[0] is DefaultSwitchLabelSyntax)
             {
+                if (section.Statements.Count != 1 ||
+                    section.Statements[0] is not ReturnStatementSyntax { Expression: { } expression } ||
+                    Unwrap(this.Operation(expression)) is not IInvocationOperation fallback ||
+                    !this.IsWorkflowContextCall(fallback, ictx) || fallback.TargetMethod.Name != "Unreachable" ||
+                    switchStmt.Sections.Count != 6)
+                {
+                    throw ImperativeFlowError(section, "Write explicit outcome cases for default behavior.");
+                }
+
                 continue;
             }
 
@@ -135,7 +144,8 @@ internal sealed partial class DeclarationInterpreter
                 armStatements[0] is ExpressionStatementSyntax firstExpr &&
                 Unwrap(this.Operation(firstExpr.Expression)) is ISimpleAssignmentOperation assign &&
                 assign.Target is IParameterReferenceOperation targetParam &&
-                AuthoringSymbols.Is(targetParam.Parameter, ictx.StateParameter))
+                AuthoringSymbols.Is(targetParam.Parameter, ictx.StateParameter) &&
+                !this.IsImperativeTransition(assign.Value, ictx))
             {
                 edgeReducer = this.LowerImperativeDispatchOutcomeReducer(
                     ictx, key, roleName, assign.Value, state, payloadSchema, payloadType, patternLocal, edgeKind == EdgeKind.Success);
@@ -145,7 +155,7 @@ internal sealed partial class DeclarationInterpreter
             string? target;
             if (armStatements.Count == 0)
             {
-                target = edgeKind == EdgeKind.Success ? continuation : null;
+                target = continuation;
             }
             else if (armStatements.Count == 1 &&
                 armStatements[0] is ReturnStatementSyntax { Expression: { } retExpr } &&
@@ -154,7 +164,11 @@ internal sealed partial class DeclarationInterpreter
                 retCall.TargetMethod.Name is "Finish" or "Emit")
             {
                 target = this.LowerImperativeTerminalCall(retCall, ictx, out var retStateArg);
-                if (edgeReducer is null && retStateArg is not null && !this.IsUnmodifiedStateParameter(retStateArg, ictx))
+                if (edgeReducer is not null)
+                {
+                    target = this.LowerTerminalState(ictx, target, retStateArg!);
+                }
+                else if (retStateArg is not null && !this.IsUnmodifiedStateParameter(retStateArg, ictx))
                 {
                     edgeReducer = this.LowerImperativeDispatchOutcomeReducer(
                         ictx, key, roleName, retStateArg, state, payloadSchema, payloadType, patternLocal, edgeKind == EdgeKind.Success);
@@ -255,7 +269,7 @@ internal sealed partial class DeclarationInterpreter
             this,
             ictx.Body,
             unwrapped,
-            [(ictx.StateParameter.Name, ictx.StateParameter.Type), ("outcome", payloadType)],
+            [(ictx.StateParameter.Name, ictx.StateParameter.Type), (ictx.ReducerParameter("outcome"), payloadType)],
             unwrapped.Type!,
             op =>
             {
@@ -271,7 +285,7 @@ internal sealed partial class DeclarationInterpreter
                             payloadType,
                             [],
                             Symbol: patternLocal,
-                            Constant: "outcome");
+                            Constant: ictx.ReducerParameter("outcome"));
                     }
                 }
 
@@ -341,9 +355,40 @@ internal sealed partial class DeclarationInterpreter
                     $"Local '{local.Name}' crosses a durable wait without a persisted slot on '{ictx.StateParameter.Type.Name}'. Store it on a nullable property of the state record in onSuccess.");
             }
 
+            // Substitution reads the slot at the use site. Refuse to project a newer value.
+            var body = this.Operation(block);
+            var lastRead = body.Descendants().OfType<ILocalReferenceOperation>()
+                .Where(r => AuthoringSymbols.Is(r.Local, local))
+                .Select(r => r.Syntax.SpanStart)
+                .DefaultIfEmpty(0).Max();
+            foreach (var operation in body.Descendants())
+            {
+                if (operation.Syntax.SpanStart < declarator.Span.End || operation.Syntax.Span.End > lastRead)
+                {
+                    continue;
+                }
+
+                if ((operation is ISimpleAssignmentOperation { Target: IPropertyReferenceOperation property } &&
+                     AuthoringSymbols.Is(property.Property, slot) &&
+                     operation.Syntax.FirstAncestorOrSelf<StatementSyntax>()?.Span.End <= lastRead) ||
+                    (operation is IInvocationOperation step && this.IsWorkflowContextCall(step, ictx) &&
+                     step.TargetMethod.Name == "Step" &&
+                     !this.PreservesSlot(this.RequiredServiceArg(step, "nextState"), slot, ictx)))
+                {
+                    throw ImperativeError("BF123", "state-slot", operation.Syntax.GetLocation(),
+                        $"Keep '{slot.Name}' unchanged until the last use of '{local.Name}'.");
+                }
+            }
+
             ictx.PersistedSlots[local] = slot;
         }
     }
+
+    private bool PreservesSlot(IOperation value, IPropertySymbol slot, ImperativeContext ictx) =>
+        this.IsUnmodifiedStateParameter(value, ictx) ||
+        (Unwrap(value) is IWithOperation update && this.IsUnmodifiedStateParameter(update.Operand, ictx) &&
+         !update.Initializer.Initializers.OfType<ISimpleAssignmentOperation>()
+             .Any(a => a.Target is IPropertyReferenceOperation property && AuthoringSymbols.Is(property.Property, slot)));
 
     private IPropertySymbol? ResolvePersistedStateSlot(
         IInvocationOperation dispatchCall,
@@ -367,13 +412,22 @@ internal sealed partial class DeclarationInterpreter
                 _ => null,
             };
 
-            if (reducerBody is not null)
+            var result = target switch
+            {
+                IAnonymousFunctionOperation lambda => lambda.Symbol.Parameters.LastOrDefault(),
+                IMethodReferenceOperation method => method.Method.Parameters.LastOrDefault(),
+                _ => null,
+            };
+
+            if (result is not null && reducerBody is not null)
             {
                 foreach (var assign in reducerBody.DescendantsAndSelf().OfType<ISimpleAssignmentOperation>())
                 {
                     if (assign.Target is IPropertyReferenceOperation { Property: { } prop } &&
                         AuthoringSymbols.Is(prop.ContainingType, stateType) &&
-                        IsSlotTypeCompatible(prop.Type, local.Type))
+                        IsSlotTypeCompatible(prop.Type, local.Type) &&
+                        Unwrap(assign.Value) is IParameterReferenceOperation source &&
+                        AuthoringSymbols.Is(source.Parameter, result))
                     {
                         return prop;
                     }
@@ -381,11 +435,8 @@ internal sealed partial class DeclarationInterpreter
             }
         }
 
-        var matching = stateType.GetMembers()
-            .OfType<IPropertySymbol>()
-            .Where(p => p.DeclaredAccessibility == Accessibility.Public && IsSlotTypeCompatible(p.Type, local.Type))
-            .ToArray();
-        return matching.Length == 1 ? matching[0] : null;
+        // A compatible type alone does not prove that the result was persisted.
+        return null;
     }
 
     private static bool IsSlotTypeCompatible(ITypeSymbol propertyType, ITypeSymbol localType)
