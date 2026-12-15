@@ -1125,17 +1125,8 @@ public static class BifrostServerRegistration
         return null;
     }
 
-    private static HttpClient[] CreateStripedHttp2Clients(BifrostServerOptions options, TimeProvider? timeProvider)
-    {
-        int stripeCount = options.HandlerHttpMessageHandlerFactory is not null ? 1 : 2;
-        var clients = new HttpClient[stripeCount];
-        for (int i = 0; i < stripeCount; i++)
-        {
-            clients[i] = CreateHttp2Client(options, timeProvider);
-        }
-
-        return clients;
-    }
+    private static HttpClient[] CreateStripedHttp2Clients(BifrostServerOptions options, TimeProvider? timeProvider) =>
+        [CreateHttp2Client(options, timeProvider)];
 
     private static HttpClient CreateHttp2Client(BifrostServerOptions options, TimeProvider? timeProvider)
     {
