@@ -20,11 +20,12 @@ public sealed partial class DurableCoordinator
     /// RollbackWorkflowAsync also accepts completed runs. A consumer cancellation may only win
     /// while the cursor is live, so decide eligibility and advance the existing rollback under one lock.
     /// </remarks>
-    internal Task<RunPosition> CancelRunAsync(WorkflowRunIdentity run, string actor, bool compensate, CancellationToken cancellationToken)
+    internal async Task<RunPosition> CancelRunAsync(WorkflowRunIdentity run, string actor, bool compensate, CancellationToken cancellationToken)
     {
         var decision = Guid.NewGuid();
         const string reason = "Workflow cancellation requested.";
-        return transactions.ExecuteScopedAsync<RunPosition>(ExecutionTransaction.Resume, decision, null,
+        bool notifyKernelCancelled = false;
+        var result = await transactions.ExecuteScopedAsync<RunPosition>(ExecutionTransaction.Resume, decision, null,
             new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
             {
                 var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct);
@@ -56,6 +57,7 @@ public sealed partial class DurableCoordinator
                         throw new UnauthorizedAccessException("Workflow unavailable.");
                     }
 
+                    notifyKernelCancelled = string.Equals(kernelRow.Status, "Cancelled", StringComparison.Ordinal);
                     var kernelDoc = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
                     return new RunPosition(kernelDoc, RunPosition.Classify(kernelDoc, active.Value, false));
                 }
@@ -160,5 +162,11 @@ public sealed partial class DurableCoordinator
                     current.CurrentInvocation ?? current.LastTerminalInvocation);
                 return new(saved, RunPosition.Classify(saved, active, false));
             }, cancellationToken);
+        if (notifyKernelCancelled)
+        {
+            transactions.EmbeddedKernel?.NotifyRunCancelled(run);
+        }
+
+        return result;
     }
 }

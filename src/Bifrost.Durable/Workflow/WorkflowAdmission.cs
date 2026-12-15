@@ -125,6 +125,30 @@ public sealed partial class DurableCoordinator
         Guid id = WorkflowRunDocument.Key(request.Proposed);
         var origin = new WorkflowProducerOrigin(deliveryKey, stateSchema);
 
+        if (audience is StartAudience.Typed &&
+            !candidateLoaded &&
+            transactions.EmbeddedKernel is { IsReady: true })
+        {
+            string defaultScope = $"workflow-start-{request.Delivery:N}";
+            string? alternateScope = string.Equals(scope, defaultScope, StringComparison.Ordinal)
+                ? (string.Equals(scope, deliveryKey, StringComparison.Ordinal) ? null : deliveryKey)
+                : defaultScope;
+            if (alternateScope is not null)
+            {
+                var existingAlternate = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+                    transactions.DataSource,
+                    principal.TenantId,
+                    key.Name,
+                    key.Version,
+                    alternateScope,
+                    cancellationToken);
+                if (existingAlternate?.Origin?.DeliveryId == request.Delivery)
+                {
+                    return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+                }
+            }
+        }
+
         if (audience is StartAudience.Receipt or StartAudience.Typed &&
             !candidateLoaded &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&

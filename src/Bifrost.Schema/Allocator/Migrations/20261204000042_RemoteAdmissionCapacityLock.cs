@@ -11,9 +11,10 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Bifrost.Schema.Allocator.Migrations;
 
 /// <summary>
-/// Serializes the pending capacity check and <c>workflow_pending</c> insert inside
-/// <c>bifrost_allocation.admit_remote_v1</c> with a pool-scoped transaction advisory lock so concurrent
-/// remote admissions cannot both pass the pending cap check and exceed <c>workflow_capacity</c> or
+/// Serializes remote admissions per pool inside <c>bifrost_allocation.admit_remote_v1</c> by locking the
+/// <c>bifrost_allocation.pool</c> row <c>FOR NO KEY UPDATE</c> before any generation or intent write and
+/// touching the pool row when a <c>workflow_pending</c> entry is inserted, preventing concurrent
+/// <c>READ COMMITTED</c> or <c>REPEATABLE READ</c> admissions from exceeding <c>workflow_capacity</c> or
 /// <c>workflow_tenant_capacity</c>.
 /// </summary>
 [DbContext(typeof(AllocatorContext))]
@@ -75,6 +76,18 @@ internal sealed class RemoteAdmissionCapacityLock : Microsoft.EntityFrameworkCor
                     RAISE EXCEPTION 'Generation must be positive.' USING ERRCODE = '22023';
                 END IF;
 
+                SELECT p.workflow_capacity, coalesce(p.workflow_tenant_capacity, p.workflow_capacity)
+                INTO v_pool_cap, v_tenant_cap
+                FROM bifrost_allocation.pool AS p
+                WHERE p.pool = p_pool
+                  AND p.workflow_capacity IS NOT NULL
+                FOR NO KEY UPDATE;
+
+                IF v_pool_cap IS NULL THEN
+                    RAISE EXCEPTION 'BIFROST_UNPROVISIONED_POOL:%', coalesce(p_pool, '(null)')
+                        USING ERRCODE = '22023';
+                END IF;
+
                 INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
                 VALUES (p_tenant, p_scope, p_generation)
                 ON CONFLICT (tenant, scope) DO NOTHING;
@@ -96,18 +109,6 @@ internal sealed class RemoteAdmissionCapacityLock : Microsoft.EntityFrameworkCor
                     work_id := NULL;
                     admitted_at := NULL;
                     RETURN;
-                END IF;
-
-                SELECT p.workflow_capacity, coalesce(p.workflow_tenant_capacity, p.workflow_capacity)
-                INTO v_pool_cap, v_tenant_cap
-                FROM bifrost_allocation.pool AS p
-                WHERE p.pool = p_pool
-                  AND p.workflow_capacity IS NOT NULL
-                FOR KEY SHARE;
-
-                IF v_pool_cap IS NULL THEN
-                    RAISE EXCEPTION 'BIFROST_UNPROVISIONED_POOL:%', coalesce(p_pool, '(null)')
-                        USING ERRCODE = '22023';
                 END IF;
 
                 INSERT INTO bifrost_allocation.intent
@@ -145,8 +146,6 @@ internal sealed class RemoteAdmissionCapacityLock : Microsoft.EntityFrameworkCor
                     RETURN;
                 END IF;
 
-                PERFORM pg_advisory_xact_lock(hashtext('bifrost_allocation.admit_remote_v1'), hashtext(p_pool));
-
                 INSERT INTO bifrost_allocation.workflow_pending (tenant, invocation_id, pool, priority)
                 SELECT p_tenant, p_invocation_id, p_pool, coalesce(p_priority, 0)
                 WHERE (SELECT count(*) FROM (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = p_pool LIMIT v_pool_cap) AS c1) < v_pool_cap
@@ -162,6 +161,10 @@ internal sealed class RemoteAdmissionCapacityLock : Microsoft.EntityFrameworkCor
                     admitted_at := NULL;
                     RETURN;
                 END IF;
+
+                UPDATE bifrost_allocation.pool
+                SET workflow_capacity = workflow_capacity
+                WHERE pool = p_pool;
 
                 PERFORM pg_notify('bifrost_pool_wake', p_pool);
 

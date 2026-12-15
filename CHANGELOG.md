@@ -9,6 +9,10 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Operator client targets (#521)
+
+- **Breaking: operator client methods take `WorkDecisionTarget`.** `BifrostWorkActionAuditClient.GetActionAuditAsync`, `BifrostWorkReviewClient.ResolveReviewAsync`, and `BifrostWorkStopClient.RequestStopAsync` remove their positional `(string tenant, Guid workId, ...)` overloads in favor of `WorkDecisionTarget` (`Tenant`, `WorkId`, and optional `DecisionId` where applicable). The JSON wire format does not change.
+
 ## [4.1.0-rc.8] - 2026-12-14
 
 ### Workflow consumption (#545)

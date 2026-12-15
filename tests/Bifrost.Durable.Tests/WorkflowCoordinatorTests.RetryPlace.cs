@@ -169,9 +169,12 @@ public sealed partial class WorkflowCoordinatorTests
         var retryTask = fixture.Supervisor.AdvanceAsync(parked, ct);
         await reached.WaitAsync(ct);
 
+        var grantPid = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var grantTask = Task.Run(async () =>
         {
-            await using var grant = fixture.Database.CreateCommand(PostgresAllocator.GrantRelaxedShardSql);
+            await using var grantConn = await fixture.Database.OpenConnectionAsync(ct);
+            grantPid.TrySetResult(grantConn.ProcessID);
+            await using var grant = new Npgsql.NpgsqlCommand(PostgresAllocator.GrantRelaxedShardSql, grantConn);
             grant.Parameters.AddWithValue(fixture.PhysicalPool);
             grant.Parameters.AddWithValue(0);
             grant.Parameters.AddWithValue(4);
@@ -191,7 +194,25 @@ public sealed partial class WorkflowCoordinatorTests
         }, ct);
         try
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(150), ct);
+            int pid = await grantPid.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            using var waitDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            waitDeadline.CancelAfter(TimeSpan.FromSeconds(5));
+            bool blocked = false;
+            while (!waitDeadline.IsCancellationRequested)
+            {
+                await using var lockCheck = fixture.Database.CreateCommand(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)");
+                lockCheck.Parameters.AddWithValue(pid);
+                if (await lockCheck.ExecuteScalarAsync(waitDeadline.Token) is true)
+                {
+                    blocked = true;
+                    break;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(10), waitDeadline.Token);
+            }
+
+            await Assert.That(blocked).IsTrue();
             await Assert.That(grantTask.IsCompleted).IsFalse();
         }
         finally

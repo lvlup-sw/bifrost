@@ -107,59 +107,126 @@ internal sealed class DurableSchemaPreflight(
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         string channel = "bifrost_preflight_" + Guid.NewGuid().ToString("N");
-        await using var listener = await dataSource.OpenConnectionAsync(cancellationToken);
-        bool delivered = false;
-        void OnNotification(object? _, NpgsqlNotificationEventArgs args)
+        NpgsqlDataSource? ownedListenerSource = null;
+        NpgsqlDataSource listenerSource;
+        bool listenerIsPooled = false;
+        bool singleConnectionPool = false;
+
+        if (PostgresWakeNotifier.TryGetDedicatedListenerDataSource(dataSource, out var dedicatedListener) && dedicatedListener is not null)
         {
-            if (string.Equals(args.Channel, channel, StringComparison.Ordinal))
-            {
-                Volatile.Write(ref delivered, true);
-            }
+            listenerSource = dedicatedListener;
         }
-
-        listener.Notification += OnNotification;
-        try
+        else
         {
-            await using (var listen = new NpgsqlCommand($"LISTEN {channel}", listener))
+            var csBuilder = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
+            if (csBuilder.Pooling && csBuilder.MaxPoolSize == 1)
             {
-                await listen.ExecuteNonQueryAsync(cancellationToken);
-            }
-
-            await using (var notifier = await dataSource.OpenConnectionAsync(cancellationToken))
-            await using (var notify = new NpgsqlCommand("SELECT pg_notify($1, 'probe')", notifier))
-            {
-                notify.Parameters.AddWithValue(channel);
-                await notify.ExecuteNonQueryAsync(cancellationToken);
-            }
-
-            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            waitCts.CancelAfter(timeout);
-            try
-            {
-                while (!Volatile.Read(ref delivered))
+                if (!string.IsNullOrEmpty(csBuilder.Password))
                 {
-                    await listener.WaitAsync(waitCts.Token);
+                    csBuilder.Pooling = false;
+                    csBuilder.NoResetOnClose = false;
+                    csBuilder.MaxAutoPrepare = 0;
+                    ownedListenerSource = NpgsqlDataSource.Create(csBuilder.ConnectionString);
+                    listenerSource = ownedListenerSource;
+                }
+                else
+                {
+                    listenerSource = dataSource;
+                    listenerIsPooled = true;
+                    singleConnectionPool = true;
                 }
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            else
             {
-                throw CreateTransactionPoolerException(null);
+                listenerSource = dataSource;
+                listenerIsPooled = csBuilder.Pooling;
             }
         }
-        catch (PostgresException ex)
+
+        try
         {
-            throw CreateTransactionPoolerException(ex);
+            await using var listener = await listenerSource.OpenConnectionAsync(cancellationToken);
+            bool delivered = false;
+            void OnNotification(object? _, NpgsqlNotificationEventArgs args)
+            {
+                if (string.Equals(args.Channel, channel, StringComparison.Ordinal))
+                {
+                    Volatile.Write(ref delivered, true);
+                }
+            }
+
+            listener.Notification += OnNotification;
+            try
+            {
+                await using (var listen = new NpgsqlCommand($"LISTEN {channel}", listener))
+                {
+                    await listen.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                if (singleConnectionPool)
+                {
+                    await using var notify = new NpgsqlCommand("SELECT pg_notify($1, 'probe')", listener);
+                    notify.Parameters.AddWithValue(channel);
+                    await notify.ExecuteNonQueryAsync(cancellationToken);
+                }
+                else
+                {
+                    await using var notifier = await dataSource.OpenConnectionAsync(cancellationToken);
+                    await using var notify = new NpgsqlCommand("SELECT pg_notify($1, 'probe')", notifier);
+                    notify.Parameters.AddWithValue(channel);
+                    await notify.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                waitCts.CancelAfter(timeout);
+                try
+                {
+                    while (!Volatile.Read(ref delivered))
+                    {
+                        await listener.WaitAsync(waitCts.Token);
+                    }
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw CreateTransactionPoolerException(null);
+                }
+            }
+            catch (PostgresException ex)
+            {
+                throw CreateTransactionPoolerException(ex);
+            }
+            finally
+            {
+                listener.Notification -= OnNotification;
+                bool unlistenSucceeded = false;
+                if (listener.State == System.Data.ConnectionState.Open)
+                {
+                    using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    try
+                    {
+                        await using var unlisten = new NpgsqlCommand($"UNLISTEN {channel}", listener)
+                        {
+                            CommandTimeout = 5,
+                        };
+                        await unlisten.ExecuteNonQueryAsync(cleanupCts.Token);
+                        unlistenSucceeded = true;
+                    }
+                    catch (Exception ex) when (ex is NpgsqlException or OperationCanceledException or IOException or InvalidOperationException)
+                    {
+                    }
+                }
+
+                if (!unlistenSucceeded && listenerIsPooled)
+                {
+                    NpgsqlConnection.ClearPool(listener);
+                }
+            }
         }
         finally
         {
-            listener.Notification -= OnNotification;
-            try
+            if (ownedListenerSource is not null)
             {
-                await using var unlisten = new NpgsqlCommand($"UNLISTEN {channel}", listener);
-                await unlisten.ExecuteNonQueryAsync(CancellationToken.None);
-            }
-            catch (PostgresException)
-            {
+                await ownedListenerSource.DisposeAsync();
             }
         }
     }

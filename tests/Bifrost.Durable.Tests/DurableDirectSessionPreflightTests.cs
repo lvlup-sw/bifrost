@@ -21,6 +21,24 @@ public sealed class DurableDirectSessionPreflightTests
     }
 
     [Test]
+    public async Task SingleConnectionPoolPassesListenNotifyPreflight()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            Skip.Test("Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL database");
+        }
+
+        var builder = new NpgsqlConnectionStringBuilder(connectionString)
+        {
+            Pooling = true,
+            MaxPoolSize = 1,
+        };
+        await using var dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
+        await DurableSchemaPreflight.VerifyDirectSessionAsync(dataSource, TimeSpan.FromSeconds(5), CancellationToken.None);
+    }
+
+    [Test]
     public async Task TransactionPoolerFailureMessageNamesPoolersAndRemediation()
     {
         var error = DurableSchemaPreflight.CreateTransactionPoolerException(null);

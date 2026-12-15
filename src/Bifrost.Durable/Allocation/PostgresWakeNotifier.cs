@@ -90,6 +90,12 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         DedicatedListenerSources.AddOrUpdate(primary, dedicatedListener);
     }
 
+    internal static bool TryGetDedicatedListenerDataSource(NpgsqlDataSource primary, out NpgsqlDataSource? dedicatedListener)
+    {
+        ArgumentNullException.ThrowIfNull(primary);
+        return DedicatedListenerSources.TryGetValue(primary, out dedicatedListener);
+    }
+
     private bool IsDisposed
     {
         get

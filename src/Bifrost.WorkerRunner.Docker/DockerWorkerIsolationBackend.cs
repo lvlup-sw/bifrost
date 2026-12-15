@@ -285,8 +285,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
     private async Task<IsolatedWorkerObservation> ObserveNonZeroExitAsync(Guid launchId, string containerName, CancellationToken cancellationToken)
     {
         const long MaxOutcomeBytes = 16 * 1024;
-        long outcomeLimit = Math.Min(this.options.MaxResultBytes, MaxOutcomeBytes);
-        byte[]? outcomeBytes = await this.engine.GetFileAsync(containerName, WorkerIsolationProtocol.OutcomePath, outcomeLimit, cancellationToken);
+        byte[]? outcomeBytes = await this.engine.GetFileAsync(containerName, WorkerIsolationProtocol.OutcomePath, MaxOutcomeBytes, cancellationToken);
         if (outcomeBytes is not null)
         {
             try
