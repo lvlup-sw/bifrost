@@ -71,6 +71,11 @@ internal static partial class WireValidators
             var value = Read_ArtifactRefV1(ref reader, root);
             result = Unsafe.As<ArtifactRefV1, T>(ref value);
         }
+        else if (typeof(T) == typeof(BatchItemStatusV1))
+        {
+            var value = Read_BatchItemStatusV1(ref reader, root);
+            result = Unsafe.As<BatchItemStatusV1, T>(ref value);
+        }
         else if (typeof(T) == typeof(DispatchConflictV2))
         {
             var value = Read_DispatchConflictV2(ref reader, root);
@@ -485,6 +490,12 @@ internal static partial class WireValidators
             var typed = Unsafe.As<T, ArtifactRefV1>(ref value);
             Validate_ArtifactRefV1(typed, root);
             return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ArtifactRefV1);
+        }
+        else if (typeof(T) == typeof(BatchItemStatusV1))
+        {
+            var typed = Unsafe.As<T, BatchItemStatusV1>(ref value);
+            Validate_BatchItemStatusV1(typed, root);
+            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.BatchItemStatusV1);
         }
         else if (typeof(T) == typeof(DispatchConflictV2))
         {
@@ -3293,6 +3304,252 @@ internal static partial class WireValidators
         }
 
         return new ArtifactRefV1(p_schemaVersion, p_location, p_sha256, p_mediaType, p_length);
+    }
+
+    private static void Validate_BatchItemStatusV1(BatchItemStatusV1? value, scoped WirePath path)
+    {
+        if (value is null)
+        {
+            throw WireJson.Invalid(path, "must be an object");
+        }
+
+        {
+            var childPath = new WirePath(path, "schemaVersion");
+            if (value.SchemaVersion is < -9_007_199_254_740_991L or > 9_007_199_254_740_991L)
+            {
+                throw WireJson.Invalid(childPath, "must be a JSON safe integer");
+            }
+            if (value.SchemaVersion != 1L)
+            {
+                throw WireJson.Invalid(childPath, "specifies an unsupported schema version");
+            }
+        }
+
+        if (value.Status is null)
+        {
+            throw WireJson.Invalid(path, "status", "is required");
+        }
+
+        {
+            var childPath = new WirePath(path, "status");
+            Validate_JobStatusV1(value.Status, childPath);
+        }
+
+        if (value.BatchId is null)
+        {
+            throw WireJson.Invalid(path, "batchId", "is required");
+        }
+
+        {
+            var childPath = new WirePath(path, "batchId");
+            ValidateScalar_Identifier(value.BatchId, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "attempts");
+            ValidateScalar_NonnegativeInteger(value.Attempts, childPath);
+        }
+
+        if (value.FlushReason is { } v_flushReason)
+        {
+            var childPath = new WirePath(path, "flushReason");
+            ValidateScalar_Identifier(v_flushReason, childPath);
+        }
+
+        if (value.Reason is { } v_reason)
+        {
+            var childPath = new WirePath(path, "reason");
+            int length_childPath = WireJson.CountRunes(v_reason);
+            if (length_childPath > 512)
+            {
+                throw WireJson.Invalid(childPath, "has a length outside the declared range");
+            }
+        }
+    }
+
+    private static BatchItemStatusV1 Read_BatchItemStatusV1(ref Utf8JsonReader reader, scoped WirePath path)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw WireJson.Invalid(path, "must be an object");
+        }
+
+        uint seenMask = 0;
+        long p_schemaVersion = 0;
+        JobStatusV1 p_status = null!;
+        string p_batchId = null!;
+        long p_attempts = 0;
+        bool p_cancellationRequested = false;
+        string? p_flushReason = null;
+        DateTimeOffset? p_eligibleAt = null;
+        string? p_reason = null;
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                break;
+            }
+
+            if (reader.ValueTextEquals("schemaVersion"u8))
+            {
+                if ((seenMask & (1u << 0)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'schemaVersion'.");
+                }
+
+                seenMask |= 1u << 0;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "schemaVersion");
+                p_schemaVersion = ReadConstInt64(ref reader, childPath, 1L);
+            }
+            else if (reader.ValueTextEquals("status"u8))
+            {
+                if ((seenMask & (1u << 1)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'status'.");
+                }
+
+                seenMask |= 1u << 1;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "status");
+                p_status = Read_JobStatusV1(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("batchId"u8))
+            {
+                if ((seenMask & (1u << 2)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'batchId'.");
+                }
+
+                seenMask |= 1u << 2;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "batchId");
+                p_batchId = ReadScalar_Identifier(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("attempts"u8))
+            {
+                if ((seenMask & (1u << 3)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'attempts'.");
+                }
+
+                seenMask |= 1u << 3;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "attempts");
+                p_attempts = ReadScalar_NonnegativeInteger(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("cancellationRequested"u8))
+            {
+                if ((seenMask & (1u << 4)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'cancellationRequested'.");
+                }
+
+                seenMask |= 1u << 4;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "cancellationRequested");
+                p_cancellationRequested = WireJson.ReadBoolean(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("flushReason"u8))
+            {
+                if ((seenMask & (1u << 5)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'flushReason'.");
+                }
+
+                seenMask |= 1u << 5;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "flushReason");
+                p_flushReason = ReadScalar_Identifier(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("eligibleAt"u8))
+            {
+                if ((seenMask & (1u << 6)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'eligibleAt'.");
+                }
+
+                seenMask |= 1u << 6;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "eligibleAt");
+                p_eligibleAt = WireJson.ReadUtcInstant(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("reason"u8))
+            {
+                if ((seenMask & (1u << 7)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'reason'.");
+                }
+
+                seenMask |= 1u << 7;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "reason");
+                p_reason = ReadBoundedString(ref reader, childPath, 0, 512);
+            }
+            else
+            {
+                throw WireJson.Invalid(path, reader.GetString()!, "is an unknown property");
+            }
+        }
+
+        if ((seenMask & 0x1fu) != 0x1fu)
+        {
+            if ((seenMask & (1u << 0)) == 0)
+            {
+                throw WireJson.Invalid(path, "schemaVersion", "is required");
+            }
+            if ((seenMask & (1u << 1)) == 0)
+            {
+                throw WireJson.Invalid(path, "status", "is required");
+            }
+            if ((seenMask & (1u << 2)) == 0)
+            {
+                throw WireJson.Invalid(path, "batchId", "is required");
+            }
+            if ((seenMask & (1u << 3)) == 0)
+            {
+                throw WireJson.Invalid(path, "attempts", "is required");
+            }
+            if ((seenMask & (1u << 4)) == 0)
+            {
+                throw WireJson.Invalid(path, "cancellationRequested", "is required");
+            }
+        }
+
+        return new BatchItemStatusV1(p_schemaVersion, p_status, p_batchId, p_attempts, p_cancellationRequested, p_flushReason, p_eligibleAt, p_reason);
     }
 
     private static void Validate_DispatchConflictV2(DispatchConflictV2? value, scoped WirePath path)

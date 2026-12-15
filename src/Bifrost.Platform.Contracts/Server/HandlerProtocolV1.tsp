@@ -93,6 +93,9 @@ model StateEnvelopeV1 {
 @jsonSchema
 @extension("additionalProperties", true)
 model HandlerMemoEntryV1 {
+  /** True for a supervised operation reservation. Its value is never an ordinary memo. */
+  metered?: boolean;
+
   /** Logical sub-step key within `(tenant, effectScope)`. */
   @minLength(1)
   @pattern("\\S")
@@ -241,6 +244,60 @@ model StepExecuteRequestV1 {
 
   /** Optional workflow cursor context enabling `B1` speculative continuation evaluation. */
   continuationContext?: StepContinuationContextV1;
+
+  /** Required replay policy on the dedicated steps:executeMetered route. Absent on ordinary executions. */
+  @minLength(1)
+  operationPolicy?: string;
+
+  /** The exact deployed executable activation required for this metered invocation. */
+  @minLength(1)
+  operationActivationId?: string;
+}
+
+/** One authenticated operation-quota.v1 callback to POST /bifrost/v1/operations:advance. */
+@jsonSchema
+@extension("additionalProperties", true)
+model OperationCallbackRequestV1 {
+  protocolVersion: "1.0";
+  /** One of acquire, dispatch or complete. Each transition commits before the response. */
+  @minLength(1)
+  transition: string;
+  @minLength(1)
+  tenant: string;
+  @minLength(1)
+  invocationId: string;
+  @minLength(1)
+  workId: string;
+  @minLength(1)
+  effectScope: string;
+  /** Signed lease with a metered launch identity. */
+  @minLength(1)
+  leaseToken: string;
+  @minLength(1)
+  stepKey: string;
+  /** Logical dependency name selected at declaration. */
+  @minLength(1)
+  dependency: string;
+  @minLength(1)
+  schemaId: string;
+  /** Mandatory after acquire. */
+  grantId?: string;
+  /** On completion, exactly one serialized JSON value including literal null. */
+  resultJson?: string;
+}
+
+/** Only a dispatched reply authorizes a send. A replay returns its committed result. */
+@jsonSchema
+@extension("additionalProperties", true)
+model OperationCallbackResponseV1 {
+  protocolVersion: "1.0";
+  /** One of reserved, dispatched, replay or deferred. */
+  @minLength(1)
+  disposition: string;
+  grantId?: string;
+  resultJson?: string;
+  recheckAtUtc?: string;
+  reason?: string;
 }
 
 /** Retrieval profile pin recorded inside `WorkflowInferenceEvidenceV1`. */

@@ -324,6 +324,18 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowSupervisorLaunch>().Index(launch => launch.WorkId);
         options.Schema.For<WorkflowSupervisorBudget>();
         options.Schema.For<WorkflowDependencyBucket>();
+        options.Schema.For<WorkflowBatchItem>()
+            .Index([member => member.Budget, member => member.Pending])
+            .Index([member => member.Partition, member => member.Pending])
+            .Index(member => member.Group);
+        options.Schema.For<WorkflowBatchGroup>()
+            .Index([group => group.Partition, group => group.Open])
+            .Index(group => group.CheckAt)
+            .Index(group => group.CleanupAt);
+        options.Schema.For<WorkflowOperation>()
+            .Index([operation => operation.Resource, operation => operation.Holding])
+            .Index(operation => operation.LaunchId)
+            .Index(operation => operation.WorkId);
         options.Schema.For<WorkflowDependencyTransition>().Index([entry => entry.WorkId, entry => entry.Revision]);
         options.Schema.For<InProcessLaunchOutputDocument>().Index(document => document.ExpiresAt);
     }

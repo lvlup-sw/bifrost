@@ -99,6 +99,17 @@ public sealed record ArtifactRefV1(
     string MediaType,
     long Length);
 
+/// <summary>One caller-owned batch item. Contains no other member identity or input.</summary>
+public sealed record BatchItemStatusV1(
+    long SchemaVersion,
+    JobStatusV1 Status,
+    string BatchId,
+    long Attempts,
+    bool CancellationRequested,
+    string? FlushReason = null,
+    DateTimeOffset? EligibleAt = null,
+    string? Reason = null);
+
 /// <summary>A distinct visit attempted to use an operation key already assigned to another invocation.</summary>
 public sealed record DispatchConflictV2(
     long SchemaVersion,
@@ -916,6 +927,7 @@ public sealed record WorkflowRunCensusV1(
 [JsonSerializable(typeof(ArchivedWorkSummaryV1))]
 [JsonSerializable(typeof(ArchivedWorkWaitV1))]
 [JsonSerializable(typeof(ArtifactRefV1))]
+[JsonSerializable(typeof(BatchItemStatusV1))]
 [JsonSerializable(typeof(DispatchConflictV2))]
 [JsonSerializable(typeof(EffectObservationKindV1))]
 [JsonSerializable(typeof(EffectObservationV1))]

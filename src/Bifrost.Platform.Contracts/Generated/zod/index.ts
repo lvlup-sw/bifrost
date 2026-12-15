@@ -228,6 +228,8 @@ export * from "./NoAnswerRecorded.js";
 export * from "./NotNode.js";
 export * from "./OntologicalRecordData.js";
 export * from "./OntologyAbstained.js";
+export * from "./OperationCallbackRequestV1.js";
+export * from "./OperationCallbackResponseV1.js";
 export * from "./PerfMetaV1.js";
 export * from "./PermittedForkTrigger.js";
 export * from "./PipelineProbe.js";

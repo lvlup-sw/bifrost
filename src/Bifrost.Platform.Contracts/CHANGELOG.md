@@ -15,6 +15,13 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.30.0]
+
+### Added
+
+- `HandlerMemoEntryV1.metered` identifies operation reservations independently of the user schema.
+- `StepExecuteRequestV1` supports metered operations through optional policy and activation fields, `OperationCallbackRequestV1` and `OperationCallbackResponseV1`.
+
 ## [0.29.0]
 
 This release adds the Bifrost Server v1 handler protocol (`bifrost.handler.v1`, #479) and the `AGWF053` duplicate `stepKey` diagnostic. Every change is additive.

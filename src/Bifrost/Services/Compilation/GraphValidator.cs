@@ -96,6 +96,19 @@ internal static partial class GraphValidator
 
         var pools = NormalizeSorted(graph.Pools, ComparePools, out var poolsChanged);
         var jobs = NormalizeSorted(graph.Jobs, CompareJobs, out var jobsChanged);
+        for (int i = 0; i < jobs.Length; i++)
+        {
+            if (jobs[i] is { OperationDependencies.IsDefaultOrEmpty: false } job)
+            {
+                var names = NormalizeSorted(job.OperationDependencies, CompareStrings, out var changed);
+                if (changed)
+                {
+                    jobs = jobs.SetItem(i, job with { OperationDependencies = names });
+                    jobsChanged = true;
+                }
+            }
+        }
+
         var workflows = NormalizeWorkflows(graph.Workflows, effectiveNorm, out var workflowsChanged);
         var schedules = NormalizeSchedules(graph.Schedules, effectiveNorm, out var schedulesChanged);
         var capabilities = NormalizeSorted(graph.RequiredCapabilities, CompareStrings, out var capsChanged);
@@ -617,9 +630,47 @@ internal static partial class GraphValidator
         }
     }
 
+    // Jobs hold the launch permit while requesting their inline dependencies. A cycle can block every worker.
+    private static void ValidateOperationOrder(IEnumerable<JobDefinition> jobs, List<CompilerDiagnostic> errors)
+    {
+        var edges = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var incoming = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var job in jobs)
+        {
+            if (job.Dependency is not { } held || job.OperationDependencies.IsDefaultOrEmpty) continue;
+            if (!edges.TryGetValue(held, out var destinations)) edges.Add(held, destinations = []);
+            if (!incoming.ContainsKey(held)) incoming.Add(held, 0);
+            foreach (var name in job.OperationDependencies)
+            {
+                if (name is null || name == held) continue;
+                destinations.Add(name);
+                incoming.TryGetValue(name, out var count);
+                incoming[name] = count + 1;
+            }
+        }
+
+        var ready = new Queue<string>(incoming.Where(pair => pair.Value == 0).Select(pair => pair.Key));
+        int remaining = incoming.Count;
+        while (ready.Count != 0)
+        {
+            --remaining;
+            if (!edges.TryGetValue(ready.Dequeue(), out var destinations)) continue;
+            foreach (var name in destinations)
+            {
+                if (--incoming[name] == 0) ready.Enqueue(name);
+            }
+        }
+
+        if (remaining != 0)
+            Add(errors, "BF120", "jobs", "Launch and operation dependencies must form an acyclic acquisition order.");
+    }
+
     private static void ValidateJobs(
         Dictionary<VersionedKey, JobDefinition> jobs, Dictionary<string, PoolDefinition> pools, List<CompilerDiagnostic> errors)
     {
+        if (jobs.Values.Any(job => job.Dependency is not null && !job.OperationDependencies.IsDefaultOrEmpty))
+            ValidateOperationOrder(jobs.Values, errors);
+
         foreach (var entry in jobs)
         {
             var key = entry.Key;
@@ -647,6 +698,23 @@ internal static partial class GraphValidator
             if (job.StandaloneRetry is { } standalone && Retry.Error(standalone.MaxAttempts, standalone.Delay) is { } error)
             {
                 Add(errors, "BF103", $"jobs/{key.Name}:{key.Version}/standaloneRetry", error);
+            }
+
+            if (job.Batch is { } batch && (!batch.IsValid || !IsPortableId(batch.KeySelector)))
+            {
+                Add(errors, "BF121", $"jobs/{key.Name}:{key.Version}/batch",
+                    "Declare a portable key selector, 1–10000 items, 1 ms to 365 days, a positive payload size and 1–1000 attempts.");
+            }
+
+            if (!job.OperationDependencies.IsDefault)
+            {
+                var names = job.OperationDependencies;
+                if (names.IsEmpty || names.Any(name => !IsPortableId(name) || name == job.Dependency)
+                    || names.Distinct(StringComparer.Ordinal).Count() != names.Length)
+                {
+                    Add(errors, "BF120", $"jobs/{key.Name}:{key.Version}/operationDependencies",
+                        "Declare unique portable operation dependencies distinct from the launch dependency.");
+                }
             }
 
             if (job.Dependency is not null && !IsPortableId(job.Dependency))
@@ -709,6 +777,10 @@ internal static partial class GraphValidator
             if (schedule.Job is null || !jobs.TryGetValue(schedule.Job, out var job))
             {
                 Add(errors, "BF104", $"schedules/{DisplayId(schedule.Key)}:{schedule.Generation}/job", "The schedule's versioned job was not declared.");
+            }
+            else if (job.Batch is not null)
+            {
+                Add(errors, "BF121", $"schedules/{DisplayId(schedule.Key)}:{schedule.Generation}/job", "A batch job accepts independent producer submissions only.");
             }
             else if (!IsValidBinding1(schedule.Input, job.InputSchema, PlatformSchemas.Occurrence))
             {

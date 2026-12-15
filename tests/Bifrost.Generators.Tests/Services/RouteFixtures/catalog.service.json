@@ -79,6 +79,15 @@
   ],
   "jobs": [
     {
+      "key": { "name": "import", "version": 1 },
+      "pool": "fifo",
+      "inputSchema": "import.input.v1",
+      "resultSchema": "import.result.v1",
+      "recovery": "Reconcile",
+      "handler": { "id": "import", "inputSchemas": ["import.input.v1"], "outputSchema": "import.result.v1" },
+      "batch": { "keySelector": "account.v1", "maxItems": 3, "maxAge": "00:00:05", "maxBytes": 1024, "maxAttempts": 2 }
+    },
+    {
       "key": {
         "name": "send",
         "version": 3
@@ -96,6 +105,7 @@
         ],
         "outputSchema": "catalog.result"
       },
+      "operationDependencies": ["supplier"],
       "standaloneRetry": {
         "maxAttempts": 4,
         "delay": "00:00:03"

@@ -98,6 +98,7 @@ internal static class NamedDependencies
     // yield the busy route before it prevents the unrelated route from obtaining global capacity.
     internal static async Task VerifyAsync(string database, CancellationToken ct)
     {
+        await InlineOperations.VerifyAsync(database, ct);
         var compiled = DependencyJobs.CompiledService;
         var retained = DependencyJobs.Jobs.RetainedV1;
         var claimOnly = DependencyJobs.Jobs.ClaimV1;

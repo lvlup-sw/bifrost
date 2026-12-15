@@ -1,0 +1,132 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+
+using Bifrost.Contracts;
+using Bifrost.Execution;
+using Bifrost.Services.Compilation;
+
+using Marten;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Bifrost.Durable.Workflow.Supervisor;
+
+public sealed partial class DurableWorkerHandlerBuilder
+{
+    /// <summary>Binds a supervised batch handler to a generated per-member job. Metered handlers must be replay-safe.</summary>
+    public DurableWorkerHandlerBuilder AddBatchHandler<T, TResult>(JobHandle<T, TResult> job,
+        Func<IServiceProvider, BatchRequest<T>, JobAttemptContext, CancellationToken, ValueTask<ImmutableArray<BatchOutcome<TResult>>>> handler,
+        string? operationPolicy = null)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(handler);
+        var contract = this.activations.Select(served => Declared(served.Role, job.Key.Job, job.Key.Version, job.InputSchema, job.ResultSchema))
+            .FirstOrDefault(found => found is not null);
+        if (job.Key.Service != this.activations[0].Role.Header.ServiceKey || contract?.Batch is null ||
+            contract.OperationDependencies.IsDefaultOrEmpty != (operationPolicy is null))
+            throw new ArgumentException("Batch binding requires the declared job, exact schemas and a policy only when metered.", nameof(job));
+
+        var binding = new BatchHandler<T, TResult>(new(contract.Key, new(job.InputSchema), new(job.ResultSchema)),
+            DurableSerializerContracts.Reader<T>(this.serializers), DurableSerializerContracts.Reader<TResult>(this.serializers),
+            handler, operationPolicy);
+        this.registrations.Add((contract.Key, contract.InputSchema, contract.ResultSchema), binding);
+        return this;
+    }
+
+    private sealed record BatchHandler<T, TResult>(TypedJob<JsonElement, JsonElement> Job, JsonTypeInfo<T> Input,
+        JsonTypeInfo<TResult> Output,
+        Func<IServiceProvider, BatchRequest<T>, JobAttemptContext, CancellationToken, ValueTask<ImmutableArray<BatchOutcome<TResult>>>> Handler,
+        string? Policy) : IHandlerBinding
+    {
+        public bool Serves(WorkerJobContract contract) =>
+            contract.Batch is not null && contract.InputSchema == Job.Input.Id && contract.ResultSchema == Job.Result.Id;
+
+        public void Register(WorkerBindings worker, WorkerJobContract contract, IServiceScopeFactory scopes)
+        {
+            worker.BindLocal(Job, contract.Handler.Id, ExecuteAsync, null, resumable: Policy is not null, batch: true);
+
+            async ValueTask<JsonElement> ExecuteAsync(JobAttemptContext attempt, JsonElement value, CancellationToken token)
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                var batch = value.Deserialize(DurableDefaultJsonContext.Default.BatchInput)!;
+                var typed = new BatchRequest<T>(batch.Id, batch.Key,
+                    [.. batch.Members.Select(member => new BatchMember<T>(member.Id, member.Input.Deserialize(Input)!))]);
+                var results = await Handler(scope.ServiceProvider, typed, attempt, token);
+                if (!BatchRules.Valid(batch.Members.Select(member => member.Id), results)) return JsonElement.Parse("null");
+                var wire = results.Select(item => new BatchOutcome<JsonElement>(item.Id, item.Disposition,
+                    item.Disposition == BatchDisposition.Succeeded ? JsonSerializer.SerializeToElement(item.Value!, Output)
+                        : JsonElement.Parse("null"), item.Reason)).ToImmutableArray();
+                return JsonSerializer.SerializeToElement(wire, DurableDefaultJsonContext.Default.BatchOutputs);
+            }
+        }
+
+        public DurableJobInvoker CreateInvoker(BoundWorker worker, WorkerJobContract contract, ActivatedJobExecutable executable) =>
+            new(contract, Policy, worker.CreateJsonInvoker(Job, DurableDefaultJsonContext.Default.JsonElement,
+                DurableDefaultJsonContext.Default.JsonElement, executable.InputReaderDigest, executable.ResultReaderDigest));
+    }
+}
+
+internal sealed partial class SupervisorStore
+{
+    internal Task<BatchRequest<JsonElement>> BeginBatchAsync(SupervisedClaim claim, IsolatedWorkerRequest request, CancellationToken token) =>
+        transactions.ExecuteScopedAsync<BatchRequest<JsonElement>>(ExecutionTransaction.Admit, claim.Address.InvocationId,
+            null, Scope(claim.Address), async (context, ct) =>
+            {
+                var id = claim.Address.InvocationId;
+                var launch = await RenewAsync(context, claim, null, ct) is null ? null :
+                    await this.LoadLaunchForUpdateAsync(context, request.LaunchId, ct);
+                if (launch is not { Phase: SupervisorLaunchPhase.Reserved, Request.IsBatch: true } ||
+                    launch.WorkId != claim.WorkId || launch.Request.Address != claim.Address ||
+                    launch.Request.RecoveryEpoch != this.RecoveryEpoch || launch.Request.ActivationId != request.ActivationId ||
+                    launch.Request.Executable != request.Executable || launch.Request.EffectId != request.EffectId ||
+                    !JsonElement.DeepEquals(launch.Request.Input, request.Input) || request.Input.GetString() != id.ToString("N"))
+                    throw new InvalidOperationException("Stale or mismatched batch authority.");
+
+                var group = await WorkflowBatchGroup.LockGroupAsync(context, id, ct);
+                if (group.Settled || group.Open || group.CheckAt is not null || group.Template.Visit.Intent.Address != claim.Address ||
+                    group.Template.Visit.Intent.Run.ActivationId != request.ActivationId ||
+                    await RenewAsync(context, claim, null, ct) is not { } now || now >= launch.Request.ExecutionDeadline)
+                    throw new InvalidOperationException("Only the current batch execution can begin.");
+
+                if (group.Started is { IsEmpty: false } && !group.CanReplay && request.HandlerReentryPolicy is null)
+                    throw new NonRetryableJobException("Unconfirmed batch send requires reconciliation.");
+
+                var members = await group.LoadAsync(context, ct);
+                var active = ImmutableArray.CreateBuilder<BatchMember<JsonElement>>();
+                var started = group.Started?.ToHashSet();
+                foreach (var item in members)
+                {
+                    if (started is not null)
+                    {
+                        if (!started.Contains(item.Id)) continue;
+                    }
+                    else if (!item.Pending)
+                    {
+                        continue;
+                    }
+                    else if (item.CancelRequested || item.Receipt.AdmissionDeadline <= now)
+                    {
+                        context.Documents.Store(item with
+                        {
+                            Pending = false, State = item.CancelRequested ? JobStateV1.Cancelled : JobStateV1.Failed,
+                            Reason = item.CancelRequested ? "cancelled" : "expired",
+                        });
+                        continue;
+                    }
+                    else
+                    {
+                        context.Documents.Store(item with { State = JobStateV1.Running, Attempts = checked(item.Attempts + 1) });
+                    }
+
+                    active.Add(new(item.Id, JsonElement.Parse(item.Payload)));
+                }
+
+                if (started is null)
+                {
+                    context.Documents.Store(group with { Started = [.. active.Select(item => item.Id)] });
+                    await context.ObserveWriteAsync("batch-execution-started", ct);
+                }
+
+                return new(id, group.Key, active.ToImmutable());
+            }, token);
+}

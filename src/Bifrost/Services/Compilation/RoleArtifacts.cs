@@ -129,6 +129,12 @@ public static class RoleArtifacts
 
         foreach (var job in jobs)
         {
+            if (!job.OperationDependencies.IsDefaultOrEmpty)
+            {
+                foreach (var name in job.OperationDependencies)
+                    resourceSet.Add(new LogicalResource(LogicalResourceKind.Dependency, name));
+            }
+
             if (job.Dependency is { } dependency)
             {
                 resourceSet.Add(new LogicalResource(LogicalResourceKind.Dependency, dependency));
@@ -444,6 +450,8 @@ public static class RoleArtifacts
             var job = graph.Jobs[i];
             jobs[i] = new DispatchJobContract(job.Key, job.Pool, job.InputSchema, job.Recovery, job.Dependency, job.ReceiptRetention)
             {
+                Batch = job.Batch,
+                OperationDependencies = job.OperationDependencies,
                 StandaloneRetry = job.StandaloneRetry,
             };
         }
@@ -474,7 +482,11 @@ public static class RoleArtifacts
         for (var i = 0; i < graph.Jobs.Length; i++)
         {
             var job = graph.Jobs[i];
-            jobs[i] = new WorkerJobContract(job.Key, job.InputSchema, job.ResultSchema, job.Handler!);
+            jobs[i] = new WorkerJobContract(job.Key, job.InputSchema, job.ResultSchema, job.Handler!)
+            {
+                Batch = job.Batch,
+                OperationDependencies = job.OperationDependencies,
+            };
         }
 
         return new WorkerManifest(
@@ -624,6 +636,19 @@ public static class RoleArtifacts
             }
 
             capabilities = ToSortedImmutableStrings(capSet);
+        }
+
+        if (role is ServiceRole.Worker or ServiceRole.Dispatcher &&
+            graph.Jobs.Any(job => !job.OperationDependencies.IsDefaultOrEmpty) &&
+            !capabilities.Contains(JobDefinition.OperationCapability))
+        {
+            capabilities = capabilities.Add(JobDefinition.OperationCapability).Sort(StringComparer.Ordinal);
+        }
+
+        if (role is ServiceRole.Worker or ServiceRole.Dispatcher &&
+            graph.Jobs.Any(job => job.Batch is not null) && !capabilities.Contains(BatchPolicy.Capability))
+        {
+            capabilities = capabilities.Add(BatchPolicy.Capability).Sort(StringComparer.Ordinal);
         }
 
         return new RoleManifestHeader(schema, schema, role, graph.ServiceKey, digest, capabilities, graph.Imports);

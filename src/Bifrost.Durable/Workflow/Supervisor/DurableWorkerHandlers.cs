@@ -58,7 +58,7 @@ public static class DurableWorkerRegistration
 /// that only a retained role declares binds with that retained catalog's handle. Startup fails when any registered role
 /// has a job that no binding serves.
 /// </remarks>
-public sealed class DurableWorkerHandlerBuilder
+public sealed partial class DurableWorkerHandlerBuilder
 {
     private readonly List<ServedActivation> activations = [];
     private readonly JsonSerializerOptions serializers;
@@ -191,7 +191,8 @@ public sealed class DurableWorkerHandlerBuilder
             }
 
             invokers.AddRange(bound.Select(entry =>
-                (served.Activation.Identity, entry.Binding.CreateInvoker(built, entry.Contract, served.Activation.GetExecutable(entry.Contract.Key)))));
+                (served.Activation.Identity, entry.Binding.CreateInvoker(built, entry.Contract, served.Activation.GetExecutable(entry.Contract.Key))
+                    with { Graph = served.Activation.GraphDigest })));
         }
 
         return new(invokers, stepMemoizer);
@@ -200,6 +201,9 @@ public sealed class DurableWorkerHandlerBuilder
     private static WorkerJobContract? Declared(WorkerManifest role, string job, long version, string inputSchema, string resultSchema) =>
         role.Jobs.SingleOrDefault(contract => contract.Key.Name == job && contract.Key.Version == version &&
             contract.InputSchema == inputSchema && contract.ResultSchema == resultSchema);
+
+    internal string GraphFor(string activationId) =>
+        this.activations.Single(item => item.Activation.Identity == activationId).Role.Header.GraphDigest;
 
     private sealed record ServedActivation(WorkerManifest Role, ActivationManifest Activation, ActivatedJobExecutable[] Deployed);
 
@@ -219,13 +223,22 @@ public sealed class DurableWorkerHandlerBuilder
         public bool Serves(WorkerJobContract contract) =>
             contract.InputSchema == this.Job.Input.Id && contract.ResultSchema == this.Job.Result.Id;
 
-        public void Register(WorkerBindings worker, WorkerJobContract contract, IServiceScopeFactory scopes) =>
-            worker.Bind(this.Job, contract.Handler.Id, async (context, request, ct) =>
+        public void Register(WorkerBindings worker, WorkerJobContract contract, IServiceScopeFactory scopes)
+        {
+            if (contract.OperationDependencies.IsDefaultOrEmpty)
+                worker.Bind(this.Job, contract.Handler.Id, InvokeAsync);
+            else if (Policy is not null && Resume is not null)
+                worker.BindResumable(this.Job, contract.Handler.Id, InvokeAsync);
+            else
+                throw new InvalidOperationException("Metered jobs require an explicit re-entry policy and resume binding.");
+
+            async ValueTask<TResult> InvokeAsync(JobAttemptContext context, TRequest request, CancellationToken ct)
             {
                 await using var scope = scopes.CreateAsyncScope();
                 var execute = context.PreviousYield is null ? Handler : Resume ?? throw new InvalidOperationException("No resume binding.");
                 return await execute(scope.ServiceProvider, request, context, ct);
-            });
+            }
+        }
 
         public DurableJobInvoker CreateInvoker(BoundWorker worker, WorkerJobContract contract, ActivatedJobExecutable executable) => new(contract, Policy,
             worker.CreateJsonInvoker(this.Job, this.Input, this.Output, executable.InputReaderDigest, executable.ResultReaderDigest));
@@ -253,7 +266,10 @@ public sealed class ScopedDurableJobBinding<TRequest, TResult>
     }
 }
 
-internal sealed record DurableJobInvoker(WorkerJobContract Job, string? Policy, Func<JobAttemptContext, JsonElement, CancellationToken, ValueTask<JsonElement>> Invoke);
+internal sealed record DurableJobInvoker(WorkerJobContract Job, string? Policy, Func<JobAttemptContext, JsonElement, CancellationToken, ValueTask<JsonElement>> Invoke)
+{
+    internal string? Graph { get; init; }
+}
 
 /// <summary>Runs a scoped typed handler on an isolated worker after the provider accepts its fenced launch.</summary>
 public sealed class DurableWorkerHandlers
@@ -273,7 +289,27 @@ public sealed class DurableWorkerHandlers
     /// A handler that defers its attempt throws <see cref="JobDeferredException"/> out of this call. The provider reports it as
     /// <see cref="IsolatedWorkerObservation.Deferred"/> with the exception's time and reason, not as a failure.
     /// </remarks>
-    public ValueTask<JsonElement> InvokeAsync(IsolatedWorkerRequest request, CancellationToken cancellationToken = default)
+    public ValueTask<JsonElement> InvokeAsync(IsolatedWorkerRequest request, CancellationToken cancellationToken = default) =>
+        this.InvokeAsync(request, null, null, cancellationToken);
+
+    internal bool SupportsOperations(DurableJobRoute route)
+    {
+        if (this.stepMemoizer is not PostgresAttemptStepMemoizer) return false;
+        bool found = false;
+        foreach (var jobs in this.activations.Values)
+        {
+            if (!jobs.TryGetValue(route.Job, out var job) || job.Graph != route.GraphDigest) continue;
+            if (job.Policy != route.HandlerReentryPolicy || job.Job.OperationDependencies.IsDefaultOrEmpty ||
+                !job.Job.OperationDependencies.ToHashSet(StringComparer.Ordinal).SetEquals(route.OperationBindings.Keys))
+                return false;
+            found = true;
+        }
+
+        return found;
+    }
+
+    internal ValueTask<JsonElement> InvokeAsync(IsolatedWorkerRequest request, IServiceScopeFactory? scopes,
+        SupervisedClaim? claim, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.WorkId == Guid.Empty || request.Address.InvocationId == Guid.Empty || request.EffectId == Guid.Empty ||
@@ -297,6 +333,36 @@ public sealed class DurableWorkerHandlers
             PreviousYield = request.PreviousYield,
             StepMemoizer = this.stepMemoizer,
         };
-        return handler.Invoke(context, request.Input, cancellationToken);
+        if (request.IsBatch != (handler.Job.Batch is not null))
+            throw new InvalidOperationException("A batch requires a supervisor-issued envelope.");
+        if (request.IsBatch) return InvokeBatchAsync();
+        if (handler.Job.OperationDependencies.IsDefaultOrEmpty)
+            return handler.Invoke(context, request.Input, cancellationToken);
+        if (scopes is null || claim is null || handler.Policy is null || this.stepMemoizer is not PostgresAttemptStepMemoizer)
+            throw new InvalidOperationException("Metered operations require a supervised launch with durable replay.");
+
+        return InvokeMeteredAsync(new OperationAuthority(scopes, claim, request, context, cancellationToken));
+
+        async ValueTask<JsonElement> InvokeBatchAsync()
+        {
+            if (scopes is null || claim is null) throw new InvalidOperationException("A batch requires a live supervisor claim.");
+            await using var scope = scopes.CreateAsyncScope();
+            var store = scope.ServiceProvider.GetRequiredService<AttemptSupervisor>().Operations;
+            var batch = await store.BeginBatchAsync(claim, request, cancellationToken);
+            if (batch.Members.IsEmpty)
+                return JsonSerializer.SerializeToElement([], DurableDefaultJsonContext.Default.BatchOutputs);
+            var payload = JsonSerializer.SerializeToElement(batch, DurableDefaultJsonContext.Default.BatchInput);
+            return handler.Job.OperationDependencies.IsDefaultOrEmpty ? await handler.Invoke(context, payload, cancellationToken) :
+                await InvokeMeteredAsync(new OperationAuthority(scopes, claim, request, context, cancellationToken), payload);
+        }
+
+        async ValueTask<JsonElement> InvokeMeteredAsync(OperationAuthority operations, JsonElement? input = null)
+        {
+            await using var authority = operations;
+            var result = await handler.Invoke(context with { Operations = operations }, input ?? request.Input, cancellationToken);
+            await operations.DrainAsync();
+            operations.ThrowIfDeferred();
+            return result;
+        }
     }
 }

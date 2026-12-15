@@ -75,3 +75,84 @@ In a trusted producer host configured with `UseDurableExecution` or `AddDurableJ
 On a fresh acceptance, the callback receives Bifrost's active PostgreSQL transaction and the staged receipt. Use the receipt's work ID to link your records to the job. Use the supplied transaction to check the reservation fence, convert the reservation, and pin the input. Return `null` to accept or a `JobStartResult.Rejected` to roll back every write. An exception before commit also rolls back the writes. Bifrost owns commit, rollback, and disposal of the read-committed transaction. Keep network calls outside the callback and use the transaction only during the callback.
 
 After a lost response or uncertain commit, retry with the same tenant, versioned job, delivery key, and input. A retained receipt returns the original work ID with `Replayed` set and skips the callback, even when the pool is full. If the first transaction rolled back, the retry can admit the job and run the callback again. The configured receipt retention bounds replay.
+
+## Limit each supplier request
+
+A launch quota charges once when a job starts. Use an operation quota when a single job makes several requests. Declare the logical supplier on the job with `OperationDependencies = ["supplier"]` and bind a replay-safe handler. Give every outbound attempt a stable key. Here the supplier explicitly rejected the previous request with a 429, so the next attempt needs a new grant.
+
+```csharp
+var supplier = new OperationDependency("supplier");
+for (int retry = 0; retry < 3; retry++)
+{
+    string step = $"send-{retry}";
+    int status = await attempt.RunAsync(step, supplier, WorkerJson.Default.Int32,
+        ct => SendOnceAsync(input, attempt.EffectId, step, ct), "supplier.status.v1", token);
+    if (status != 429) return status;
+}
+
+throw new NonRetryableJobException("The supplier rejected all three requests.");
+```
+
+Implement `SendOnceAsync` with a single transport attempt. Disable automatic retries and redirects. Use the effect ID and step key for provider idempotency. Count a bulk send as one request only if that matches the supplier's billing unit. Hidden transport retries and calls outside the callback consume no additional grants. A timeout with an unknown outcome requires investigation. Do not turn it into a definite rejection.
+
+A quota wait releases the worker. The handler can run again from the start. A previously completed step returns its recorded value without charging again. Keep the input, result schema, supplier and meaning of a key stable for the whole effect. Keep other work pure or separately replayable. Never share a key with an ordinary memo, nest a metered call or hold a launch permit on the same physical resource. Await parallel sends before returning. The host drains active operations before yielding.
+
+| Host | Configuration and scope |
+| --- | --- |
+| Local dispatcher | Advertise `OperationDependency.Capability`, use `WorkerBindings.BindResumable` and set `LocalPoolLimits.OperationQuotas` by supplier name. Quotas and memos live in one dispatcher. Restart loses them. |
+| PostgreSQL supervisor | Migrate workflow storage and effects. Map each name through `DurableJobRoute.OperationBindings` with a trusted `DurableDependencyBinding.Create` selector. Use the in-process launcher, `BindResumable`, an exact `HandlerReentryPolicy` and a matching `IWorkerHandlerReentryPlan`. This route supports only metered effects and requires an empty separate effect manifest. The visit pins the physical key. Hosts sharing the same workflow store share its quota with launch consumers. |
+| HTTP/2 handler | Configure the PostgreSQL supervisor as above and register `AddMeteredHttpHandler` on the worker builder. Register `AddMeteredJobHandler` on the SDK with the same policy and activation. Use the signed handler transport in both directions over TLS, an authenticated server callback URI, acknowledged memos and a tenant-specific deployment endpoint. The supervised bridge retains database authority. |
+| Unsupervised or custom launcher | Unsupported. Keep the capability disabled. An ordinary handler endpoint cannot execute a metered request. |
+
+For a runnable local example, run `dotnet test --project tests/Bifrost.Scenarios --treenode-filter '/*/*/OperationConsumerTests/*'`. The [installed PostgreSQL example](https://github.com/lvlup-sw/bifrost/blob/main/tests/installed-durable-worker/InlineOperations.cs) uses capacity two, burst one and two starts per second. It runs with the other package consumers via `bash scripts/ci/installed-durable-worker.sh "$feed" "$version"` against a disposable `BIFROST_ALLOCATION_TEST_CONN`.
+
+### Recover a supplier operation
+
+1. On a trusted host, verify access to the tenant and use `GetBifrostOperationAsync(address, launchId, stepKey)`. A mismatched address or launch returns no record. Inspect the physical key, grant, ordinal, hold, reason and earliest retry. A rate wait follows the database clock. A capacity wait can wake early when a holder releases. Grant time precedes the network send, sometimes by a transport round trip or longer.
+2. A reservation that closes before dispatch releases concurrency. Once the server allows dispatch, even a lost acknowledgement can leave the send uncertain. A closed launch with an unresolved send retains its permit and requires review. Expiry alone proves nothing about the provider.
+3. Look up the provider's own receipt using the effect ID and step key. Once the launch has closed, call `ReconcileBifrostOperationAsync(address, launchId, stepKey, grant, evidence, result)` with that exact grant, an evidence reference and the verified JSON result. Pass a nullable value with no value only for a proven stop. A JSON null result needs a `JsonElement` of kind `Null`. Leave the hold in place if the provider cannot establish the outcome. Resolve the work review separately. Reconciliation never refunds a start token.
+4. Use `ChangeBifrostDependencyQuotaAsync` with the expected quota when changing a limit. Existing holders drain and accrued credit is capped at the new burst. Coordinate declarations across replicas before restarting them. For rollback, stop new submissions, keep matching workers and readers until pinned visits finish, reconcile uncertain operations and then retire the route. Keep the operation documents and step memos together for the recovery window.
+
+## Batch independent submissions by key
+
+Use a batch job for a supplier that accepts many records in one request and reports a result per record. The generated job handle still describes **one input and one result**. Producers submit normally and keep their delivery key. The handler sees an immutable list of eligible members. A retry of a rejected member keeps its member ID and gets a new batch ID.
+
+```csharp
+public static Job<int, int> Import { get; } = new("import", 1)
+{
+    Pool = Work,
+    InputSchema = "number",
+    ResultSchema = "number",
+    HandlerKey = "import.execute",
+    Batch = new() { KeySelector = "account.v1", MaxItems = 3, MaxAge = TimeSpan.FromSeconds(5), MaxBytes = 4096, MaxAttempts = 2 },
+    OperationDependencies = ["supplier"],
+};
+```
+
+The first input starts a five-second timer. A third input seals the group immediately. The byte limit counts the sum of serialized inputs. A new input that would exceed it closes the current group first. An input larger than the limit is rejected. Age determines eligibility. Contention for workers or a supplier can delay execution.
+
+Register a pure `BatchBinding<int>` with the same selector ID, the input codec, `Pending` and `PendingPerKey`. Change the selector ID when its semantics change. Use the same limits and selector on all replicas. The shared pending bound counts every outstanding member across tenants. The per-key bound applies within a partition. Tenant, actor, deployment, physical resources, work class and fairness key must also match. Use tenant and actor identities that represent the full authorization boundary for the selected policy.
+
+| Host | Registration and scope |
+| --- | --- |
+| Local | Bind the job with `WorkerBindings.AddBatchHandler`. Call `LocalDispatcher.AddBatchProducer` once for the job. Use `TrySubmit`, `Find` and `Cancel`. History is bounded and ends with the process. |
+| Embedded PostgreSQL | Set `DurableJobRoute.Batch` with `DurableBatchBinding.Create`. Register the producer, supervisor and in-process `AddBatchHandler`. Use `BatchPolicy.Capability` on participating roles. The hosted dispatcher scans due groups and commits one allocation intent per group. |
+| Remote producer | Use the ordinary job HTTP endpoints and `IJobClient`. Authorize reads and `JobStartOperation.CancelBatchItem` separately. The status response identifies only the caller's item and its group. |
+| Other worker paths | Batch execution requires the supervised in-process worker. HTTP/2 workers, external parking, schedules and workflow nodes cannot execute batch jobs. Use member deadlines and batch attempt limits. A group admission window, a delayed first grant and per-submission retry overrides are unsupported. |
+
+```csharp
+var recovered = await client.RecoverAsync(import, deliveryKey, ct);
+if (recovered is JobStartResult<int>.Accepted accepted)
+{
+    var item = await client.GetBatchItemAsync(accepted.Ticket, ct);
+    var result = await client.GetResultAsync(accepted.Ticket, ct);
+}
+```
+
+After a lost response, repeat the same submission or recover it. Changed input under the same delivery key conflicts. Use `CancelBatchItemAsync` before execution to suppress a member. Once execution starts, a cancellation request records intent. Check the eventual result before promising cancellation.
+
+Return exactly one `BatchOutcome<T>` for every supplied ID. Use `Retry` only after a definitive rejection that can be retried independently. Missing, duplicate or foreign results put the affected group under review. Preserve provider confirmations and reconcile ambiguous effects against the member IDs before any manual resubmission. A whole-request replay requires idempotency on the frozen group ID. For a metered handler, keep all external effects inside replay-safe metered steps. One bulk callback charges one operation. A provider billing by record needs a separate per-record charging strategy.
+
+Install the additive workflow document schema before enabling producers. Upgrade participating roles together. To drain, stop new starts and leave compatible dispatchers and workers running through the oldest open timer, retries and pending execution. Retain the original activation until all members settle. Set receipt retention explicitly to expire settled payloads. Groups with retries wait for the final subset's recovery window. Review cases stay available. The delivery identity remains reserved after cleanup.
+
+Run `dotnet test --project tests/Bifrost.Scenarios --treenode-filter '/*/*/BatchConsumerTests/*'` for the controllable-clock example. The [installed importer](https://github.com/lvlup-sw/bifrost/blob/main/tests/installed-durable-worker/InlineOperations.cs) and [receipt checks](https://github.com/lvlup-sw/bifrost/blob/main/tests/installed-durable-worker/SubmissionPolicyProof.cs) use two keys, five rows and three metered requests.

@@ -150,6 +150,10 @@ public sealed record IsolatedWorkerRequest(
     ActivatedJobExecutable Executable, string InputSchema, string ResultSchema, JsonElement Input,
     DateTimeOffset ExecutionDeadline, long SpendLimit)
 {
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool IsBatch { get; init; }
+
     /// <summary>Original submission metadata for a standalone invocation with a dispatcher-bound submission policy.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DurableSubmittedWork? SubmittedWork { get; init; }

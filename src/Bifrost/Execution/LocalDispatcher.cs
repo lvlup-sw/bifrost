@@ -13,7 +13,7 @@ namespace Bifrost.Execution;
 
 /// <summary>Dispatches explicitly bound jobs through in-process pools.</summary>
 /// <remarks>Callers own retries, operation deduplication and workflow supersession. Disposal drains accepted work.</remarks>
-public sealed class LocalDispatcher : IAsyncDisposable
+public sealed partial class LocalDispatcher : IAsyncDisposable
 {
     private static readonly TimeSpan MaximumAttemptTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
     private readonly BoundWorker worker;
@@ -22,6 +22,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
     private readonly FrozenDictionary<string, LocalFairnessBinding> fairness;
     private readonly FrozenDictionary<VersionedKey, CompiledJobRoute> routes;
     private readonly CompiledJobRoute? soleRoute;
+    private readonly LocalDependency[] metered;
 
     /// <summary>Checks the compiled role, worker bindings, and supported deployment policy.</summary>
     /// <param name="manifest">The compiled dispatcher manifest.</param>
@@ -92,6 +93,20 @@ public sealed class LocalDispatcher : IAsyncDisposable
                 throw new InvalidOperationException("The dispatcher job route or worker input schema does not match.");
             }
 
+            if (job.Batch != handler.Batch || (job.Batch is not null &&
+                (!manifest.Header.RequiredCapabilities.Contains(BatchPolicy.Capability) || this.fairness.ContainsKey(job.Pool))))
+                throw new ArgumentException("Batch jobs require matching roles and a pool without an item-level fairness key.", nameof(manifest));
+
+            if (job.OperationDependencies.IsDefault != handler.OperationDependencies.IsDefault ||
+                (!job.OperationDependencies.IsDefault && (job.OperationDependencies.IsEmpty ||
+                    job.OperationDependencies.Contains(job.Dependency!) ||
+                    !job.OperationDependencies.SequenceEqual(handler.OperationDependencies) ||
+                    !manifest.Header.RequiredCapabilities.Contains(OperationDependency.Capability) ||
+                    !worker.Manifest.Header.RequiredCapabilities.Contains(OperationDependency.Capability))))
+            {
+                throw new ArgumentException("Both roles must support metering and declare the same operations, distinct from launch.", nameof(manifest));
+            }
+
             if (job.ReceiptRetention is { } required && (receiptLifetime is null || required > receiptLifetime))
             {
                 throw new NotSupportedException("Local dispatch requires a sufficient receipt retention policy.");
@@ -100,13 +115,40 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
         this.worker = worker;
         var actualClock = clock ?? TimeProvider.System;
+        this.batchClock = actualClock;
         var dependencyGate = new Lock();
         var dependencies = new Dictionary<string, (int Limit, LocalDependency Permit)>(StringComparer.Ordinal);
         var sharedMemoizer = new InMemoryAttemptStepMemoizer();
         this.StepMemoizer = sharedMemoizer;
-        this.pools = manifest.Pools.ToFrozenDictionary(pool => pool.Key, pool =>
+        var quotas = new Dictionary<string, LocalOperationQuota>(StringComparer.Ordinal);
+        foreach (var pool in manifest.Pools)
         {
             var configured = this.CheckLimits(pool, limits);
+            var required = this.jobs.Values.Where(job => job.Pool == pool.Key && !job.OperationDependencies.IsDefaultOrEmpty)
+                .SelectMany(job => job.OperationDependencies).ToHashSet(StringComparer.Ordinal);
+            if (!required.SetEquals(configured.OperationQuotas?.Keys ?? []))
+            {
+                throw new ArgumentException($"Pool '{pool.Key}' requires an exact quota for each operation dependency.", nameof(limits));
+            }
+
+            foreach (var name in required)
+            {
+                var quota = configured.OperationQuotas![name];
+                ArgumentNullException.ThrowIfNull(quota);
+                quota.Validate();
+                if (quotas.TryGetValue(name, out var existing) && quota != existing)
+                    throw new ArgumentException($"Pools disagree on the quota for '{name}'.", nameof(limits));
+                quotas[name] = quota;
+                dependencies.TryAdd(name, (quota.MaximumConcurrent,
+                    new LocalDependency(quota.MaximumConcurrent, dependencyGate, actualClock, quota)));
+            }
+        }
+
+        this.metered = dependencies.Values.Select(item => item.Permit).ToArray();
+        var operations = quotas.Count > 0 ? new LocalOperations(sharedMemoizer) : null;
+        this.pools = manifest.Pools.ToFrozenDictionary(pool => pool.Key, pool =>
+        {
+            var configured = limits[pool.Key];
             var topology = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority
                 ? new RelaxedDispatchTopology(Environment.ProcessorCount, configured.RelaxedStripeCount)
                 : null;
@@ -128,7 +170,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
                 if (!dependencies.TryGetValue(name, out var shared))
                 {
-                    shared = (limit, new LocalDependency(limit));
+                    shared = (limit, new LocalDependency(limit, dependencyGate, actualClock, null));
                     dependencies.Add(name, shared);
                 }
                 else if (shared.Limit != limit)
@@ -140,8 +182,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
             }
 
             var local = new LocalPool(pool.PerTenantConcurrency, configured, actualClock, topology, pool.Ordering,
-                permits.Count == 0 ? new Lock() : dependencyGate, permits, sharedMemoizer);
-            foreach (var permit in permits.Values.Distinct())
+                permits.Count == 0 && configured.OperationQuotas is not { Count: > 0 } ? new Lock() : dependencyGate, permits, sharedMemoizer);
+            var inline = configured.OperationQuotas?.Keys.Select(name => dependencies[name].Permit) ?? [];
+            foreach (var permit in permits.Values.Concat(inline).Distinct())
             {
                 permit.Register(local);
             }
@@ -164,10 +207,16 @@ public sealed class LocalDispatcher : IAsyncDisposable
                     this.pools[job.Pool],
                     this.fairness.GetValueOrDefault(job.Pool),
                     !ReferenceEquals(this.worker.ApplyBudget(job.Key, probe), probe));
+                if (!job.OperationDependencies.IsDefaultOrEmpty)
+                {
+                    compiledRoute.Operations = operations;
+                    compiledRoute.Resources = job.OperationDependencies.ToFrozenDictionary(name => name, name => dependencies[name].Permit, StringComparer.Ordinal);
+                }
+
                 onlyRoute = compiledRoute;
                 return compiledRoute;
             });
-        this.soleRoute = this.routes.Count == 1 ? onlyRoute : null;
+        this.soleRoute = this.routes.Count == 1 && onlyRoute?.Operations is null ? onlyRoute : null;
     }
 
     /// <summary>Gets the shared in-process sub-step memoizer attached to every local job attempt context.</summary>
@@ -199,6 +248,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
     public LocalValueAdmission<TResult> TryDispatchValue<TRequest, TResult>(TypedJob<TRequest, TResult> job,
         LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
     {
+        if (this.batchesClosed) return new(LocalAdmissionOutcome.Stopped);
         var (route, key, handler) = this.Prepare(job, request);
         if (route.HasRetry)
         {
@@ -247,6 +297,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
     private LocalAdmission<TResult> Dispatch<TRequest, TResult>(TypedJob<TRequest, TResult> job, LocalDispatchRequest<TRequest> request,
         Func<LocalDispatchRequest<TRequest>>? restore, CancellationToken cancellationToken)
     {
+        if (this.batchesClosed) return new(LocalAdmissionOutcome.Stopped);
         var (route, key, handler) = this.Prepare(job, request);
         if (route.HasRetry)
         {
@@ -264,6 +315,15 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// Pools with explicit priority admission always return immediately. Further callers receive the current full disposition. Accepted tickets retain the caller's cancellation token.</remarks>
     public ValueTask<LocalAdmission<TResult>> DispatchAsync<TRequest, TResult>(TypedJob<TRequest, TResult> job,
         LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(request);
+        if (this.batchesClosed) return new(new LocalAdmission<TResult>(LocalAdmissionOutcome.Stopped));
+        return this.DispatchAcceptedAsync(job, request, cancellationToken);
+    }
+
+    internal ValueTask<LocalAdmission<TResult>> DispatchAcceptedAsync<TRequest, TResult>(TypedJob<TRequest, TResult> job,
+        LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken)
     {
         var (route, key, handler) = this.Prepare(job, request);
         if (route.HasRetry)
@@ -295,6 +355,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
     public ValueTask<LocalValueAdmission<TResult>> DispatchValueAsync<TRequest, TResult>(TypedJob<TRequest, TResult> job,
         LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
     {
+        if (this.batchesClosed) return new(new LocalValueAdmission<TResult>(LocalAdmissionOutcome.Stopped));
         var (route, key, handler) = this.Prepare(job, request);
         if (route.HasRetry)
         {
@@ -409,6 +470,8 @@ public sealed class LocalDispatcher : IAsyncDisposable
         }
 
         string key = route.Fairness is { } binding ? binding.Select(request.Input) : string.Empty;
+        if (route.Operations is { } operations)
+            handler = operations.Bind(route.Resources!, handler, route.Pool, key);
         return (route, key, handler);
     }
 
@@ -476,7 +539,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
     public LocalPoolHealthSnapshot? FindPoolHealth(string pool)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
-        return this.pools.TryGetValue(pool, out var queue) ? queue.ReadHealth() : null;
+        if (!this.pools.TryGetValue(pool, out var queue)) return null;
+        var health = queue.ReadHealth();
+        return this.batchesClosed ? health with { Accepting = false } : health;
     }
 
     /// <summary>Sets the active concurrency target for the exact compiled local pool.</summary>
@@ -490,13 +555,15 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// <summary>Abandons queued admissions, signals active handlers and waits for those handlers to exit.</summary>
     /// <remarks>Cancelling the wait leaves the abort in progress. Repeated calls join the same termination.</remarks>
     public Task AbortAsync(CancellationToken cancellationToken = default) =>
-        Task.WhenAll(this.pools.Values.Select(pool => pool.AbortAsync())).WaitAsync(cancellationToken);
+        Task.WhenAll(Task.WhenAll(this.pools.Values.Select(pool => pool.AbortAsync())), this.DisposeBatchQueuesAsync()).WaitAsync(cancellationToken);
 
     /// <summary>Stops admitting new work and waits for previously accepted attempts to settle.</summary>
     /// <returns>A task that completes when all pools have drained.</returns>
     public async ValueTask DisposeAsync()
     {
+        await this.DisposeBatchQueuesAsync();
         await Task.WhenAll(this.pools.Values.Select(pool => pool.Stop().AsTask()));
+        foreach (var resource in this.metered) resource.StopTimer();
     }
 
     internal Task WaitForIdleAsync(CancellationToken cancellationToken) =>
@@ -576,6 +643,10 @@ public sealed class LocalDispatcher : IAsyncDisposable
         internal LocalFairnessBinding? Fairness { get; } = fairness;
 
         internal bool HasRetry { get; } = hasRetry;
+
+        internal LocalOperations? Operations { get; set; }
+
+        internal FrozenDictionary<string, LocalDependency>? Resources { get; set; }
 
         internal CachedUnactivatedRoute? CachedUnactivated;
 

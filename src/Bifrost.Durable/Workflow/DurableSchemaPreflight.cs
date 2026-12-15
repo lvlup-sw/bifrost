@@ -39,6 +39,17 @@ internal sealed class DurableSchemaPreflight(
 
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
+        var configured = services.GetService<DurableDispatchRoutes>();
+        if (configured is { HasBatches: true } or { HasOperations: true })
+        {
+            var probe = services.GetRequiredService<IServiceProviderIsService>();
+            var supervised = probe.IsService(typeof(Supervisor.AttemptSupervisor));
+            if (configured.HasBatches && (!supervised || !probe.IsService(typeof(DurableStandaloneJobStore))))
+                throw new InvalidOperationException("Batch routes require a workflow supervisor and durable producer registration.");
+            if (configured.HasOperations && !supervised)
+                throw new InvalidOperationException("Metered routes require a workflow supervisor.");
+        }
+
         var dataSource = DurableWorkflowRegistration.DataSource(services);
         await VerifyDirectSessionAsync(dataSource, ListenerReadyTimeout, cancellationToken);
 

@@ -35,6 +35,60 @@ public sealed class BifrostHandlerSdkTests
     };
 
     [Test]
+    public async Task MeteredHandlersRejectOrdinaryDispatchAndIncompatiblePoliciesBeforeInvocation()
+    {
+        var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        var calls = 0;
+        ValueTask<int> Handle(HandlerAttemptContext context, int input, CancellationToken token) =>
+            ValueTask.FromResult(Interlocked.Increment(ref calls));
+        await using var worker = await StartSdkWorkerAsync(options =>
+        {
+            options.DeploymentName = "metered-worker";
+            options.TransportSigningKey = key;
+            options.ServerBaseUri = new Uri("http://127.0.0.1:1");
+        }, registry => registry
+            .AddMeteredJobHandler<int, int>("metered", 1, new() { OperationPolicy = "reentry-v1", ActivationId = "active", InputSchemaId = "number", ResultSchemaId = "number" }, Handle)
+            .AddJobHandler<int, int>("legacy", 1, Handle), null);
+        using var client = new HttpClient(new BifrostTransportSigningHandler(new SocketsHttpHandler(), key)) { BaseAddress = worker.BaseUri };
+        var request = new StepExecuteRequestV1
+        {
+            ProtocolVersion = "1.0",
+            Tenant = "tenant",
+            InvocationId = Guid.NewGuid().ToString("N"),
+            WorkId = Guid.NewGuid().ToString("D"),
+            EffectScope = Guid.NewGuid().ToString("N"),
+            LeaseToken = "not-usable",
+            Generation = 1,
+            Attempt = 1,
+            JobName = "metered",
+            JobVersion = 1,
+            OperationKey = "request",
+            DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(1).ToString("O", CultureInfo.InvariantCulture),
+            Input = JsonSerializer.SerializeToElement(1, WireOptions),
+        };
+        async Task<HttpStatusCode> PostAsync(string method, StepExecuteRequestV1 payload)
+        {
+            using var message = new HttpRequestMessage(HttpMethod.Post, "/bifrost/v1/steps:" + method)
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                Content = JsonContent(payload),
+            };
+            using var reply = await client.SendAsync(message);
+            return reply.StatusCode;
+        }
+
+        await Assert.That(await PostAsync("execute", request)).IsEqualTo(HttpStatusCode.Conflict);
+        await Assert.That(await PostAsync("executeMetered", request)).IsEqualTo(HttpStatusCode.Conflict);
+        var metered = request with { OperationPolicy = "reentry-v1", OperationActivationId = "active" };
+        await Assert.That(await PostAsync("executeMetered", metered with { JobName = "legacy" })).IsEqualTo(HttpStatusCode.Conflict);
+        await Assert.That(await PostAsync("executeMetered", metered with { OperationPolicy = "stale" })).IsEqualTo(HttpStatusCode.Conflict);
+        await Assert.That(calls).IsZero();
+        await Assert.That(await PostAsync("executeMetered", metered)).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task MidStreamKillReplaysAttemptOneMemosWithZeroExtraReadsAndRejectsZombieAttemptOneMemoWrite()
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");

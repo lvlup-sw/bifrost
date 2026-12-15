@@ -230,7 +230,7 @@ internal sealed partial class DeclarationInterpreter
         foreach (var setting in settings)
         {
             var value = setting.Value;
-            if (setting.Key is "Dependency" or "ReceiptRetention" or "StandaloneRetry" && IsAbsent(value))
+            if (setting.Key is "Dependency" or "ReceiptRetention" or "StandaloneRetry" or "Batch" && IsAbsent(value))
             {
                 continue;
             }
@@ -248,6 +248,21 @@ internal sealed partial class DeclarationInterpreter
                     break;
                 case "Recovery":
                     job.Recovery((JobRecovery)this.Value<int>(value));
+                    break;
+                case "Batch":
+                    var batch = Unwrap(value) is IObjectCreationOperation { Arguments.Length: 0 } batchSettings
+                        ? Members(batchSettings) : throw Unsupported(value, "Declare the batch limits in the property initializer.");
+                    job.Batch = new()
+                    {
+                        KeySelector = batch.TryGetValue("KeySelector", out var projection) ? this.Value<string>(projection) : string.Empty,
+                        MaxItems = batch.TryGetValue("MaxItems", out var items) ? this.Value<int>(items) : 0,
+                        MaxAge = batch.TryGetValue("MaxAge", out var age) ? this.Value<TimeSpan>(age) : default,
+                        MaxBytes = batch.TryGetValue("MaxBytes", out var bytes) ? this.Value<int>(bytes) : 0,
+                        MaxAttempts = batch.TryGetValue("MaxAttempts", out var attempts) ? this.Value<int>(attempts) : 0,
+                    };
+                    break;
+                case "OperationDependencies":
+                    job.MeterOperations(Elements(value).Select(item => this.Value<string>(item)).ToArray());
                     break;
                 case "Dependency":
                     job.RequiresDependency(this.Value<string>(value));

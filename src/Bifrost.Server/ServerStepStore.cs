@@ -36,7 +36,7 @@ public enum LeaseFenceStatus
 /// Persists lease-token-fenced remote handler sub-step memos in <c>bifrost_effects.attempt_step_memo</c>
 /// and pre-authorized non-idempotent external effects in <c>bifrost_effects.review_case</c>.
 /// </summary>
-public sealed class ServerStepStore
+public sealed partial class ServerStepStore
 {
     private const short ExternalEffectKind = 1;
     private const short ObservationUncertain = 1;
@@ -45,9 +45,13 @@ public sealed class ServerStepStore
     private static readonly long DefaultReplayTicks = TimeSpan.FromDays(7).Ticks;
 
     private const string LoadMemosSql = """
-        SELECT step_key, schema_id, payload::text
-        FROM bifrost_effects.attempt_step_memo
-        WHERE tenant = $1 AND effect_scope = $2
+        SELECT m.step_key, m.schema_id, m.payload::text,
+               CASE WHEN m.schema_id = 'bifrost:operation-quota.v1' AND length($2) = 32 THEN EXISTS (
+                   SELECT 1 FROM bifrost_effects.attempt_step_memo
+                   WHERE tenant = $1 AND effect_scope = '' AND step_key = 'bind:' || $2 || ':' || m.step_key
+               ) ELSE false END
+        FROM bifrost_effects.attempt_step_memo m
+        WHERE m.tenant = $1 AND m.effect_scope = $2
         ORDER BY step_key
         """;
 
@@ -110,7 +114,11 @@ public sealed class ServerStepStore
             CASE
                 WHEN EXISTS (SELECT 1 FROM inserted) THEN (SELECT schema_id FROM inserted)
                 ELSE (SELECT schema_id FROM existing)
-            END
+            END,
+            CASE WHEN (SELECT schema_id FROM existing) = 'bifrost:operation-quota.v1' AND length($6) = 32 THEN EXISTS (
+                SELECT 1 FROM bifrost_effects.attempt_step_memo
+                WHERE tenant = $1 AND effect_scope = '' AND step_key = 'bind:' || $6 || ':' || $7
+            ) ELSE false END
         """;
 
     private const string LockActiveLeaseSql = """
@@ -231,12 +239,14 @@ public sealed class ServerStepStore
         {
             string stepKey = reader.GetString(0);
             string? schemaId = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1);
-            string rawJson = reader.GetString(2);
+            bool metered = reader.GetBoolean(3);
+            string rawJson = metered ? "true" : reader.GetString(2);
             using var doc = JsonDocument.Parse(rawJson);
             JsonElement cloned = doc.RootElement.Clone();
             entries.Add(new HandlerMemoEntryV1
             {
                 StepKey = stepKey,
+                Metered = metered ? true : null,
                 SchemaId = schemaId,
                 Digest = ComputePrefixedSha256(cloned),
                 Value = cloned,
@@ -296,6 +306,7 @@ public sealed class ServerStepStore
 
         string storedText = reader.GetString(1);
         string? storedSchemaId = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetString(2);
+        if (reader.GetBoolean(3)) return (LeaseFenceStatus.Forbidden, null, null);
         using var parsed = JsonDocument.Parse(storedText);
         return (LeaseFenceStatus.Applied, parsed.RootElement.Clone(), storedSchemaId);
     }
@@ -323,6 +334,7 @@ public sealed class ServerStepStore
             return (check, null);
         }
 
+        if (claims.MeteredLaunch.HasValue) return (LeaseFenceStatus.Forbidden, null);
         Guid occurrenceId = DeriveDeterministicGuid("effect-scope", claims.Tenant, claims.EffectScope);
         Guid caseId = DeriveDeterministicGuid("effect-case", claims.Tenant, occurrenceId.ToString("N"), request.EffectKey);
         activity?.SetTag("bifrost.invocation.id", claims.InvocationId);

@@ -86,6 +86,31 @@ public enum PoolOrdering
     PoolWidePriority,
 }
 
+/// <summary>Authoritative formation limits for independent producers of one batch job.</summary>
+public sealed record BatchPolicy
+{
+    /// <summary>Versioned identity of the host's pure item projection.</summary>
+    public string KeySelector { get; init; } = string.Empty;
+
+    /// <summary>Maximum members per dispatch.</summary>
+    public int MaxItems { get; init; }
+
+    /// <summary>Time from the oldest acceptance to eligibility.</summary>
+    public TimeSpan MaxAge { get; init; }
+
+    /// <summary>Maximum sum of serialized UTF-8 item payload sizes.</summary>
+    public int MaxBytes { get; init; }
+
+    /// <summary>Maximum sends per member including retries explicitly authorized by its outcome.</summary>
+    public int MaxAttempts { get; init; }
+
+    /// <summary>Capability required for the batch envelope and independent producer receipts.</summary>
+    public const string Capability = "keyed-batch.v1";
+
+    internal bool IsValid => MaxItems is > 0 and <= 10000 && MaxBytes > 0 && MaxAttempts is > 0 and <= 1000 &&
+        MaxAge >= TimeSpan.FromMilliseconds(1) && MaxAge <= TimeSpan.FromDays(365);
+}
+
 /// <summary>A typed job projected into portable schema and runtime requirements.</summary>
 public sealed record JobDefinition(
     VersionedKey Key,
@@ -97,6 +122,16 @@ public sealed record JobDefinition(
     TimeSpan? ReceiptRetention,
     BindingReference? Handler)
 {
+    internal const string OperationCapability = "operation-quota.v1";
+
+    /// <summary>Gets the optional policy for grouping independent submissions into one handler call.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BatchPolicy? Batch { get; init; }
+
+    /// <summary>Logical resources charged per explicit metered operation, independently of launch.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<string> OperationDependencies { get; init; }
+
     /// <summary>The authored retry policy for durable standalone invocations, when supplied.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RetryPolicy? StandaloneRetry { get; init; }
