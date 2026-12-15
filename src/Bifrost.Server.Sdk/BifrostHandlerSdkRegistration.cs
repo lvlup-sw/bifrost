@@ -164,6 +164,7 @@ public sealed class MeteredHandlerOptions
     /// <summary>Gets the result schema identifier.</summary>
     public required string ResultSchemaId { get; init; }
 }
+
 /// <summary>
 /// Registry of job handlers, workflow continuation evaluators, standalone binding evaluators, portable service JSON declarations,
 /// <c>B3-lite</c> JSON Pointer hints, and <see cref="IWorkflowStateUpcaster"/> instances served by a Handler SDK worker.
