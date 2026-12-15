@@ -333,6 +333,53 @@ public sealed partial class WorkflowCoordinatorTests
         var committed = await supervisor.AdvanceAsync(claim);
         await Assert.That(committed.Disposition).IsEqualTo(SupervisorDisposition.Committed);
         await Assert.That((await fixture.ReadSupervisorLaunchAsync(launch)).GetProperty("UnknownCount").GetInt32()).IsEqualTo(0);
+
+        var clampedRunner = new SupervisorRunner
+        {
+            LoseResponse = false,
+            CallTimeout = TimeSpan.FromMilliseconds(200),
+            KnownJobUnknownRecheckInterval = TimeSpan.MaxValue,
+            ReportedReference = "agency-job-clamped",
+        };
+        var clampedLimits = NewSupervisorLimits() with
+        {
+            ExternalWait = TimeSpan.FromSeconds(30),
+            ExecutionTimeout = TimeSpan.FromSeconds(30),
+        };
+        await using var clampedFixture = await Fixture.StartAsync(supervisedRunner: clampedRunner, supervisedLimits: clampedLimits);
+        var clampedSupervisor = clampedFixture.Supervisor;
+        clampedRunner.VerifyAuthority = clampedSupervisor.VerifyLaunchAuthorityAsync;
+        var clampedClaim = await StartSupervisedAsync(clampedFixture);
+        var clampedLaunch = (await clampedSupervisor.AdvanceAsync(clampedClaim)).LaunchId!.Value;
+        clampedRunner.Wait(clampedLaunch, DateTimeOffset.UtcNow.AddSeconds(15));
+        await Assert.That((await clampedSupervisor.AdvanceAsync(clampedClaim)).Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+        clampedClaim = await ReclaimAsync(clampedFixture, clampedSupervisor, clampedClaim);
+
+        var clampedGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        clampedRunner.Interpose = (call, _, _) => call == "lookup" ? clampedGate.Task : Task.CompletedTask;
+        try
+        {
+            var clampedResult = await clampedSupervisor.AdvanceAsync(clampedClaim);
+            await Assert.That(clampedResult.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+            var launchJson = await clampedFixture.ReadSupervisorLaunchAsync(clampedLaunch);
+            var persistedDeadline = launchJson.GetProperty("Request").GetProperty("ExecutionDeadline").GetDateTimeOffset();
+            if (launchJson.TryGetProperty("ExternalDeadline", out var extProp) && extProp.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                var externalDeadline = extProp.GetDateTimeOffset();
+                if (externalDeadline < persistedDeadline)
+                {
+                    persistedDeadline = externalDeadline;
+                }
+            }
+
+            var scheduledRecheck = await RecheckAtAsync(clampedFixture, clampedClaim);
+            await Assert.That((scheduledRecheck - persistedDeadline).Duration()).IsLessThan(TimeSpan.FromMilliseconds(5));
+        }
+        finally
+        {
+            clampedGate.TrySetResult();
+            clampedRunner.Interpose = null;
+        }
     }
 
     [Test]
@@ -357,12 +404,12 @@ public sealed partial class WorkflowCoordinatorTests
         runner.Succeed(launch, 27);
 
         var releaseVerify = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool registeredAfterTimeout = false;
+        bool tokenAliveAfterTimeout = false;
         runner.VerifyInterpose = async (_, token) =>
         {
             await releaseVerify.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            using var registration = token.Register(() => { });
-            registeredAfterTimeout = true;
+            var waitHandle = token.WaitHandle;
+            tokenAliveAfterTimeout = waitHandle is not null;
         };
         try
         {
@@ -370,6 +417,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(timedOut.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
             await Assert.That(await supervisor.ClaimAsync(claim.Address, claim.WorkId)).IsNull();
             await Assert.That(await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)).IsNull();
+            await Assert.That((await fixture.ReadSupervisorLaunchAsync(launch)).GetProperty("UnknownCount").GetInt32()).IsEqualTo(1);
         }
         finally
         {
@@ -378,12 +426,13 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await fixture.WaitForAsync("abandoned verify callback completes", () =>
-            Task.FromResult(Volatile.Read(ref registeredAfterTimeout) ? launch : (Guid?)null));
+            Task.FromResult(Volatile.Read(ref tokenAliveAfterTimeout) ? launch : (Guid?)null));
 
         claim = await ReclaimAsync(fixture, supervisor, claim);
         runner.VerifyInterpose = (_, _) => throw new HttpRequestException("artifact store unavailable");
         var transient = await supervisor.AdvanceAsync(claim);
         await Assert.That(transient.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+        await Assert.That((await fixture.ReadSupervisorLaunchAsync(launch)).GetProperty("UnknownCount").GetInt32()).IsEqualTo(2);
         await Assert.That(runner.StartCount).IsEqualTo(1);
         runner.VerifyInterpose = null;
 

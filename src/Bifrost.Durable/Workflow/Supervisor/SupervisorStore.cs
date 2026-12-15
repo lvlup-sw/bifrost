@@ -598,9 +598,26 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 return false;
             }
 
-            var at = requested ?? (now!.Value + (fallbackInterval ?? UnknownBackoff(launch.UnknownCount)));
-            if (at > launch.Request.ExecutionDeadline) at = launch.Request.ExecutionDeadline;
-            if (launch.ExternalDeadline is { } external && at > external) at = external;
+            var ceiling = launch.ExternalDeadline is { } external && external < launch.Request.ExecutionDeadline
+                ? external
+                : launch.Request.ExecutionDeadline;
+            var remaining = ceiling - now!.Value;
+            if (remaining <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            DateTimeOffset at;
+            if (requested is { } explicitAt)
+            {
+                at = explicitAt > ceiling ? ceiling : explicitAt;
+            }
+            else
+            {
+                var delay = fallbackInterval ?? UnknownBackoff(launch.UnknownCount);
+                at = delay >= remaining ? ceiling : now.Value + delay;
+            }
+
             if (at <= now || !await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction, claim.Address.Tenant,
                 claim.WorkId, claim.LeaseId, at, cancellationToken))
             {

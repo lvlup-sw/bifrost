@@ -63,7 +63,7 @@ public sealed class IsolatedWorkerStartTrackerTests
             }, CancellationToken.None);
             if (delivered.State == IsolatedWorkerState.Running)
             {
-                await Task.Delay(5);
+                await Task.Yield();
             }
         }
 
@@ -161,6 +161,18 @@ public sealed class IsolatedWorkerStartTrackerTests
 
         await replicaA.DisposeAsync();
         await Assert.That(replicaA.TrackedCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task ProviderTimeoutExceptionConsumesEntryImmediatelyAsUnknown()
+    {
+        await using var tracker = new IsolatedWorkerStartTracker(TimeSpan.FromSeconds(5));
+        var launch = NewLaunch(DateTimeOffset.UtcNow.AddMinutes(5));
+        var observed = await tracker.StartAsync(launch, NewClaim(launch), (_, _, _) =>
+            ValueTask.FromException<IsolatedWorkerObservation>(new TimeoutException("provider timed out")),
+            CancellationToken.None);
+        await Assert.That(observed.State).IsEqualTo(IsolatedWorkerState.Unknown);
+        await Assert.That(tracker.TrackedCount).IsEqualTo(0);
     }
 
     private static IsolatedWorkerLaunch NewLaunch(DateTimeOffset deadline)

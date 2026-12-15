@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 
 namespace Bifrost.Durable.Workflow.Supervisor;
 
@@ -13,10 +14,11 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 /// </remarks>
 public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
 {
+    private static readonly TimeSpan MaxTimerTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
     private readonly TimeSpan handoffTimeout;
     private readonly TimeProvider clock;
     private readonly ConcurrentDictionary<Guid, TrackedStart> active = new();
-    private readonly ConcurrentDictionary<Guid, byte> stopped = new();
+    private readonly ConcurrentDictionary<Guid, DateTimeOffset> stopped = new();
     private readonly CancellationTokenSource shutdown = new();
     private int disposed;
 
@@ -26,6 +28,7 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
     public IsolatedWorkerStartTracker(TimeSpan handoffTimeout, TimeProvider? clock = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(handoffTimeout, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(handoffTimeout, MaxTimerTimeout);
         this.handoffTimeout = handoffTimeout;
         this.clock = clock ?? TimeProvider.System;
     }
@@ -52,7 +55,7 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref this.disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (this.stopped.ContainsKey(launch.LaunchId))
+        if (this.IsStopped(launch.LaunchId))
         {
             return new(IsolatedWorkerState.Unknown);
         }
@@ -74,7 +77,7 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
         {
             await tracked.Task.WaitAsync(this.handoffTimeout, this.clock, cancellationToken);
         }
-        catch (TimeoutException)
+        catch (TimeoutException) when (!tracked.Task.IsCompleted)
         {
             return new(IsolatedWorkerState.Running);
         }
@@ -82,9 +85,13 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
         {
             throw;
         }
-        catch (Exception)
+        catch (Exception) when (tracked.Task.IsCompleted)
         {
             return this.ConsumeCompleted(launch, tracked);
+        }
+        catch (Exception)
+        {
+            return new(IsolatedWorkerState.Running);
         }
 
         return this.ConsumeCompleted(launch, tracked);
@@ -106,7 +113,7 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
 
         if (this.active.TryGetValue(launch.LaunchId, out var tracked))
         {
-            if (this.stopped.ContainsKey(launch.LaunchId))
+            if (this.IsStopped(launch.LaunchId))
             {
                 this.RemoveAndDispose(launch.LaunchId, tracked);
                 return ValueTask.FromResult(new IsolatedWorkerObservation(IsolatedWorkerState.Unknown));
@@ -138,7 +145,14 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(stopProvider);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref this.disposed) != 0, this);
 
-        this.stopped.TryAdd(launch.LaunchId, 0);
+        var now = this.clock.GetUtcNow();
+        this.PruneExpiredStops(now);
+        var deadline = EffectiveDeadline(launch);
+        if (deadline > now)
+        {
+            this.stopped[launch.LaunchId] = deadline;
+        }
+
         if (this.active.TryRemove(launch.LaunchId, out var tracked))
         {
             tracked.CancelAndDisposeWhenDone();
@@ -155,26 +169,23 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
             return;
         }
 
-        await this.shutdown.CancelAsync();
-        List<Task> pending = [];
+        var cancelTask = this.shutdown.CancelAsync();
+        List<Task> pending = [cancelTask];
         foreach (var entry in this.active)
         {
             if (this.active.TryRemove(entry.Key, out var tracked))
             {
-                tracked.Cancel();
+                tracked.CancelAndDisposeWhenDone();
                 pending.Add(tracked.Task);
             }
         }
 
-        if (pending.Count > 0)
+        try
         {
-            try
-            {
-                await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(5));
-            }
-            catch (Exception)
-            {
-            }
+            await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception)
+        {
         }
 
         foreach (var entry in this.active)
@@ -186,7 +197,66 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
         }
 
         this.stopped.Clear();
-        this.shutdown.Dispose();
+        if (cancelTask.IsCompleted)
+        {
+            this.shutdown.Dispose();
+        }
+        else
+        {
+            _ = cancelTask.ContinueWith(
+                static (completed, state) =>
+                {
+                    _ = completed.Exception;
+                    ((CancellationTokenSource)state!).Dispose();
+                },
+                this.shutdown,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+    }
+
+    private static DateTimeOffset EffectiveDeadline(IsolatedWorkerLaunch launch)
+    {
+        var deadline = launch.Request.ExecutionDeadline;
+        if (launch.Request.DurableProgress?.ExternalDeadline is { } externalDeadline && externalDeadline < deadline)
+        {
+            deadline = externalDeadline;
+        }
+
+        return deadline;
+    }
+
+    private bool IsStopped(Guid launchId)
+    {
+        if (!this.stopped.TryGetValue(launchId, out var expiry))
+        {
+            return false;
+        }
+
+        if (expiry <= this.clock.GetUtcNow())
+        {
+            this.stopped.TryRemove(new KeyValuePair<Guid, DateTimeOffset>(launchId, expiry));
+            return false;
+        }
+
+        return true;
+    }
+
+    private void PruneExpiredStops(DateTimeOffset now)
+    {
+        if (this.stopped.IsEmpty)
+        {
+            return;
+        }
+
+        foreach (var entry in this.stopped)
+        {
+            if (entry.Value <= now)
+            {
+                this.stopped.TryRemove(entry);
+            }
+        }
     }
 
     private TrackedStart? GetOrStart(
@@ -200,33 +270,39 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
             return existing;
         }
 
-        var deadline = launch.Request.ExecutionDeadline;
-        if (launch.Request.DurableProgress?.ExternalDeadline is { } externalDeadline && externalDeadline < deadline)
-        {
-            deadline = externalDeadline;
-        }
-
-        var remaining = deadline - this.clock.GetUtcNow();
+        var now = this.clock.GetUtcNow();
+        this.PruneExpiredStops(now);
+        var deadline = EffectiveDeadline(launch);
+        var remaining = deadline - now;
         if (remaining <= TimeSpan.Zero)
         {
             return null;
         }
 
         var cts = CancellationTokenSource.CreateLinkedTokenSource(this.shutdown.Token);
-        var created = new TrackedStart(cts);
+        var created = new TrackedStart(cts, deadline, this.clock);
         if (!this.active.TryAdd(launchId, created))
         {
             cts.Dispose();
             return this.active.TryGetValue(launchId, out existing) ? existing : null;
         }
 
-        if (this.stopped.ContainsKey(launchId) || Volatile.Read(ref this.disposed) != 0)
+        if (this.IsStopped(launchId) || Volatile.Read(ref this.disposed) != 0)
         {
             this.RemoveAndDispose(launchId, created);
             return null;
         }
 
-        created.Start(remaining, this.clock, ct => create(launch, authority, ct));
+        try
+        {
+            created.Start(remaining, ct => create(launch, authority, ct));
+        }
+        catch (Exception)
+        {
+            this.RemoveAndDispose(launchId, created);
+            throw;
+        }
+
         return created;
     }
 
@@ -234,7 +310,7 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
     {
         bool removed = this.active.TryRemove(new KeyValuePair<Guid, TrackedStart>(launch.LaunchId, tracked));
         tracked.DisposeCtsSafely();
-        if (!removed || this.stopped.ContainsKey(launch.LaunchId) || Volatile.Read(ref this.disposed) != 0)
+        if (!removed || this.IsStopped(launch.LaunchId) || Volatile.Read(ref this.disposed) != 0)
         {
             return new(IsolatedWorkerState.Unknown);
         }
@@ -259,7 +335,7 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
         tracked.CancelAndDisposeWhenDone();
     }
 
-    private sealed class TrackedStart(CancellationTokenSource cts)
+    private sealed class TrackedStart(CancellationTokenSource cts, DateTimeOffset deadline, TimeProvider clock)
     {
         private readonly TaskCompletionSource<IsolatedWorkerObservation> completion =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -269,7 +345,7 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
 
         public Task<IsolatedWorkerObservation> Task => this.completion.Task;
 
-        public bool TryGetResult([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IsolatedWorkerObservation? observation)
+        public bool TryGetResult([NotNullWhen(true)] out IsolatedWorkerObservation? observation)
         {
             observation = Volatile.Read(ref this.outcome);
             return observation is not null;
@@ -277,13 +353,13 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
 
         public void Start(
             TimeSpan remaining,
-            TimeProvider clock,
             Func<CancellationToken, ValueTask<IsolatedWorkerObservation>> run)
         {
+            var initialDelay = remaining > MaxTimerTimeout ? MaxTimerTimeout : remaining;
             this.deadlineTimer = clock.CreateTimer(
-                static state => ((TrackedStart)state!).Cancel(),
+                static state => ((TrackedStart)state!).OnDeadlineTick(),
                 this,
-                remaining,
+                initialDelay,
                 Timeout.InfiniteTimeSpan);
             _ = this.ExecuteAsync(run);
         }
@@ -330,10 +406,36 @@ public sealed class IsolatedWorkerStartTracker : IAsyncDisposable
             }
         }
 
+        private void OnDeadlineTick()
+        {
+            var remaining = deadline - clock.GetUtcNow();
+            if (remaining <= TimeSpan.Zero)
+            {
+                this.Cancel();
+                return;
+            }
+
+            try
+            {
+                var next = remaining > MaxTimerTimeout ? MaxTimerTimeout : remaining;
+                this.deadlineTimer?.Change(next, Timeout.InfiniteTimeSpan);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
         private async Task ExecuteAsync(Func<CancellationToken, ValueTask<IsolatedWorkerObservation>> run)
         {
             try
             {
+                if (clock.GetUtcNow() >= deadline)
+                {
+                    this.Cancel();
+                    this.completion.TrySetCanceled(cts.Token);
+                    return;
+                }
+
                 var observation = await run(cts.Token);
                 Volatile.Write(ref this.outcome, observation);
                 this.completion.TrySetResult(observation);

@@ -204,7 +204,7 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
             return null;
         }
 
-        var state = initialJson.Deserialize(reader)!;
+        var state = DeserializeDeliveryState(initialJson, reader);
         return new DurableWorkflowDeliveryRecord<TState>(receipt, state);
     }
 
@@ -241,9 +241,19 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
             return null;
         }
 
-        var state = initialJson.Deserialize(reader)!;
+        var state = DeserializeDeliveryState(initialJson, reader);
         return new DurableWorkflowDeliveryRecord<TState>(receipt, state);
     }
+
+    /// <summary>
+    /// Deserializes the stored initial state previously serialized by <c>StartWorkflowAsync</c> with the same
+    /// <see cref="System.Text.Json.Serialization.Metadata.JsonTypeInfo{T}"/>; nullable <typeparamref name="TState"/> values
+    /// round-trip as null while non-nullable values are guaranteed non-null by the admission serializer contract.
+    /// </summary>
+    private static TState DeserializeDeliveryState<TState>(
+        JsonElement initialJson,
+        System.Text.Json.Serialization.Metadata.JsonTypeInfo<TState> reader) =>
+        initialJson.Deserialize(reader)!;
 
     /// <summary>Serializes and delivers an authenticated typed external signal to a target workflow run within the caller's tenant.</summary>
     public async ValueTask<DurableSignalDeliveryResult> SendSignalAsync<TPayload>(

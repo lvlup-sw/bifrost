@@ -121,12 +121,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(Volatile.Read(ref executedSteps)).IsEqualTo(2);
 
         string schemaPrefix = fixture.Documents.Options.DatabaseSchemaName[..^3];
-        long outgoingCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(*) FROM {schemaPrefix}msg.wolverine_outgoing_envelopes"))!;
-        long outcomeQueueCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(*) FROM {schemaPrefix}queue.wolverine_queue_bifrost_workflow_outcome"))!;
-        long admitQueueCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(*) FROM {schemaPrefix}queue.wolverine_queue_bifrost_workflow_admit"))!;
+        var outgoingCount = await fixture.ExecuteEffectFixtureSqlAsync(
+            $"SELECT count(*) FROM {schemaPrefix}msg.wolverine_outgoing_envelopes");
+        var outcomeQueueCount = await fixture.ExecuteEffectFixtureSqlAsync(
+            $"SELECT count(*) FROM {schemaPrefix}queue.wolverine_queue_bifrost_workflow_outcome");
+        var admitQueueCount = await fixture.ExecuteEffectFixtureSqlAsync(
+            $"SELECT count(*) FROM {schemaPrefix}queue.wolverine_queue_bifrost_workflow_admit");
 
         await Assert.That(outgoingCount).IsEqualTo(0L);
         await Assert.That(outcomeQueueCount).IsEqualTo(0L);
@@ -148,8 +148,8 @@ public sealed partial class WorkflowCoordinatorTests
             Guid.NewGuid(),
             1);
 
-        var t1 = evidenceProvider.ResolveAndFindAsync(null!, notice, CancellationToken.None).AsTask();
-        var t2 = evidenceProvider.ResolveAndFindAsync(null!, notice, CancellationToken.None).AsTask();
+        var t1 = InvokeWithoutTransactionAsync(evidenceProvider, notice, CancellationToken.None).AsTask();
+        var t2 = InvokeWithoutTransactionAsync(evidenceProvider, notice, CancellationToken.None).AsTask();
         await tracker.BothEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         tracker.Release.SetResult();
         var results = await Task.WhenAll(t1, t2);
@@ -160,6 +160,16 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(tracker.CreatedCount).IsEqualTo(2);
         await Assert.That(tracker.DisposedCount).IsEqualTo(2);
     }
+
+    /// <summary>
+    /// Invokes <see cref="ScopedCompensationEvidenceProvider.ResolveAndFindAsync"/> without an open PostgreSQL transaction
+    /// because the in-memory <see cref="ParallelTrackingCompensationEvidence"/> test double does not dereference the transaction.
+    /// </summary>
+    private static ValueTask<(bool Registered, string? EffectId)> InvokeWithoutTransactionAsync(
+        ScopedCompensationEvidenceProvider evidenceProvider,
+        OutcomeNotification notice,
+        CancellationToken cancellationToken) =>
+        evidenceProvider.ResolveAndFindAsync(null!, notice, cancellationToken);
 
     private sealed class ScopeEvidenceTracker
     {
@@ -177,14 +187,14 @@ public sealed partial class WorkflowCoordinatorTests
 
         public int NextId() => Interlocked.Increment(ref this.created);
 
-        public async Task WaitPairAsync()
+        public async Task WaitPairAsync(CancellationToken cancellationToken)
         {
             if (Interlocked.Increment(ref this.entered) == 2)
             {
                 this.BothEntered.TrySetResult();
             }
 
-            await this.Release.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await this.Release.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
         }
 
         public void RecordDisposed() => Interlocked.Increment(ref this.disposed);
@@ -201,7 +211,7 @@ public sealed partial class WorkflowCoordinatorTests
             CancellationToken cancellationToken)
         {
             ObjectDisposedException.ThrowIf(this.disposed, this);
-            await tracker.WaitPairAsync();
+            await tracker.WaitPairAsync(cancellationToken);
             return $"effect-{this.id}";
         }
 

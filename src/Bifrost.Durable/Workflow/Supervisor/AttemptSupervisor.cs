@@ -294,7 +294,7 @@ public sealed class AttemptSupervisor
         }
 
         launch = kept;
-        if (launch.UnknownCount > 0 && seen.State != IsolatedWorkerState.Unknown)
+        if (launch.UnknownCount > 0 && seen.State is not (IsolatedWorkerState.Unknown or IsolatedWorkerState.Succeeded))
         {
             await this.store.ClearUnknownAsync(claim, launch.Id, cancellationToken);
             launch = launch with { UnknownCount = 0 };
@@ -371,6 +371,12 @@ public sealed class AttemptSupervisor
             }
 
             verified = artifactVerified.Value;
+        }
+
+        if (launch.UnknownCount > 0)
+        {
+            await this.store.ClearUnknownAsync(claim, launch.Id, cancellationToken);
+            launch = launch with { UnknownCount = 0 };
         }
 
         WorkerInferenceCandidate? candidate = null;
@@ -711,12 +717,14 @@ public sealed class AttemptSupervisor
 
     // A launcher's own bound has the same ceiling as the host bound: a longer call would hold the poll tick past the point where
     // the other claims' leases need renewal.
+    private static readonly TimeSpan MaxTimerTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     private static void ValidateCallTimeout(IIsolatedWorkerLauncher launcher, TimeSpan heartbeatLease)
     {
-        if (launcher.CallTimeout is { } timeout && (timeout < TimeSpan.FromMicroseconds(1) || timeout >= heartbeatLease / 2))
+        if (launcher.CallTimeout is { } timeout && (timeout < TimeSpan.FromMicroseconds(1) || timeout >= heartbeatLease / 2 || timeout > MaxTimerTimeout))
         {
             throw new ArgumentOutOfRangeException(nameof(launcher), timeout,
-                $"The CallTimeout of launcher {launcher.GetType().Name} ({timeout}) must be at least one microsecond and less than half of HeartbeatLease ({heartbeatLease}).");
+                $"The CallTimeout of launcher {launcher.GetType().Name} ({timeout}) must be at least one microsecond, less than half of HeartbeatLease ({heartbeatLease}), and at most {MaxTimerTimeout}.");
         }
 
         if (launcher.KnownJobUnknownRecheckInterval is { } interval && interval < TimeSpan.FromMicroseconds(1))
@@ -728,10 +736,10 @@ public sealed class AttemptSupervisor
 
     private static void ValidateVerificationTimeout(IWorkerArtifactVerifier verifier, TimeSpan heartbeatLease)
     {
-        if (verifier.VerificationTimeout is { } timeout && (timeout < TimeSpan.FromMicroseconds(1) || timeout >= heartbeatLease / 2))
+        if (verifier.VerificationTimeout is { } timeout && (timeout < TimeSpan.FromMicroseconds(1) || timeout >= heartbeatLease / 2 || timeout > MaxTimerTimeout))
         {
             throw new ArgumentOutOfRangeException(nameof(verifier), timeout,
-                $"The VerificationTimeout of verifier {verifier.GetType().Name} ({timeout}) must be at least one microsecond and less than half of HeartbeatLease ({heartbeatLease}).");
+                $"The VerificationTimeout of verifier {verifier.GetType().Name} ({timeout}) must be at least one microsecond, less than half of HeartbeatLease ({heartbeatLease}), and at most {MaxTimerTimeout}.");
         }
     }
 

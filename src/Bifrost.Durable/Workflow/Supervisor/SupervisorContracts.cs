@@ -14,6 +14,7 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 public sealed record SupervisorLimits
 {
     private static readonly TimeSpan Tick = TimeSpan.FromMicroseconds(1);
+    private static readonly TimeSpan MaxTimerTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
     private static readonly TimeSpan DefaultLauncherCallTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>Enroll runners that accept dispatcher-recorded progress in their strict launch payload.</summary>
@@ -94,16 +95,22 @@ public sealed record SupervisorLimits
             throw new ArgumentOutOfRangeException(nameof(LaunchSpend), LaunchSpend, "LaunchSpend cannot exceed SpendLimit.");
         }
 
-        if (LauncherCallTimeout is { } timeout && timeout >= HeartbeatLease / 2)
+        if (LauncherCallTimeout is { } timeout && (timeout >= HeartbeatLease / 2 || timeout > MaxTimerTimeout))
         {
             throw new ArgumentOutOfRangeException(nameof(LauncherCallTimeout), timeout,
-                $"LauncherCallTimeout ({timeout}) must be less than half of HeartbeatLease ({HeartbeatLease}).");
+                $"LauncherCallTimeout ({timeout}) must be less than half of HeartbeatLease ({HeartbeatLease}) and at most {MaxTimerTimeout}.");
         }
 
-        if (VerificationTimeout is { } verificationTimeout && verificationTimeout >= HeartbeatLease / 2)
+        if (VerificationTimeout is { } verificationTimeout && (verificationTimeout >= HeartbeatLease / 2 || verificationTimeout > MaxTimerTimeout))
         {
             throw new ArgumentOutOfRangeException(nameof(VerificationTimeout), verificationTimeout,
-                $"VerificationTimeout ({verificationTimeout}) must be less than half of HeartbeatLease ({HeartbeatLease}).");
+                $"VerificationTimeout ({verificationTimeout}) must be less than half of HeartbeatLease ({HeartbeatLease}) and at most {MaxTimerTimeout}.");
+        }
+
+        if (EffectiveVerificationTimeout > MaxTimerTimeout)
+        {
+            throw new ArgumentOutOfRangeException(nameof(VerificationTimeout), EffectiveVerificationTimeout,
+                $"Effective VerificationTimeout ({EffectiveVerificationTimeout}) must be at most {MaxTimerTimeout}.");
         }
 
         return this;
