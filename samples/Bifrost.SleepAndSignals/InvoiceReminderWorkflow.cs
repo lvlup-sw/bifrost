@@ -44,68 +44,51 @@ internal sealed class InvoiceReminderWorkflow : Workflow<InvoiceState>
     [
         Delay("grace-period", TimeSpan.FromDays(GraceDays)),
         Dispatch(
-            "send-reminder",
             ReminderCatalog.SendReminder,
-            InvoiceBindings.BuildReminder,
-            InvoiceBindings.ReadDeadline,
-            InvoiceBindings.ApplyReminder,
-            onFailure: InvoiceBindings.MarkReminderFailed,
-            onCancelled: InvoiceBindings.MarkReminderCancelled,
-            onReviewRequired: InvoiceBindings.AwaitReview,
-            policy: new(Retry: new RetryPolicy(3, TimeSpan.Zero))),
-        AwaitSignal<PaymentReceived>(
+            request:
+                [Binding("invoice.build-reminder")]
+                static (s) => new ReminderRequest(s.InvoiceId, s.Customer, s.AmountDue),
+            deadline:
+                [Binding("invoice.deadline")]
+                static (s) => s.Deadline,
+            onSuccess:
+                [Binding("invoice.apply-reminder")]
+                static (s, receipt) =>
+                    s with { Status = "reminded", ReminderMessageId = receipt.MessageId, PendingReview = null },
+            onFailure:
+                [Binding("invoice.reminder-failed")]
+                static (s, _) =>
+                    s with { Status = "reminder-failed", PendingReview = null },
+            onCancelled:
+                [Binding("invoice.reminder-cancelled")]
+                static (s, _) =>
+                    s with { Status = "reminder-cancelled", PendingReview = null },
+            onReviewRequired: AwaitReview,
+            retry: Retry.UpTo(3)),
+        AwaitSignal(
             "await-payment",
             ReminderCatalog.PaymentSignal,
             ReminderCatalog.PaymentContract,
-            InvoiceBindings.ApplyPayment,
+            [Binding("invoice.apply-payment")]
+            static (s, payment) =>
+                s with { Status = "paid", AmountPaid = s.AmountPaid + payment.Amount },
             timeout: TimeSpan.FromDays(PaymentWindowDays),
-            onTimedOut: InvoiceBindings.MarkOverdue,
+            onTimedOut:
+                [Binding("invoice.mark-overdue")]
+                static (s) => s with { Status = "overdue" },
             ifTimedOut:
             [
-                Delay("collections-cooldown", InvoiceBindings.SelectCooldown),
+                Delay("collections-cooldown",
+                    [Binding("invoice.select-cooldown")]
+                    static (s) => TimeSpan.FromDays(s.AmountDue >= 1_000m ? 1 : 2)),
                 Finish("sent-to-collections"),
             ]),
         Finish("paid"),
     ];
-}
 
-internal static class InvoiceBindings
-{
-    [Binding("invoice.build-reminder")]
-    public static ReminderRequest BuildReminder(InvoiceState state) => new(state.InvoiceId, state.Customer, state.AmountDue);
-
-    [Binding("invoice.deadline")]
-    public static DateTimeOffset ReadDeadline(InvoiceState state) => state.Deadline;
-
-    [Binding("invoice.apply-reminder")]
-    public static InvoiceState ApplyReminder(InvoiceState state, ReminderReceipt receipt) =>
-        state with { Status = "reminded", ReminderMessageId = receipt.MessageId, PendingReview = null };
-
-    /// <summary>Records why the reminder waits for an operator, so the run shows the review.</summary>
     [Binding("invoice.await-review")]
-    public static InvoiceState AwaitReview(InvoiceState state, DispatchReviewRequired review) =>
+    private static InvoiceState AwaitReview(InvoiceState state, DispatchReviewRequired review) =>
         state with { Status = "awaiting-review", PendingReview = review.Code };
-
-    /// <summary>Records that the reminder failed and clears any review code.</summary>
-    [Binding("invoice.reminder-failed")]
-    public static InvoiceState MarkReminderFailed(InvoiceState state, DispatchFailure failure) =>
-        state with { Status = "reminder-failed", PendingReview = null };
-
-    /// <summary>Records that the reminder was cancelled and clears any review code.</summary>
-    [Binding("invoice.reminder-cancelled")]
-    public static InvoiceState MarkReminderCancelled(InvoiceState state, DispatchCancellation cancellation) =>
-        state with { Status = "reminder-cancelled", PendingReview = null };
-
-    [Binding("invoice.apply-payment")]
-    public static InvoiceState ApplyPayment(InvoiceState state, PaymentReceived payment) =>
-        state with { Status = "paid", AmountPaid = state.AmountPaid + payment.Amount };
-
-    [Binding("invoice.mark-overdue")]
-    public static InvoiceState MarkOverdue(InvoiceState state) => state with { Status = "overdue" };
-
-    /// <summary>Large balances go to collections after one day; small ones get two more days.</summary>
-    [Binding("invoice.select-cooldown")]
-    public static TimeSpan SelectCooldown(InvoiceState state) => TimeSpan.FromDays(state.AmountDue >= 1_000m ? 1 : 2);
 }
 
 [Service("invoice-reminders")]

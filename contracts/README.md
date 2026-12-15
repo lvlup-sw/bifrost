@@ -76,6 +76,68 @@ A standalone client starts work with a generated `JobHandle<TRequest, TResult>`,
 
 A rejected standalone start returns 400 for invalid input, 409 for a conflicting delivery, or 429 for a full pool. Access failures use 401, 403 or a concealed 404. An installed operation can report 501 when the carrier lacks the capability. An accepted receipt includes a status location. Remote callers can recover the receipt after a disconnected response with the same job and delivery key. Cancellation stops the caller's wait. The carrier reports its receipt retention through `IJobCapabilities`. The HTTP client implements the same interface through authenticated `GET /bifrost/v1/jobs/start/{service}/{job}/{version}/capabilities`. Unknown jobs and hidden jobs return 404.
 
+### Workflow admission and completion
+
+`IWorkflowClient.StartWorkflowAsync` returns a `WorkflowStartResult`. An accepted start pins the tenant, scope, generation, service, workflow version, graph digest and activation. It may have no first invocation. An authorized duplicate returns the original receipt with `Replayed` set to `true`, even after the run finishes. A rejected start carries a `JobStartFailure` reason. An infrastructure exception does not establish rejection. Retry an uncertain delivery with the same key.
+
+`WorkflowCompletion<TState>` describes a terminal observation of one generation. Each case carries its last committed state. A business decline handled by the workflow can end in `Succeeded`. An unhandled timeout can end in `Failed` with a cause code. A pending review, a cancellation request and a cancelled wait do not establish a terminal result. The [typed run client](https://github.com/lvlup-sw/bifrost/issues/545) owns observation and reconnect operations. The start receipt remains the admission record.
+
+A C# 15 consumer of the .NET 11 assembly can switch over both closed record families without a fallback.
+
+```csharp
+using Bifrost.Contracts;
+using Result = Bifrost.Contracts.WorkflowCompletion<int>;
+
+static string Start(WorkflowStartResult result) => result switch
+{
+    WorkflowStartResult.Accepted(var receipt, _) => receipt.Scope,
+    WorkflowStartResult.Rejected(var reason) => reason.ToString(),
+};
+
+static int End(Result result) => result switch
+{
+    Result.Succeeded(var state) => state,
+    Result.Failed(var state, _) => state,
+    Result.Cancelled(var state) => state,
+    Result.Superseded(var state) => state,
+};
+```
+
+| Consumer | Compatibility |
+| --- | --- |
+| .NET 11 with C# 15 | Omitting a case produces CS8509. Treat warnings as errors to require coverage. Keep an explicit fallback if old plugins can still supply a custom subclass. |
+| .NET 10 | The same cases derive from abstract records. Add `_ => throw new InvalidOperationException("Unknown outcome"),` to each switch. No SDK or target upgrade is required. |
+
+**Source change for .NET 11.** The previous protected copy constructor allowed external records to derive from `WorkflowStartResult`. C# 15 now rejects such declarations with CS9382. Wrap a start result in your application record instead. Existing binaries retain the same constructors, deconstructors, properties and method signatures. The new completion family is additive. Neither family changes a versioned job envelope, persisted state, JSON schema or TypeScript contract.
+
+The stable choices are workflow acceptance or rejection and the four completion cases above. Keep rejection reasons and standalone job admission extensible across carriers. Approval decisions can acquire new operator policies, signal delivery can gain buffering and deduplication dispositions, cancellation requests can race a terminal write, and recovery depends on the available evidence. Their operation-specific result sets remain open. Adding a closed case requires a breaking-change review and migration guidance for exhaustive switches. Publish a newly versioned Contracts NuGet/npm pair together before releasing dependent product packages.
+
+### Portable business decisions
+
+A payment job can return an authorization, a decline or a request for review. All three are successful job results. Keep a transport error or failed attempt on the existing execution path. A payment review is an application decision. An execution review suspends a visit for reconciliation.
+
+Use `WorkflowUnionConverter<TUnion>` from `Bifrost.Contracts` for the same decision in a job result and a saved workflow state. In the payment example the application owns `payment.decision.v1`. The existing job result envelope carries the following object in its opaque `result` field.
+
+```json
+{"version":1,"tag":"authorized","schema":"payment.authorized.v1","value":{"authorizationId":"auth-1"}}
+```
+
+| Tag | Case schema | Required member of `value` |
+| --- | --- | --- |
+| `authorized` | `payment.authorized.v1` | `authorizationId` |
+| `declined` | `payment.declined.v1` | `reason` |
+| `requires-review` | `payment.requires-review.v1` | `reviewId` |
+
+The four envelope members are required. Version 1 accepts only registered tag and schema pairs and an object payload. The payment reader requires exactly the indicated string member with at least one non-whitespace character. Names and tags are case-sensitive. Unknown fields, schema drift, missing members and nulls fail with `JsonException`. The .NET reader also rejects duplicate JSON keys in the original input. Validate duplicates before handing an already parsed object to a JavaScript reader.
+
+To declare your own cases, follow the [payment converter example](https://github.com/lvlup-sw/bifrost/blob/main/tests/Bifrost.Contracts.Tests/PaymentUnionTests.cs).
+
+1. On .NET 11 declare `public union PaymentDecision(Authorized, Declined, RequiresReview);` with `[JsonConverter(typeof(PaymentConverter))]`. On .NET 10 apply the same attribute to a readonly record struct with typed constructors and a get-only `Value`.
+2. Derive `PaymentConverter` from `WorkflowUnionConverter<PaymentDecision>`. Pass `static decision => decision.Value` and one `Define` registration per case to the base constructor. Each registration supplies a stable tag, versioned schema, generated JSON metadata, a typed constructor and a validation predicate.
+3. Register both the decision and its payload records with your `JsonSerializerContext`. Use case-sensitive names, disallow unmapped fields and require non-optional constructor parameters. Include the decision in the resolver used for the job and state. Initialize it before writing state. A default decision has no active case and cannot be persisted.
+
+Renaming a CLR type or reordering union cases leaves the wire identity unchanged. Preserve old readers for retained snapshots when adding a case or changing its schema. Deploy compatible readers before emitting a new payload. The [fixture corpus](https://github.com/lvlup-sw/bifrost/blob/main/contracts/tests/payment-union.json) includes a retained decision with reordered members and examples rejected by both readers.
+
 ### Share a generated producer contract
 
 A public static partial service declaration generates a companion class named after the declaration with a `Contract` suffix. Its `Jobs` and `Workflows` properties use only the Contracts package and the application's request and result types. Build the declaration project with `EmitCompilerGeneratedFiles=true`. Include its emitted `BifrostProducerContract_*.g.cs` and the application's DTOs in a shared contract library. Remote clients and workers can reference that library independently of the declaration project. The one-job consumer exercises this layout against a fresh local feed.

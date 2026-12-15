@@ -22,6 +22,15 @@ namespace Bifrost.Scenarios;
 public sealed class GettingStartedTests
 {
     [Test]
+    public async Task InvoiceAuthoringInfersTheDispatchAndPreservesRetryAndReview()
+    {
+        var table = Billing.CompiledService.Transitions.Single();
+        await Assert.That(table.Nodes["send"].Retry!.MaxAttempts).IsEqualTo(3);
+        await Assert.That(table.FindEdge("send", Bifrost.Services.EdgeKind.Success)!.Target).IsEqualTo("done");
+        await Assert.That(table.FindEdge("send", Bifrost.Services.EdgeKind.ReviewRequired)!.Function).IsNotNull();
+    }
+
+    [Test]
     public async Task LocalJobStartsWithNoPolicyOrPrincipalAndReturnsTypedResult()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));

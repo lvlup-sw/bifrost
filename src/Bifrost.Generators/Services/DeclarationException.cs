@@ -12,5 +12,7 @@ internal sealed class DeclarationException(CompilerDiagnostic diagnostic, Locati
 {
     internal Location? Location { get; } = location;
 
+    internal Location? RelatedLocation { get; set; }
+
     internal CompilerDiagnostic Diagnostic { get; } = diagnostic;
 }

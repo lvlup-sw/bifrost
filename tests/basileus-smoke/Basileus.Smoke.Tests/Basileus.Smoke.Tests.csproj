@@ -17,7 +17,11 @@
     BasileusConsumedSurfaceTests.cs file header.
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- Select the consumer TFM independently for each isolated package verification. -->
+    <BasileusSmokeTargetFramework Condition="'$(BasileusSmokeTargetFramework)' == ''">net10.0</BasileusSmokeTargetFramework>
+    <TargetFramework>$(BasileusSmokeTargetFramework)</TargetFramework>
+    <BifrostServiceRole>Coordinator</BifrostServiceRole>
+    <DefineConstants>$(DefineConstants);PAYMENT_SAMPLE</DefineConstants>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
@@ -41,6 +45,10 @@
 
   <ItemGroup>
     <Compile Include="BasileusConsumedSurfaceTests.cs" />
+    <Compile Include="WorkflowAuthoringTests.cs" />
+    <Compile Include="../../../samples/Bifrost.SleepAndSignals/InvoiceReminderWorkflow.cs" Link="InvoiceReminderWorkflow.cs" />
+    <Compile Include="../../Bifrost.Contracts.Tests/PaymentUnionTests.cs" Link="PaymentUnionTests.cs" />
+    <None Include="../../../contracts/tests/payment-union.json" Link="payment-union.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

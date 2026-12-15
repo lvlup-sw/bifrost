@@ -198,3 +198,36 @@ public sealed record CompensationContext(
 
 /// <summary>A terminal arm and its independent state at an ordered all-terminal join.</summary>
 public sealed record JoinedWorkflowArm<TState>(string Arm, string Outcome, TState State);
+
+#if !BIFROST_ANALYZER
+/// <summary>The outcome of one dispatch. A successful result can itself be a business decline.</summary>
+/// <typeparam name="TResult">The declared job result type.</typeparam>
+#if NET11_0_OR_GREATER
+public closed record DispatchOutcome<TResult>
+#else
+public abstract record DispatchOutcome<TResult>
+#endif
+{
+    private DispatchOutcome() { }
+
+    /// <summary>The job committed a result.</summary>
+    /// <param name="Result">The business result.</param>
+    public sealed record Succeeded(TResult Result) : DispatchOutcome<TResult>;
+
+    /// <summary>The attempt failed after its retry budget.</summary>
+    /// <param name="Failure">The recorded failure.</param>
+    public sealed record Failed(DispatchFailure Failure) : DispatchOutcome<TResult>;
+
+    /// <summary>The dispatch was cancelled.</summary>
+    /// <param name="Cancellation">The recorded cancellation.</param>
+    public sealed record Cancelled(DispatchCancellation Cancellation) : DispatchOutcome<TResult>;
+
+    /// <summary>A later generation replaced the work.</summary>
+    /// <param name="Supersession">The replacing generation.</param>
+    public sealed record Superseded(DispatchSupersession Supersession) : DispatchOutcome<TResult>;
+
+    /// <summary>The effect needs reconciliation. Without a review route the run stays suspended.</summary>
+    /// <param name="Review">The recorded ambiguity.</param>
+    public sealed record ReviewRequired(DispatchReviewRequired Review) : DispatchOutcome<TResult>;
+}
+#endif

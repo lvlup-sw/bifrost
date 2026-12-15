@@ -1,0 +1,14 @@
+{
+  "planHelpers": [
+    "Step", "Dispatch", "Delay", "AwaitSignal", "Approve", "Branch", "Call", "Finish",
+    "Scope", "Parallel", "Arm", "RepeatWhile", "Switch", "When", "Emit", "Compensate", "CompensateJob"
+  ],
+  "routeHelpers": [
+    "StartWith", "From", "IfRejectedOrTimedOut", "Then", "FinishWith", "Complete",
+    "IfTimedOut", "IfFailed", "IfCancelled", "IfSuperseded", "IfReviewRequired",
+    "ForkTo", "WaitFor", "When", "Otherwise", "Iterate", "ExitTo"
+  ],
+  "forbiddenTerms": ["Graph", "Edge", "Node", "Vertex", "Vertices"],
+  "forbiddenSuffix": "Async",
+  "shippedRouteExceptions": ["NodeAttribute", "WorkflowNode", "WorkflowNode<TState>", "ApprovalReviewContract.Node"]
+}

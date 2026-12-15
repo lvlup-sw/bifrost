@@ -149,7 +149,7 @@ internal sealed partial class DeclarationInterpreter
 
         return definition with
         {
-            Retry = Optional("Retry") is { } retry ? this.RouteRetry(retry) : null,
+            Retry = Optional("Retry") is { } retry ? this.RouteRetry(retry, node.Kind == NodeKind.Dispatch ? Reference(settings["Job"], this.routeJobs) : null) : null,
             Timeout = Optional("Timeout") is { } timeout ? this.Value<TimeSpan>(timeout) : definition.Timeout,
             Context = Optional("Context") is { } context ? this.Value<string>(context) : null,
             Diagnostic = Optional("Diagnostic") is { } diagnostic ? this.Value<string>(diagnostic) : null,
@@ -225,8 +225,63 @@ internal sealed partial class DeclarationInterpreter
         };
     }
 
-    private RetryPolicy RouteRetry(IOperation value)
+    private NodeDefinition ApplyDispatchRetry(NodeDefinition node, IInvocationOperation call, JobBuilder<object, object> job)
     {
+        if (!call.TargetMethod.Parameters.Any(parameter => parameter.Name == "retry"))
+        {
+            return node;
+        }
+
+        if (ServiceArgByName(call, "retry") is { } direct)
+        {
+            if (node.Retry is not null)
+            {
+                throw Unsupported(direct, Retry.DuplicatePolicy);
+            }
+
+            node = node with { Retry = this.RouteRetry(direct, job) };
+        }
+
+        if (node.Retry is { } budget)
+        {
+            var source = ServiceArgByName(call, "retry") ?? ServiceArgByName(call, "policy") ?? call;
+            ValidateBudget(budget, job, source, source);
+        }
+
+        return node;
+    }
+
+    private static void ValidateBudget(RetryPolicy budget, JobBuilder<object, object>? job, IOperation attempts, IOperation delay)
+    {
+        if (budget.MaxAttempts is < 1 or > Retry.MaximumAttempts)
+        {
+            throw Unsupported(attempts, Retry.AttemptRange);
+        }
+
+        if (budget.Delay.Ticks is < 0 or > Retry.MaximumDelayTicks)
+        {
+            throw Unsupported(delay, Retry.DelayRange);
+        }
+
+        if (budget.MaxAttempts > 1 && job is not null && job.Build().Recovery != JobRecovery.Idempotent)
+        {
+            throw Unsupported(attempts, Retry.UnsafeRecovery);
+        }
+    }
+
+    private RetryPolicy RouteRetry(IOperation value, JobBuilder<object, object>? job = null)
+    {
+        if (value is IInvocationOperation { TargetMethod.Name: "UpTo" } factory &&
+            this.HasServiceType(factory.TargetMethod.ContainingType, "Retry"))
+        {
+            var attempts = this.RequiredServiceArg(factory, "maxAttempts");
+            var delay = ServiceArgByName(factory, "delay");
+            var budget = new RetryPolicy(this.Value<int>(attempts),
+                delay is null or IDefaultValueOperation ? TimeSpan.Zero : this.Value<TimeSpan>(delay));
+            ValidateBudget(budget, job, attempts, delay ?? factory);
+            return budget;
+        }
+
         if (value is not IObjectCreationOperation creation)
         {
             throw Unsupported(value, "Declare the retry budget and delay in the initializer.");
@@ -418,7 +473,7 @@ internal sealed partial class DeclarationInterpreter
                     ? this.RouteFunction(dlArg, PlatformSchemas.Instant, state, PlatformSchemas.Compensation)
                     : null;
                 var retry = ServiceArgByName(call, "retry") is { } retryArg
-                    ? this.RouteRetry(retryArg)
+                    ? this.RouteRetry(retryArg, job)
                     : null;
                 var inverseRef = this.RouteActionReference(ServiceArgByName(call, "inverseAction"), workflowType, out inverseModel, out inverseResolution);
                 inverseIdentity = inverseModel is not null

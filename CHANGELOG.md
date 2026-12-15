@@ -9,6 +9,13 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Workflow authoring (#546)
+
+- Use static expression lambdas, inferred dispatch keys, reusable plan properties and typed branches in `Workflow<TState>`. Keep explicit occurrence keys for repeated jobs and retain binding IDs for deployed plans. Rebuilding a coordinator can change activation identity even when portable bytes match.
+- Use `Retry.UpTo` for bounded attempts and `DispatchOutcome<T>` to handle all five dispatch paths in one reducer. Business declines remain successful job results.
+- Contracts adds `WorkflowCompletion<TState>` and `WorkflowUnionConverter<TUnion>` for application-defined decisions on both targets.
+- **Source compatibility on .NET 11** — `WorkflowStartResult` is closed. External derived records compiled through the copy constructor must migrate to composition before recompiling (CS9382). The .NET 10 family remains abstract. Existing admission receipts and payloads keep their wire format.
+
 ### Dispatch and ledger performance (#525)
 
 Items 1, 2, 3 and 6 of #525. Item 5 (Server batch dwell) has no code change: the 1,000/s latency is one durable admission flush and client CPU, and the issue's zero-dwell claim was slower in A/B runs.
@@ -22,7 +29,6 @@ Items 1, 2, 3 and 6 of #525. Item 5 (Server batch dwell) has no code change: the
 - Allocator store migration 36 (`20261204000036_FastDispatchTransitions`) replaces migration 34's two-stage window-and-tail claim and updates `bifrost_allocation.lock_wake_fifo`, `bifrost_allocation.finish_wake_fifo` and `bifrost_allocation.handoff_fast_fifo`. Each function runs with `plan_cache_mode = force_generic_plan`, so PostgreSQL plans each claim or inline-completion statement once per connection instead of replanning on every deep-backlog call. The setting applies only inside the functions, so it never stays on a pooled connection. Other policies keep the default.
 - On the Azure benchmark host (`docs/architecture/benchmarks/2026-12-11-dispatch-bounds.md`), migration 36 reaches 4,708.0 jobs/s at 2,048 jobs and 4,942.8 jobs/s at 20,000 jobs on 4-lease `strict4` `Fifo` (0.1615 and 0.1714 ms store CPU/job), and raises 20,000-job hosted `Fifo` from 17,053.2 to 19,950.1 jobs/s (+17.0%) at 64 leases and from 21,523.9 to 25,608.2 jobs/s (+19.0%) at 128 leases.
 - Historical migration 34 results (the superseded two-stage claim, which was about 14% slower at 2,048 jobs and 2.3 times faster on 20,000-job `strict4` `Fifo` on its measurement host) remain in `docs/architecture/benchmarks/fifo-ordered-claim.md`; migration 36 results and stock-WAL follow-ups are in `docs/architecture/benchmarks/2026-12-11-dispatch-bounds.md` and `docs/architecture/benchmarks/2026-12-11-fixed-windows.md`.
-
 ### Public API freeze for GA (#449)
 
 This section removes the last positional strings and same-type pairs from the public surface. Each change is a source break with no shim. The JSON wire format does not change. See `docs/handoffs/2026-12-10-public-api-freeze.md` for each before and after form.

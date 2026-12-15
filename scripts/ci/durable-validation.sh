@@ -274,6 +274,14 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Bifrost.ManagedWork.dll verify-replay --runtime both
   fi
 
+  # The default test host exercises the compatibility wrapper. Also persist a native union.
+  if [[ $(dotnet --version) == 11.* ]]; then
+    echo "--- Verifying C# 15 payment decisions on PostgreSQL"
+    dotnet build tests/Bifrost.Durable.Tests -c Release -p:BifrostMultiTarget=true -f net11.0
+    dotnet tests/Bifrost.Durable.Tests/bin/Release/net11.0/Bifrost.Durable.Tests.dll \
+      --treenode-filter '/*/*/WorkflowCoordinatorTests/Authoring*'
+  fi
+
   echo "--- Verifying PostgreSQL runtimes"
   if [[ "$mode" == source ]]; then
     for suite in Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Generators.Behavioral Bifrost.Transport; do

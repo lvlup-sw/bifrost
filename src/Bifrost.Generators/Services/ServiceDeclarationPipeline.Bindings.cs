@@ -29,7 +29,8 @@ internal static partial class ServiceDeclarationPipeline
     // declaration of the class; without that declaration the class is not emitted and BF111 names every binding and reason.
     private static void EmitContinuationBindings(List<(string HintName, string Source)> sources, List<Diagnostic> diagnostics,
         Compilation compilation, INamedTypeSymbol catalog, CompiledService service,
-        IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> bindings)
+        IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> bindings, IReadOnlyDictionary<string, IFieldSymbol> routeGuards,
+        IReadOnlyDictionary<string, INamedTypeSymbol> outcomeCases)
     {
         if (compilation.GetTypeByMetadataName("Bifrost.Execution.Continuation.IActivatedContinuationBindings") is null)
         {
@@ -56,6 +57,13 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         var accessors = new StringBuilder();
+        if (routeGuards.Count != 0)
+        {
+            accessors.Append("        private static bool MatchesRoute<TRoute>(TRoute selected, TRoute expected) where TRoute : struct, global::System.Enum =>\n")
+                .Append("            global::System.Enum.IsDefined(selected) ? global::System.Collections.Generic.EqualityComparer<TRoute>.Default.Equals(selected, expected)\n")
+                .Append("                : throw new global::System.InvalidOperationException(\"The branch selector returned an undeclared route.\");\n");
+        }
+
         var cases = new StringBuilder();
         var hooks = new StringBuilder();
         var refusals = new List<string>();
@@ -72,13 +80,26 @@ internal static partial class ServiceDeclarationPipeline
                 .Append("                    Expect(binding, arguments, ").Append(count.ToString(CultureInfo.InvariantCulture)).Append(");\n");
             if (target.Callee is { } callee)
             {
-                var arguments = method!.Parameters.Select((parameter, position) => ReadArgument(parameter.Type, position, id));
+                var arguments = method!.Parameters.Select((parameter, position) =>
+                {
+                    if (position != 1 || !outcomeCases.TryGetValue(id, out var outcome))
+                    {
+                        return ReadArgument(parameter.Type, position, id);
+                    }
+
+                    var payload = outcome.InstanceConstructors.Single(c => c.DeclaredAccessibility == Accessibility.Public).Parameters[0].Type;
+                    return "new " + outcome.ToDisplayString(BindingTypeFormat) + "(" + ReadArgument(payload, position, id) + ")";
+                });
                 if (target.Accessor)
                 {
                     arguments = new[] { "null" }.Concat(arguments);
                 }
 
-                cases.Append("                    return ").Append(WriteResult(method.ReturnType, callee + "(" + string.Join(", ", arguments) + ")"))
+                var invocation = callee + "(" + string.Join(", ", arguments) + ")";
+                var result = routeGuards.TryGetValue(id, out var route)
+                    ? "Flag(MatchesRoute(" + invocation + ", " + route.ContainingType.ToDisplayString(BindingTypeFormat) + ".@" + route.Name + "))"
+                    : WriteResult(method.ReturnType, invocation);
+                cases.Append("                    return ").Append(result)
                     .Append(";\n");
                 continue;
             }
@@ -270,6 +291,11 @@ internal static partial class ServiceDeclarationPipeline
 
     private static BindingCall BindingTarget(Compilation compilation, IMethodSymbol method, int index, StringBuilder accessors)
     {
+        if (method.MethodKind == MethodKind.AnonymousFunction)
+        {
+            return EmitInlineBinding(compilation, method, index, accessors);
+        }
+
         if (Refusal(compilation, method) is { } refusal)
         {
             return new(null, false, refusal);
