@@ -10,40 +10,46 @@ dotnet add package LevelUp.Bifrost
 
 ## Canonical workflow
 
-Given an immutable `OrderState` record and `[Binding]`-annotated static reducers, `Workflow<OrderState>` declares the workflow plan directly on `Flow`:
+Import `Bifrost.Services` and `Bifrost.Services.Routes`. The job supplies the request and result types and the key for this single dispatch. The host runs the job after admission.
 
+<!-- snippet: invoice-authoring -->
 ```csharp
-using Bifrost.Services;
-using Bifrost.Services.Routes;
+public sealed record InvoiceState(string Id, DateTimeOffset Deadline, string Status = "issued", string? MessageId = null);
 
-[Service("orders")]
-[IncludesWorkflow<ProcessOrderWorkflow>]
-public static partial class OrdersService
+public sealed record Reminder(string InvoiceId);
+
+public sealed record Delivery(string MessageId);
+
+[Service("billing")]
+[IncludesWorkflow<RemindCustomer>]
+public static partial class Billing
 {
-    public static Pool Main { get; } = new("main");
+    public static Pool Mail { get; } = new("mail");
+
+    public static Job<Reminder, Delivery> Send { get; } = new("send", 1)
+    {
+        Pool = Mail,
+        Recovery = JobRecovery.Idempotent,
+    };
 }
 
-[Workflow("process-order", 1, "orders.state.v1")]
-public sealed class ProcessOrderWorkflow : Workflow<OrderState>
+[Workflow("remind", 1, "invoice.v1")]
+public sealed class RemindCustomer : Workflow<InvoiceState>
 {
-    public override WorkflowPlan<OrderState> Flow =>
+    public override WorkflowPlan<InvoiceState> Flow =>
     [
-        Step("validate-order", ValidateOrder),
-        Step("process-payment", ProcessPayment),
-        Step("send-confirmation", SendConfirmation),
+        Dispatch(Billing.Send,
+            request: static s => new Reminder(s.Id),
+            deadline: static s => s.Deadline,
+            onSuccess: static (s, receipt) => s with { Status = "sent", MessageId = receipt.MessageId },
+            onReviewRequired: static (s, _) => s with { Status = "awaiting-review" },
+            retry: Retry.UpTo(3)),
         Finish("done"),
     ];
-
-    [Binding("orders.validate")]
-    private static OrderState ValidateOrder(OrderState state) => state;
-
-    [Binding("orders.pay")]
-    private static OrderState ProcessPayment(OrderState state) => state;
-
-    [Binding("orders.confirm")]
-    private static OrderState SendConfirmation(OrderState state) => state;
 }
 ```
+
+Use explicit keys for repeated jobs. Preserve existing binding IDs with `[Binding]` when migrating deployed workflows. The [workflow guide](../../docs/src/content/docs/guide/workflow-routes.md) covers fragments, retry limits, outcome reducers and .NET 10 compatibility.
 
 The package includes the Roslyn source generator, which compiles `[Service]` catalogs into portable graphs, role manifests, typed job/workflow handles, and compile-time ontology action-refinement proofs.
 

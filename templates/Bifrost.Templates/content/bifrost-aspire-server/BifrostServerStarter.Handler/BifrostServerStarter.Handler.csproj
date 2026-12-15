@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <ItemGroup>
+    <PackageReference Include="LevelUp.Bifrost.Server.Sdk" />
+    <ProjectReference Include="../BifrostServerStarter.Catalog/BifrostServerStarter.Catalog.csproj" />
+  </ItemGroup>
+</Project>

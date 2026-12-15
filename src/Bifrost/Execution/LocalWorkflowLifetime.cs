@@ -1,0 +1,213 @@
+using System.Text.Json;
+
+using Bifrost.Execution.Continuation;
+
+namespace Bifrost.Execution;
+
+/// <summary>Serializes cancellation reservations against effect admission, completion and the terminal decision.</summary>
+internal sealed class LocalWorkflowLifetime(JsonElement initial)
+{
+    private readonly Lock gate = new();
+    private readonly CancellationTokenSource closing = new();
+    private readonly CancellationTokenSource stop = new();
+    private TaskCompletionSource? drained;
+    private readonly AsyncLocal<Lease?> current = new();
+    private Task? shutdown;
+    private int holders;
+    private long revision;
+    private int effects;
+    private bool reserved;
+    private bool finished;
+    private JsonElement position = initial;
+
+    internal SemaphoreSlim Signals { get; } = new(1, 1);
+
+    internal CancellationToken Forward => this.stop.Token;
+
+    internal bool InOperation => this.current.Value is { Active: true };
+
+    internal JsonElement Position
+    {
+        get
+        {
+            lock (this.gate)
+            {
+                return this.position;
+            }
+        }
+
+        set
+        {
+            lock (this.gate)
+            {
+                this.position = value;
+            }
+        }
+    }
+
+    internal Lease Enter(CancellationToken caller)
+    {
+        lock (this.gate)
+        {
+            ObjectDisposedException.ThrowIf(this.shutdown is not null, this);
+            var lease = new Lease(this, this.current.Value, caller);
+            this.current.Value = lease;
+            this.holders++;
+            return lease;
+        }
+    }
+
+    internal void BeginEffect()
+    {
+        lock (this.gate)
+        {
+            if (this.reserved)
+            {
+                throw new OperationCanceledException(this.Forward);
+            }
+
+            this.effects++;
+            this.revision++;
+        }
+    }
+
+    internal void EndEffect(bool succeeded)
+    {
+        lock (this.gate)
+        {
+            if (!succeeded)
+            {
+                this.effects--;
+            }
+
+            this.revision++;
+        }
+    }
+
+    internal bool Reserved
+    {
+        get
+        {
+            lock (this.gate)
+            {
+                return this.reserved;
+            }
+        }
+    }
+
+    internal bool Finish()
+    {
+        lock (this.gate)
+        {
+            this.finished = true;
+            return this.reserved;
+        }
+    }
+
+    internal async ValueTask<bool> RequestAsync(LocalWorkflowClient client, WorkflowRunIdentity identity, Lease lease)
+    {
+        while (true)
+        {
+            long observed;
+            bool compensate;
+            lock (this.gate)
+            {
+                observed = this.revision;
+                compensate = this.effects > 0 && !this.finished && !this.reserved;
+            }
+
+            await client.DemandAsync(identity, WorkflowRunOperation.Read, lease);
+            await client.DemandAsync(identity, WorkflowRunOperation.Cancel, lease);
+            bool allowed = !compensate || await client.AllowsAsync(identity, WorkflowRunOperation.Compensate, lease);
+
+            lock (this.gate)
+            {
+                lease.ThrowIfCancellationRequested();
+                if (this.finished || this.reserved)
+                {
+                    return true;
+                }
+
+                if (observed != this.revision)
+                {
+                    continue;
+                }
+
+                if (!allowed)
+                {
+                    return false;
+                }
+
+                this.reserved = true;
+            }
+
+            await this.stop.CancelAsync();
+            return true;
+        }
+    }
+
+    internal Task CloseAsync()
+    {
+        lock (this.gate)
+        {
+            if (this.shutdown is null)
+            {
+                this.reserved = !this.finished;
+                this.shutdown = this.DrainAsync();
+            }
+
+            return this.shutdown;
+        }
+    }
+
+    private async Task DrainAsync()
+    {
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        this.drained = released;
+        if (this.holders == 0)
+        {
+            released.TrySetResult();
+        }
+
+        try
+        {
+            await Task.WhenAll(this.closing.CancelAsync(), this.stop.CancelAsync(), released.Task);
+        }
+        finally
+        {
+            this.Signals.Dispose();
+            this.stop.Dispose();
+            this.closing.Dispose();
+        }
+    }
+
+    internal sealed class Lease(LocalWorkflowLifetime owner, Lease? parent, CancellationToken caller) : IDisposable
+    {
+        private readonly CancellationTokenSource? linked = caller.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(caller, owner.closing.Token) : null;
+
+        internal CancellationToken Token => this.linked?.Token ?? owner.closing.Token;
+
+        internal void ThrowIfCancellationRequested()
+        {
+            owner.closing.Token.ThrowIfCancellationRequested();
+            caller.ThrowIfCancellationRequested();
+        }
+
+        internal bool Active { get; private set; } = true;
+
+        public void Dispose()
+        {
+            this.linked?.Dispose();
+            owner.current.Value = parent;
+            lock (owner.gate)
+            {
+                this.Active = false;
+                if (--owner.holders == 0)
+                {
+                    owner.drained?.TrySetResult();
+                }
+            }
+        }
+    }
+}

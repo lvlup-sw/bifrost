@@ -63,6 +63,12 @@ internal partial class Intent
 
     public bool? ForeignLeased { get; set; }
 
+    public DateTime? CompletedAt { get; set; }
+
+    public string? ResultReference { get; set; }
+
+    public string? OutcomeReason { get; set; }
+
     public virtual ICollection<AttemptEvent> AttemptEvents { get; set; } = new List<AttemptEvent>();
 
     public virtual Generation GenerationNavigation { get; set; } = null!;

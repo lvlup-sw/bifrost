@@ -24,8 +24,8 @@ public sealed class WorkflowPreAdmissionCloser(PostgresAllocator allocator) : IW
             return null;
         }
 
-        var run = await context.Documents.LoadAsync<WorkflowRunDocument>(
-            WorkflowRunDocument.Key(visit.Visit.Intent.Run), cancellationToken);
+        var run = await WorkflowActivationStore.LoadRunWithCursorAsync(
+            context, WorkflowRunDocument.Key(visit.Visit.Intent.Run), cancellationToken);
         if (run?.Run != visit.Visit.Intent.Run || run.Revision != closure.ExpectedWorkflowRevision ||
             run.CurrentInvocation != address.InvocationId || run.CursorId != closure.CursorId || run.NextNode != closure.Node)
         {

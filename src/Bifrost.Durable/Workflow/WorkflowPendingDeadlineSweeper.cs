@@ -1,0 +1,484 @@
+// =============================================================================
+// <copyright file="WorkflowPendingDeadlineSweeper.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Immutable;
+using System.Text.Json;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace Bifrost.Durable.Workflow;
+
+/// <summary>
+/// Sweeps overdue <c>bifrost_allocation.workflow_pending</c> rows via <c>workflow_pending_deadline</c> into
+/// <see cref="DurableDispatcher.AdmitAsync"/> so batch pools require no per-visit scheduled admission outbox messages.
+/// </summary>
+internal sealed partial class WorkflowPendingDeadlineSweeper(
+    IServiceProvider rootServices,
+    IServiceScopeFactory scopes,
+    IEnumerable<HostActivationCheck> registrations,
+    TimeProvider clock,
+    ILogger<WorkflowPendingDeadlineSweeper> logger) : BackgroundService
+{
+    private const string SelectCutoffSql = """
+        SELECT clock_timestamp()
+        """;
+
+    private const string SelectFirstOverduePendingPageSql = """
+        SELECT p.dispatch_deadline, p.position, p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
+        FROM bifrost_allocation.workflow_pending AS p
+        WHERE p.dispatch_deadline <= $1
+        ORDER BY p.dispatch_deadline, p.position
+        LIMIT 64
+        """;
+
+    private const string SelectNextOverduePendingPageSql = """
+        SELECT p.dispatch_deadline, p.position, p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
+        FROM bifrost_allocation.workflow_pending AS p
+        WHERE (p.dispatch_deadline, p.position) > ($2, $3)
+          AND p.dispatch_deadline <= $1
+        ORDER BY p.dispatch_deadline, p.position
+        LIMIT 64
+        """;
+
+    private const string SelectOverdueKernelQueueSql = """
+        SELECT wq.pool,
+               wq.queued_seq,
+               wq.invocation_id,
+               wr.tenant,
+               wr.workflow_name,
+               wr.workflow_version,
+               wr.scope,
+               wr.deployment_id,
+               wr.graph_digest,
+               wr.current_node,
+               wr.current_effect_scope,
+               wr.staged_dispatch::text,
+               wr.run_origin::text,
+               wr.started_at,
+               COALESCE(cp.state_envelope::text, '{}'),
+               COALESCE(cp.loop_iterations::text, '{}')
+        FROM bifrost_server.workflow_queue AS wq
+        JOIN bifrost_server.workflow_run AS wr
+          ON wr.tenant = wq.tenant
+         AND wr.workflow_name = wq.workflow_name
+         AND wr.workflow_version = wq.workflow_version
+         AND wr.scope = wq.scope
+        LEFT JOIN bifrost_server.workflow_checkpoint AS cp
+          ON cp.run_id = wr.run_id
+         AND cp.revision = 1
+        WHERE wr.service_schema = $1
+          AND wr.status = 'Running'
+          AND wr.active_work_id IS NULL
+          AND wr.lease_id IS NULL
+          AND wr.generation = 1
+          AND wr.revision = 1
+          AND wr.staged_dispatch->>'u' IS NOT NULL
+          AND pg_input_is_valid(wr.staged_dispatch->>'u', 'timestamptz')
+          AND (wr.staged_dispatch->>'u')::timestamptz <= $2
+          AND ($3::text IS NULL OR (wq.pool, wq.queued_seq) > ($3::text, $4::bigint))
+        ORDER BY wq.pool, wq.queued_seq
+        LIMIT 64
+        """;
+
+    private const string SettleOverdueKernelQueueRowSql = """
+        WITH deleted_queue AS (
+            DELETE FROM bifrost_server.workflow_queue AS wq
+            WHERE wq.pool = $1
+              AND wq.queued_seq = $2
+              AND wq.tenant = $3
+              AND wq.workflow_name = $4
+              AND wq.workflow_version = $5
+              AND wq.scope = $6
+            RETURNING wq.invocation_id
+        ),
+        settled_run AS (
+            UPDATE bifrost_server.workflow_run AS wr
+            SET revision = 2,
+                status = $7,
+                current_node = NULL,
+                current_effect_scope = NULL,
+                staged_dispatch = NULL,
+                lease_id = NULL,
+                lease_expires_at = NULL,
+                attempt = 0,
+                updated_at = clock_timestamp()
+            FROM deleted_queue AS dq
+            WHERE wr.tenant = $3
+              AND wr.workflow_name = $4
+              AND wr.workflow_version = $5
+              AND wr.scope = $6
+              AND wr.service_schema = $8
+              AND wr.status = 'Running'
+              AND wr.active_work_id IS NULL
+              AND wr.lease_id IS NULL
+              AND wr.generation = 1
+              AND wr.revision = 1
+            RETURNING wr.run_id, wr.updated_at
+        ),
+        terminal_cp AS (
+            INSERT INTO bifrost_server.workflow_checkpoint
+                (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+            SELECT sr.run_id, 2, 1, NULL, NULL, $9::jsonb, $10::jsonb, NULL, sr.updated_at
+            FROM settled_run AS sr
+        )
+        SELECT EXISTS (SELECT 1 FROM settled_run)
+        """;
+
+    private readonly bool hasDispatcherRole = registrations.Any(role => role.Role == ServiceRole.Dispatcher);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        if (!this.hasDispatcherRole)
+        {
+            return;
+        }
+
+        var dataSource = DurableWorkflowRegistration.DataSource(rootServices);
+        var documents = rootServices.GetService<Marten.IDocumentStore>();
+        if (documents is null)
+        {
+            return;
+        }
+
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), clock);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stoppingToken))
+            {
+                try
+                {
+                    await this.SweepOverdueAsync(dataSource, documents, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception error)
+                {
+                    LogSweepFailure(logger, error);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    internal async Task<int> SweepOverdueAsync(
+        NpgsqlDataSource dataSource,
+        Marten.IDocumentStore documents,
+        CancellationToken cancellationToken)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var dispatcher = scope.ServiceProvider.GetService<DurableDispatcher>();
+        if (dispatcher is null)
+        {
+            return 0;
+        }
+
+        int settled = 0;
+        DateTimeOffset cutoff;
+        await using (var cutoffCmd = dataSource.CreateCommand(SelectCutoffSql))
+        {
+            object? rawCutoff = await cutoffCmd.ExecuteScalarAsync(cancellationToken);
+            cutoff = rawCutoff switch
+            {
+                DateTimeOffset dto => dto,
+                DateTime dt => new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
+                _ => clock.GetUtcNow(),
+            };
+        }
+
+        bool hasCursor = false;
+        DateTimeOffset cursorDeadline = default;
+        long cursorPosition = 0;
+        var overdue = new List<DispatchAddress>(64);
+        while (true)
+        {
+            overdue.Clear();
+            await using (var cmd = dataSource.CreateCommand(hasCursor ? SelectNextOverduePendingPageSql : SelectFirstOverduePendingPageSql))
+            {
+                cmd.Parameters.AddWithValue(cutoff);
+                if (hasCursor)
+                {
+                    cmd.Parameters.AddWithValue(cursorDeadline);
+                    cmd.Parameters.AddWithValue(cursorPosition);
+                }
+
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    cursorDeadline = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+                    cursorPosition = reader.GetInt64(1);
+                    hasCursor = true;
+                    overdue.Add(new DispatchAddress(
+                        reader.GetString(2),
+                        reader.GetString(3),
+                        reader.GetInt64(4),
+                        reader.GetGuid(5)));
+                }
+            }
+
+            if (overdue.Count == 0)
+            {
+                break;
+            }
+
+            await using var query = documents.QuerySession();
+            var visits = await query.LoadManyAsync<WorkflowVisitDocument>(cancellationToken, overdue.Select(a => a.InvocationId));
+            var byId = new Dictionary<Guid, WorkflowVisitDocument>(visits.Count);
+            foreach (var visit in visits)
+            {
+                byId[visit.Id] = visit;
+            }
+
+            foreach (var address in overdue)
+            {
+                if (!byId.TryGetValue(address.InvocationId, out var visit))
+                {
+                    continue;
+                }
+
+                var result = await dispatcher.AdmitAsync(
+                    new DurableAdmissionMessage(address, visit.WakeAt, visit.WakeToken),
+                    incoming: null,
+                    cancellationToken);
+                if (result.Status != AdmissionStatus.UnknownInvocation)
+                {
+                    settled++;
+                }
+            }
+
+            if (overdue.Count < 64)
+            {
+                break;
+            }
+        }
+
+        if (await EmbeddedWorkflowKernelStore.IsWorkflowSchemaPresentAsync(dataSource, cancellationToken))
+        {
+            settled += await SweepOverdueKernelQueueAsync(
+                dataSource,
+                documents.Options.DatabaseSchemaName,
+                cutoff,
+                scope.ServiceProvider.GetService<WorkflowActivationCatalog>(),
+                scope.ServiceProvider.GetService<DurableDispatchRoutes>(),
+                cancellationToken);
+        }
+
+        return settled;
+    }
+
+    private static async Task<int> SweepOverdueKernelQueueAsync(
+        NpgsqlDataSource dataSource,
+        string serviceSchema,
+        DateTimeOffset cutoff,
+        WorkflowActivationCatalog? activations,
+        DurableDispatchRoutes? routes,
+        CancellationToken cancellationToken)
+    {
+        int settled = 0;
+        string? cursorPool = null;
+        long cursorSeq = 0;
+        var batch = new List<OverdueKernelQueueCandidate>(64);
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+
+        while (true)
+        {
+            batch.Clear();
+            await using (var cmd = new NpgsqlCommand(SelectOverdueKernelQueueSql, conn))
+            {
+                cmd.Parameters.AddWithValue(serviceSchema);
+                cmd.Parameters.AddWithValue(cutoff);
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)cursorPool ?? DBNull.Value });
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = cursorPool is not null ? cursorSeq : DBNull.Value });
+
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    string pool = reader.GetString(0);
+                    long seq = reader.GetInt64(1);
+                    cursorPool = pool;
+                    cursorSeq = seq;
+                    batch.Add(new OverdueKernelQueueCandidate(
+                        pool,
+                        seq,
+                        reader.GetGuid(2),
+                        reader.GetString(3),
+                        reader.GetString(4),
+                        reader.GetInt32(5),
+                        reader.GetString(6),
+                        reader.GetString(7),
+                        reader.GetString(8),
+                        await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9),
+                        await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10),
+                        await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetString(11),
+                        await reader.IsDBNullAsync(12, cancellationToken) ? null : reader.GetString(12),
+                        await reader.GetFieldValueAsync<DateTimeOffset>(13, cancellationToken),
+                        reader.GetString(14),
+                        reader.GetString(15)));
+                }
+            }
+
+            if (batch.Count == 0)
+            {
+                break;
+            }
+
+            for (int i = 0; i < batch.Count; i++)
+            {
+                var candidate = batch[i];
+                var (terminalStatus, finalStateJson, finalLoopsJson) = PlanOverdueQueuedStartFailure(
+                    candidate,
+                    cutoff,
+                    activations,
+                    routes);
+
+                await using var settleCmd = new NpgsqlCommand(SettleOverdueKernelQueueRowSql, conn);
+                settleCmd.Parameters.AddWithValue(candidate.Pool);
+                settleCmd.Parameters.AddWithValue(candidate.QueuedSeq);
+                settleCmd.Parameters.AddWithValue(candidate.Tenant);
+                settleCmd.Parameters.AddWithValue(candidate.WorkflowName);
+                settleCmd.Parameters.AddWithValue(candidate.WorkflowVersion);
+                settleCmd.Parameters.AddWithValue(candidate.Scope);
+                settleCmd.Parameters.AddWithValue(terminalStatus);
+                settleCmd.Parameters.AddWithValue(serviceSchema);
+                settleCmd.Parameters.AddWithValue(finalStateJson);
+                settleCmd.Parameters.AddWithValue(finalLoopsJson);
+                if (await settleCmd.ExecuteScalarAsync(cancellationToken) is true)
+                {
+                    settled++;
+                }
+            }
+
+            if (batch.Count < 64)
+            {
+                break;
+            }
+        }
+
+        return settled;
+    }
+
+    private static (string Status, string StateJson, string LoopsJson) PlanOverdueQueuedStartFailure(
+        OverdueKernelQueueCandidate candidate,
+        DateTimeOffset now,
+        WorkflowActivationCatalog? activations,
+        DurableDispatchRoutes? routes)
+    {
+        if (activations is null ||
+            routes is null ||
+            string.IsNullOrWhiteSpace(candidate.CurrentNode) ||
+            activations.Find(candidate.DeploymentId) is not { } activation)
+        {
+            return ("Failed", candidate.StateJson, candidate.LoopsJson);
+        }
+
+        var runIdentity = new WorkflowRunIdentity(
+            candidate.Tenant,
+            candidate.Scope,
+            1,
+            new VersionedKey(candidate.WorkflowName, candidate.WorkflowVersion),
+            candidate.GraphDigest)
+        {
+            ActivationId = candidate.DeploymentId,
+        };
+        EmbeddedKernelRunOrigin? origin = string.IsNullOrWhiteSpace(candidate.RunOriginJson)
+            ? null
+            : JsonSerializer.Deserialize(candidate.RunOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+        var inputs = origin is not null
+            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            : new WorkflowActivationInputs(candidate.StartedAt, "{}");
+        WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
+        EmbeddedKernelStagedDispatch? staged = string.IsNullOrWhiteSpace(candidate.StagedJson)
+            ? null
+            : JsonSerializer.Deserialize(candidate.StagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
+
+        using var stateDoc = JsonDocument.Parse(candidate.StateJson);
+        JsonElement state = stateDoc.RootElement.Clone();
+        var loops = string.IsNullOrWhiteSpace(candidate.LoopsJson) || candidate.LoopsJson == "{}"
+            ? ImmutableDictionary<string, int>.Empty
+            : JsonSerializer.Deserialize(candidate.LoopsJson, DurableDefaultJsonContext.Default.ImmutableDictionaryStringInt32)
+                ?? ImmutableDictionary<string, int>.Empty;
+
+        Guid cursorId = staged?.CursorId ?? candidate.InvocationId;
+        var plan = DurableActivationExecutionCache.ResolveCurrent(
+            activations,
+            activation,
+            runIdentity,
+            inputs,
+            recordedAt: null,
+            ingressActor: origin?.IngressActor);
+        if (plan.Table.Nodes.GetValueOrDefault(candidate.CurrentNode) is not { Kind: NodeKind.Dispatch })
+        {
+            return ("Failed", candidate.StateJson, candidate.LoopsJson);
+        }
+
+        var prepared = plan.Planner.Prepare(runIdentity, candidate.CurrentNode, cursorId, state);
+        Guid invocationId = staged?.InvocationId ?? candidate.InvocationId;
+        var intent = prepared with
+        {
+            InvocationId = invocationId,
+            OperationKey = staged?.OperationKey ?? prepared.OperationKey,
+        };
+        string effectScope = string.IsNullOrWhiteSpace(candidate.EffectScope) ? invocationId.ToString("N") : candidate.EffectScope;
+        Guid effectId = Guid.TryParseExact(effectScope, "N", out var parsedEffect) ? parsedEffect : invocationId;
+        var payload = new EmbeddedKernelStepPayload(
+            runIdentity,
+            inputs,
+            origin?.IngressActor,
+            workClass,
+            ExpectedRunRevision: 1,
+            state,
+            loops,
+            intent,
+            effectId,
+            effectScope,
+            Attempt: 1);
+
+        var transition = DurableCoordinator.PlanEmbeddedKernelContinuation(
+            activations,
+            routes,
+            payload,
+            invocationId,
+            new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"),
+            result: null,
+            now,
+            resultAlreadyCloned: true);
+        return transition is null
+            ? ("Failed", candidate.StateJson, candidate.LoopsJson)
+            : (transition.Status, transition.StateJson, transition.LoopsJson);
+    }
+
+    private sealed record OverdueKernelQueueCandidate(
+        string Pool,
+        long QueuedSeq,
+        Guid InvocationId,
+        string Tenant,
+        string WorkflowName,
+        int WorkflowVersion,
+        string Scope,
+        string DeploymentId,
+        string GraphDigest,
+        string? CurrentNode,
+        string? EffectScope,
+        string? StagedJson,
+        string? RunOriginJson,
+        DateTimeOffset StartedAt,
+        string StateJson,
+        string LoopsJson);
+
+    [LoggerMessage(EventId = 1215, Level = LogLevel.Warning, Message = "Workflow pending deadline sweep failed.")]
+    private static partial void LogSweepFailure(ILogger logger, Exception error);
+}

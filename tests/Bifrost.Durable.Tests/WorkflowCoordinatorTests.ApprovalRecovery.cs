@@ -65,6 +65,11 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(decisionId).IsEqualTo(repaired.WakeToken!.Value);
         var settled = (await ReadApprovalAsync(fixture, original.Id))!;
         await Assert.That(settled.DecidedAt!.Value).IsGreaterThanOrEqualTo(original.Deadline!.Value);
+        await Assert.That((await fixture.ReadVisitAsync(settled.SuccessorInvocation!.Value))!.Visit.Intent.Node).IsEqualTo("rejected");
+        var late = await fixture.Coordinator.DecideApprovalAsync(open.Run, original.Id,
+            new(Guid.NewGuid(), "reviewer", true, new HashSet<string> { "review.accept" }), ct);
+        await Assert.That(late.Receipt).IsEqualTo(settled);
+        await Assert.That(late.NextIntent).IsNull();
         await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
         await Assert.That(await fixture.Coordinator.RecoverApprovalTimeoutAsync(open.Run, original.Id, repaired.WakeToken!.Value, ct)).IsFalse();
     }

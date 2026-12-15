@@ -116,9 +116,13 @@ cleanup() {
     "$engine" rm -f "$current" >/dev/null 2>&1 || true
   fi
   if [[ -d $merge && $list == false ]]; then
-    # Files written as root inside a container belong to root on a Linux host.
-    "$engine" run --rm --entrypoint chown -v "$merge:$merge" -v "$common:$common" \
-      "$image_for_chown" -R "$(id -u):$(id -g)" "$merge" "$common" >/dev/null 2>&1 || true
+    # In rootless engines the owner of the host checkout maps to container root.
+    # Chowning to the numeric host uid would transfer ownership to a subordinate uid.
+    "$engine" run --rm --entrypoint sh -v "$merge:$merge" -v "$common:$common" \
+      "$image_for_chown" -c '
+        if [ "$(stat -c %u "$2")" = "$3" ]; then
+          chown -R --from=0 "$3:$4" "$1" "$2"
+        fi' sh "$merge" "$common" "$(id -u)" "$(id -g)" >/dev/null 2>&1 || true
   fi
   if [[ $keep == false ]]; then
     git -C "$root" worktree remove --force "$merge" >/dev/null 2>&1 || rm -rf -- "$merge"
@@ -202,9 +206,10 @@ run_in_image() {
       has_cli[$image]=no
     fi
   fi
+  # Use a process-local PR number to select the two-parent merge path in CI tools.
   args=(--rm --name "$name" --network host --workdir "$merge"
         -v "$merge:$merge" -v "$common:$common" -v "$socket:/var/run/docker.sock"
-        -e CI=true -e BUILDKITE=true
+        -e CI=true -e BUILDKITE=true -e "BUILDKITE_COMMIT=$merge_sha" -e "BUILDKITE_REFSPEC=refs/pull/$$/merge"
         -e GIT_CONFIG_COUNT=2
         -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*'
         -e GIT_CONFIG_KEY_1=url.https://github.com/.insteadOf -e GIT_CONFIG_VALUE_1=git@github.com:)
@@ -306,6 +311,10 @@ for (( i = 0; i < count; i++ )); do
   while IFS= read -r pattern; do
     for match in "$merge"/$pattern; do
       relative=${match#"$merge"/}
+      if [[ $relative == .lvlup/ts-conventions/fixes.patch && ! -e $match ]] &&
+          jq -e '.patch.status == "empty" and .status == "clean"' "$merge/.lvlup/ts-conventions/summary.json" >/dev/null; then
+        continue
+      fi
       mkdir -p "$out/$key/$(dirname "$relative")"
       cp -R "$match" "$out/$key/$relative"
     done

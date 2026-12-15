@@ -68,7 +68,9 @@ internal sealed partial class DurableRemoteJobAdmission
         var target = await this.ResolveWorkAsync(principal, job, workId, cancellationToken);
         if (target is null)
         {
-            return new(RemoteJobWorkStopStatus.NotFound);
+            return handoff is null
+                ? await this.TryRequestKernelWorkStopAsync(transactions, stopAccess, principal, job, workId, decisionId, expectedRevision, reason, cancellationToken)
+                : new(RemoteJobWorkStopStatus.NotFound);
         }
 
         var address = target.Visit.Intent.Address;
@@ -131,7 +133,7 @@ internal sealed partial class DurableRemoteJobAdmission
         WorkflowStoppedCursor? cursor = null;
         if (stopReceipt.Outcome.Kind == AllocationOutcomeKind.Cancelled && visit.ForkArm is null)
         {
-            var run = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(intent.Run), cancellationToken);
+            var run = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(intent.Run), cancellationToken);
             if (run?.Run == intent.Run && run.CurrentInvocation == intent.InvocationId && run.NextNode == intent.Node && run.CursorId == intent.CursorId)
             {
                 cursor = new(run.State.Clone(), run.LoopIterations);

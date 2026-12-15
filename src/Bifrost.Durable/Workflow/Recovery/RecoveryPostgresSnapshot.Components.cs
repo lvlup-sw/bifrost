@@ -25,6 +25,7 @@ internal static partial class RecoveryPostgresSnapshot
     {
         var output = new HashSet<RecoveryComponentRequirement>();
         var schema = QuoteIdentifier(witness.Enrollment.DocumentSchema);
+        var activationJsonById = await ReadActivationDocumentsAsync(snapshot, schema, cancellationToken);
         IEnumerable<RecoveryComponentRequirement>? previousBatch = null;
         await using (var command = Command(snapshot, $"SELECT data::text FROM {schema}.mt_doc_workflowrundocument"))
         await using (var rows = await command.ExecuteReaderAsync(cancellationToken))
@@ -32,7 +33,7 @@ internal static partial class RecoveryPostgresSnapshot
             while (await rows.ReadAsync(cancellationToken))
             {
                 using var document = Parse(rows.GetString(0), ActivationInvalid);
-                var batch = ReadActivation(document.RootElement);
+                var batch = ReadActivationWithLookup(document.RootElement, activationJsonById);
                 if (ReferenceEquals(batch, previousBatch))
                 {
                     continue;
@@ -46,11 +47,68 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
+        await using (var kernelExists = Command(snapshot, "SELECT to_regclass('bifrost_server.workflow_run') IS NOT NULL"))
+        {
+            if (await kernelExists.ExecuteScalarAsync(cancellationToken) is true)
+            {
+                bool serverSchemaEnrolled = witness.Enrollment.InventorySchemas.Contains("bifrost_server", StringComparer.Ordinal);
+                await using var kernelCmd = Command(
+                    snapshot,
+                    "SELECT DISTINCT tenant, deployment_id, graph_digest FROM bifrost_server.workflow_run WHERE service_schema = $1");
+                kernelCmd.Parameters.AddWithValue(witness.Enrollment.DocumentSchema);
+                await using var kRows = await kernelCmd.ExecuteReaderAsync(cancellationToken);
+                while (await kRows.ReadAsync(cancellationToken))
+                {
+                    if (!serverSchemaEnrolled)
+                    {
+                        throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
+                    }
+
+                    string tenant = kRows.GetString(0);
+                    string activationId = kRows.GetString(1);
+                    string graphDigest = kRows.GetString(2);
+                    var batch = ReadActivationByIdentity(tenant, activationId, graphDigest, null, activationJsonById);
+                    foreach (var component in batch)
+                    {
+                        output.Add(component);
+                    }
+                }
+            }
+        }
+
         var migrationState = await ReadMigrationStateAsync(snapshot, witness.Enrollment.InventorySchemas, cancellationToken);
         output.Add(new($"database:{witness.Target.Position.SystemIdentifier}", RecoveryReferenceKind.MigrationManifest,
             "migration-state-v1", Digest(migrationState), migrationState));
         return [.. output.OrderBy(value => value.Scope, StringComparer.Ordinal).ThenBy(value => value.Kind)
             .ThenBy(value => value.Component, StringComparer.Ordinal).ThenBy(value => value.Sha256, StringComparer.Ordinal)];
+    }
+
+    private static async Task<Dictionary<string, string>> ReadActivationDocumentsAsync(
+        NpgsqlTransaction snapshot,
+        string quotedSchema,
+        CancellationToken cancellationToken)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        using (var exists = Command(snapshot, "SELECT to_regclass($1) IS NOT NULL"))
+        {
+            exists.Parameters.AddWithValue($"{quotedSchema}.mt_doc_workflowactivationdocument");
+            if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
+            {
+                return map;
+            }
+        }
+
+        await using var command = Command(snapshot, $"SELECT data::text FROM {quotedSchema}.mt_doc_workflowactivationdocument");
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+        while (await rows.ReadAsync(cancellationToken))
+        {
+            using var doc = Parse(rows.GetString(0), ActivationInvalid);
+            string id = ReadText(doc.RootElement, "Id", ActivationInvalid, insensitive: true);
+            string canonical = ReadText(doc.RootElement, "CanonicalJson", ActivationInvalid, insensitive: true);
+            map[id] = canonical;
+        }
+
+        return map;
     }
 
     internal static async Task ReadTerminalSchemasAsync(NpgsqlTransaction snapshot, string documentSchema,
@@ -111,11 +169,27 @@ internal static partial class RecoveryPostgresSnapshot
 
     private sealed record PinnedResult(DispatchAddress Address, string ActivationId, string ResultSchema);
 
-    private static async Task<Dictionary<(string Tenant, Guid WorkId), PinnedResult>> ReadPinnedVisitsAsync(NpgsqlTransaction tx, string schema,
-        ImmutableArray<RecoveryComponentRequirement> definitions, CancellationToken cancellationToken)
+    private static async Task<Dictionary<(string Tenant, Guid WorkId), PinnedResult>> ReadPinnedVisitsAsync(
+        NpgsqlTransaction tx,
+        string schema,
+        ImmutableArray<RecoveryComponentRequirement> definitions,
+        CancellationToken cancellationToken)
     {
         const string diagnostic = "visit-activation-uncovered";
         var known = definitions.Select(value => (value.Scope, value.Kind, value.Component, value.Sha256)).ToHashSet();
+        var intentWorkIds = new Dictionary<(string Tenant, Guid InvocationId), Guid>();
+        await using (var intentCmd = Command(tx, "SELECT tenant, invocation_id, work_id FROM bifrost_allocation.intent WHERE work_id IS NOT NULL"))
+        await using (var intentRows = await intentCmd.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await intentRows.ReadAsync(cancellationToken))
+            {
+                string tenant = intentRows.GetString(0);
+                Guid invocationId = intentRows.GetGuid(1);
+                Guid workId = intentRows.GetGuid(2);
+                intentWorkIds[(tenant, invocationId)] = workId;
+            }
+        }
+
         var results = new Dictionary<(string Tenant, Guid WorkId), PinnedResult>();
         await using var command = Command(tx, $"SELECT data::text FROM {schema}.mt_doc_workflowvisitdocument");
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
@@ -151,11 +225,25 @@ internal static partial class RecoveryPostgresSnapshot
                 throw new RecoveryAssemblyFailure(diagnostic, tenant);
             }
 
+            var address = ReadDispatchAddress(run, intent, diagnostic);
             var linked = ReadMember(visit, "WorkId", diagnostic, insensitive: true);
-            if (linked.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) &&
-                (linked.ValueKind != JsonValueKind.String || !linked.TryGetGuid(out var work) || work == Guid.Empty
-                 || !results.TryAdd((tenant, work), new(ReadDispatchAddress(run, intent, diagnostic), activationId,
-                     ReadText(intent, "ResultSchema", diagnostic, insensitive: true)))))
+            Guid? resolvedWorkId = null;
+            if (linked.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+            {
+                if (linked.ValueKind != JsonValueKind.String || !linked.TryGetGuid(out var work) || work == Guid.Empty)
+                {
+                    throw new RecoveryAssemblyFailure(diagnostic, tenant);
+                }
+
+                resolvedWorkId = work;
+            }
+            else if (intentWorkIds.TryGetValue((tenant, address.InvocationId), out var fallbackWork))
+            {
+                resolvedWorkId = fallbackWork;
+            }
+
+            if (resolvedWorkId is { } pinnedWork &&
+                !results.TryAdd((tenant, pinnedWork), new(address, activationId, ReadText(intent, "ResultSchema", diagnostic, insensitive: true))))
             {
                 throw new RecoveryAssemblyFailure(diagnostic, tenant);
             }
@@ -179,7 +267,12 @@ internal static partial class RecoveryPostgresSnapshot
         return new(tenant, scope, number, id);
     }
 
-    private static IEnumerable<RecoveryComponentRequirement> ReadActivation(JsonElement document)
+    private static IEnumerable<RecoveryComponentRequirement> ReadActivation(JsonElement document) =>
+        ReadActivationWithLookup(document, []);
+
+    private static IEnumerable<RecoveryComponentRequirement> ReadActivationWithLookup(
+        JsonElement document,
+        Dictionary<string, string> activationJsonById)
     {
         var run = ReadMember(document, "Run", ActivationInvalid, insensitive: true);
         var captured = ReadMember(document, "ActivationManifest", ActivationInvalid, insensitive: true);
@@ -199,8 +292,11 @@ internal static partial class RecoveryPostgresSnapshot
             throw new RecoveryAssemblyFailure(ActivationInvalid);
         }
 
+        string? inlineManifest = captured.GetString();
+        bool hasInlineManifest = !string.IsNullOrEmpty(inlineManifest);
         var recent = lastVerifiedActivation;
-        if (recent is not null
+        if (hasInlineManifest
+            && recent is not null
             && JsonMarshal.GetRawUtf8Value(identityElement).SequenceEqual(recent.RawIdentityToken)
             && JsonMarshal.GetRawUtf8Value(tenantElement).SequenceEqual(recent.RawTenantToken)
             && JsonMarshal.GetRawUtf8Value(graphElement).SequenceEqual(recent.RawGraphToken)
@@ -212,13 +308,43 @@ internal static partial class RecoveryPostgresSnapshot
         string scope = RequireNonEmptyString(tenantElement, ActivationInvalid);
         string graph = RequireNonEmptyString(graphElement, ActivationInvalid);
         string identity = RequireNonEmptyString(identityElement, ActivationInvalid);
-        string json = RequireNonEmptyString(captured, ActivationInvalid);
+        var components = ReadActivationByIdentity(scope, identity, graph, hasInlineManifest ? inlineManifest : null, activationJsonById);
+        if (hasInlineManifest)
+        {
+            lastVerifiedActivation = new CachedActivation(
+                inlineManifest!,
+                JsonMarshal.GetRawUtf8Value(tenantElement).ToArray(),
+                JsonMarshal.GetRawUtf8Value(graphElement).ToArray(),
+                JsonMarshal.GetRawUtf8Value(identityElement).ToArray(),
+                JsonMarshal.GetRawUtf8Value(captured).ToArray(),
+                components);
+        }
+
+        return components;
+    }
+
+    private static RecoveryComponentRequirement[] ReadActivationByIdentity(
+        string scope,
+        string identity,
+        string graph,
+        string? inlineManifest,
+        Dictionary<string, string> activationJsonById)
+    {
+        if (string.IsNullOrWhiteSpace(scope) || string.IsNullOrWhiteSpace(identity) || string.IsNullOrWhiteSpace(graph))
+        {
+            throw new RecoveryAssemblyFailure(ActivationInvalid);
+        }
+
+        string json = !string.IsNullOrEmpty(inlineManifest)
+            ? inlineManifest!
+            : activationJsonById.TryGetValue(identity, out var storedManifest) && storedManifest.Length > 0
+                ? storedManifest
+                : throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
 
         var key = (scope, identity, graph);
         if (VerifiedActivations.TryGetValue(key, out var cached)
             && string.Equals(cached.Json, json, StringComparison.Ordinal))
         {
-            lastVerifiedActivation = cached;
             return cached.Components;
         }
 
@@ -274,17 +400,16 @@ internal static partial class RecoveryPostgresSnapshot
         var components = list.ToArray();
         var verified = new CachedActivation(
             json,
-            JsonMarshal.GetRawUtf8Value(tenantElement).ToArray(),
-            JsonMarshal.GetRawUtf8Value(graphElement).ToArray(),
-            JsonMarshal.GetRawUtf8Value(identityElement).ToArray(),
-            JsonMarshal.GetRawUtf8Value(captured).ToArray(),
+            [],
+            [],
+            [],
+            [],
             components);
         if (VerifiedActivations.Count < MaxCachedActivations)
         {
             VerifiedActivations.TryAdd(key, verified);
         }
 
-        lastVerifiedActivation = verified;
         return components;
     }
 

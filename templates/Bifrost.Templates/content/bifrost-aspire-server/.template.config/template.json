@@ -1,0 +1,29 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "Levelup Software",
+  "classifications": [
+    "Bifrost",
+    "Aspire",
+    "Server",
+    "Workflow",
+    "Cloud"
+  ],
+  "identity": "LevelUp.Bifrost.Templates.AspireServer",
+  "name": "Bifrost .NET Aspire Server Starter",
+  "shortName": "bifrost-aspire-server",
+  "sourceName": "BifrostServerStarter",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "solution"
+  },
+  "symbols": {
+    "BifrostVersion": {
+      "type": "parameter",
+      "datatype": "string",
+      "defaultValue": "4.2.0",
+      "replaces": "4.2.0",
+      "description": "The LevelUp.Bifrost package version to reference."
+    }
+  }
+}

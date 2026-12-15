@@ -1,9 +1,122 @@
 ---
-title: "Declare a service workflow with named routes"
+title: "Declare a workflow with a plan or named routes"
 description: "Use C# properties to declare a portable service, then connect its nodes with typed routes."
 ---
 
-Start a new portable workflow with a property-authored catalog. Version 4.0 compiles fixed catalogs from properties. A property-authored workflow has two parts. The node properties describe the work. One `Define` method connects them. The Bifrost service generator compiles both into the versioned service graph used by both local execution and durable hosts.
+For the application that runs a declaration, see [Start, reconnect and observe a workflow](../workflow-consumption/). Declare a versioned `WorkflowSignal<TPayload>` once and pass it to both `AwaitSignal` in the plan and `SignalAsync` on the run.
+
+## Start with a plan
+
+Import `Bifrost.Services` and `Bifrost.Services.Routes`. Use a collection expression for a sequence with local branches. For a network of shared destinations, see the named routes below. Both compile to the same portable model.
+
+<!-- snippet: invoice-authoring -->
+```csharp
+public sealed record InvoiceState(string Id, DateTimeOffset Deadline, string Status = "issued", string? MessageId = null);
+
+public sealed record Reminder(string InvoiceId);
+
+public sealed record Delivery(string MessageId);
+
+[Service("billing")]
+[IncludesWorkflow<RemindCustomer>]
+public static partial class Billing
+{
+    public static Pool Mail { get; } = new("mail");
+
+    public static Job<Reminder, Delivery> Send { get; } = new("send", 1)
+    {
+        Pool = Mail,
+        Recovery = JobRecovery.Idempotent,
+    };
+}
+
+[Workflow("remind", 1, "invoice.v1")]
+public sealed class RemindCustomer : Workflow<InvoiceState>
+{
+    public override WorkflowPlan<InvoiceState> Flow =>
+    [
+        Dispatch(Billing.Send,
+            request: static s => new Reminder(s.Id),
+            deadline: static s => s.Deadline,
+            onSuccess: static (s, receipt) => s with { Status = "sent", MessageId = receipt.MessageId },
+            onReviewRequired: static (s, _) => s with { Status = "awaiting-review" },
+            retry: Retry.UpTo(3)),
+        Finish("done"),
+    ];
+}
+```
+
+`Dispatch` describes work. Only a host starts it. Keep declarations synchronous and reserve names such as `StartWorkflowAsync` for operations. The architecture tests check the authoring vocabulary in `eng/api/workflow-vocabulary.yml` including existing route exceptions.
+
+### Preserve identities when migrating
+
+A single dispatch takes its key from the job. Give **every** occurrence an explicit key when repeating a job (BF115). The compiler derives each inline binding ID from the workflow name and version, occurrence key and parameter role. Moving files, formatting and renaming parameters leave these IDs stable. Changing the job name can change an inferred key.
+
+For a deployed plan, carry over each previous binding ID. For example, replace a deadline method with the following argument.
+
+```csharp
+deadline:
+    [Binding("invoice.deadline")]
+    static (s) => s.Deadline,
+```
+
+Compare canonical JSON and graph digests before rollout. Keep the prior coordinator activation available for pinned runs. Binding IDs describe the interface. Changing a binding implementation can change the activation even when the graph is identical.
+
+| Example | Explicit visit keys | Binding attributes | Named binding methods | Nested policy arguments |
+| --- | ---: | ---: | ---: | ---: |
+| Full invoice before migration | 6 | 9 | 9 | 1 |
+| Full invoice with existing IDs | 5 | 9 | 1 | 0 |
+| New two-visit reminder above | 1 | 0 | 0 | 0 |
+| Three dispatches and silent finish, original control | 4 | 4 | 4 | 0 |
+
+Both concise examples replace a nested policy with one direct retry argument. The full example in `samples/Bifrost.SleepAndSignals` keeps one named method so inline lambdas and named bindings appear together. The workflow and sender share `ReminderCatalog.PaymentReceived`, a `WorkflowSignal<PaymentReceived>` that pairs `billing.payment-received` with the version 1 payload contract. When migrating, verify that the compiled signal name, payload schema, version, timeout and delivery trace stay the same. A waiting invoice cannot establish dispatch-only kernel eligibility. For #528, compare the three-dispatch control with identical route and host settings on both adapters.
+
+### Keep decisions deterministic
+
+Use static expression lambdas for projections, recorded deadlines and immutable updates. The compiler checks operations including source and built-in Bifrost workflow record properties, positional record construction, `with`, built-in arithmetic and comparisons, conditional expressions and supported `TimeSpan.From…` factories. BF114 points to unsupported expressions such as a captured variable, an arbitrary call, current time or a random ID. Record outside inputs in jobs. Keep existing static binding methods for reviewed logic beyond this subset.
+
+Spread a plan property with `..Prepare` to inline visits in order. Reuse a linear fragment with `..Scope("left", Prepare)` and `..Scope("right", Prepare)`. Limit expanded fragment bodies to 4,096 entries per workflow, counting nested spreads. Cycles, dynamic sequences, duplicate keys and unreachable tails are errors. Use `Call` for a separately identified child workflow.
+
+Choose a destination with a static switch expression or a named selector. List each enum value once and give its route a stable label. This keeps C# pattern matching in the selector and route descriptions in the plan. The final case supplies the portable fallback. Guarded switch arms and incomplete route sets are rejected.
+
+```csharp
+Branch("decision", Choose,
+[
+    When(Destination.Accept, "authorized", [Finish("approved")]),
+    When(Destination.Decline, "declined", [Finish("refused")]),
+    When(Destination.Review, "requires-review", [Finish("manual")]),
+])
+```
+
+A declined payment succeeds as a job and commits the decision. An attempt failure follows the retry and failure policy. `Retry.UpTo(3)` allows three calls including the first. Use 1–32 attempts and a fixed delay between zero and 4,294,967,294 milliseconds. Multiple attempts require an idempotent job. Use either `retry` or `policy.Retry`.
+
+For complex outcomes, supply `reduce: Apply` with a named static binding. Switch directly on `DispatchOutcome<T>` in the method's expression body. Handle `Succeeded`, `Failed`, `Cancelled`, `Superseded` and `ReviewRequired` with unguarded type patterns. A discard alone cannot cover a missing case. Each case uses the existing callback edge and the binding prefix plus its role, such as `payment.apply:onSuccess`. Keep simple named callbacks when only one or two paths update state. Routing and compensation stay on the dispatch.
+
+For workflow dispatch and compensation, the retry check also applies to
+hand-built graphs and imported declarations. Give each explicit timeout a
+positive duration. An approval timeout keeps its own decision in the receipt
+and follows the rejected edge.
+
+Keep inline expressions within the supported deterministic subset. Move a
+custom conversion, getter or copy operation to a named binding with a stable
+identity. Check every generated role after the change. Register versioned
+readers for nested decisions, including those reached through collections,
+serialized fields and signal payloads. Host preflight checks the actual JSON
+contract and refuses opaque converters it cannot verify.
+
+### Read outcomes on both targets
+
+The Contracts package owns admission, terminal completion and business case serialization. `WorkflowStartResult.Accepted` carries a receipt and replay flag. `Rejected` carries a reason. Only `WorkflowCompletion<TState>` describes terminal success, failure, cancellation or supersession. Approval and signal delivery can still be pending. Cancellation requests can race with completion and recovery can resume work. These operations keep their existing contracts.
+
+C# 15 consumers on .NET 11 can exhaustively match the closed families. On .NET 10 use the corresponding abstract records with a defensive fallback. Existing binaries can load, but recompiling an external derived admission record on .NET 11 fails with CS9382. Use composition for application-specific metadata.
+
+For business data, register a `WorkflowUnionConverter<TUnion>` with explicit stable tags, versioned schemas, case-sensitive JSON metadata and validation for each case. Use a C# 15 union or a .NET 10 value wrapper with the same case records. Both read this decision.
+
+```json
+{"version":1,"tag":"declined","schema":"payment.declined.v1","value":{"reason":"insufficient-funds"}}
+```
+
+Unknown versions, null or default cases, extra fields and tag/schema mismatches fail closed. Retain old readers when evolving a schema. The independent fixtures in `contracts/tests/payment-union.json` include a retained checkpoint. Existing payloads and storage layouts stay unchanged.
 
 ## Read a repair route
 

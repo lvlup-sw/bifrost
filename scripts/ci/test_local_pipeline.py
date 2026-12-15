@@ -169,6 +169,26 @@ steps:
 class RepositoryPipelineTests(unittest.TestCase):
     """The local-CI parity guard: every Buildkite PR step has a local twin that local.sh runs in the step's own image."""
 
+    def test_workflow_changes_run_in_the_matching_local_and_ci_steps(self):
+        text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
+        for key, command, paths in [
+            ('quality', 'scripts/ci/quality.sh', [
+                'eng/api/workflow-vocabulary.yml', 'scripts/ci/workflow-vocabulary.py',
+                'tests/Shared/WorkflowVocabularyChecker.cs', 'src/Bifrost/Services/Workflow.cs',
+                'contracts/Bifrost.Contracts.csproj',
+            ]),
+            ('package-consumers', 'scripts/ci/durable-validation.sh installed-with-consumers', [
+                'tests/Bifrost.Contracts.Tests/PaymentUnionTests.cs',
+                'samples/Bifrost.SleepAndSignals/InvoiceReminderWorkflow.cs',
+            ]),
+        ]:
+            for path in paths:
+                with self.subTest(path=path):
+                    step, = (s for s in lp.plan(lp.parse(text, [path])) if s['key'] == key)
+                    self.assertFalse(step['skip'])
+                    self.assertFalse(step['soft_fail'])
+                    self.assertIn(command, step['commands'])
+
     def test_every_step_resolves(self):
         text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
         steps = lp.plan(lp.parse(text, ['src/Bifrost/Bifrost.csproj']), run_all=True)

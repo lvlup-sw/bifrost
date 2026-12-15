@@ -17,7 +17,12 @@
     BasileusConsumedSurfaceTests.cs file header.
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- Select the consumer TFM independently for each isolated package verification. -->
+    <BasileusSmokeTargetFramework Condition="'$(BasileusSmokeTargetFramework)' == ''">net10.0</BasileusSmokeTargetFramework>
+    <TargetFramework>$(BasileusSmokeTargetFramework)</TargetFramework>
+    <WarningsAsErrors>$(WarningsAsErrors);CS8509</WarningsAsErrors>
+    <BifrostServiceRole>Coordinator</BifrostServiceRole>
+    <DefineConstants>$(DefineConstants);PAYMENT_SAMPLE</DefineConstants>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
@@ -41,6 +46,11 @@
 
   <ItemGroup>
     <Compile Include="BasileusConsumedSurfaceTests.cs" />
+    <Compile Include="WorkflowAuthoringTests.cs" />
+    <Compile Include="WorkflowConsumptionTests.cs" />
+    <Compile Include="../../../samples/Bifrost.SleepAndSignals/InvoiceReminderWorkflow.cs" Link="InvoiceReminderWorkflow.cs" />
+    <Compile Include="../../Bifrost.Contracts.Tests/PaymentUnionTests.cs" Link="PaymentUnionTests.cs" />
+    <None Include="../../../contracts/tests/payment-union.json" Link="payment-union.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
@@ -52,6 +62,12 @@
     <PackageReference Include="LevelUp.Bifrost.Agents" Version="[$(BasileusSmokeAgentsVersion)]" />
     <PackageReference Include="TUnit" Version="1.90.6" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="11.1.0" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
   </ItemGroup>
+
+  <Target Name="RequireBasileusConsumerTarget" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(TargetFramework)' != '$(BasileusSmokeTargetFramework)' Or ('$(TargetFramework)' != 'net10.0' And '$(TargetFramework)' != 'net11.0')"
+           Text="Expected an exact Basileus smoke target, got $(TargetFramework) for $(BasileusSmokeTargetFramework)." />
+  </Target>
 
 </Project>

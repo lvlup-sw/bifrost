@@ -384,6 +384,11 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         var job = definition.Job(jobName, 1, number, number).In(pool);
+        if (supervisedRetry)
+        {
+            job.Recovery(JobRecovery.Idempotent);
+        }
+
         if (dependency is not null)
         {
             job.RequiresDependency(dependency);
@@ -618,6 +623,23 @@ public sealed partial class WorkflowCoordinatorTests
             return await documents.Query<WorkflowRunDocument>().Where(item => item.Run.Scope == scopeId).SingleOrDefaultAsync();
         }
 
+        public async Task<WorkflowRunDocument?> ReadRunOrKernelAsync(WorkflowRunIdentity run)
+        {
+            if (await this.ReadRunAsync(run) is { } doc)
+            {
+                return doc;
+            }
+
+            var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+                inspector,
+                run.Tenant,
+                run.Workflow.Name,
+                run.Workflow.Version,
+                run.Scope,
+                CancellationToken.None);
+            return kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+        }
+
         public Task<long> CountTenantPendingAsync(string tenant) =>
             this.ReadAllocationAsync((owner, tx) => owner.ReadTenantPendingAsync(tx, pool, tenant));
 
@@ -701,7 +723,8 @@ public sealed partial class WorkflowCoordinatorTests
             string? coordinatorArtifact = null, WorkflowActivation? retained = null,
             Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customBindings = null,
             bool productionFastPath = false, Func<int, JobAttemptContext, CancellationToken, ValueTask<int>>? inProcessWorker = null,
-            Func<DurableJobRoute, DurableJobRoute>? configureRoute = null, CompiledService? retainedService = null)
+            Func<DurableJobRoute, DurableJobRoute>? configureRoute = null, CompiledService? retainedService = null,
+            bool useWorkflowKernel = false)
         {
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
@@ -859,7 +882,19 @@ public sealed partial class WorkflowCoordinatorTests
                         hosted = [.. hosted, Check(RoleArtifacts.Requirements(retainedService.Dispatcher)), Check(RoleArtifacts.Requirements(retainedService.Worker))];
                     }
 
-                    options.UseBifrostDurableWorkflow(connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" }, hosted);
+                    if (useWorkflowKernel)
+                    {
+                        options.UseBifrostDurableWorkflow(
+                            connection,
+                            new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
+                            workflowOptions => workflowOptions.UseWorkflowKernel = true,
+                            hosted);
+                    }
+                    else
+                    {
+                        options.UseBifrostDurableWorkflow(connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" }, hosted);
+                    }
+
                     if (polling is null)
                     {
                         options.UseBifrostWorkflowSupervisor();

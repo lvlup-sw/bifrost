@@ -1,0 +1,36 @@
+{
+  "valid": [
+    {"version":1,"tag":"authorized","schema":"payment.authorized.v1","value":{"authorizationId":"auth-1"}},
+    {"version":1,"tag":"declined","schema":"payment.declined.v1","value":{"reason":"insufficient-funds"}},
+    {"version":1,"tag":"requires-review","schema":"payment.requires-review.v1","value":{"reviewId":"review-1"}}
+  ],
+  "retained": {
+    "invoiceId": "old-42",
+    "decision": {"value":{"authorizationId":"auth-42"},"schema":"payment.authorized.v1","tag":"authorized","version":1}
+  },
+  "whitespaceRule": "At least one code point outside Unicode White_Space. U+0085 is whitespace and U+FEFF is not.",
+  "nonBlank": [
+    {"version":1,"tag":"declined","schema":"payment.declined.v1","value":{"reason":"\uFEFF"}}
+  ],
+  "invalid": [
+    {"version":1,"tag":"declined","schema":"payment.declined.v1","value":{"reason":"\u0085"}},
+    null,
+    {},
+    {"tag":"authorized","schema":"payment.authorized.v1","value":{"authorizationId":"auth-1"}},
+    {"version":2,"tag":"authorized","schema":"payment.authorized.v1","value":{"authorizationId":"auth-1"}},
+    {"version":1.5,"tag":"authorized","schema":"payment.authorized.v1","value":{"authorizationId":"auth-1"}},
+    {"version":"1","tag":"authorized","schema":"payment.authorized.v1","value":{"authorizationId":"auth-1"}},
+    {"version":1,"tag":"Authorized","schema":"payment.authorized.v1","value":{"authorizationId":"auth-1"}},
+    {"version":1,"tag":"unavailable","schema":"payment.unavailable.v1","value":{"reason":"transport failure"}},
+    {"version":1,"tag":"declined","schema":"payment.authorized.v1","value":{"reason":"denied"}},
+    {"version":1,"tag":"declined","schema":"payment.declined.v2","value":{"reason":"denied"}},
+    {"version":1,"tag":"declined","schema":"payment.declined.v1","value":null},
+    {"version":1,"tag":"declined","schema":"payment.declined.v1","value":{"reason":null}},
+    {"version":1,"tag":"declined","schema":"payment.declined.v1","value":{"reason":12}},
+    {"version":1,"tag":"declined","schema":"payment.declined.v1","value":{"Reason":"denied"}},
+    {"version":1,"tag":"requires-review","schema":"payment.requires-review.v1","value":{}},
+    {"version":1,"tag":"requires-review","schema":"payment.requires-review.v1","value":{"reviewId":" "}},
+    {"version":1,"tag":"authorized","schema":"payment.authorized.v1","value":{"authorizationId":"auth-1","extra":"field"}},
+    {"version":1,"tag":"authorized","schema":"payment.authorized.v1","value":{"authorizationId":"auth-1"},"extra":true}
+  ]
+}

@@ -21,11 +21,20 @@ internal sealed class DurableCapacityWakes(IEnumerable<HostActivationCheck> regi
         PostgresAllocator allocator, SupervisorRefillSlot? slot,
         CancellationToken cancellationToken)
     {
-        await using var pending = new NpgsqlCommand(ExistsPoolPendingSql, context.Transaction.Connection, context.Transaction);
-        pending.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = source.Route.Pool });
-        if (await pending.ExecuteScalarAsync(cancellationToken) is not true)
+        string pool = source.Route.Pool;
+        if (context.PoolsWithoutPending?.Contains(pool) == true)
         {
             return;
+        }
+
+        await using (var pending = new NpgsqlCommand(ExistsPoolPendingSql, context.Transaction.Connection, context.Transaction))
+        {
+            pending.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+            if (await pending.ExecuteScalarAsync(cancellationToken) is not true)
+            {
+                (context.PoolsWithoutPending ??= new HashSet<string>(StringComparer.Ordinal)).Add(pool);
+                return;
+            }
         }
 
         if (context.BatchDispatch && this.routes?.GetBatchLimits(source.Route.Pool) is not null)

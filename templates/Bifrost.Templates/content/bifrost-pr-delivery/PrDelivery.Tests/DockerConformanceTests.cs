@@ -26,11 +26,31 @@ public sealed class DockerConformanceTests
         public override Task<bool> ShouldSkip(TestRegisteredContext context) =>
             Task.FromResult(!EngineAvailable() && Environment.GetEnvironmentVariable("DELIVERY_DOCKER_TESTS") != "required");
 
-        /// <summary>Asks the Docker CLI for the server version, so <c>DOCKER_HOST</c> and the current context apply.</summary>
+        /// <summary>Checks both the backend's default Engine socket and the Docker CLI.</summary>
         private static bool EngineAvailable()
         {
+            var endpoint = DockerWorkerIsolationOptions.DefaultEndpoint;
             try
             {
+                if (endpoint.Scheme == "npipe")
+                {
+                    using var pipe = new System.IO.Pipes.NamedPipeClientStream(".", endpoint.Segments[^1], System.IO.Pipes.PipeDirection.InOut);
+                    pipe.Connect(2000);
+                }
+                else
+                {
+                    if (!File.Exists(endpoint.AbsolutePath))
+                    {
+                        return false;
+                    }
+
+                    using var socket = new System.Net.Sockets.Socket(
+                        System.Net.Sockets.AddressFamily.Unix,
+                        System.Net.Sockets.SocketType.Stream,
+                        System.Net.Sockets.ProtocolType.Unspecified);
+                    socket.Connect(new System.Net.Sockets.UnixDomainSocketEndPoint(endpoint.AbsolutePath));
+                }
+
                 using var probe = Process.Start(new ProcessStartInfo("docker", ["version", "--format", "{{.Server.Version}}"])
                 {
                     RedirectStandardOutput = true,
@@ -44,7 +64,7 @@ public sealed class DockerConformanceTests
 
                 return probe.ExitCode == 0;
             }
-            catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or System.Net.Sockets.SocketException or IOException or TimeoutException)
             {
                 return false;
             }

@@ -5,12 +5,14 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="TUnit" />
     <CompilerVisibleProperty Include="BifrostServiceRole" />
     <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../../src/Bifrost/Bifrost.csproj" />
     <ProjectReference Include="../../src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj" />
     <ProjectReference Include="../../src/Bifrost.Client/Bifrost.Client.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
     <ProjectReference Include="../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
     <ProjectReference Include="../../src/Bifrost.Durable.Redis/Bifrost.Durable.Redis.csproj" />
     <ProjectReference Include="../../src/Bifrost.Quartz/Bifrost.Quartz.csproj" />
@@ -23,6 +25,9 @@
     <ProjectReference Include="../../src/Bifrost.Ontology.MCP.Hosting/Bifrost.Ontology.MCP.Hosting.csproj" />
     <ProjectReference Include="../../src/Bifrost.Agents/Bifrost.Agents.csproj" />
     <ProjectReference Include="../../src/Bifrost.Agents.AgentFramework/Bifrost.Agents.AgentFramework.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Agents.AgentFramework.Npgsql/Bifrost.Agents.AgentFramework.Npgsql.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Server/Bifrost.Server.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Server.Sdk/Bifrost.Server.Sdk.csproj" />
     <ProjectReference Include="../../src/Bifrost.Testing/Bifrost.Testing.csproj" />
     <ProjectReference Include="../../src/Bifrost.Schema/Bifrost.Schema.csproj" />
     <ProjectReference Include="../../src/Bifrost.WorkerRunner.Hosting/Bifrost.WorkerRunner.Hosting.csproj" />

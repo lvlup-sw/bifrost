@@ -138,3 +138,30 @@ missed counts and occurrence statuses are separate notices. A delivered
 occurrence means admission succeeded. Its subsequent handler result belongs
 to the work receipt. Service-wide scheduler faults use `ObserveFaults` and
 carry the exception type. The event log lives in the local host process.
+
+## Cut over workflow admission and signal readers
+
+1. Inventory deliveries by tenant, workflow and activation. Count missing
+   admission versions, receipts and retained reader artifacts. Match each
+   active wait to its original executable, reader digests and settings.
+   Preserve the stored graph, activation ID and run ID. Keep old deployments
+   available for unresolved waits.
+2. Rehearse the upgrade on a copy of retained data. Reopen runs by ID and
+   compare their state and terminal history before enabling traffic. Inspect
+   first-invocation nulls separately. Progress cannot establish an admission
+   fact. For an unprovable legacy receipt, expect a conflict and reconcile
+   from the business record. Drain these retries before cutover.
+3. Deploy compatible readers with writes paused. Remove older hosts from
+   both admission and replay traffic. Verify routing and drain in-flight
+   starts before enabling the new writers. An older reader can return a
+   later invocation for a versioned delivery that originally had none.
+   A rolling deployment with both versions serving retries is unsafe.
+4. Require the package owner's disposition of the .NET 11 subclass break.
+   Verify a matching, unused Contracts pair version and publish that pair
+   before dependent packages. Keep a fallback for results from legacy
+   plugins. Verify both consumer targets against the exact archives.
+5. Stop admissions on affected activations if receipts, history, effects,
+   graph or reader identity disagree, or a required target is missing.
+   Preserve committed data and compatible readers. Restore traffic only
+   to a build proven to read every written format. An old producer that
+   reconstructs receipts from progress is unsafe for rollback.

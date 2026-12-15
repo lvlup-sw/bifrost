@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""Interleaved A/B runner for the #528 gate campaign.
+
+Runs two or more bench arms alternately on one fresh, CPU-pinned PostgreSQL 16 store, records the store's fdatasync
+latency before and after, and applies the campaign's decision rule (docs/plans/2026-12-11-issue-528-gate-campaign.md,
+section 3) against the first arm.
+
+An arm is a directory with one subdirectory per published bench (BifrostWorkflowBench/, BifrostServerBench/,
+BifrostBench/), plus optional environment variables, so a configuration experiment (for example a GC setting) is
+the same directory with different variables:
+
+    ab.py --arm base=/bench/base --arm cand=/bench/new \
+          --arm gen0=/bench/new:DOTNET_GCgen0size=0x4000000 \
+          --cells emb:2048,srv:2048 --rounds 3 --out results/2026-12-12-s1
+
+Cells:
+    emb:N          embedded 3-step workflows   (BifrostWorkflowBench <conn> N)
+    srv:N          server HTTP/2 3-step workflows (BifrostServerBench <conn> workflow N)
+    srvinproc:N    server kernel, in-process steps, no HTTP (BifrostServerBench <conn> workflow-inproc N)
+    srvdrain:N     server HTTP/2 drain          (BifrostServerBench <conn> drain N)
+    drain:MODE:POLICY:N  embedded dispatch drain (BifrostBench <conn> MODE POLICY N)
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime
+import json
+import os
+import statistics
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import compare  # noqa: E402  (shares the store and pinning code with the full suite)
+
+MIN_GAIN = 0.03
+NOISE_MULTIPLE = 2.0
+GUARD_REGRESSION = 0.03
+
+
+@dataclass
+class Arm:
+    name: str
+    directory: Path
+    env: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class Cell:
+    label: str
+    dll: str
+    args: list[str]
+    higher_is_better: bool = True
+    metric: str = "drain_per_s"
+
+
+def parse_arm(text: str) -> Arm:
+    name, _, rest = text.partition("=")
+    if not name or not rest:
+        raise argparse.ArgumentTypeError(f"--arm expects NAME=DIR[:KEY=VAL,...], got {text!r}")
+    directory, _, env_text = rest.partition(":")
+    env: dict[str, str] = {}
+    for pair in filter(None, env_text.split(",")):
+        key, _, value = pair.partition("=")
+        env[key] = value
+    path = Path(directory).resolve()
+    if not path.is_dir():
+        raise argparse.ArgumentTypeError(f"arm {name}: {path} is not a directory")
+    return Arm(name, path, env)
+
+
+def parse_cell(text: str) -> Cell:
+    parts = text.split(":")
+    kind = parts[0]
+    if kind == "emb" and len(parts) == 2:
+        return Cell(text, "BifrostWorkflowBench.dll", [parts[1]])
+    if kind == "srv" and len(parts) == 2:
+        return Cell(text, "BifrostServerBench.dll", ["workflow", parts[1]])
+    if kind == "srvinproc" and len(parts) == 2:
+        return Cell(text, "BifrostServerBench.dll", ["workflow-inproc", parts[1]])
+    if kind == "srvdrain" and len(parts) == 2:
+        return Cell(text, "BifrostServerBench.dll", ["drain", parts[1]])
+    if kind == "drain" and len(parts) == 4:
+        return Cell(text, "BifrostBench.dll", [parts[1], parts[2], parts[3]])
+    raise argparse.ArgumentTypeError(f"unknown cell {text!r}")
+
+
+def fdatasync_usecs(pg: compare.Postgres) -> float | None:
+    """Median-free single sample of 8 kB fdatasync latency on the store's data volume."""
+    probe = subprocess.run(
+        [pg.engine, "exec", pg.cid, "pg_test_fsync", "-s", "2", "-f", "/var/lib/postgresql/data/ab_fsync.tmp"],
+        capture_output=True,
+        text=True,
+    )
+    in_single = False
+    for line in probe.stdout.splitlines():
+        if "one 8kB write" in line:
+            in_single = True
+            continue
+        if in_single and line.strip().startswith("fdatasync"):
+            parts = line.split()
+            try:
+                return float(parts[3])
+            except (IndexError, ValueError):
+                return None
+    return None
+
+
+def last_row(path: Path) -> dict[str, str] | None:
+    if not path.exists():
+        return None
+    with path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    return rows[-1] if rows else None
+
+
+def with_warmup(cell: Cell, warmup: str) -> list[str]:
+    """Prepends warm-up depths to the cell's depth argument; the bench runs them in the same process and the last
+    CSV row is the measured cell."""
+    if not warmup:
+        return cell.args
+    return [*cell.args[:-1], f"{warmup},{cell.args[-1]}"]
+
+
+def run_cell(arm: Arm, cell: Cell, pg: compare.Postgres, out: Path, rnd: int, worker_cpus: str, timeout: int, warmup: str = "") -> dict[str, object]:
+    # Each bench is published to its own folder (ARM/BifrostWorkflowBench/...), because the benches pin different
+    # Microsoft.Extensions versions and one shared output folder would mix them.
+    dll = arm.directory / Path(cell.dll).stem / cell.dll
+    if not dll.exists():
+        dll = arm.directory / cell.dll
+    if not dll.exists():
+        raise FileNotFoundError(f"arm {arm.name} has no {cell.dll} in {arm.directory}")
+    safe = cell.label.replace(":", "-")
+    csv_path = out / f"{arm.name}.{safe}.r{rnd}.csv"
+    log_path = out / f"{arm.name}.{safe}.r{rnd}.log"
+    worker_count = len(compare.parse_cpuset(worker_cpus))
+    env = {**os.environ, "DOTNET_PROCESSOR_COUNT": str(worker_count), **arm.env}
+    cmd = ["taskset", "-c", worker_cpus, "dotnet", str(dll), pg.conn, *with_warmup(cell, warmup), str(csv_path)]
+    started = time.monotonic()
+    with log_path.open("w", encoding="utf-8") as log:
+        result = subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=timeout, check=False)
+    row = last_row(csv_path) or {}
+    depth = cell.args[-1]
+    workflow = cell.label.startswith(("emb:", "srv:", "srvinproc:"))
+    qualified = row.get("jobs") == depth and (
+        not workflow or "completed_workflows" not in row or row.get("completed_workflows") == depth
+    )
+    record: dict[str, object] = {
+        "arm": arm.name,
+        "cell": cell.label,
+        "round": rnd,
+        "exit": result.returncode or (0 if qualified else 1),
+        "qualified": qualified and result.returncode == 0,
+        "wall_s": round(time.monotonic() - started, 2),
+        **row,
+    }
+    return record
+
+
+def summarize(records: list[dict[str, object]], arms: list[Arm], cells: list[Cell]) -> tuple[list[dict[str, object]], list[str]]:
+    lines: list[str] = []
+    summary: list[dict[str, object]] = []
+    base = arms[0].name
+    for cell in cells:
+        per_arm: dict[str, list[float]] = {}
+        for arm in arms:
+            values = [
+                float(r[cell.metric])
+                for r in records
+                if r["arm"] == arm.name and r["cell"] == cell.label and r.get("exit") == 0 and r.get(cell.metric) not in (None, "")
+            ]
+            per_arm[arm.name] = values
+        cvs = [statistics.pstdev(v) / statistics.mean(v) for v in per_arm.values() if len(v) >= 2 and statistics.mean(v) > 0]
+        noise = max(cvs) if cvs else 0.0
+        base_values = per_arm.get(base, [])
+        base_median = statistics.median(base_values) if base_values else float("nan")
+        for arm in arms:
+            values = per_arm[arm.name]
+            if not values:
+                lines.append(f"{cell.label:22} {arm.name:14} no successful rounds")
+                continue
+            median = statistics.median(values)
+            ratio = median / base_median if base_median else float("nan")
+            gain = (ratio - 1.0) if cell.higher_is_better else (1.0 - ratio)
+            if arm.name == base:
+                decision = "baseline"
+            elif min(len(values), len(base_values)) < 2:
+                decision = "too-few-rounds"
+            elif gain >= MIN_GAIN and gain >= NOISE_MULTIPLE * noise:
+                decision = "keep"
+            elif gain <= -GUARD_REGRESSION:
+                decision = "regress"
+            else:
+                decision = "no-signal"
+            row = {
+                "cell": cell.label,
+                "arm": arm.name,
+                "n": len(values),
+                "median": round(median, 2),
+                "min": round(min(values), 2),
+                "max": round(max(values), 2),
+                "spread": round(max(values) / min(values), 3) if min(values) > 0 else None,
+                "ratio_vs_base": round(ratio, 4),
+                "session_cv": round(noise, 4),
+                "decision": decision,
+            }
+            extra = {}
+            for column in ("worker_cpu_ms_per_job", "store_cpu_ms_per_job", "wal_b_per_job", "stmts_per_job", "commits_per_job"):
+                col_values = [float(r[column]) for r in records if r["arm"] == arm.name and r["cell"] == cell.label and r.get(column) not in (None, "")]
+                if col_values:
+                    extra[column] = round(statistics.median(col_values), 3)
+            row.update(extra)
+            summary.append(row)
+            lines.append(
+                f"{cell.label:22} {arm.name:14} median {median:10.1f}  [{min(values):.1f}..{max(values):.1f}]  "
+                f"x{ratio:.3f}  cv {noise:.3f}  {decision:9}  "
+                + "  ".join(f"{k.replace('_per_job', '')}={v}" for k, v in extra.items())
+            )
+    return summary, lines
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--arm", action="append", type=parse_arm, required=True, help="NAME=DIR[:KEY=VAL,...]; the first arm is the baseline.")
+    parser.add_argument("--cells", required=True, help="Comma-separated cells, e.g. emb:2048,srv:2048.")
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--engine", default="podman")
+    parser.add_argument("--store-cpus", default="0,1")
+    parser.add_argument("--worker-cpus", default="2,3")
+    parser.add_argument("--store-data-dir", default=None, help="Host directory for the store's data files (local SSD or NVMe).")
+    parser.add_argument("--timeout", type=int, default=1200, help="Seconds per cell run.")
+    parser.add_argument(
+        "--warmup",
+        default="",
+        help="Comma-separated depths run first in the same process (e.g. 64 as compare.py does, or 2048,2048,2048 for steady state).",
+    )
+    parser.add_argument("--max-fsync-drift", type=float, default=0.25, help="Flag the session when fdatasync moves by more than this fraction.")
+    args = parser.parse_args()
+
+    if len(args.arm) < 2:
+        parser.error("give at least two arms")
+    names = [a.name for a in args.arm]
+    if len(set(names)) != len(names):
+        parser.error("arm names must be unique")
+    cells = [parse_cell(c) for c in args.cells.split(",") if c]
+
+    out = Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    compare.STORE_DATA_DIR = Path(args.store_data_dir).resolve() if args.store_data_dir else None
+    compare.POSTGRES_SETTINGS["wal_compression"] = "lz4"
+
+    session: dict[str, object] = {
+        "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "arms": [{"name": a.name, "dir": str(a.directory), "env": a.env} for a in args.arm],
+        "cells": [c.label for c in cells],
+        "rounds": args.rounds,
+        "warmup": args.warmup,
+        "store_cpus": args.store_cpus,
+        "worker_cpus": args.worker_cpus,
+        "store_data_dir": args.store_data_dir,
+        "lscpu_model": next((l.split(":", 1)[1].strip() for l in compare.capture(["lscpu"]).splitlines() if l.startswith("Model name")), ""),
+        "postgres_settings": compare.POSTGRES_SETTINGS,
+    }
+    records: list[dict[str, object]] = []
+    pg = compare.Postgres(args.engine, args.store_cpus, out)
+    try:
+        session["fdatasync_us_before"] = fdatasync_usecs(pg)
+        print(f"store {pg.conn.split(';')[1]}  fdatasync {session['fdatasync_us_before']} us", flush=True)
+        for rnd in range(1, args.rounds + 1):
+            # Alternate the arm order each round so neither arm always runs on a warmer store.
+            order = args.arm if rnd % 2 == 1 else list(reversed(args.arm))
+            for cell in cells:
+                for arm in order:
+                    record = run_cell(arm, cell, pg, out, rnd, args.worker_cpus, args.timeout, args.warmup)
+                    records.append(record)
+                    print(
+                        f"r{rnd} {cell.label:18} {arm.name:14} exit={record['exit']} "
+                        f"{cell.metric}={record.get(cell.metric, '-')} worker={record.get('worker_cpu_ms_per_job', '-')} "
+                        f"store={record.get('store_cpu_ms_per_job', '-')} wal={record.get('wal_b_per_job', '-')}",
+                        flush=True,
+                    )
+        session["fdatasync_us_after"] = fdatasync_usecs(pg)
+    finally:
+        pg.close()
+
+    before, after = session.get("fdatasync_us_before"), session.get("fdatasync_us_after")
+    drift = abs(after / before - 1.0) if isinstance(before, float) and isinstance(after, float) and before > 0 else None
+    session["fdatasync_drift"] = drift
+    session["valid"] = drift is not None and drift <= args.max_fsync_drift and all(r["qualified"] for r in records)
+    session["finished_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+    keys: list[str] = []
+    for record in records:
+        for key in record:
+            if key not in keys:
+                keys.append(key)
+    with (out / "ab.csv").open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=keys)
+        writer.writeheader()
+        writer.writerows(records)
+
+    summary, lines = summarize(records, args.arm, cells)
+    session["summary"] = summary
+    (out / "session.json").write_text(json.dumps(session, indent=2) + "\n", encoding="utf-8")
+    header = f"fdatasync {before} -> {after} us" + (f" (drift {drift:.0%})" if drift is not None else "")
+    if not session["valid"]:
+        header += "  ** SESSION INVALID: check disk drift and cell qualification **"
+    text = header + "\n" + "\n".join(lines) + "\n"
+    (out / "summary.txt").write_text(text, encoding="utf-8")
+    print(text, end="")
+    return 0 if session["valid"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -20,7 +20,7 @@
       "pool": "reservations",
       "inputSchema": "reserve.v1",
       "resultSchema": "reserve.v1",
-      "recovery": "Reconcile",
+      "recovery": "Idempotent",
       "handler": {
         "id": "reserve.release",
         "inputSchemas": [

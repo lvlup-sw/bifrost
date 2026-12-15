@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -6,7 +7,9 @@ using Bifrost.Services.Routes;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Bifrost.Execution.Scheduling;
+using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -119,6 +122,9 @@ public sealed class LocalExecutionOptions
 public sealed class BifrostServiceBuilder
 {
     private readonly Dictionary<JobKeyV1, LocalStartBinding> bindings = [];
+    private readonly LocalWorkflowJobs workflowJobs = new();
+    private bool local;
+    private ServiceDescriptor? defaultPrincipal;
     private readonly Lock gate = new();
     private IReadOnlyDictionary<JobKeyV1, LocalStartBinding>? frozen;
 
@@ -163,7 +169,13 @@ public sealed class BifrostServiceBuilder
         }
 
         var capabilities = options.Capabilities.Count == 0 ? null : options.Capabilities.ToFrozenSet(StringComparer.Ordinal);
+        var explicitPrincipal = this.Services.Any(item => !item.IsKeyedService && item.ServiceType == typeof(RemoteJobPrincipal));
         InProcessJobAccess.AddDefaults(this.Services);
+        if (!explicitPrincipal)
+        {
+            this.defaultPrincipal = this.Services.Last(item => !item.IsKeyedService && item.ServiceType == typeof(RemoteJobPrincipal));
+        }
+
         LocalExecutionRegistration.AddLocalExecution(this.Services, this.Service, this.Service.Worker, provider =>
         {
             InProcessJobAccess.Validate(this.Services);
@@ -184,6 +196,81 @@ public sealed class BifrostServiceBuilder
         this.Services.AddBifrostJobClient(this.Serializers);
         this.Services.AddScoped<IStandaloneJobCapabilities>(p => p.GetRequiredService<LocalStandaloneJobs>());
         this.Services.AddScoped<IJobCapabilities, ScopedJobCapabilities>();
+        this.local = true;
+        return this;
+    }
+
+    /// <summary>Registers typed local workflow operations using this service's handler and signal metadata.</summary>
+    /// <remarks>
+    /// Register an authenticated RemoteJobPrincipal and IJobStartPolicy before UseLocalExecution. The default
+    /// in-process job identity cannot start workflows. Resolve IWorkflowRunClient in the caller's scope.
+    /// Local snapshots expose the latest root state. History requires a durable host. A compensable dispatch
+    /// drains before cancellation unwinds committed visits. A compensable dispatch cannot set an attempt
+    /// timeout because the local pool discards results returned after timeout, leaving no visit to unwind.
+    /// Compensation on non-dispatch nodes and child workflows with their own compensation stack
+    /// are unsupported on this host. During graceful host shutdown, runs drain while the dispatcher
+    /// can still accept compensating jobs. The host shutdown deadline bounds the graceful drain.
+    /// Synchronous disposal initiates shutdown. Asynchronous disposal also awaits
+    /// active operations unless called from an operation that would wait on its own lease.
+    /// </remarks>
+    /// <typeparam name="TAccess">The scoped authorization policy for every operation.</typeparam>
+    /// <param name="bindings">The generated continuation bindings and signal readers for this catalog.</param>
+    /// <param name="capacity">Maximum retained runs per host and unique signals per run. Keys live until host disposal.</param>
+    /// <returns>This builder.</returns>
+    public BifrostServiceBuilder AddLocalWorkflows<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TAccess>(
+        IContinuationBindings bindings, int capacity = 4096)
+        where TAccess : class, IWorkflowRunAccess
+    {
+        ArgumentNullException.ThrowIfNull(bindings);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
+        if (!this.local || this.Services.Any(item => item.ServiceType == typeof(IWorkflowRunClient)))
+        {
+            throw new InvalidOperationException("Call UseLocalExecution then AddLocalWorkflows once for this service.");
+        }
+
+        var principal = this.Services.LastOrDefault(item => !item.IsKeyedService && item.ServiceType == typeof(RemoteJobPrincipal));
+        if (principal is null || principal == this.defaultPrincipal)
+        {
+            throw new InvalidOperationException("Register an authenticated RemoteJobPrincipal and an IJobStartPolicy before AddLocalWorkflows.");
+        }
+
+        if (this.Service.Transitions.Any(table => table.Nodes.Values.Any(node => node.Kind == NodeKind.Approval)))
+        {
+            throw new InvalidOperationException("Use LocalWorkflowRunner with an explicit approval handler for approval workflows.");
+        }
+
+        if (this.Service.Transitions.Any(table => table.Nodes.Values.Any(node =>
+            node.Compensation is not null && node.Kind != NodeKind.Dispatch)))
+        {
+            throw new InvalidOperationException("Local workflow compensation requires a dispatch node.");
+        }
+
+        foreach (var table in this.Service.Transitions)
+        {
+            foreach (var node in table.Nodes.Values)
+            {
+                if (node.Compensation is not null && node.Timeout is not null)
+                {
+                    throw new InvalidOperationException(
+                        $"Compensable dispatch '{node.Key}' in '{table.Key.Name}@{table.Key.Version}' cannot use an attempt timeout on the local host.");
+                }
+            }
+        }
+
+        var children = this.Service.Transitions.SelectMany(table => table.Nodes.Values)
+            .Where(node => node.Subworkflow is not null).Select(node => node.Subworkflow!.Workflow).ToHashSet();
+        if (this.Service.Transitions.Any(table => children.Contains(table.Key) && table.Nodes.Values.Any(node => node.Compensation is not null)))
+        {
+            throw new InvalidOperationException("A child workflow with compensation requires a durable host.");
+        }
+
+        var signals = new WorkflowSignalCatalog(this.Service, bindings);
+        signals.Validate();
+        LocalExecutionRegistration.DrainWorkflowsBeforeDispatcher(this.Services);
+        this.Services.AddScoped<IWorkflowRunAccess, TAccess>();
+        this.Services.AddSingleton(provider => new LocalWorkflowRegistry(this.Service, this.Serializers, bindings, signals,
+            this.workflowJobs, provider.GetRequiredService<LocalDispatcher>(), provider.GetService<TimeProvider>() ?? TimeProvider.System, capacity));
+        this.Services.AddScoped<IWorkflowRunClient, LocalWorkflowClient>();
         return this;
     }
 
@@ -249,15 +336,21 @@ public sealed class BifrostServiceBuilder
             throw new ArgumentException("Multiple local attempts require an explicitly idempotent job.", nameof(retry));
         }
 
-        var binding = new LocalStartBinding<TRequest, TResult>(new(declaration.Key, new(job.InputSchema), new(job.ResultSchema)),
-            route.Pool, declaration.Handler.Id, (JsonTypeInfo<TRequest>)this.Serializers.GetTypeInfo(typeof(TRequest)),
-            (JsonTypeInfo<TResult>)this.Serializers.GetTypeInfo(typeof(TResult)), handler, validate, retry, workClass);
+        var typed = new TypedJob<TRequest, TResult>(declaration.Key, new(job.InputSchema), new(job.ResultSchema));
+        var input = (JsonTypeInfo<TRequest>)this.Serializers.GetTypeInfo(typeof(TRequest));
+        var output = (JsonTypeInfo<TResult>)this.Serializers.GetTypeInfo(typeof(TResult));
+        HostPreflight.ValidateSerializerContract(input);
+        HostPreflight.ValidateSerializerContract(output);
+        var binding = new LocalStartBinding<TRequest, TResult>(typed, route.Pool, declaration.Handler.Id,
+            input, output, handler, validate, retry, workClass);
         lock (this.gate)
         {
             if (this.frozen is not null || !this.bindings.TryAdd(job.Key, binding))
             {
                 throw new InvalidOperationException("The worker catalog is frozen or this job already has a handler.");
             }
+
+            this.workflowJobs.Bind(typed, input, output);
         }
 
         return this;
@@ -276,6 +369,52 @@ public sealed class BifrostServiceBuilder
         {
             return this.frozen ??= this.bindings.ToDictionary();
         }
+    }
+}
+
+public static partial class LocalExecutionRegistration
+{
+    internal static void DrainWorkflowsBeforeDispatcher(IServiceCollection services)
+    {
+        for (int index = 0; index < services.Count; index++)
+        {
+            var descriptor = services[index];
+            if (!descriptor.IsKeyedService && descriptor.ServiceType == typeof(IHostedService) &&
+                descriptor.ImplementationFactory is Func<IServiceProvider, LocalStartup> create)
+            {
+                services[index] = ServiceDescriptor.Singleton<IHostedService>(provider =>
+                    new WorkflowStartup(create(provider), provider));
+                return;
+            }
+        }
+
+        throw new InvalidOperationException("Local workflow shutdown requires the local dispatcher lifecycle.");
+    }
+
+    private sealed class WorkflowStartup(LocalStartup dispatcher, IServiceProvider services) : IHostedLifecycleService
+    {
+        public Task StartingAsync(CancellationToken cancellationToken) => dispatcher.StartingAsync(cancellationToken);
+
+        public Task StartAsync(CancellationToken cancellationToken) => dispatcher.StartAsync(cancellationToken);
+
+        public Task StartedAsync(CancellationToken cancellationToken) => dispatcher.StartedAsync(cancellationToken);
+
+        public async Task StoppingAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                var registry = services.GetRequiredService<LocalWorkflowRegistry>();
+                await registry.DisposeAsync().AsTask().WaitAsync(cancellationToken);
+            }
+            finally
+            {
+                await dispatcher.StoppingAsync(cancellationToken);
+            }
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => dispatcher.StopAsync(cancellationToken);
+
+        public Task StoppedAsync(CancellationToken cancellationToken) => dispatcher.StoppedAsync(cancellationToken);
     }
 }
 

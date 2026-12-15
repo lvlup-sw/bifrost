@@ -92,6 +92,11 @@ public sealed partial class WorkflowEffectJournal
             var grant = await ReserveAsync(context, address, anchor.Outcome.WorkId, null, intent, Publication, cancellationToken);
             if (existing is null && grant.Disposition == WorkflowEffectDisposition.SendAuthorized)
             {
+                await using (var mat = Command(tx, "SELECT bifrost_allocation.materialize_virtual_outcome($1, $2)", address.Tenant, anchor.Outcome.WorkId))
+                {
+                    await mat.ExecuteScalarAsync(cancellationToken);
+                }
+
                 await using var insert = Command(tx, """
                     INSERT INTO bifrost_effects.publication_anchor
                         (tenant, case_id, workflow_id, workflow_revision, workflow_name, workflow_version,
@@ -161,23 +166,40 @@ public sealed partial class WorkflowEffectJournal
 
         var visit = await session.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken);
         var address = new DispatchAddress(run.Tenant, run.Scope, run.Generation, invocation);
-        if (visit?.Visit is not { Phase: DispatchPhase.Completed, WorkId: Guid workId, LastOutcomeRevision: > 0 } completed ||
-            completed.Intent.Run != run || completed.Intent.Address != address)
+        var observed = await allocator.ObserveVisitAsync(tx, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
+        if (visit is not null)
+        {
+            visit = WorkflowActivationStore.ReconcileVisit(visit, observed, document);
+            if (visit.Visit is not { Phase: DispatchPhase.Completed, WorkId: Guid visitedWorkId, LastOutcomeRevision: > 0 } completed ||
+                completed.Intent.Run != run || completed.Intent.Address != address)
+            {
+                return null;
+            }
+
+            var receipt = await allocator.FindOutcomeAsync(tx, address.Tenant, visitedWorkId, completed.LastOutcomeRevision, cancellationToken);
+            if (receipt?.Outcome is not { Kind: AllocationOutcomeKind.Succeeded, ResultReference: not null } success)
+            {
+                return null;
+            }
+
+            var result = await session.LoadAsync<WorkflowResultDocument>(WorkflowResultDocument.Key(visitedWorkId, receipt.Revision), cancellationToken);
+            return result is not null && result.Address == address && result.ActivationId == run.ActivationId &&
+                result.Schema == completed.Intent.ResultSchema && result.Digest == success.ResultReference &&
+                result.HasAuthenticDigest()
+                ? new(run, document.Revision, new(address, visitedWorkId, receipt.Revision))
+                : null;
+        }
+
+        if (observed is not { WorkId: Guid directWorkId, CurrentOutcome: { Revision: > 0, Outcome: { Kind: AllocationOutcomeKind.Succeeded, ResultReference: not null } directSuccess } directReceipt } ||
+            observed.VisitGeneration != run.Generation)
         {
             return null;
         }
 
-        var receipt = await allocator.FindOutcomeAsync(tx, address.Tenant, workId, completed.LastOutcomeRevision, cancellationToken);
-        if (receipt?.Outcome is not { Kind: AllocationOutcomeKind.Succeeded, ResultReference: not null } success)
-        {
-            return null;
-        }
-
-        var result = await session.LoadAsync<WorkflowResultDocument>(WorkflowResultDocument.Key(workId, receipt.Revision), cancellationToken);
-        return result is not null && result.Address == address && result.ActivationId == run.ActivationId &&
-            result.Schema == completed.Intent.ResultSchema && result.Digest == success.ResultReference &&
-            DurableOutcomeWriter.Digest(result.Json) == result.Digest
-            ? new(run, document.Revision, new(address, workId, receipt.Revision))
+        var directResult = await session.LoadAsync<WorkflowResultDocument>(WorkflowResultDocument.Key(directWorkId, directReceipt.Revision), cancellationToken);
+        return directResult is not null && directResult.Address == address && directResult.ActivationId == run.ActivationId &&
+            directResult.Digest == directSuccess.ResultReference && directResult.HasAuthenticDigest()
+            ? new(run, document.Revision, new(address, directWorkId, directReceipt.Revision))
             : null;
     }
 

@@ -133,7 +133,20 @@ public abstract class WorkflowFlowItem<TState>
     }
 
     /// <summary>Gets the stable portable key of this item.</summary>
-    public string Key { get; }
+    public string Key { get; private set; }
+
+    internal WorkflowFlowItem<TState> InScope(string scope)
+    {
+        if (this is not (WorkflowStepItem<TState> or WorkflowDelayItem<TState> or WorkflowCallItem<TState> or
+            WorkflowDispatchItem<TState> { IfFailed: null, IfCancelled: null, IfSuperseded: null, IfReviewRequired: null }))
+        {
+            throw new InvalidOperationException("Scope requires linear Step, Delay, Call or Dispatch items without redirects.");
+        }
+
+        var copy = (WorkflowFlowItem<TState>)MemberwiseClone();
+        copy.Key = PortableIdentity.RequireIdentifier(scope + ":" + Key);
+        return copy;
+    }
 
     /// <summary>Gets the optional visit policy applied to this item.</summary>
     public VisitPolicy<TState>? Policy { get; }
@@ -300,6 +313,7 @@ public sealed class WorkflowDispatchItem<TState, TRequest, TResult> : WorkflowDi
             successLabel,
             policy)
     {
+        Services.Retry.Validate(policy?.Retry, job.Recovery);
         Job = job;
         Request = request;
         OperationKey = operationKey;
@@ -718,6 +732,35 @@ public sealed class WorkflowSwitchCase<TState>
     public WorkflowPlan<TState> Flow { get; }
 }
 
+/// <summary>A typed branch destination with a stable portable label.</summary>
+/// <typeparam name="TState">The workflow state type.</typeparam>
+/// <typeparam name="TRoute">The enum returned by the branch selector.</typeparam>
+public sealed class WorkflowBranchCase<TState, TRoute>
+    where TRoute : struct, Enum
+{
+    internal WorkflowBranchCase(TRoute route, string label, WorkflowPlan<TState> flow)
+    {
+        ArgumentNullException.ThrowIfNull(flow);
+        if (flow.Count == 0)
+        {
+            throw new ArgumentException("Supply at least one item in each branch.", nameof(flow));
+        }
+
+        Route = route;
+        Label = PortableIdentity.RequireIdentifier(label);
+        Flow = flow;
+    }
+
+    /// <summary>Gets the selected business decision.</summary>
+    public TRoute Route { get; }
+
+    /// <summary>Gets the portable case label.</summary>
+    public string Label { get; }
+
+    /// <summary>Gets the flow for this decision.</summary>
+    public WorkflowPlan<TState> Flow { get; }
+}
+
 /// <summary>Selects a destination and optional custom label for a non-success dispatch outcome.</summary>
 /// <typeparam name="TState">The portable workflow state type.</typeparam>
 public sealed class WorkflowOutcomeTarget<TState>
@@ -830,6 +873,87 @@ public abstract class Workflow<TState> : IWorkflow<TState>
             ifReviewRequired,
             successLabel,
             policy);
+    }
+
+    /// <summary>Dispatches a typed catalog job using its job key as the occurrence key. Give every repeated job an explicit key.</summary>
+    /// <typeparam name="TRequest">The job request type.</typeparam>
+    /// <typeparam name="TResult">The job result type.</typeparam>
+    /// <param name="job">The catalog job reference.</param>
+    /// <param name="request">The static request projection.</param>
+    /// <param name="deadline">The static admission deadline projection.</param>
+    /// <param name="onSuccess">The static success state reducer.</param>
+    /// <param name="onFailure">The optional static failure state reducer.</param>
+    /// <param name="onCancelled">The optional static cancellation state reducer.</param>
+    /// <param name="onSuperseded">The optional static supersession state reducer.</param>
+    /// <param name="onReviewRequired">The optional static reconciliation state reducer.</param>
+    /// <param name="ifFailed">The optional destination for a failed dispatch.</param>
+    /// <param name="ifCancelled">The optional destination for a cancelled dispatch.</param>
+    /// <param name="ifSuperseded">The optional destination for a superseded dispatch.</param>
+    /// <param name="ifReviewRequired">The optional approval destination when reconciliation is required.</param>
+    /// <param name="successLabel">The optional custom label for the success transition.</param>
+    /// <param name="policy">The optional visit execution, compensation, context, and diagnostic policy.</param>
+    /// <param name="retry">A bounded retry budget, including the first attempt.</param>
+    /// <returns>The declared dispatch flow item.</returns>
+    protected static WorkflowDispatchItem<TState, TRequest, TResult> Dispatch<TRequest, TResult>(
+        Routes.Job<TRequest, TResult> job,
+        Func<TState, TRequest> request,
+        Func<TState, DateTimeOffset> deadline,
+        Func<TState, TResult, TState> onSuccess,
+        Func<TState, DispatchFailure, TState>? onFailure = null,
+        Func<TState, DispatchCancellation, TState>? onCancelled = null,
+        Func<TState, DispatchSupersession, TState>? onSuperseded = null,
+        Func<TState, DispatchReviewRequired, TState>? onReviewRequired = null,
+        WorkflowOutcomeTarget<TState>? ifFailed = null,
+        WorkflowOutcomeTarget<TState>? ifCancelled = null,
+        WorkflowOutcomeTarget<TState>? ifSuperseded = null,
+        WorkflowOutcomeTarget<TState>? ifReviewRequired = null,
+        string? successLabel = null,
+        VisitPolicy<TState>? policy = null,
+        RetryPolicy? retry = null) =>
+        Dispatch(
+            (job ?? throw new ArgumentNullException(nameof(job))).Key, job, request, operationKey: (Func<TState, OperationKey>?)null, deadline, onSuccess,
+            onFailure, onCancelled, onSuperseded, onReviewRequired, ifFailed, ifCancelled, ifSuperseded,
+            ifReviewRequired, successLabel, Retry.Apply(policy, retry));
+
+    /// <summary>Reduces all dispatch outcomes with one named static switch expression.</summary>
+    /// <typeparam name="TRequest">The job request type.</typeparam>
+    /// <typeparam name="TResult">The job result type.</typeparam>
+    /// <param name="job">The typed job.</param>
+    /// <param name="reduce">A static method handling all five cases.</param>
+    /// <param name="request">The request projection.</param>
+    /// <param name="deadline">The recorded admission deadline.</param>
+    /// <param name="key">The explicit occurrence key for a repeated job.</param>
+    /// <param name="retry">The retry budget, including the first attempt.</param>
+    /// <param name="ifFailed">The failure route.</param>
+    /// <param name="ifCancelled">The cancellation route.</param>
+    /// <param name="ifSuperseded">The supersession route.</param>
+    /// <param name="ifReviewRequired">The review route. Omit to suspend.</param>
+    /// <param name="successLabel">The successful transition label.</param>
+    /// <param name="policy">Additional visit and compensation policy.</param>
+    /// <returns>The dispatch with a typed callback for each existing transition.</returns>
+    protected static WorkflowDispatchItem<TState, TRequest, TResult> Dispatch<TRequest, TResult>(
+        Routes.Job<TRequest, TResult> job,
+        Func<TState, DispatchOutcome<TResult>, TState> reduce,
+        Func<TState, TRequest> request,
+        Func<TState, DateTimeOffset> deadline,
+        string? key = null,
+        RetryPolicy? retry = null,
+        WorkflowOutcomeTarget<TState>? ifFailed = null,
+        WorkflowOutcomeTarget<TState>? ifCancelled = null,
+        WorkflowOutcomeTarget<TState>? ifSuperseded = null,
+        WorkflowOutcomeTarget<TState>? ifReviewRequired = null,
+        string? successLabel = null,
+        VisitPolicy<TState>? policy = null)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(reduce);
+        return Dispatch(key ?? job.Key, job, request, deadline,
+            (state, result) => reduce(state, new DispatchOutcome<TResult>.Succeeded(result)),
+            (state, failure) => reduce(state, new DispatchOutcome<TResult>.Failed(failure)),
+            (state, cancellation) => reduce(state, new DispatchOutcome<TResult>.Cancelled(cancellation)),
+            (state, supersession) => reduce(state, new DispatchOutcome<TResult>.Superseded(supersession)),
+            (state, review) => reduce(state, new DispatchOutcome<TResult>.ReviewRequired(review)),
+            ifFailed, ifCancelled, ifSuperseded, ifReviewRequired, successLabel, Retry.Apply(policy, retry));
     }
 
     /// <summary>Dispatches a typed catalog job without an operation key selector.</summary>
@@ -1070,6 +1194,22 @@ public abstract class Workflow<TState> : IWorkflow<TState>
         return AwaitSignal(key, signalName, contract.Schema, onSignaled, timeout, onTimedOut, ifTimedOut, signaledLabel, timedOutLabel, policy);
     }
 
+    /// <summary>Suspends until the shared typed signal arrives or the optional timeout elapses.</summary>
+    protected static WorkflowSignalItem<TState, TPayload> AwaitSignal<TPayload>(
+        string key,
+        Execution.WorkflowSignal<TPayload> signal,
+        Func<TState, TPayload, TState> onSignaled,
+        TimeSpan? timeout = null,
+        Func<TState, TState>? onTimedOut = null,
+        WorkflowFlowBranch<TState>? ifTimedOut = null,
+        string? signaledLabel = null,
+        string? timedOutLabel = null,
+        VisitPolicy<TState>? policy = null)
+    {
+        ArgumentNullException.ThrowIfNull(signal);
+        return AwaitSignal(key, signal.Name, signal.Contract, onSignaled, timeout, onTimedOut, ifTimedOut, signaledLabel, timedOutLabel, policy);
+    }
+
     /// <summary>Executes ordered arms in parallel and synchronizes them at a named join.</summary>
     /// <param name="key">The stable portable fork key.</param>
     /// <param name="joinKey">The stable portable join key.</param>
@@ -1118,6 +1258,70 @@ public abstract class Workflow<TState> : IWorkflow<TState>
         ArgumentNullException.ThrowIfNull(body);
         return new(key, maxIterations, condition, body, iterateLabel, exitLabel, policy);
     }
+
+    /// <summary>Selects one labeled flow for each distinct value of a decision enum.</summary>
+    /// <typeparam name="TRoute">The business decision returned by the selector.</typeparam>
+    /// <param name="key">The stable branch key.</param>
+    /// <param name="selector">A deterministic expression over the recorded state.</param>
+    /// <param name="cases">One nonempty flow per decision, in declaration order.</param>
+    /// <param name="policy">Optional policy for the branch visit.</param>
+    /// <returns>The equivalent ordered switch. The last case supplies its fallback.</returns>
+    protected static WorkflowSwitchItem<TState> Branch<TRoute>(
+        string key,
+        Func<TState, TRoute> selector,
+        ImmutableArray<WorkflowBranchCase<TState, TRoute>> cases,
+        VisitPolicy<TState>? policy = null)
+        where TRoute : struct, Enum
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        if (cases.IsDefaultOrEmpty || cases.Length < 2)
+        {
+            throw new ArgumentException("Supply at least two distinct branch cases.", nameof(cases));
+        }
+
+        var remaining = new HashSet<TRoute>(Enum.GetValues<TRoute>());
+        var labels = new HashSet<string>(StringComparer.Ordinal);
+        var destinations = new HashSet<string>(StringComparer.Ordinal);
+        var guards = ImmutableArray.CreateBuilder<WorkflowSwitchCase<TState>>(cases.Length - 1);
+        foreach (var item in cases)
+        {
+            if (item is null || !remaining.Remove(item.Route) || !labels.Add(item.Label) || !destinations.Add(item.Flow[0].Key))
+            {
+                throw new ArgumentException("Use unique declared routes, labels and destinations.", nameof(cases));
+            }
+
+            if (guards.Count < cases.Length - 1)
+            {
+                guards.Add(new(item.Label, state =>
+                {
+                    var selected = selector(state);
+                    return Enum.IsDefined(selected)
+                        ? EqualityComparer<TRoute>.Default.Equals(selected, item.Route)
+                        : throw new InvalidOperationException("The branch selector returned an undeclared route.");
+                }, item.Flow));
+            }
+        }
+
+        if (remaining.Count != 0)
+        {
+            throw new ArgumentException("Supply a case for every declared route.", nameof(cases));
+        }
+
+        return new(key, guards.MoveToImmutable(), cases[^1].Flow, cases[^1].Label, policy);
+    }
+
+    /// <summary>Associates a typed decision with a stable label and its flow.</summary>
+    /// <typeparam name="TRoute">The decision enum.</typeparam>
+    /// <param name="route">A declared enum value.</param>
+    /// <param name="label">The portable label, independent of the enum member name.</param>
+    /// <param name="flow">The flow selected for this decision.</param>
+    /// <returns>A typed case for a branch.</returns>
+    protected static WorkflowBranchCase<TState, TRoute> When<TRoute>(
+        TRoute route,
+        string label,
+        WorkflowPlan<TState> flow)
+        where TRoute : struct, Enum =>
+        new(route, label, flow);
 
     /// <summary>Evaluates ordered conditional cases and an optional fallback plan.</summary>
     /// <param name="key">The stable portable switch key.</param>
@@ -1225,8 +1429,11 @@ public abstract class Workflow<TState> : IWorkflow<TState>
         Func<TState, CompensationContext, OperationKey>? operationKey = null,
         Func<TState, CompensationContext, DateTimeOffset>? admissionDeadline = null,
         RetryPolicy? retry = null,
-        WorkflowActionReference? inverseAction = null) =>
-        Routes.Compensation<TState>.FromJob(
+        WorkflowActionReference? inverseAction = null)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        Retry.Validate(retry, job.Recovery);
+        return Routes.Compensation<TState>.FromJob(
             key,
             job,
             request,
@@ -1235,5 +1442,17 @@ public abstract class Workflow<TState> : IWorkflow<TState>
             admissionDeadline,
             retry,
             inverseAction);
+    }
+
+    /// <summary>Prefixes the occurrence keys of a reusable linear fragment without changing the original plan.</summary>
+    /// <param name="scope">A stable name for this use of the fragment.</param>
+    /// <param name="fragment">A plan of steps, delays, child calls or dispatches without redirects.</param>
+    /// <returns>A plan whose keys are the scope followed by a colon and the original key.</returns>
+    protected static WorkflowPlan<TState> Scope(string scope, WorkflowPlan<TState> fragment)
+    {
+        PortableIdentity.RequireIdentifier(scope);
+        ArgumentNullException.ThrowIfNull(fragment);
+        return new(fragment.Items.Select(item => item.InScope(scope)).ToImmutableArray());
+    }
 }
 #endif

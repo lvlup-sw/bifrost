@@ -9,6 +9,33 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Workflow consumption (#545)
+
+- Start or reopen a typed run through `IWorkflowRunClient`. Keep the receipt and replay flag, use the same `WorkflowSignal<TPayload>` for waits and sends, and request cancellation separately from cancelling an observer.
+- Compose local and PostgreSQL hosts with explicit access policies. Use `StageStartAsync` for caller-owned transactions. Existing start APIs remain available.
+- Enable history before admission to watch a durable run. Capture now records a `WorkflowStarted` entry, so consumers must use the returned sequence. Older runs without that marker still support the existing reader.
+- Exercise workflows with typed fakes, bounded virtual time and replay in `Bifrost.Testing`. See the [migration guide](docs/src/content/docs/guide/workflow-consumption.md).
+
+### Workflow authoring (#546)
+
+- Use static expression lambdas, inferred dispatch keys, reusable plan properties and typed branches in `Workflow<TState>`. Keep explicit occurrence keys for repeated jobs and retain binding IDs for deployed plans. Rebuilding a coordinator can change activation identity even when portable bytes match.
+- Use `Retry.UpTo` for bounded attempts and `DispatchOutcome<T>` to handle all five dispatch paths in one reducer. Business declines remain successful job results.
+- Contracts adds `WorkflowCompletion<TState>` and `WorkflowUnionConverter<TUnion>` for application-defined decisions on both targets.
+- **Breaking change for .NET 11 consumers.** `Bifrost.Contracts.WorkflowStartResult` is closed. External subclasses must [migrate to composition](contracts/README.md#migrating-plugins-on-net-11) before recompiling (CS9382). An old plugin can still load and return a subclass that makes an exhaustive switch throw `SwitchExpressionException`. Keep a fallback while any such plugin can run. The .NET 10 family remains abstract. Admission receipts and payloads keep their wire format.
+
+### Dispatch and ledger performance (#525)
+
+Items 1, 2, 3 and 6 of #525. Item 5 (Server batch dwell) has no code change: the 1,000/s latency is one durable admission flush and client CPU, and the issue's zero-dwell claim was slower in A/B runs.
+
+- **Ledger append (item 6).** `TaskLedger` keeps the 32-byte SHA-256 content digest inline and makes the `ContentHash` text only on its first read. `TaskLedger.WithTask` allocates 168 B per append (was 288 B). The digest is still computed when the ledger is made, so a tampered copy still fails `VerifyIntegrity`. The public API does not change.
+- **Low-depth `Relaxed` collapse (item 1).** At low depth, shard 0's pump of a sharded `Relaxed` pool grants and hands off across every stripe of the pool, and the other pumps park. A grant or handoff that reaches `min(MaxGrantBatchSize, shardWindow)` (the grant batch cap) or fills the owner's shard window fans the run out again. Keyed pools, a tenant limit below the pool limit and drains do not collapse. Allocator store migration 35 adds `bifrost_allocation.collapsed_stripe_bound` and the collapsed path in the shard grant and handoff. The measured gain at 4,000/s paced arrivals is within round-to-round noise, and the 20,000-job hosted drain was about 4% lower, also inside the spread. The paced-latency benchmark now runs `Bifrost KeyedRelaxed`.
+
+#### Fifo claims on deep backlogs (items 2 and 3)
+
+- A `Fifo` pool claims work in one ordered walk of the `(pool, position)` index, locking each eligible intent and generation row as it scans and skipping locked rows without a second window query or a full-backlog sort. The claim grants the same rows in the same order as before, and a long ineligible prefix still scans past the skipped rows. Before, PostgreSQL could choose to sort every eligible pending row of the pool on each claim.
+- Allocator store migration 36 (`20261204000036_FastDispatchTransitions`) replaces migration 34's two-stage window-and-tail claim and updates `bifrost_allocation.lock_wake_fifo`, `bifrost_allocation.finish_wake_fifo` and `bifrost_allocation.handoff_fast_fifo`. Each function runs with `plan_cache_mode = force_generic_plan`, so PostgreSQL plans each claim or inline-completion statement once per connection instead of replanning on every deep-backlog call. The setting applies only inside the functions, so it never stays on a pooled connection. Other policies keep the default.
+- On the Azure benchmark host (`docs/architecture/benchmarks/2026-12-11-dispatch-bounds.md`), migration 36 reaches 4,708.0 jobs/s at 2,048 jobs and 4,942.8 jobs/s at 20,000 jobs on 4-lease `strict4` `Fifo` (0.1615 and 0.1714 ms store CPU/job), and raises 20,000-job hosted `Fifo` from 17,053.2 to 19,950.1 jobs/s (+17.0%) at 64 leases and from 21,523.9 to 25,608.2 jobs/s (+19.0%) at 128 leases.
+- Historical migration 34 results (the superseded two-stage claim, which was about 14% slower at 2,048 jobs and 2.3 times faster on 20,000-job `strict4` `Fifo` on its measurement host) remain in `docs/architecture/benchmarks/fifo-ordered-claim.md`; migration 36 results and stock-WAL follow-ups are in `docs/architecture/benchmarks/2026-12-11-dispatch-bounds.md` and `docs/architecture/benchmarks/2026-12-11-fixed-windows.md`.
 ### Public API freeze for GA (#449)
 
 This section removes the last positional strings and same-type pairs from the public surface. Each change is a source break with no shim. The JSON wire format does not change. See `docs/handoffs/2026-12-10-public-api-freeze.md` for each before and after form.
@@ -77,6 +104,14 @@ This section removes the last positional strings and same-type pairs from the pu
 - `IIsolatedWorkerLauncher.CallTimeout` (default null) lets a launcher set its own call bound instead of `SupervisorLimits.LauncherCallTimeout`. It must be below half the heartbeat lease; the supervisor refuses a larger value at construction.
 - A job handler can defer its attempt with `throw new JobDeferredException(retryAt, reason)`. The in-process worker closes the launch with nothing held and no attempt spent, and the local workflow runner frees the pool place and runs the step again at `retryAt`. A retry at or past the step deadline fails the step with `DeferredPastDeadline`. An out-of-process worker's `IWorkerIsolationBackend` reports it as `Deferred(retryAt, reason)`; `TrustedWorkerRunner` and its HTTP contract carry it unchanged, including a timed start deferral that the backend returns before acceptance.
 
+### Data source defaults in 4.2.0
+
+- **Behavior change: an explicit `NoResetOnClose=true` no longer turns auto-prepare off.** Before 4.2.0, `ApplyBifrostDefaults` and the connection-string overloads left `MaxAutoPrepare` unset when the connection string set `No Reset On Close=true`. Now they set `MaxAutoPrepare=64` unless the connection string sets `Max Auto Prepare`. A host behind a transaction-pooling proxy, such as PgBouncer in transaction mode, must set `Max Auto Prepare=0` in its connection string.
+- **Behavior change: the pgvector data source does not reset connections by default.** `UsePgVector` sets `NoResetOnClose=true` unless the connection string sets it. A session setting, such as `statement_timeout`, that one borrower sets with `SET` stays on the pooled connection for the next borrower. Use `SET LOCAL` in a transaction, or set `No Reset On Close=false` in the connection string to keep the Npgsql reset.
+- The workflow wake listener uses its own unpooled connection with reset on and no auto-prepare. The host's data-source callback runs once, and the listener is built from the same configured builder.
+- An inline wake handler runs before its grant commits, so it cannot read its own receipt. If it finishes after its lease ends, the result is refused and the work goes back to the queue. Inline and worker handlers share one `WorkerCount` limit.
+- Direct execution keeps routes with an authored retry (`MaxAttempts` above 1) under the attempt supervisor. A handler deferral (`JobDeferredException`) on a direct route releases the lease until the retry time, or fails with `DeferredPastDeadline` at the external deadline.
+
 ### Durable runtime
 
 Managed PostgreSQL recovery (#503):
@@ -90,7 +125,7 @@ Managed PostgreSQL recovery (#503):
 
 Host configuration from the rc.7 consumer report (see the [design](docs/designs/2026-12-10-host-configuration-asks.md)):
 
-- `NpgsqlDataSourceBuilder.ApplyBifrostDefaults()` applies the Npgsql defaults that Bifrost uses on the data sources it builds (auto-prepare 64 statements after 2 uses, unless the connection string sets them or sets `NoResetOnClose`). Call it on a data source that the host builds and passes to the factory overload.
+- `NpgsqlDataSourceBuilder.ApplyBifrostDefaults()` applies the Npgsql defaults that Bifrost uses on the data sources it builds: `NoResetOnClose=true`, and auto-prepare of 64 statements after 2 uses. A value that the connection string sets is kept. Call it on a data source that the host builds and passes to the factory overload. See "Data source defaults in 4.2.0" for the change to an explicit `NoResetOnClose`.
 - `ChangeBifrostPoolOrderingAsync(pool, replacement)` changes the `DurableVirtualPriority` offsets stored for a physical pool. The calling host must declare the replacement on every route of the pool. Only `InteractiveBoost` and `BatchPenalty` can change; FIFO, absolute-priority and `PoolWide` changes are refused. Pending reservations keep their virtual time, and hosts that still declare the old offsets refuse admission to the pool until they are replaced.
 - A gracefully stopping supervisor gives its claims back. It cancels its in-process launches, waits up to five seconds for them, and expires its owned leases so another replica reclaims them on its next poll instead of after the heartbeat lease. If an in-process handler is still running, the leases are kept and lapse as before.
 - `WorkflowPendingLimits.TenantClassWatermarks` applies class fractions to a tenant's pending ceiling. A start whose class is over its fraction of `PerTenant` returns `Rejected(Full)`. Like `ClassWatermarks`, the fractions are not stored, so every dispatcher of a pool must use the same values.

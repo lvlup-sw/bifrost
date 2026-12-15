@@ -1,0 +1,276 @@
+{
+  "supportWindow": {
+    "protocolId": "bifrost.handler.v1",
+    "protocolVersion": "1.0",
+    "minimumSupportedVersion": "1.0",
+    "maximumSupportedVersion": "1.0",
+    "guaranteedMinorReleaseOverlap": 2
+  },
+  "stateEnvelope": {
+    "schemaId": "orders.checkout-state",
+    "schemaVersion": 1,
+    "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "encoding": "inline",
+    "maxInlineBytes": 262144,
+    "payload": {
+      "orderId": "ord-42",
+      "customer": {
+        "tier": "enterprise"
+      },
+      "stepCount": 1
+    }
+  },
+  "stepExecuteRequest": {
+    "protocolVersion": "1.0",
+    "tenant": "acme",
+    "invocationId": "inv-001",
+    "workId": "01950000-0000-7000-8000-000000000001",
+    "effectScope": "eff-001",
+    "leaseToken": "lt_v1_signed_token_001",
+    "generation": 1,
+    "attempt": 2,
+    "jobName": "charge-card",
+    "jobVersion": 1,
+    "operationKey": "op-ord-42-charge",
+    "deadlineUtc": "2026-12-09T22:00:00Z",
+    "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    "input": {
+      "orderId": "ord-42",
+      "amountCents": 9900
+    },
+    "memoSnapshot": [
+      {
+        "stepKey": "fraud-check",
+        "schemaId": "orders.fraud-score",
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "value": {
+          "approved": true,
+          "riskScore": 0.04
+        }
+      }
+    ],
+    "continuationContext": {
+      "workflowName": "order-checkout",
+      "workflowVersion": 1,
+      "scope": "ord-42",
+      "deploymentId": "dep-checkout-v1",
+      "graphDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "currentNode": "charge",
+      "expectedRunRevision": 1,
+      "currentState": {
+        "schemaId": "orders.checkout-state",
+        "schemaVersion": 1,
+        "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "encoding": "inline",
+        "maxInlineBytes": 262144,
+        "payload": {
+          "orderId": "ord-42",
+          "paid": false
+        }
+      },
+      "loopIterations": {
+        "retry-payment": 0
+      }
+    }
+  },
+  "streamFrames": [
+    {
+      "kind": "heartbeat",
+      "observedAtUtc": "2026-12-09T21:59:01Z",
+      "progressDetail": "awaiting payment gateway"
+    },
+    {
+      "kind": "memo",
+      "stepKey": "llm-receipt-summary",
+      "schemaId": "orders.receipt-summary",
+      "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "value": {
+        "summary": "Charged $99.00"
+      }
+    },
+    {
+      "kind": "yield",
+      "recheckAtUtc": "2026-12-09T21:59:30Z",
+      "reason": "settlement batch pending"
+    },
+    {
+      "kind": "completed",
+      "outcome": "succeeded",
+      "result": {
+        "chargeId": "ch_123",
+        "settled": true
+      },
+      "resultSchemaId": "orders.charge-result",
+      "resultDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "inferenceEvidence": {
+        "actor": "svc:checkout-worker",
+        "modelId": "gpt-5.4-mini",
+        "retrieval": {
+          "indexVersion": "idx-2026-12",
+          "retrievalProfile": "policy-hybrid",
+          "retrievalModel": "text-embedding-3-large"
+        },
+        "evidence": [
+          {
+            "source": "merchant-policy",
+            "revision": "rev-7",
+            "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          }
+        ]
+      },
+      "speculativeContinuation": {
+        "expectedRunRevision": 1,
+        "nextState": {
+          "schemaId": "orders.checkout-state",
+          "schemaVersion": 1,
+          "digest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "encoding": "inline",
+          "maxInlineBytes": 262144,
+          "payload": {
+            "orderId": "ord-42",
+            "paid": true
+          }
+        },
+        "nextNode": "ship-order",
+        "loopIterations": {
+          "retry-payment": 0
+        },
+        "nextDispatch": {
+          "jobName": "reserve-shipment",
+          "jobVersion": 1,
+          "request": {
+            "orderId": "ord-42"
+          },
+          "requestSchemaId": "orders.shipment-request",
+          "operationKey": "op-ord-42-ship",
+          "deadlineUtc": "2026-12-09T22:05:00Z",
+          "fairnessKey": "enterprise"
+        }
+      }
+    }
+  ],
+  "effectAuthorizeRequest": {
+    "protocolVersion": "1.0",
+    "tenant": "acme",
+    "invocationId": "inv-001",
+    "workId": "01950000-0000-7000-8000-000000000001",
+    "effectScope": "eff-001",
+    "leaseToken": "lt_v1_signed_token_001",
+    "effectKey": "stripe:charge:ord-42",
+    "resource": "stripe.charges",
+    "payloadDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "effectAuthorizeResponse": {
+    "disposition": "granted",
+    "permitId": "perm-001",
+    "fenceRevision": 1
+  },
+  "effectObserveRequest": {
+    "protocolVersion": "1.0",
+    "tenant": "acme",
+    "invocationId": "inv-001",
+    "workId": "01950000-0000-7000-8000-000000000001",
+    "effectScope": "eff-001",
+    "leaseToken": "lt_v1_signed_token_001",
+    "permitId": "perm-001",
+    "effectKey": "stripe:charge:ord-42",
+    "outcome": "applied",
+    "observation": {
+      "providerChargeId": "ch_123"
+    }
+  },
+  "effectObserveResponse": {
+    "acknowledged": true,
+    "quarantined": false,
+    "recordedRevision": 2
+  },
+  "bindingEvaluateRequest": {
+    "protocolVersion": "1.0",
+    "deploymentId": "dep-checkout-v2",
+    "graphDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "items": [
+      {
+        "itemId": "item-1",
+        "evaluateKind": "signal_delivered",
+        "workflowName": "order-checkout",
+        "workflowVersion": 1,
+        "currentNode": "await-webhook",
+        "expectedRunRevision": 2,
+        "currentState": {
+          "schemaId": "orders.checkout-state",
+          "schemaVersion": 1,
+          "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "encoding": "inline",
+          "maxInlineBytes": 262144,
+          "payload": {
+            "orderId": "ord-42",
+            "paid": false
+          }
+        },
+        "arguments": [
+          {
+            "webhookStatus": "captured"
+          }
+        ],
+        "loopIterations": {},
+        "evaluatedAtUtc": "2026-12-09T21:59:45Z"
+      }
+    ]
+  },
+  "bindingEvaluateResponse": {
+    "protocolVersion": "1.0",
+    "results": [
+      {
+        "itemId": "item-1",
+        "succeeded": true,
+        "fairnessKey": "enterprise",
+        "continuation": {
+          "expectedRunRevision": 2,
+          "nextState": {
+            "schemaId": "orders.checkout-state",
+            "schemaVersion": 1,
+            "digest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "encoding": "inline",
+            "maxInlineBytes": 262144,
+            "payload": {
+              "orderId": "ord-42",
+              "paid": true
+            }
+          },
+          "loopIterations": {}
+        }
+      }
+    ]
+  },
+  "discoveryManifest": {
+    "protocolVersion": "1.0",
+    "supportedProtocolVersions": [
+      "1.0"
+    ],
+    "deploymentName": "checkout-workers",
+    "serviceDefinitionsJson": [
+      "{\"format\":1,\"service\":\"orders\",\"version\":1}"
+    ],
+    "jobs": [
+      "charge-card@1",
+      "reserve-shipment@1"
+    ],
+    "bindings": [
+      {
+        "bindingId": "fairness.customer-tier",
+        "inputSchemas": [
+          "orders.shipment-request"
+        ],
+        "outputSchema": "bifrost.string",
+        "jsonPointer": "/customer/tier"
+      }
+    ],
+    "upcasters": [
+      {
+        "schemaId": "orders.checkout-state",
+        "fromVersion": 1,
+        "toVersion": 2
+      }
+    ]
+  }
+}

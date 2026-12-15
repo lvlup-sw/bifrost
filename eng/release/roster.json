@@ -25,6 +25,14 @@
       "kind": "symbols"
     },
     {
+      "id": "LevelUp.Bifrost.Agents.AgentFramework.Npgsql",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Agents.AgentFramework.Npgsql",
+      "kind": "symbols"
+    },
+    {
       "id": "LevelUp.Bifrost.AspNetCore",
       "kind": "nuget"
     },
@@ -142,6 +150,22 @@
     },
     {
       "id": "LevelUp.Bifrost.Schema.Tool",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.Server",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Server",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.Server.Sdk",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Server.Sdk",
       "kind": "symbols"
     },
     {

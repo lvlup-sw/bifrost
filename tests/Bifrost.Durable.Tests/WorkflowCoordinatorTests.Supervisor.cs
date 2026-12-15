@@ -26,6 +26,18 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
+    public async Task WorkerDemandCountsOpenSupervisedWorkWithoutQueryErrors()
+    {
+        var runner = new SupervisorRunner();
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits());
+        var demand = fixture.Services.GetRequiredService<IWorkerDemandSource>();
+        var empty = await demand.GetDemandAsync(fixture.PhysicalPool, tenantConcurrency: 1);
+        await StartSupervisedAsync(fixture);
+        var busy = await demand.GetDemandAsync(fixture.PhysicalPool, tenantConcurrency: 1);
+        await Assert.That(busy.Active + busy.Runnable + busy.Blocked).IsGreaterThan(empty.Active + empty.Runnable + empty.Blocked);
+    }
+
+    [Test]
     public async Task LostLaunchResponseAndDispatcherTakeoverRecoverOnePinnedLaunch()
     {
         var runner = new SupervisorRunner();

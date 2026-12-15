@@ -63,6 +63,7 @@ internal sealed partial class DeclarationInterpreter
             }
         }
 
+        CheckTerminalTails(ctx, entry);
         foreach (var lowered in ctx.Nodes)
         {
             flow.Add(lowered);
@@ -95,6 +96,7 @@ internal sealed partial class DeclarationInterpreter
             || this.HasServiceType(named, "WorkflowFlowBranch`1")
             || this.HasServiceType(named, "WorkflowFlowArm`1")
             || this.HasServiceType(named, "WorkflowSwitchCase`1")
+            || this.HasServiceType(named, "WorkflowBranchCase`2")
             || this.HasServiceType(named, "WorkflowOutcomeTarget`1")
             || this.GetNodeKind(named) is not null;
     }
@@ -152,23 +154,6 @@ internal sealed partial class DeclarationInterpreter
         };
     }
 
-    private string LowerServiceSequence(ImmutableArray<IOperation> items, string? continuation, ServiceFlowContext ctx)
-    {
-        var entryKeys = new string[items.Length];
-        for (var i = 0; i < items.Length; i++)
-        {
-            entryKeys[i] = this.ResolveServiceItemEntryKey(items[i], ctx);
-        }
-
-        for (var i = 0; i < items.Length; i++)
-        {
-            var next = i + 1 < items.Length ? entryKeys[i + 1] : continuation;
-            this.LowerServiceItem(items[i], next, ctx);
-        }
-
-        return entryKeys[0];
-    }
-
     private string ResolveServiceItemEntryKey(IOperation operation, ServiceFlowContext ctx)
     {
         var current = UnwrapServiceConversion(operation);
@@ -191,10 +176,10 @@ internal sealed partial class DeclarationInterpreter
         }
 
         var call = this.RequireServiceFactoryCall(current, ctx.WorkflowType);
-        return this.Value<string>(this.RequiredServiceArg(call, "key"));
+        return this.OccurrenceKey(call);
     }
 
-    private string LowerServiceItem(IOperation operation, string? continuation, ServiceFlowContext ctx)
+    private string LowerServiceItem(IOperation operation, string? continuation, ServiceFlowContext ctx, string? scopedKey)
     {
         var current = UnwrapServiceConversion(operation);
         if (TryGetWorkflowProperty(current, ctx.WorkflowType, out var property))
@@ -203,7 +188,7 @@ internal sealed partial class DeclarationInterpreter
         }
 
         var call = this.RequireServiceFactoryCall(current, ctx.WorkflowType);
-        return this.LowerServiceFactoryCall(call, continuation, ctx, call.Syntax.GetLocation());
+        return this.LowerServiceFactoryCall(call, continuation, ctx, call.Syntax.GetLocation(), scopedKey);
     }
 
     private string LowerServicePropertyReference(IPropertySymbol property, string? continuation, ServiceFlowContext ctx, Location referenceLocation)
@@ -250,9 +235,16 @@ internal sealed partial class DeclarationInterpreter
         throw Unsupported(operation, "Use the protected factory methods on Workflow<TState> or a get-only property on this workflow.");
     }
 
-    private string LowerServiceFactoryCall(IInvocationOperation call, string? continuation, ServiceFlowContext ctx, Location nodeLocation)
+    private string LowerServiceFactoryCall(IInvocationOperation call, string? continuation, ServiceFlowContext ctx, Location nodeLocation, string? scopedKey = null)
     {
-        var key = this.Value<string>(this.RequiredServiceArg(call, "key"));
+        var key = scopedKey ?? this.OccurrenceKey(call);
+        if (call.TargetMethod.Name == "Dispatch")
+        {
+            var job = Reference(this.RequiredServiceArg(call, "job"), this.routeJobs);
+            this.CheckDispatchOccurrence(ctx, call, job.Key.Name);
+        }
+
+        this.RecordOccurrence(ctx, key, nodeLocation);
         var state = ctx.Flow.State.Id;
         this.locations[$"workflows/{ctx.Flow.Key.Name}:{ctx.Flow.Key.Version}/nodes/{key}"] = nodeLocation;
         this.RecordNodeLocation(ctx.Flow.Key, key, nodeLocation);
@@ -262,7 +254,7 @@ internal sealed partial class DeclarationInterpreter
             case "Step":
             {
                 var nextLabel = this.OptionalServiceString(call, "nextLabel") ?? "next";
-                var run = this.RouteFunction(this.RequiredServiceArg(call, "run"), state, state);
+                var run = this.FlowBinding(ctx, key, "run", this.RequiredServiceArg(call, "run"), state, state);
                 var node = new NodeDefinition(key, NodeKind.Step, [new(EdgeKind.Next, nextLabel, continuation)], Function: run);
                 ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state));
                 return key;
@@ -307,7 +299,7 @@ internal sealed partial class DeclarationInterpreter
                 TimeSpan? staticDuration = isStaticDuration ? this.Value<TimeSpan>(durationArg) : null;
                 var node = staticDuration is { } fixedDuration
                     ? new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, nextLabel, continuation)], Timeout: fixedDuration)
-                    : new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, nextLabel, continuation)], Function: this.RouteFunction(durationArg, PlatformSchemas.Duration, state));
+                    : new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, nextLabel, continuation)], Function: this.FlowBinding(ctx, key, "duration", durationArg, PlatformSchemas.Duration, state));
                 node = this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state);
 
                 ctx.Nodes.Add(staticDuration is { } declared ? node with { Timeout = declared } : node);
@@ -316,23 +308,32 @@ internal sealed partial class DeclarationInterpreter
 
             case "AwaitSignal":
             {
-                var signalName = this.Value<string>(this.RequiredServiceArg(call, "signalName"));
+                string signalName;
                 string payloadSchema;
-                if (ServiceArgByName(call, "payloadSchema") is { } payloadSchemaOp)
+                if (ServiceArgByName(call, "signal") is { } signal)
                 {
-                    payloadSchema = this.Value<string>(payloadSchemaOp);
+                    if (signal is not IPropertyReferenceOperation { Instance: null } reference ||
+                        !this.signals.TryGetValue(reference.Property, out var declared))
+                    {
+                        throw Unsupported(signal, "Use a static get-only WorkflowSignal<TPayload> property on this service catalog.");
+                    }
+
+                    (signalName, payloadSchema, _, _) = declared;
                 }
                 else
                 {
-                    var contractCreation = this.ResolveMessageContractCreation(this.RequiredServiceArg(call, "contract"));
-                    payloadSchema = this.ConstructorArg<string>(contractCreation, 0);
+                    signalName = this.Value<string>(this.RequiredServiceArg(call, "signalName"));
+                    payloadSchema = ServiceArgByName(call, "payloadSchema") is { } schema
+                        ? this.Value<string>(schema)
+                        : this.ConstructorArg<string>(this.ResolveMessageContractCreation(this.RequiredServiceArg(call, "contract")), 0);
                 }
 
                 var signaledLabel = this.OptionalServiceString(call, "signaledLabel") ?? "signaled";
                 var timedOutLabel = this.OptionalServiceString(call, "timedOutLabel") ?? "timed-out";
-                var onSignaled = this.RouteFunction(this.RequiredServiceArg(call, "onSignaled"), state, state, payloadSchema);
+                this.ContractTypes[("Signal:" + key, ctx.Flow.Key)] = call.TargetMethod.TypeArguments;
+                var onSignaled = this.FlowBinding(ctx, key, "onSignaled", this.RequiredServiceArg(call, "onSignaled"), state, state, payloadSchema);
                 var onTimedOut = ServiceArgByName(call, "onTimedOut") is { } timedOutReducer
-                    ? this.RouteFunction(timedOutReducer, state, state)
+                    ? this.FlowBinding(ctx, key, "onTimedOut", timedOutReducer, state, state)
                     : null;
                 var timedOutTarget = this.ResolveBranchTarget(call, "ifTimedOut", ctx);
                 var node = new NodeDefinition(
@@ -358,7 +359,7 @@ internal sealed partial class DeclarationInterpreter
             case "RepeatWhile":
             {
                 var maxIterations = this.Value<int>(this.RequiredServiceArg(call, "maxIterations"));
-                var condition = this.RouteFunction(this.RequiredServiceArg(call, "condition"), PlatformSchemas.Boolean, state);
+                var condition = this.FlowBinding(ctx, key, "condition", this.RequiredServiceArg(call, "condition"), PlatformSchemas.Boolean, state);
                 var bodyElements = this.ServicePlanElements(this.RequiredServiceArg(call, "body"));
                 if (bodyElements.Length == 0)
                 {
@@ -380,6 +381,10 @@ internal sealed partial class DeclarationInterpreter
                 return key;
             }
 
+            case "Branch":
+                this.LowerTypedBranch(key, call, continuation, ctx);
+                return key;
+
             case "Switch":
             {
                 this.LowerServiceSwitchCall(key, call, continuation, ctx);
@@ -397,8 +402,8 @@ internal sealed partial class DeclarationInterpreter
                 var nextLabel = this.OptionalServiceString(call, "nextLabel") ?? "next";
                 var subworkflow = new SubworkflowDefinition(
                     child.Key,
-                    this.RouteFunction(this.RequiredServiceArg(call, "input"), child.State.Id, state),
-                    this.RouteFunction(this.RequiredServiceArg(call, "onCompleted"), state, state, child.State.Id));
+                    this.FlowBinding(ctx, key, "input", this.RequiredServiceArg(call, "input"), child.State.Id, state),
+                    this.FlowBinding(ctx, key, "onCompleted", this.RequiredServiceArg(call, "onCompleted"), state, state, child.State.Id));
                 var node = new NodeDefinition(
                     key,
                     NodeKind.Subworkflow,
@@ -418,7 +423,7 @@ internal sealed partial class DeclarationInterpreter
             case "Emit":
             {
                 var (schema, messageVersion) = this.ResolveServiceEmitContract(call);
-                var projection = this.RouteFunction(this.RequiredServiceArg(call, "emit"), schema, state, TerminalEmission.ReceiptSchema);
+                var projection = this.FlowBinding(ctx, key, "emit", this.RequiredServiceArg(call, "emit"), schema, state, TerminalEmission.ReceiptSchema);
                 var node = new NodeDefinition(key, NodeKind.End, [])
                 {
                     Emit = new(projection, messageVersion),
@@ -436,12 +441,16 @@ internal sealed partial class DeclarationInterpreter
     {
         var state = ctx.Flow.State.Id;
         var job = Reference(this.RequiredServiceArg(call, "job"), this.routeJobs);
-        var request = this.RouteFunction(this.RequiredServiceArg(call, "request"), job.Input.Id, state);
+        var request = this.FlowBinding(ctx, key, "request", this.RequiredServiceArg(call, "request"), job.Input.Id, state);
         var operationKey = ServiceArgByName(call, "operationKey") is { } op
-            ? this.RouteFunction(op, PlatformSchemas.OperationKey, state)
+            ? this.FlowBinding(ctx, key, "operationKey", op, PlatformSchemas.OperationKey, state)
             : null;
-        var deadline = this.RouteFunction(this.RequiredServiceArg(call, "admissionDeadline"), PlatformSchemas.Instant, state);
-        var success = this.RouteFunction(this.RequiredServiceArg(call, "onSuccess"), state, state, job.Result.Id);
+        var deadline = this.FlowBinding(ctx, key, "deadline", ServiceArgByName(call, "deadline") ?? this.RequiredServiceArg(call, "admissionDeadline"), PlatformSchemas.Instant, state);
+        var reduce = ServiceArgByName(call, "reduce");
+        var combined = reduce is null ? null : this.ExhaustiveReducer(reduce);
+        var success = combined is null
+            ? this.FlowBinding(ctx, key, "onSuccess", this.RequiredServiceArg(call, "onSuccess"), state, state, job.Result.Id)
+            : this.OutcomeBinding(combined, reduce!, "Succeeded", "onSuccess", state, job.Result.Id);
         var dispatch = new DispatchDefinition(job.Key, request, operationKey, deadline);
 
         var successLabel = this.OptionalServiceString(call, "successLabel") ?? "success";
@@ -471,13 +480,58 @@ internal sealed partial class DeclarationInterpreter
                 _ => throw new InvalidOperationException(),
             };
 
+            if (combined is not null)
+            {
+                var name = edge.Kind == EdgeKind.Failure ? "Failed" : edge.Kind.ToString();
+                return edge with { Function = this.OutcomeBinding(combined, reduce!, name, argName, state, inputSchema) };
+            }
+
             return ServiceArgByName(call, argName) is { } reducer
-                ? edge with { Function = this.RouteFunction(reducer, state, state, inputSchema) }
+                ? edge with { Function = this.FlowBinding(ctx, key, argName, reducer, state, state, inputSchema) }
                 : edge;
         }).ToImmutableArray();
 
         var node = new NodeDefinition(key, NodeKind.Dispatch, allEdges, Dispatch: dispatch);
-        return this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state);
+        return this.ApplyDispatchRetry(this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state), call, job);
+    }
+
+    internal Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> ContractTypes { get; } = [];
+
+    internal Dictionary<string, INamedTypeSymbol> OutcomeCases { get; } = new(StringComparer.Ordinal);
+
+    private IMethodSymbol ExhaustiveReducer(IOperation value)
+    {
+        var method = this.Value<IMethodSymbol>(value);
+        if (method.Parameters.Length != 2 || method.Parameters[1].Type is not INamedTypeSymbol outcome ||
+            !this.HasServiceType(outcome, "DispatchOutcome`1") ||
+            method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not MethodDeclarationSyntax
+                { ExpressionBody.Expression: SwitchExpressionSyntax expression } ||
+            this.Operation(expression) is not ISwitchExpressionOperation { Value: IParameterReferenceOperation parameter } choice ||
+            !AuthoringSymbols.Is(parameter.Parameter, method.Parameters[1]))
+        {
+            throw Unsupported(value, "Use a named static method with a switch expression over the dispatch outcome.");
+        }
+
+        foreach (var type in outcome.GetTypeMembers().Where(t => AuthoringSymbols.Is(t.BaseType, outcome)))
+        {
+            if (!choice.Arms.Any(arm => arm.Guard is null && arm.Pattern is ITypePatternOperation or IDeclarationPatternOperation &&
+                AuthoringSymbols.Is(arm.Pattern.NarrowedType, type)))
+            {
+                throw Unsupported(choice, $"Handle {type.Name} with an unguarded type pattern in the outcome reducer.");
+            }
+        }
+
+        return method;
+    }
+
+    private BindingReference OutcomeBinding(IMethodSymbol method, IOperation value, string name, string role, string state, string schema)
+    {
+        var prefix = (string)this.Attribute(method, Routes + "BindingAttribute", 1).ConstructorArguments[0].Value!;
+        var identity = prefix + ":" + role;
+        var id = identity.Length <= 128 ? identity : "wf:" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(identity));
+        var outcome = (INamedTypeSymbol)method.Parameters[1].Type;
+        this.OutcomeCases[id] = outcome.GetTypeMembers(name).Single();
+        return ServiceBuilder.DeclareBinding(this.RegisterBinding(id, new BindingImplementation.Named(method), ServiceRole.Coordinator, value), state, state, schema);
     }
 
     private void AppendDispatchOutcomeEdge(
@@ -583,6 +637,7 @@ internal sealed partial class DeclarationInterpreter
         var joinKey = this.Value<string>(this.RequiredServiceArg(call, "joinKey"));
         var joinLoc = this.RequiredServiceArg(call, "joinKey").Syntax.GetLocation();
         this.locations[$"workflows/{ctx.Flow.Key.Name}:{ctx.Flow.Key.Version}/nodes/{joinKey}"] = joinLoc;
+        this.RecordOccurrence(ctx, joinKey, joinLoc);
         this.RecordNodeLocation(ctx.Flow.Key, joinKey, joinLoc);
 
         var armElements = Elements(this.RequiredServiceArg(call, "arms"));
@@ -619,7 +674,7 @@ internal sealed partial class DeclarationInterpreter
         this.RecordNodeLocation(ctx.Flow.Key, forkKey, forkLocation);
         ctx.Nodes.Add(this.ApplyServicePolicies(forkNode, call, ctx.Flow.Key, ctx.WorkflowType, state));
 
-        var merge = this.RouteFunction(this.RequiredServiceArg(call, "merge"), state, state, PlatformSchemas.JoinArms);
+        var merge = this.FlowBinding(ctx, joinKey, "merge", this.RequiredServiceArg(call, "merge"), state, state, PlatformSchemas.JoinArms);
         var joinNextLabel = this.OptionalServiceString(call, "joinNextLabel") ?? "next";
         var joinNode = new NodeDefinition(
             joinKey,
@@ -673,7 +728,7 @@ internal sealed partial class DeclarationInterpreter
         {
             var whenCall = this.ResolveWhenCall(caseElement, ctx);
             var label = this.Value<string>(this.RequiredServiceArg(whenCall, "label"));
-            var guard = this.RouteFunction(this.RequiredServiceArg(whenCall, "guard"), PlatformSchemas.Boolean, state);
+            var guard = this.FlowBinding(ctx, branchKey, "guard:" + label, this.RequiredServiceArg(whenCall, "guard"), PlatformSchemas.Boolean, state);
             var casePlan = this.ServicePlanElements(this.RequiredServiceArg(whenCall, "flow"));
             if (casePlan.Length == 0)
             {
@@ -924,7 +979,7 @@ internal sealed partial class DeclarationInterpreter
 
         return node with
         {
-            Retry = retryOp is not null ? this.RouteRetry(retryOp) : node.Retry,
+            Retry = retryOp is not null ? this.RouteRetry(retryOp, node.Dispatch is { } dispatch ? this.routeJobs.Values.First(job => job.Key == dispatch.Job) : null) : node.Retry,
             Timeout = timeoutOp is not null ? this.Value<TimeSpan>(timeoutOp) : node.Timeout,
             Compensation = compensation,
             Context = contextOp is not null ? this.Value<string>(contextOp) : node.Context,
@@ -997,6 +1052,14 @@ internal sealed partial class DeclarationInterpreter
         internal string ServiceKey { get; } = serviceKey;
 
         internal WorkflowBuilder<object> Flow { get; } = flow;
+
+        internal Dictionary<string, Location> Occurrences { get; } = new(StringComparer.Ordinal);
+
+        internal List<(string Key, Location Use, Location Terminal)> Tails { get; } = [];
+
+        internal FragmentTrace? Fragment { get; set; }
+
+        internal Dictionary<string, bool> DispatchKeys { get; } = new(StringComparer.Ordinal);
 
         internal List<NodeDefinition> Nodes { get; } = [];
 

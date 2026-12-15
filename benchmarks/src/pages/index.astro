@@ -9,19 +9,8 @@ import type { MigrationReplayDataset } from '../lib/types';
 const replay = migrationReplayData as MigrationReplayDataset;
 const env = replay.environment;
 
-const headline = replay.shootoutArms.find((arm) => arm.id === 'bifrost-relaxed')?.depths['20000'].drainPerSec;
-if (headline == null) {
-  throw new Error("index: shootout arm 'bifrost-relaxed' has no 20,000-job drain result");
-}
-const beaten = [...new Set(replay.shootoutArms.filter((arm) => arm.engineFamily !== 'Bifrost').map((arm) => arm.engineFamily))];
-const topRival = Math.max(
-  ...replay.shootoutArms.filter((arm) => arm.engineFamily !== 'Bifrost').map((arm) => arm.depths['20000'].drainPerSec ?? 0),
-);
-if (topRival >= headline) {
-  throw new Error('index: the hero claims Bifrost leads at 20,000 jobs, but another engine is faster');
-}
-
-const list = new Intl.ListFormat('en-US', { style: 'long', type: 'conjunction' });
+const embedded = replay.workflowResults?.find((cell) => cell.arm === 'bifrost-workflow' && cell.depth === 20000);
+const server = replay.workflowResults?.find((cell) => cell.arm === 'bifrost-server-workflow' && cell.depth === 20000);
 const methodologyUrl =
   'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-comparison.md';
 ---
@@ -29,10 +18,12 @@ const methodologyUrl =
 <Layout title="Bifrost benchmarks">
   <section class="hero">
     <div class="hero-copy">
-      <h1>Durable execution and workload pacing on the PostgreSQL you already run.</h1>
+      <h1>Durable dispatch and completed workflows on PostgreSQL.</h1>
       <p class="lead">
-        Most durable engines add a server, or commit several times per job. Bifrost keeps its queue in PostgreSQL and
-        hands off up to 128 jobs per SQL statement. At 20,000 jobs it outpaces {list.format(beaten)}.
+        Dispatch measures how quickly workers drain a backlog of single jobs. A completed workflow includes
+        submission, three durable steps and a successful terminal record.
+        {embedded && server && <span> At 20,000 runs, Bifrost completed {embedded.completedPerSec.toLocaleString('en-US')}
+          {' '}workflows/s embedded and {server.completedPerSec.toLocaleString('en-US')} over HTTP/2.</span>}
       </p>
       <p class="hero-actions">
         <a class="button button-primary" href="https://lvlup-sw.github.io/bifrost/">Read the docs</a>
@@ -42,16 +33,57 @@ const methodologyUrl =
     <HeroStats replay={replay} />
   </section>
 
+  {replay.workflowResults?.length && (
+    <section class="panel method-panel" aria-labelledby="workflows-title">
+      <h2 id="workflows-title">Completed three-step workflows per second</h2>
+      <p>Each run needs a successful terminal record. Live runs include submission. Parked runs start with queued work. Compare rates within each starting condition.
+        The range covers all {env.repeats} rounds.</p>
+      <div style="overflow-x:auto">
+        <table>
+          <thead>
+            <tr><th>Configuration</th><th>Start</th><th>Runs offered</th><th>Median workflows/s</th>
+              <th>Range</th><th>Store CPU ms/run</th><th>WAL bytes/run</th></tr>
+          </thead>
+          <tbody>
+            {replay.workflowResults.map((cell) => (
+              <tr><th scope="row">{cell.arm}</th><td>{cell.workload}</td><td>{cell.depth.toLocaleString('en-US')}</td>
+                <td>{cell.completedPerSec}</td><td>{cell.minimum}–{cell.maximum}</td>
+                <td>{cell.storeCpuMs ?? '—'}</td><td>{cell.walBytes ?? '—'}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )}
   <FairnessLead replay={replay} />
   <AllResultsTable replay={replay} />
+
+  {replay.pacedResults?.length && (
+    <section class="panel method-panel" aria-labelledby="latency-title">
+      <h2 id="latency-title">Time from scheduled arrival to durable completion</h2>
+      <p>Percentiles show the median round. Saturation means a growing backlog, a missed completion or less than 95% of the offered rate.</p>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Configuration</th><th>Offered jobs/s</th><th>p50 ms</th><th>p99 ms</th>
+            <th>Worst p99 ms</th><th>Saturated rounds</th></tr></thead>
+          <tbody>
+            {replay.pacedResults.map((cell) => (
+              <tr><th scope="row">{cell.arm}</th><td>{cell.rate}</td><td>{cell.p50Ms}</td>
+                <td>{cell.p99Ms}</td><td>{cell.worstP99Ms}</td><td>{cell.saturated}/{env.repeats}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )}
 
   <section id="method" class="panel method-panel" aria-labelledby="method-title">
     <div class="panel-header">
       <div>
         <h2 id="method-title">How we measured</h2>
         <p class="panel-subtitle">
-          Each engine's store ran on the same pinned CPUs with full durability, warm, and drained a backlog that one commit made
-          eligible. Each configuration's workload is in the full methodology.
+          Each store ran with synchronous durability on the same pinned CPUs. The tables distinguish backlog drains,
+          workflow completions and scheduled arrivals. Warp has no paced or workflow arm in this comparison.
         </p>
       </div>
     </div>
@@ -69,9 +101,11 @@ const methodologyUrl =
       <dt>Runtime</dt>
       <dd>{env.runtime}</dd>
       <dt>Transport</dt>
-      <dd>Bifrost workers call PostgreSQL in-process. Restate dispatches each job over loopback HTTP/2, to the community .NET SDK and to the official Go SDK. DBOS has no official .NET SDK, so its worker is a Go process that calls PostgreSQL directly.</dd>
+      <dd>Embedded Bifrost workers connect directly to PostgreSQL. Bifrost Server uses loopback HTTP/2 to reach the worker. Restate dispatches each job over loopback HTTP/2, to the community .NET SDK and to the official Go SDK. DBOS has no official .NET SDK, so its worker is a Go process that calls PostgreSQL directly.</dd>
       <dt>Session</dt>
       <dd>{env.session ?? 'unrecorded'}, median of {env.repeats ?? 1} interleaved rounds, a fresh store per engine per round</dd>
+      {env.build && <><dt>Build</dt><dd>{env.build} <code>{env.commit}</code></dd></>}
+      {env.walSegmentMb && <><dt>WAL</dt><dd>{env.walSegmentMb} MiB segments, {env.recycledWal ? 'precycled' : 'fresh cluster per block'}</dd></>}
       <dt>Reproduce</dt>
       <dd><code>{env.reproduceCommand}</code></dd>
     </dl>

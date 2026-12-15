@@ -1,0 +1,52 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "BindingEvaluateResultV1.json",
+    "type": "object",
+    "properties": {
+        "itemId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Correlation key matching `BindingEvaluateItemV1.itemId`."
+        },
+        "succeeded": {
+            "type": "boolean",
+            "description": "True when the pure projection or transition succeeded."
+        },
+        "continuation": {
+            "$ref": "SpeculativeContinuationV1.json",
+            "description": "Computed continuation transition for workflow cursor items."
+        },
+        "output": {
+            "description": "Computed direct projection output (for example, schedule occurrence payload or compensation request)."
+        },
+        "fairnessKey": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Projected fairness key when evaluating `DurableFairnessBinding` or `DurableSubmissionBinding`."
+        },
+        "operationKey": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Projected operation key when evaluating `DurableSubmissionBinding`."
+        },
+        "errorCode": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Machine-readable error code when `succeeded` is `false`."
+        },
+        "errorMessage": {
+            "type": "string",
+            "description": "Diagnostic error summary when `succeeded` is `false`."
+        }
+    },
+    "required": [
+        "itemId",
+        "succeeded"
+    ],
+    "description": "One evaluation result corresponding to an item in `BindingEvaluateBatchRequestV1`.",
+    "additionalProperties": true
+}

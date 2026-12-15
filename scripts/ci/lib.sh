@@ -74,3 +74,22 @@ stage_external_nuget_fallback() {
   fi
   export RestoreFallbackFolders="$dest"
 }
+
+use_dual_target_sdk() {
+  if [[ $(dotnet --version) != 10.* ]]; then return; fi
+  [[ -x /opt/dotnet11/dotnet ]] || die "SDK 11 is required for dual-target checks"
+  # The SDK 11 root gets the image's .NET 10 runtimes and targeting packs beside it for net10.0,
+  # the same layout lvlup-sw/.github ci/workloads/unified-release-pack.sh builds for a release.
+  local sdk="$1/dotnet-sdk11" image_root kind version
+  mkdir "$sdk"
+  cp -a /opt/dotnet11/. "$sdk/"
+  image_root=$(dirname "$(readlink -f "$(command -v dotnet)")")
+  for kind in shared/Microsoft.NETCore.App shared/Microsoft.AspNetCore.App packs/Microsoft.NETCore.App.Ref packs/Microsoft.AspNetCore.App.Ref; do
+    [[ -d "$image_root/$kind" ]] || continue
+    mkdir -p "$sdk/$kind"
+    for version in "$image_root/$kind"/*; do
+      [[ -e "$sdk/$kind/${version##*/}" ]] || ln -s "$version" "$sdk/$kind/${version##*/}"
+    done
+  done
+  export DOTNET_ROOT=$sdk PATH="$sdk:$PATH"
+}

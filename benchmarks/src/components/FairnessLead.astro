@@ -33,14 +33,11 @@ const uncapped = best(replay.shootoutArms.filter((arm) => arm.engineFamily !== '
 if (!capped || drain(capped) === 0) {
   throw new Error("FairnessLead: shootout arm 'bifrost-keyed-relaxed' has no 20,000-job drain result");
 }
-if (keyedRivals.length === 0 || keyedRivals.some((arm) => drain(arm) >= drain(capped))) {
-  throw new Error('FairnessLead: the heading claims capped Bifrost beats every capped engine, but the data disagrees');
-}
-const lead = drain(capped) / Math.max(...keyedRivals.map(drain));
-const uncappedShare = Math.round((100 * drain(capped)) / drain(uncapped));
+const server = replay.shootoutArms.find((arm) => arm.id === 'bifrost-server-keyed');
 
 const rows = [
-  { name: 'Bifrost', note: '8 keys, capped', value: drain(capped), focal: true },
+  { name: 'Bifrost', note: 'Embedded, capped', value: drain(capped), focal: true },
+  ...(server ? [{ name: 'Bifrost', note: 'HTTP/2, capped', value: drain(server), focal: true }] : []),
   ...keyedRivals
     .sort((a, b) => drain(b) - drain(a))
     .map((arm) => ({ name: arm.engineFamily, note: '8 keys, capped', value: drain(arm), focal: false })),
@@ -52,11 +49,11 @@ const whole = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundin
 
 <section id="pacing" class="panel pacing-panel" aria-labelledby="pacing-title">
   <div class="pacing-copy">
-    <h2 id="pacing-title">With fairness on, Bifrost drains {lead.toFixed(1)}× faster than any other engine that enforces it.</h2>
+    <h2 id="pacing-title">Dispatch with limits on eight keys</h2>
     <p>
-      Multi-tenant apps cap work per tenant or key, so one noisy tenant cannot starve the rest. Caps usually cost
-      throughput. With 8 keys capped, Bifrost keeps {uncappedShare}% of the throughput of the fastest other engine we tested
-      running with no caps at all.
+      A hot key can take up to 32 of the 128 available slots in the capped Bifrost and Restate runs.
+      Each engine receives the same round-robin distribution. A cap bounds concurrency.
+      This test alone cannot establish how long a quieter tenant waits under skew.
     </p>
   </div>
 
@@ -78,7 +75,7 @@ const whole = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundin
       }
     </ol>
     <figcaption>
-      Durable jobs per second at 20,000 jobs. Capped rows enforce per-key limits in the durable store; the uncapped row is the fastest configuration of any engine, for scale.
+      Durable jobs per second at 20,000 jobs. Capped rows enforce per-key limits in the durable store. The uncapped row shows the fastest other engine without key limits.
     </figcaption>
   </figure>
 </section>

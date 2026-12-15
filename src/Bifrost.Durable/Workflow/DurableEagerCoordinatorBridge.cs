@@ -26,9 +26,17 @@ internal sealed partial class DurableEagerCoordinatorBridge(
         && visit.Route.Limits.RelaxedPriority is null
         && DurableDispatcher.CanDispatch(this.dispatchers, visit);
 
-    public bool CanEagerResume(WorkflowRunIdentity run)
+    public bool CanEagerResume(WorkflowRunIdentity run) =>
+        this.resolvedOptions.EnableEagerOutcomeResume && this.MatchesCoordinator(run);
+
+    public bool CanFuseContinuation(WorkflowRunIdentity run) =>
+        this.resolvedOptions.EnableEagerOutcomeResume
+        && this.resolvedOptions.FuseContinuationInOutcomeTransaction
+        && this.MatchesCoordinator(run);
+
+    private bool MatchesCoordinator(WorkflowRunIdentity run)
     {
-        if (!this.resolvedOptions.EnableEagerOutcomeResume || this.coordinators.Length == 0)
+        if (this.coordinators.Length == 0)
         {
             return false;
         }
@@ -53,6 +61,20 @@ internal sealed partial class DurableEagerCoordinatorBridge(
             return;
         }
 
+        if (notices.Count == 1)
+        {
+            await this.ResumeSingleOutcomeAsync(notices[0]);
+            return;
+        }
+
+        await Parallel.ForEachAsync(
+            notices,
+            new ParallelOptions { MaxDegreeOfParallelism = Math.Min(8, notices.Count) },
+            async (notice, _) => await this.ResumeSingleOutcomeAsync(notice));
+    }
+
+    private async Task ResumeSingleOutcomeAsync(OutcomeNotification notice)
+    {
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
@@ -62,17 +84,13 @@ internal sealed partial class DurableEagerCoordinatorBridge(
                 return;
             }
 
-            for (int i = 0; i < notices.Count; i++)
+            try
             {
-                var notice = notices[i];
-                try
-                {
-                    await coordinator.ResumeAsync(notice, incoming: null, CancellationToken.None);
-                }
-                catch (Exception exception)
-                {
-                    LogEagerResumeFailure(logger, notice.Address.InvocationId, notice.Revision, exception);
-                }
+                await coordinator.ResumeAsync(notice, incoming: null, CancellationToken.None);
+            }
+            catch (Exception exception)
+            {
+                LogEagerResumeFailure(logger, notice.Address.InvocationId, notice.Revision, exception);
             }
         }
         catch (Exception exception)

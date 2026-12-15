@@ -11,13 +11,19 @@ public sealed record WorkflowStartReceipt(string Tenant, string Scope, long Gene
     public Guid? FirstInvocation { get; init; }
 }
 
-/// <summary>A workflow admission or a typed failure decision.</summary>
+/// <summary>The admission decision for a delivery. Execution can still be pending after acceptance.</summary>
+#if NET11_0_OR_GREATER
+public closed record WorkflowStartResult
+#else
 public abstract record WorkflowStartResult
+#endif
 {
     private WorkflowStartResult() { }
 
+    /// <summary>A new admission or an authorized replay of its original receipt.</summary>
     public sealed record Accepted(WorkflowStartReceipt Receipt, bool Replayed) : WorkflowStartResult;
 
+    /// <summary>The reason the coordinator declined this start.</summary>
     public sealed record Rejected(JobStartFailure Reason) : WorkflowStartResult;
 }
 

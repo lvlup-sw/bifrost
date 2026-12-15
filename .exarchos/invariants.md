@@ -31,26 +31,33 @@ invariants:
     summary: >
       Workflows lower through Bifrost.Generators into portable ServiceDefinition
       graphs and role manifests, and execute durably through Bifrost.Durable
-      (DurableCoordinator over Wolverine outbox, Marten document storage, and the
-      PostgreSQL allocator). Core authoring (src/Bifrost) takes no Wolverine or
-      Marten dependency, no class derives from Wolverine's Saga, and no durable
-      workflow state lives outside Bifrost.Durable's transactional storage.
+      (DurableCoordinator over Wolverine outbox, Marten document storage, the
+      versioned PostgreSQL workflow kernel, and the PostgreSQL allocator). On
+      embedded hosts, the workflow kernel is a second run storage representation
+      entered only through DurableCoordinator and never used for transitions
+      requiring caller-transaction or outbox atomicity. Core authoring
+      (src/Bifrost) takes no Wolverine or Marten dependency, no class derives
+      from Wolverine's Saga, and no durable workflow state lives outside
+      Bifrost.Durable's transactional storage.
     references:
       - docs/architecture/invariants/U-1-workflow-durability-via-wolverine-marten.md
       - docs/architecture/invariants/deterministic-checks.md
       - src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs
       - src/Bifrost.Durable/Workflow/DurableCoordinator.cs
+      - src/Bifrost.Durable/Workflow/Kernel/WorkflowKernel.cs
     severity:
       default: blocking
     enforcement:
       mode: audit
       audit-prompt: >
         Does the diff introduce durable workflow runtime state outside
-        Bifrost.Durable's PostgreSQL/Marten transactional storage, declare a
-        class deriving from Wolverine's Saga or an ad-hoc *SagaStore, add a
-        direct Wolverine.* or Marten.* PackageReference to src/Bifrost, or spin
-        up a parallel workflow runtime bypassing ServiceDeclarationPipeline and
-        DurableCoordinator? Cite the offending file + line.
+        Bifrost.Durable's PostgreSQL, Marten, and workflow-kernel storage,
+        bypass DurableCoordinator on an embedded workflow path, use a kernel
+        flush lane for a transition requiring atomicity with a caller-owned
+        transaction or Wolverine outbox message, declare a class deriving from
+        Wolverine's Saga or an ad-hoc *SagaStore, or add a direct Wolverine.*
+        or Marten.* PackageReference to src/Bifrost? Cite the offending file +
+        line.
 
   - id: U-2
     dimension: ontology-self-containment

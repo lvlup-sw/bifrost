@@ -1,0 +1,207 @@
+// =============================================================================
+// <copyright file="DeclarationInterpreter.Fragments.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Bifrost.Generators.Services;
+
+internal sealed partial class DeclarationInterpreter
+{
+    // A shallow acyclic list of spreads can still double the preceding fragment at every level.
+    // Charge each visited body (including nested spreads) before allocating its flattened items.
+    private const int MaxFragmentEntries = 4096;
+    private readonly Dictionary<INamedTypeSymbol, int> expandedEntries = new(SymbolEqualityComparer.Default);
+
+    private sealed record FragmentTrace(IPropertySymbol Property, Location Use, FragmentTrace? Parent);
+
+    private sealed record FlowElement(IOperation Operation, FragmentTrace? Trace, string? Scope);
+
+    private static DeclarationException FragmentError(Location at, string message, Location? related) =>
+        new(new("BF116", "fragment", message) { Source = Source(at) }, at) { RelatedLocation = related };
+
+    /// <summary>A dispatch may route failures to an item declared after the normal terminal.</summary>
+    private static void CheckTerminalTails(ServiceFlowContext ctx, string entry)
+    {
+        if (ctx.Tails.Count == 0)
+        {
+            return;
+        }
+
+        var nodes = ctx.Nodes.ToDictionary(node => node.Key, StringComparer.Ordinal);
+        var reached = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<string>();
+        pending.Push(entry);
+        while (pending.Count != 0)
+        {
+            var key = pending.Pop();
+            if (reached.Add(key) && nodes.TryGetValue(key, out var node))
+            {
+                foreach (var edge in node.Edges)
+                {
+                    if (edge.Target is { } target)
+                    {
+                        pending.Push(target);
+                    }
+                }
+            }
+        }
+
+        foreach (var tail in ctx.Tails)
+        {
+            if (!reached.Contains(tail.Key))
+            {
+                throw FragmentError(tail.Use, "Unreachable item after Finish or Emit. Move the terminal or declare an explicit route.", tail.Terminal);
+            }
+        }
+    }
+
+    private void RecordOccurrence(ServiceFlowContext ctx, string key, Location location)
+    {
+        if (ctx.Occurrences.TryGetValue(key, out var previous))
+        {
+            throw FragmentError(ctx.Fragment?.Use ?? location,
+                $"Duplicate workflow key '{key}'. Specify a distinct key or expand repeated items with Scope.", previous);
+        }
+
+        ctx.Occurrences.Add(key, location);
+    }
+
+    private string LowerServiceSequence(ImmutableArray<IOperation> items, string? continuation, ServiceFlowContext ctx)
+    {
+        var parent = ctx.Fragment;
+        var elements = new List<FlowElement>();
+        this.ExpandFragments(items, ctx, parent, null, elements);
+        var keys = new string[elements.Count];
+        for (var i = 0; i < elements.Count; i++)
+        {
+            var element = elements[i];
+            var value = UnwrapServiceConversion(element.Operation);
+            var key = this.ResolveServiceItemEntryKey(value, ctx);
+            if (element.Scope is { } scope)
+            {
+                if (value is not IInvocationOperation { TargetMethod.Name: "Step" or "Delay" or "Call" or "Dispatch" } call ||
+                    call.Arguments.Any(a => a.Parameter?.Name is "ifFailed" or "ifCancelled" or "ifSuperseded" or "ifReviewRequired" &&
+                        a.ArgumentKind != ArgumentKind.DefaultValue && !IsServiceArgAbsent(a.Value)))
+                {
+                    throw FragmentError(element.Trace!.Use, "Scope requires linear Step, Delay, Call or Dispatch items without redirects.", value.Syntax.GetLocation());
+                }
+
+                key = scope + ":" + key;
+                if (key.Length > 128)
+                {
+                    throw FragmentError(element.Trace!.Use, "Shorten the scope or item key to fit 128 characters.", value.Syntax.GetLocation());
+                }
+            }
+
+            keys[i] = key;
+            if (i > 0 && UnwrapServiceConversion(elements[i - 1].Operation) is { Type: { } type } previous &&
+                this.HasServiceType(type, "WorkflowTerminalTarget`1"))
+            {
+                ctx.Tails.Add((key, element.Trace?.Use ?? element.Operation.Syntax.GetLocation(), previous.Syntax.GetLocation()));
+            }
+        }
+
+        try
+        {
+            for (var i = 0; i < elements.Count; i++)
+            {
+                var element = elements[i];
+                ctx.Fragment = element.Trace;
+                var next = i + 1 < keys.Length ? keys[i + 1] : continuation;
+                this.LowerServiceItem(element.Operation, next, ctx, element.Scope is null ? null : keys[i]);
+            }
+        }
+        catch (DeclarationException error) when (ctx.Fragment is not null)
+        {
+            error.RelatedLocation ??= ctx.Fragment.Use;
+            throw;
+        }
+        finally
+        {
+            ctx.Fragment = parent;
+        }
+
+        return keys[0];
+    }
+
+    private void ExpandFragments(ImmutableArray<IOperation> items, ServiceFlowContext ctx, FragmentTrace? trace,
+        string? scope, List<FlowElement> output)
+    {
+        foreach (var item in items)
+        {
+            if (item is not ISpreadOperation spread)
+            {
+                output.Add(new(item, trace, scope));
+                continue;
+            }
+
+            var value = UnwrapServiceConversion(spread.Operand);
+            var use = spread.Syntax.GetLocation();
+            var prefix = scope;
+            if (value is IInvocationOperation { TargetMethod.Name: "Scope" } call &&
+                AuthoringSymbols.Is(call.TargetMethod.ContainingType, ctx.WorkflowType.BaseType))
+            {
+                var name = this.Value<string>(this.RequiredServiceArg(call, "scope"));
+                PortableScope(name, use);
+                prefix = scope is null ? name : scope + ":" + name;
+                value = UnwrapServiceConversion(this.RequiredServiceArg(call, "fragment"));
+            }
+
+            if (!TryGetWorkflowProperty(value, ctx.WorkflowType, out var property) ||
+                !this.HasServiceType(property.Type, "WorkflowPlan`1"))
+            {
+                throw FragmentError(use, "Spread a get-only WorkflowPlan property declared on this workflow. Runtime enumeration is not portable.",
+                    trace?.Property.Locations[0]);
+            }
+
+            var depth = 0;
+            for (var ancestor = trace; ancestor is not null; ancestor = ancestor.Parent)
+            {
+                if (AuthoringSymbols.Is(ancestor.Property, property) || ++depth > 128)
+                {
+                    throw FragmentError(use, "Remove the recursive or excessively nested fragment spread.", property.Locations[0]);
+                }
+            }
+
+            try
+            {
+                var nested = this.ServicePlanElements(this.ServicePropertyOperation(property, allowStatic: true));
+                if (nested.Length == 0)
+                {
+                    throw FragmentError(use, "Remove the empty fragment spread.", property.Locations[0]);
+                }
+
+                this.expandedEntries.TryGetValue(ctx.WorkflowType, out var count);
+                if (nested.Length > MaxFragmentEntries - count)
+                {
+                    throw FragmentError(use,
+                        $"Fragment expansion exceeds {MaxFragmentEntries} entries per workflow, including nested spreads. Reduce repeated spreads.",
+                        property.Locations[0]);
+                }
+
+                this.expandedEntries[ctx.WorkflowType] = count + nested.Length;
+                this.ExpandFragments(nested, ctx, new(property, use, trace), prefix, output);
+            }
+            catch (DeclarationException error)
+            {
+                error.RelatedLocation ??= use;
+                throw;
+            }
+        }
+    }
+
+    private static void PortableScope(string name, Location use)
+    {
+        try
+        {
+            ServiceModel.PortableIdentity.RequireIdentifier(name);
+        }
+        catch (ArgumentException error)
+        {
+            throw FragmentError(use, error.Message, null);
+        }
+    }
+}

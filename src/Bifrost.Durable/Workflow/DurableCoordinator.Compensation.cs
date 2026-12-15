@@ -105,7 +105,7 @@ public sealed partial class DurableCoordinator
                 return new(false, Reason: "The original committed effect could not be established.");
             }
 
-            var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var document = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(run), ct);
             var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct);
             if (document is null || document.Run != run || document.ParentCallId is not null || visit is null || visit.ForkArm is not null ||
                 visit.Visit.Intent.Run != run || visit.Visit.Intent.Address != address || visit.Visit.WorkId != notice.WorkId)
@@ -202,7 +202,7 @@ public sealed partial class DurableCoordinator
             async (context, ct) =>
             {
                 var activeGen = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct);
-                if (activeGen is null)
+                if (activeGen is null || activeGen < run.Generation)
                 {
                     return new(false, Reason: "The workflow generation was not found.");
                 }
@@ -212,7 +212,7 @@ public sealed partial class DurableCoordinator
                     return new(false, Reason: "A newer generation has superseded this workflow.");
                 }
 
-                var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+                var document = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(run), ct);
                 if (document is null || document.Run with { ActivationId = run.ActivationId } != run ||
                     (run.ActivationId is not null && document.Run.ActivationId != run.ActivationId))
                 {
@@ -368,6 +368,11 @@ public sealed partial class DurableCoordinator
                             return new(false, Reason: "The active forward visit cannot be rolled back while awaiting operator review.");
                         }
                     }
+                }
+
+                if (RunPosition.Classify(document, activeGen, false) is WorkflowRunStatus.Terminal)
+                {
+                    context.Record(document.Run, "OperatorRollbackStarted", document.Run.Workflow.Name, recordedAt, request.DecisionId);
                 }
 
                 var rollback = new WorkflowRollbackState(

@@ -27,20 +27,41 @@ public static class DurableHealthChecks
         var limit = timeout ?? TimeSpan.FromSeconds(5);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(limit, TimeSpan.Zero, nameof(timeout));
         return checks.Add(new HealthCheckRegistration(name,
-            provider => new DurableHealthCheck(DurableWorkflowRegistration.DataSource(provider),
-                provider.GetServices<DurableSchemaPreflight.RequiredStore>().Select(store => store.Name),
-                provider.GetService<PostgresWakeNotifier>()),
+            provider =>
+            {
+                var dataSource = DurableWorkflowRegistration.TryGetDataSource(provider)
+                    ?? provider.GetRequiredService<NpgsqlDataSource>();
+                var notifier = provider.GetService<PostgresWakeNotifier>()
+                    ?? (PostgresWorkDispatcherRegistration.HasHostedDispatchers(provider)
+                        ? PostgresWakeNotifier.SharedFor(dataSource)
+                        : null);
+                return new DurableHealthCheck(
+                    dataSource,
+                    provider.GetServices<DurableSchemaPreflight.RequiredStore>().Select(store => store.Name),
+                    notifier,
+                    provider.GetService<DurableStartupReadiness>());
+            },
             HealthStatus.Unhealthy, tags, limit));
     }
 }
 
-internal sealed class DurableHealthCheck(NpgsqlDataSource database, IEnumerable<string> stores, PostgresWakeNotifier? notifier) : IHealthCheck
+internal sealed class DurableHealthCheck(
+    NpgsqlDataSource database,
+    IEnumerable<string> stores,
+    PostgresWakeNotifier? notifier,
+    DurableStartupReadiness? startupReadiness = null) : IHealthCheck
 {
     private readonly string[] stores = stores.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
 
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
         var data = new Dictionary<string, object>(StringComparer.Ordinal);
+        if (startupReadiness is { IsReady: false })
+        {
+            data["startup"] = "warming";
+            return HealthCheckResult.Unhealthy("Durable startup warming has not completed.", data: data);
+        }
+
         try
         {
             await using var connection = await database.OpenConnectionAsync(cancellationToken);

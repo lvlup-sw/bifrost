@@ -52,6 +52,8 @@ internal sealed class ThreeSteps : WorkflowDefinition<FlowState>
         flow.From(Third).FinishWith(Done);
     }
 
+    // This fixed graph only increments integers. Adding review reducers would change the measured graph.
+#pragma warning disable BF113
     [Node("first")]
     public Dispatch<FlowState, int, int> First { get; } = new()
     {
@@ -82,6 +84,7 @@ internal sealed class ThreeSteps : WorkflowDefinition<FlowState>
         OnSuccess = BenchFlow.Record,
     };
 
+#pragma warning restore BF113
     [Node("done")]
     public End<FlowState> Done { get; } = new();
 }

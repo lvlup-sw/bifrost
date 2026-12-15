@@ -15,14 +15,71 @@ internal sealed partial class DeclarationInterpreter
 
     internal List<ScheduleTargetEmission> ScheduleTargets { get; } = [];
 
+    private readonly Dictionary<IPropertySymbol, (string Name, string Schema, int Version, ITypeSymbol Payload)> signals =
+        new(SymbolEqualityComparer.Default);
+
+    private bool IsSignal(ITypeSymbol type) =>
+        type is INamedTypeSymbol named && this.IsType(named.OriginalDefinition, "Bifrost.Execution.WorkflowSignal`1");
+
+    // Both the graph and the generated reader must derive their identity from the same initializer.
+    internal (string Name, string Schema, int Version, ITypeSymbol Payload) ReadSignalDescriptor(IPropertySymbol property)
+    {
+        if (!this.compilation.IsSymbolAccessibleWithin(property, this.compilation.Assembly))
+        {
+            throw Invalid(property, "Make the typed signal internal or public so the generated bindings can resolve its reader.");
+        }
+
+        var creation = this.Initializer(property, isStatic: true);
+        var name = this.ConstructorArg<string>(creation, 0);
+        var contract = this.ResolveMessageContractCreation(Argument(creation, 1));
+        var schema = this.ConstructorArg<string>(contract, 0);
+        var version = this.ConstructorArg<int>(contract, 1);
+        var payload = ((INamedTypeSymbol)property.Type).TypeArguments[0];
+        if (version < 1)
+        {
+            throw Unsupported(Argument(contract, 1), "Supply a positive signal payload version.");
+        }
+
+        if (!this.CanName(payload))
+        {
+            throw Invalid(property, "Use a payload type accessible to the generated signal reader.");
+        }
+
+        return (name, schema, version, payload);
+    }
+
+    private void DeclareSignal(IPropertySymbol property)
+    {
+        var (name, schema, version, payload) = this.ReadSignalDescriptor(property);
+        if (this.signals.Values.Any(signal => signal.Name == name))
+        {
+            throw Invalid(property, $"Declare signal '{name}' once and reuse that catalog property in every wait.");
+        }
+
+        if (this.signals.Values.Any(signal => signal.Schema == schema &&
+            (signal.Version != version || !AuthoringSymbols.Is(signal.Payload, payload))))
+        {
+            throw Invalid(property, $"Signal schema '{schema}' must have one payload type and version.");
+        }
+
+        this.signals.Add(property, (name, schema, version, payload));
+
+        this.ContractTypes.Add(("DeclaredSignal", new VersionedKey(name, version)), [payload]);
+    }
+
     private bool IsSchedule(ITypeSymbol type) => this.HasType(type, "CatalogSchedule`1") ||
         this.HasType(type, "Schedule`1") || this.HasType(type, "InstallRelativeSchedule`1");
 
     private void DeclareCatalog(ServiceBuilder service, INamedTypeSymbol catalog)
     {
         RequireDescriptorProperties(catalog, type => this.HasType(type, "ServiceOptions") || this.HasType(type, "Pool") ||
-            this.HasType(type, "Job`2") || this.IsSchedule(type));
+            this.HasType(type, "Job`2") || this.IsSchedule(type) || this.IsSignal(type));
         var properties = catalog.GetMembers().OfType<IPropertySymbol>().ToArray();
+        foreach (var property in properties.Where(p => this.IsSignal(p.Type)))
+        {
+            this.DeclareSignal(property);
+        }
+
         var options = properties.Where(p => this.HasType(p.Type, "ServiceOptions")).ToArray();
         if (options.Length > 1)
         {

@@ -1268,6 +1268,7 @@ public sealed class PostgresAllocatorOptimizationTests
             }
         }
 
+        /// <remarks>The pool-capacity probe compares open work and the resident counter against parameter nine.</remarks>
         private RowSpec Resolve(string sql, byte[][] boundParams, ref byte txState, bool execute)
         {
             if (execute)
@@ -1474,13 +1475,19 @@ public sealed class PostgresAllocatorOptimizationTests
                 return new RowSpec([OidBool], [[EncodeBool(false)]], "SELECT 1");
             }
 
+            if (sql.Contains("sweep_idle_key_turns", StringComparison.Ordinal))
+            {
+                return new RowSpec([OidInt4], [[EncodeInt4(0)]], "SELECT 1");
+            }
+
             if (sql.Contains("SELECT generation FROM bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 return new RowSpec([OidInt8], [[EncodeInt8(this.GenerationValue)]], "SELECT 1");
             }
 
-            if (sql.Contains("SELECT (SELECT count(*) FROM (", StringComparison.Ordinal)
-                && sql.Contains("LIMIT $9) AS open_rows) >= $9", StringComparison.Ordinal))
+            if (sql.Contains("FROM bifrost_allocation.open_work AS i WHERE i.pool = $1", StringComparison.Ordinal)
+                && sql.Contains("AS open_rows", StringComparison.Ordinal)
+                && sql.Contains(">= $9", StringComparison.Ordinal))
             {
                 int ceiling = boundParams.Length > 8 && boundParams[8].Length == 4
                     ? BinaryPrimitives.ReadInt32BigEndian(boundParams[8])

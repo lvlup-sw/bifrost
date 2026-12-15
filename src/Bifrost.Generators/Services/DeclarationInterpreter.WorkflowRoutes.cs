@@ -1,5 +1,6 @@
 using Bifrost.Generators.Models;
 using Bifrost.Generators.ServiceModel;
+using Bifrost.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace Bifrost.Generators.Services;
@@ -16,6 +17,142 @@ internal sealed partial class DeclarationInterpreter
     internal IReadOnlyDictionary<VersionedKey, Dictionary<string, WorkflowNodeActionInfo>> WorkflowNodeActions => this.workflowNodeActions;
 
     internal IReadOnlyDictionary<VersionedKey, Dictionary<string, EquatableLocation>> WorkflowNodeLocations => this.workflowNodeLocations;
+
+    internal Dictionary<string, IFieldSymbol> RouteGuards { get; } = new(StringComparer.Ordinal);
+
+    private static DeclarationException RouteError(IOperation value, string message, Location? related = null)
+    {
+        var location = value.Syntax.GetLocation();
+        return new(new("BF118", "branch", message) { Source = Source(location) }, location) { RelatedLocation = related };
+    }
+
+    private void LowerTypedBranch(string key, IInvocationOperation call, string? continuation, ServiceFlowContext ctx)
+    {
+        var selector = this.RequiredServiceArg(call, "selector");
+        var implementation = this.ReadRouteSelector(selector);
+        if (implementation.ReturnType is not INamedTypeSymbol { TypeKind: TypeKind.Enum } routeType ||
+            !this.compilation.IsSymbolAccessibleWithin(routeType, this.compilation.Assembly))
+        {
+            throw RouteError(selector, "Return an enum accessible to the generated catalog.");
+        }
+
+        var declared = routeType.GetMembers().OfType<IFieldSymbol>().Where(field => field.HasConstantValue).ToArray();
+        var cases = this.RequiredServiceArg(call, "cases");
+        var elements = Elements(cases);
+        var seen = new Dictionary<object, Location>();
+        var labels = new Dictionary<string, Location>(StringComparer.Ordinal);
+        var destinations = new Dictionary<string, Location>(StringComparer.Ordinal);
+        var edges = new List<EdgeDefinition>();
+        foreach (var element in elements)
+        {
+            var item = this.ResolveWhenCall(element, ctx);
+            var route = this.RequiredServiceArg(item, "route");
+            if (route is not IFieldReferenceOperation { Field: { HasConstantValue: true, ConstantValue: { } value } field } ||
+                !AuthoringSymbols.Is(field.ContainingType, routeType))
+            {
+                throw RouteError(route, "Use a declared enum member for each When route.");
+            }
+
+            if (seen.TryGetValue(value, out var previous))
+            {
+                throw RouteError(route, "Duplicate route. Use each enum value exactly once.", previous);
+            }
+
+            seen.Add(value, route.Syntax.GetLocation());
+            var labelArgument = this.RequiredServiceArg(item, "label");
+            var label = this.Value<string>(labelArgument);
+            if (labels.TryGetValue(label, out previous))
+            {
+                throw RouteError(labelArgument, "Duplicate branch label. Give each route a stable, unique label.", previous);
+            }
+
+            labels.Add(label, labelArgument.Syntax.GetLocation());
+            var flow = this.RequiredServiceArg(item, "flow");
+            var plan = this.ServicePlanElements(flow);
+            if (plan.IsEmpty)
+            {
+                throw RouteError(flow, "Supply at least one item in each branch.");
+            }
+
+            var entry = this.LowerServiceSequence(plan, continuation, ctx);
+            if (destinations.TryGetValue(entry, out previous))
+            {
+                throw RouteError(flow, "Duplicate branch destination. Use a distinct entry for each route.", previous);
+            }
+
+            destinations.Add(entry, flow.Syntax.GetLocation());
+            if (edges.Count == elements.Length - 1)
+            {
+                edges.Add(new(EdgeKind.Otherwise, label, entry));
+            }
+            else
+            {
+                var guard = this.RegisterRouteGuard(ctx, key, label, selector, implementation, field);
+                edges.Add(new(EdgeKind.Case, label, entry, guard));
+            }
+        }
+
+        foreach (var field in declared)
+        {
+            if (!seen.ContainsKey(field.ConstantValue!))
+            {
+                throw RouteError(cases, $"Missing route. Add When for {routeType.Name}.{field.Name}.", field.Locations.FirstOrDefault(l => l.IsInSource));
+            }
+        }
+
+        if (edges.Count < 2)
+        {
+            throw RouteError(cases, "Supply at least two distinct branch cases.");
+        }
+
+        var branch = new NodeDefinition(key, NodeKind.Branch, [.. edges]);
+        ctx.Nodes.Add(this.ApplyServicePolicies(branch, call, ctx.Flow.Key, ctx.WorkflowType, ctx.Flow.State.Id));
+    }
+
+    private BindingImplementation ReadRouteSelector(IOperation selector)
+    {
+        var target = selector is IDelegateCreationOperation creation ? creation.Target : selector;
+        if (target is IAnonymousFunctionOperation lambda)
+        {
+            return CheckedInlineExpression.Lower(this, lambda, selector: true);
+        }
+
+        if (target is not IMethodReferenceOperation reference)
+        {
+            throw RouteError(selector, "Supply a static expression lambda or a named static expression method.");
+        }
+
+        var method = this.ReadMethod(reference);
+        if (method.IsAsync || method.IsGenericMethod ||
+            method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not MethodDeclarationSyntax { ExpressionBody: not null } declaration ||
+            this.Operation(declaration) is not IMethodBodyOperation { ExpressionBody: { } body })
+        {
+            throw RouteError(selector, "Supply a static expression selector declared in this compilation.");
+        }
+
+        CheckedInlineExpression.CheckSelector(this, body);
+        return new BindingImplementation.Named(method);
+    }
+
+    private BindingReference RegisterRouteGuard(ServiceFlowContext ctx, string key, string label,
+        IOperation selector, BindingImplementation implementation, IFieldSymbol field)
+    {
+        var workflow = ctx.Flow.Key;
+        var binding = implementation.Attributes.FirstOrDefault(a =>
+            a.AttributeClass is { } type && this.IsType(type, Routes + "BindingAttribute"));
+        var prefix = binding?.ConstructorArguments[0].Value as string ??
+            FormattableString.Invariant($"wf:{workflow.Name.Length}:{workflow.Name}:{workflow.Version}:{key.Length}:{key}");
+        var identity = prefix + ":guard:" + label;
+        var id = identity.Length <= 128 ? identity : "wf:" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(identity));
+        if (this.RouteGuards.TryGetValue(id, out var prior) && !AuthoringSymbols.Is(prior, field))
+        {
+            throw RouteError(selector, "This selector identity maps the same label to different routes. Use a distinct binding ID.");
+        }
+
+        this.RouteGuards[id] = field;
+        return ServiceBuilder.DeclareBinding(this.RegisterBinding(id, implementation, ServiceRole.Coordinator, selector),
+            PlatformSchemas.Boolean, ctx.Flow.State.Id);
+    }
 
     private void RecordNodeLocation(VersionedKey workflow, string nodeKey, Location location)
     {

@@ -1,0 +1,5 @@
+fdatasync 29.0 -> 32.0 us (drift 10%)
+emb:2048               same-a         median     3304.9  [3063.1..3308.4]  x1.000  cv 0.036  baseline   worker_cpu_ms=0.34  store_cpu_ms=0.331  wal_b=4512.2  stmts=0.193  commits=0.188
+emb:2048               same-b         median     3067.8  [3017.1..3218.1]  x0.928  cv 0.036  noise      worker_cpu_ms=0.461  store_cpu_ms=0.326  wal_b=4512.4  stmts=0.215  commits=0.173
+srvinproc:2048         same-a         median     3259.7  [3247.2..3484.8]  x1.000  cv 0.033  baseline   worker_cpu_ms=0.398  store_cpu_ms=0.366  wal_b=4296.1  stmts=0.337  commits=0.019
+srvinproc:2048         same-b         median     3362.1  [3278.9..3430.4]  x1.031  cv 0.033  noise      worker_cpu_ms=0.361  store_cpu_ms=0.36  wal_b=4291.0  stmts=0.373  commits=0.023

@@ -8,9 +8,9 @@
 [![NuGet](https://badgen.net/nuget/v/LevelUp.Bifrost)](https://www.nuget.org/packages/LevelUp.Bifrost)
 [![Publish NuGet](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/publish.yml?label=publish)](https://github.com/lvlup-sw/bifrost/actions/workflows/publish.yml)
 [![License: BSL 1.1 / Apache-2.0](https://img.shields.io/badge/License-BSL%201.1%20%2F%20Apache--2.0-007ec6)](LICENSE)
-[![Benchmarks: 2.1× Restate's durable throughput](https://img.shields.io/badge/benchmarks-2.1%C3%97%20Restate%27s%20throughput-DF752C)](https://bifrost.lvlup.software/)
+[![Benchmarks: 2.3× Restate's HTTP/2 throughput](https://img.shields.io/badge/benchmarks-2.3%C3%97%20Restate%27s%20HTTP%2F2%20throughput-DF752C)](https://bifrost.lvlup.software/)
 
-**Bifrost runs durable background jobs and workflows for .NET 10 on the PostgreSQL you already have.** Start with bounded, tenant-fair job pools, then grow into compile-time-checked workflows, human approvals and governed AI agents without adding servers.
+**Bifrost runs durable background jobs and workflows for .NET 10 on the PostgreSQL you already have.** Start embedded in-process with bounded, tenant-fair job pools, or deploy `LevelUp.Bifrost.Server` over HTTP/2 alongside stateless `LevelUp.Bifrost.Server.Sdk` workers without operating a second storage engine beyond PostgreSQL.
 
 <a href="https://bifrost.lvlup.software/">
   <picture>
@@ -79,13 +79,120 @@ Add packages as the service grows:
 | Package | Use it when… |
 | --- | --- |
 | `LevelUp.Bifrost` | You define jobs or workflows and run bounded pools in your .NET 10 app. |
-| `LevelUp.Bifrost.Durable` | Accepted work or paused workflows must survive restarts. |
+| `LevelUp.Bifrost.Durable` | Accepted work or paused workflows must survive restarts in an embedded .NET host. |
+| `LevelUp.Bifrost.Server` | You run a stateless HTTP/2 durable coordinator and dispatcher over PostgreSQL 16+. |
+| `LevelUp.Bifrost.Server.Sdk` | Your stateless worker hosts HTTP/2 job handlers, sub-step memos, and state upcasters. |
 | `LevelUp.Bifrost.Quartz` | You run scheduled work alongside on-demand pools. |
-| `LevelUp.Bifrost.AspNetCore` | You host a job or workflow service over HTTP. |
+| `LevelUp.Bifrost.AspNetCore` | You host an embedded job or workflow service over HTTP. |
 | `LevelUp.Bifrost.Client` | Your app calls a Bifrost service in another process. |
 | `LevelUp.Bifrost.Agents` | Workflows call LLMs and need reproducible audit trails. |
 
 The [package reference](docs/src/content/docs/reference/packages.md) lists every package, including Aspire, the Inspector, the knowledge ontology, MCP, contracts, and the schema and recovery tools.
+
+
+## Resume a workflow after a restart
+
+A customer may pay days after you issue an invoice. Declare one typed signal for both the workflow and the code that records payment.
+
+<!-- snippet: payments-declare -->
+```csharp
+public sealed record Invoice(string Id, string? PaidBy = null);
+
+public sealed record Payment(string Reference);
+
+[Service("payments")]
+[IncludesWorkflow<CollectPayment>]
+public static partial class Payments
+{
+    public static MessageContract<Payment> Contract { get; } = new("payment.v1", 1);
+    public static WorkflowSignal<Payment> Received { get; } = new("payment-received", Contract);
+}
+
+[Workflow("collect", 1, "invoice.v1")]
+public sealed class CollectPayment : Workflow<Invoice>
+{
+    public override WorkflowPlan<Invoice> Flow =>
+    [
+        AwaitSignal("wait", Payments.Received, static (s, payment) => s with { PaidBy = payment.Reference }),
+        Finish("paid"),
+    ];
+}
+```
+
+Configure a [PostgreSQL host](docs/src/content/docs/guide/workflow-consumption.md) with an authenticated principal, admission and run access policies, and `AddWorkflowHistory()`. Resolve `IWorkflowRunClient` in the caller's scope. Bifrost commits the start and handles delivery. Keep the invoice ID stable on retries and save the accepted run ID.
+
+<!-- snippet: payments-start -->
+```csharp
+internal static async Task<WorkflowRunId> StartAsync(
+    IWorkflowRunClient workflows, Invoice invoice, CancellationToken ct)
+{
+    var start = await workflows.StartAsync(Payments.Workflows.CollectV1, invoice, deliveryKey: invoice.Id, cancellationToken: ct);
+    return start switch
+    {
+        WorkflowStartResult<Invoice>.Accepted accepted => accepted.Run.Id,
+        WorkflowStartResult<Invoice>.Rejected rejected => throw new InvalidOperationException(rejected.Reason.ToString()),
+        _ => throw new InvalidOperationException(),
+    };
+}
+```
+
+After a restart, pass the saved ID to a fresh client. Each operation checks authorization. Use the same payment reference when retrying a signal. The watch reads committed updates through completion. Cancelling the watch stops the observer and leaves the workflow running.
+
+<!-- snippet: payments-resume -->
+```csharp
+internal static async Task<WorkflowSnapshot<Invoice>> RecordPaymentAsync(
+    IWorkflowRunClient workflows, WorkflowRunId id, Payment payment, Action<WorkflowUpdate> report, CancellationToken ct)
+{
+    var run = await workflows.GetRunAsync(Payments.Workflows.CollectV1, id, ct)
+        ?? throw new InvalidOperationException("Invoice unavailable.");
+    var delivery = await run.SignalAsync(Payments.Received, payment, deliveryKey: payment.Reference, cancellationToken: ct);
+    if (delivery is WorkflowSignalDisposition.Conflict or WorkflowSignalDisposition.Ignored)
+    {
+        throw new InvalidOperationException(delivery.ToString());
+    }
+
+    await foreach (var update in run.WatchAsync(cancellationToken: ct))
+    {
+        report(update);
+    }
+
+    return await run.GetSnapshotAsync(ct);
+}
+```
+
+<details>
+<summary>Commit a new invoice and its workflow together</summary>
+
+If you own the transaction, resolve `DurableWorkflowClient` and use an open connection to the same PostgreSQL database. This example assumes a new invoice with a unique ID. The run ID stays provisional until commit. Disposing an uncommitted transaction rolls it back.
+
+<!-- snippet: payments-stage -->
+```csharp
+internal static async Task<WorkflowRunId> SaveAndStartAsync(
+    DurableWorkflowClient client, NpgsqlConnection connection, Invoice invoice, CancellationToken ct)
+{
+    await using var transaction = await connection.BeginTransactionAsync(ct);
+    var start = await client.StageStartAsync(Payments.Workflows.CollectV1, invoice, invoice.Id, transaction, ct);
+    if (start is not StagedWorkflowStart<Invoice>.Accepted accepted)
+    {
+        throw new InvalidOperationException("Invoice admission failed.");
+    }
+
+    await using var insert = new NpgsqlCommand(
+        "INSERT INTO invoices (id, run_id) VALUES ($1, $2)", connection, transaction);
+    insert.Parameters.AddWithValue(invoice.Id);
+    insert.Parameters.AddWithValue(accepted.Id.Value);
+    await insert.ExecuteNonQueryAsync(ct);
+    await transaction.CommitAsync(ct);
+    await accepted.AfterCommitAsync();
+    return accepted.Id;
+}
+```
+
+Call `AfterCommitAsync()` only after confirmed commit. If the connection drops during commit, check the invoice row before retrying. Reuse the original input and delivery key to recover an authorized start.
+
+</details>
+
+The [compiled scenario](tests/Bifrost.Scenarios/GettingStarted/WorkflowConsumption.cs) and [PostgreSQL test](tests/Bifrost.Scenarios/WorkflowConsumptionTests.cs) exercise both paths and verify the paid invoice in a fresh host.
 
 ## Choose a dispatch policy
 
@@ -107,26 +214,29 @@ Switch the pool to keyed priority to put interactive turns ahead of background s
 
 ## Benchmarks
 
-This table backs the chart at the top. Every cell drained 20,000 durable jobs; each number is the median of five interleaved rounds in one session (2026-12-09, 4-vCPU Xeon, store and workers on separate pinned CPUs, `fsync=on`).
+Every number below is the median of five interleaved rounds on a pinned 4-vCPU Linux host (`--store-cpus 0,1` with 4 GiB RAM for PostgreSQL 16 or `restate-server`; `--worker-cpus 2,3` for all workers and drivers; `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`), recorded at commit `e9d5dd90f9150188a48677b206b167391c530c72` (`v4.1.0-rc.7-27-ge9d5dd90`) against the calibrated `v4.1.0-rc.7` baseline (`0617cf5e44ddee2bfa64f4076528824f9d00b6f6`). Every row states its exact transport arm so embedded in-process `.NET` numbers are never conflated with symmetric HTTP/2 loopback calls.
 
-| Engine & arm | 20k drain (jobs/s) | WAL syncs / job | CPU ms / job (store + worker) |
-| --- | ---: | ---: | ---: |
-| **Bifrost Relaxed** (PostgreSQL 16) | **12,576** | **0.032** | **0.152** |
-| Warp `prefetch`, 20 workers (PostgreSQL 16) | 9,114 | 0.072 | 0.163 (store only) |
-| **Bifrost KeyedRelaxed**, 8 keys capped (PostgreSQL 16) | **7,362** | **0.033** | **0.260** |
-| Restate 1.8.1 `default` (replicated loglet + RocksDB) | 4,785 | 0.091 | 0.316 |
-| DBOS 1.10.0 `default` (PostgreSQL 16, Go SDK) | 4,112 | 0.128 | 0.557 |
-| TickerQ 10.3.0 `live`, `AddBatchAsync` (PostgreSQL 16) | 2,972 | 0.220 | 0.841 |
-| Hangfire 1.8.25 `w128`, 128 workers (PostgreSQL 16) | 276 | 0.852 | 9.490 |
+| Engine & arm | Transport arm | 20k drain (jobs/s) | WAL syncs / job | WAL bytes / job | CPU ms / job (store + worker) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **Bifrost `Fifo`** (`hosted`, PostgreSQL 16) | Embedded in-process .NET | **24,065** | **0.0160** | 969 | **0.037** |
+| **Bifrost `Relaxed`** (`hosted`, PostgreSQL 16) | Embedded in-process .NET | **20,268** | **0.0316** | 1,288 | **0.081** |
+| **Bifrost `KeyedRelaxed`** (`hosted`, 8 capped keys, PostgreSQL 16) | Embedded in-process .NET | **17,209** | **0.0316** | 1,315 | **0.100** |
+| **`LevelUp.Bifrost.Server`** (`bifrost-server`, PostgreSQL 16) | **HTTP/2 loopback** | **14,347** | **0.0069** | 1,525 | **0.086** |
+| Restate 1.8.1 `restate-default` (Raft loglet + RocksDB) | HTTP/2 loopback | 6,225 | 0.0563 | **801** | 0.235 |
+| DBOS 1.10.0 `dbos-default` (PostgreSQL 16) | In-process Go SDK | 4,459 | 0.0242 | 1,657 | 0.381 |
+| Restate 1.8.1 `restate-keyed-rules` (8 capped keys) | HTTP/2 loopback | 1,935 | 0.1450 | **834** | 0.344 |
 
-With eight keys capped, Bifrost KeyedRelaxed drains 3.2× Restate's keyed rules and 2.6× DBOS's globally capped keyed queue. Bifrost claims and completes up to 128 jobs per SQL handoff. Under 4,000 jobs/s of live arrivals, Bifrost Relaxed keeps up at p99 67 ms, against p99 409 ms for Restate. Durable multi-step workflows are where Bifrost trails today: 23 three-step runs/s against Restate's 3,750. [Methodology, every arm and depth, latency, workflows, where Bifrost has headroom, and reproduction](docs/architecture/benchmarks/postgres-dispatch-comparison.md)
+- **Symmetric HTTP/2 server comparison (Gate G3, [summary CSV](docs/architecture/benchmarks/postgres-dispatch-2026-12-10-g3-summary.csv), [latency CSV](docs/architecture/benchmarks/postgres-dispatch-2026-12-10-g3-latency-summary.csv)):** Over identical HTTP/2 loopback dispatch, `LevelUp.Bifrost.Server` drains 20,000 jobs at **14,347 jobs/s** (**2.30×** Restate `6,225/s` and **3.22×** DBOS `4,459/s`). Under live open-loop arrivals, `Bifrost.Server` keeps up in `5/5` rounds at `100/s` (**p50 5.68 ms**, p99 9.51 ms vs Restate p50 8.84 ms, p99 43.14 ms) and `4,000/s` (**p50 15.15 ms**, **p99 24.06 ms** vs Restate p50 44.08 ms, p99 83.69 ms). At `1,000/s`, Restate leads on median latency (**p50 8.05 ms** vs `Bifrost.Server` 11.56 ms), while `Bifrost.Server` leads on tail latency (**p99 23.81 ms** vs Restate 56.05 ms).
+- **Durable three-step workflows (Gates G1 & G3, 2,048 runs):** `LevelUp.Bifrost.Server` over HTTP/2 loopback completes **1,590 runs/s (4,771 steps/s)** on PostgreSQL 16 (**1.29×** DBOS `1,231 runs/s` / `3,693 steps/s`), and embedded `Bifrost` completes **1,004 runs/s (3,012 steps/s)** ([Phase 1 CSV](docs/architecture/benchmarks/postgres-dispatch-2026-12-10-phase1-summary.csv), **51.9×** the `v4.1.0-rc.7` supervised baseline). Restate leads raw three-step workflow throughput at **5,683 runs/s (17,048 steps/s)** and writes fewer bytes per job (**801 B** vs `969–1,525 B`) because its embedded RocksDB loglet avoids 8 KiB SQL page images, at the cost of operating and backing up a separate non-relational storage cluster outside PostgreSQL PITR.
+
+[Methodology, calibrated host records, every arm and depth, and reproduction](docs/architecture/benchmarks/postgres-dispatch-comparison.md)
 
 ## Licensing
 
 Application teams never face runtime license keys or execution gates:
 
-- **[Apache-2.0](LICENSE-APACHE):** the wire contracts, `LevelUp.Bifrost.Client`, and `LevelUp.Bifrost.Aspire`.
-- **[BSL 1.1](LICENSE):** every other `LevelUp.Bifrost` package, including the core runtime and the Inspector, free in production inside your own applications at any scale, converting to Apache-2.0 four years after each release. A commercial license is needed only to redistribute Bifrost as a framework or offer it as a hosted service.
+- **[Apache-2.0](LICENSE-APACHE):** the wire contracts, `LevelUp.Bifrost.Client`, `LevelUp.Bifrost.Server.Sdk`, and `LevelUp.Bifrost.Aspire`.
+- **[BSL 1.1](LICENSE):** every other `LevelUp.Bifrost` package, including the core runtime, `LevelUp.Bifrost.Server`, and the Inspector, free in production inside your own internal or customer-facing applications at any scale (including self-hosting `LevelUp.Bifrost.Server` on your own PostgreSQL infrastructure), converting to Apache-2.0 four years after each release. A commercial license is needed only to redistribute Bifrost as a framework, or to offer it to third parties as a hosted or managed workflow, job scheduling or agent orchestration service, or as a multi-tenant platform where third parties register or run deployments.
 - **Third-party components:** the few that packages redistribute keep their own licenses, listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). New dependencies must pass `scripts/check-licenses.py`.
 
 See [NOTICE](NOTICE), [TRADEMARKS.md](TRADEMARKS.md) and [CONTRIBUTING.md](CONTRIBUTING.md).

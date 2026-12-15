@@ -1,6 +1,6 @@
 {
   "catalog_version": "0.2.0",
-  "count": 46,
+  "count": 47,
   "entries": [
     {
       "name": "EmptyWorkflowName",
@@ -369,6 +369,14 @@
       "summary": "Retry maxAttempts above limit",
       "remediation": "Step '{0}' in workflow '{1}' declares a retry maxAttempts of {2}. The maxAttempts value must be at most {3}.",
       "since": "0.19.0"
+    },
+    {
+      "name": "DuplicateAttemptStepKey",
+      "id": "AGWF053",
+      "severity": "error",
+      "summary": "Duplicate literal attempt stepKey in handler",
+      "remediation": "Handler '{0}' calls JobAttemptContext.RunAsync with duplicate literal stepKey '{1}'. Give each memoized sub-step in a handler a distinct stepKey so retry replay cannot collide.",
+      "since": "0.24.0"
     }
   ]
 }

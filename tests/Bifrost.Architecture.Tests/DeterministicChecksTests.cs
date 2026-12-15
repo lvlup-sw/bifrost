@@ -16,7 +16,7 @@ namespace Bifrost.Architecture.Tests;
 /// fails naming what went missing instead of returning zero hits.
 /// </summary>
 /// <remarks>
-/// Ported: 1.1, 1.2, 1.3, 2.1, 2.2, 2.3, 3.2, 3.3, 3.4, 3.5, 4.1, 5.1, 5.1b, 6.1, 6.2,
+/// Ported: 1.1, 1.2, 1.3, 1.4, 2.1, 2.2, 2.3, 3.2, 3.3, 3.4, 3.5, 4.1, 5.1, 5.1b, 6.1, 6.2,
 /// 7.1, 7.2, 8.3, 9.1, 9.2, 9.3, 9.4. Not ported, per the doc: 5.2 is an informational id-gap listing
 /// with no pass/fail; 5.3 diffs against the last release tag (needs git history and
 /// a tag to name); 8.1 and 8.2 need the context around each hit (a preceding null
@@ -56,6 +56,9 @@ public class DeterministicChecksTests
     private static readonly Regex SagaBase = new(@":\s*Saga\b", RegexOptions.CultureInvariant);
     private static readonly Regex RuntimePackageReference = new(@"<PackageReference\s+Include=""(Wolverine|Marten)", RegexOptions.CultureInvariant);
     private static readonly Regex SagaStorage = new(@"class\s+\w*Saga(Store|Repository|Persistence)\b", RegexOptions.CultureInvariant);
+    private static readonly Regex WorkflowKernelStorage = new(@"\bbifrost_server\.|\bWorkflowKernel\b", RegexOptions.CultureInvariant);
+    private static readonly Regex WorkflowKernelSubclass = new(@":\s*(?:[\w.]+\.)?WorkflowKernel\b", RegexOptions.CultureInvariant);
+    private static readonly Regex PlatformContractsReference = new(@"Bifrost\.Platform\.Contracts", RegexOptions.CultureInvariant);
     private static readonly Regex WolverineOrMarten = new(@"\b(Wolverine|Marten)", RegexOptions.CultureInvariant);
     private static readonly Regex SourceGeneratorMarker = new(@"IIncrementalGenerator|ISourceGenerator|\[Generator\b", RegexOptions.CultureInvariant);
     private static readonly Regex RoslynComponent = new(@"<IsRoslynComponent>\s*true\s*</IsRoslynComponent>", RegexOptions.CultureInvariant);
@@ -146,6 +149,33 @@ public class DeterministicChecksTests
         var hits = RepoTree.Grep(RepoTree.Files(ProjectsThatMayNotDeclareASaga, "*.cs"), SagaStorage);
 
         await AssertNoHits("1.3", "saga persistence is Marten's, wired by the generator; no *SagaStore/*SagaRepository/*SagaPersistence class", hits);
+    }
+
+    /// <summary>U-1 / 1.4: workflow-kernel storage stays inside Bifrost.Schema, Bifrost.Durable (Workflow/), and Bifrost.Server.</summary>
+    [Test]
+    public async Task Check_1_4_WorkflowKernelStorageStaysInsideAuthorizedProjects()
+    {
+        var unauthorizedProjects = RepoTree.DirectoriesStartingWith("src", string.Empty)
+            .Where(directory =>
+                !directory.Equals("src/Bifrost.Schema", StringComparison.Ordinal)
+                && !directory.Equals("src/Bifrost.Durable", StringComparison.Ordinal)
+                && !directory.Equals("src/Bifrost.Server", StringComparison.Ordinal))
+            .ToList();
+        await Assert.That(unauthorizedProjects).IsNotEmpty()
+            .Because("Check 1.4: src/ scan must cover product projects outside the kernel owners");
+
+        var projectLeakHits = RepoTree.Grep(RepoTree.Files(unauthorizedProjects, "*.cs"), WorkflowKernelStorage, SourceText.StripCSharpComments);
+        await AssertNoHits("1.4", "bifrost_server tables and WorkflowKernel belong only to Bifrost.Schema, Bifrost.Durable, and Bifrost.Server", projectLeakHits);
+
+        var durableNonWorkflowFiles = RepoTree.Files("src/Bifrost.Durable", "*.cs")
+            .Where(file => !RepoTree.Relative(file).StartsWith("src/Bifrost.Durable/Workflow/", StringComparison.Ordinal))
+            .ToList();
+        var bypassHits = RepoTree.Grep(durableNonWorkflowFiles, WorkflowKernelSubclass, SourceText.StripCSharpCommentsAndStrings);
+        await AssertNoHits("1.4", "embedded WorkflowKernel adapters must live under src/Bifrost.Durable/Workflow/ behind DurableCoordinator", bypassHits);
+
+        var durableCsproj = RepoTree.RequireFile("src/Bifrost.Durable/Bifrost.Durable.csproj");
+        var contractsHits = RepoTree.Grep([durableCsproj], PlatformContractsReference, SourceText.StripXmlComments);
+        await AssertNoHits("1.4", "src/Bifrost.Durable/Bifrost.Durable.csproj must not reference Bifrost.Platform.Contracts", contractsHits);
     }
 
     /// <summary>
@@ -521,7 +551,7 @@ public class DeterministicChecksTests
         ["Wolverine.WolverineOptions"] = "durable host registration",
         ["Npgsql.NpgsqlDataSourceBuilder"] = "the Bifrost data-source defaults that a host applies to its own builder",
         ["Aspire.Hosting.ApplicationModel.IResourceBuilder"] = "Aspire resources",
-        ["Aspire.Hosting.IDistributedApplicationBuilder"] = "Aspire AppHost composition, as AddPostgres and AddDotnetProject",
+        ["Aspire.Hosting.IDistributedApplicationBuilder"] = "Aspire AppHost composition, as AddPostgres, AddDotnetProject and AddBifrostServer",
         ["System.IServiceProvider"] = "startup migrations and operator actions on a built host",
         ["Microsoft.Extensions.AI.ChatClientBuilder"] = "chat client middleware",
         ["Microsoft.Extensions.AI.IChatClient"] = "CreateDurableAIAgent, as Agent Framework's own CreateAIAgent",

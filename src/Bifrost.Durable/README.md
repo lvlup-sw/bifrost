@@ -12,6 +12,26 @@ For deterministic fault injection, supply an `ITransactionObserver` from Bifrost
 
 The operator from a host registered with `AddBifrostWorkflowEffects` can read a committed decision with `WorkflowEffectJournal.FindDecisionAuditAsync`. Authorize the operator for the exact visit before calling it. The audit returns the evidence captured at the decision revision and the original receipt.
 
+
+## Start and observe an application workflow
+
+Inside the Wolverine host, build from `options.Services.AddBifrost(service, serializers)`, call `UsePostgres(options, connectionString, schemas)` or `UsePostgres(options, dataSource, schemas)`, add retained activations, then call `AddAllRoles<TAccess>(deployment, routes, limits, polling)` and bind each job. When the application owns the data source, call `ApplyBifrostDefaults()` on its `NpgsqlDataSourceBuilder` before building it. Provision storage first and supply an authenticated scoped principal, admission policy, result reader and effect reconciler. Enable `AddWorkflowHistory()` across writers before admission if callers will watch progress.
+
+Resolve `IWorkflowRunClient` per caller. Persist the accepted run ID and reopen it with the original handle in a fresh scope. Keep `DurableWorkflowClient` for staging alongside business writes. After a known commit, call `AfterCommitAsync()` before disposing the transaction or closing the connection. On a lost commit reply, reconcile business writes and retry with the same delivery key.
+
+See the [compiled application example](../../tests/Bifrost.Scenarios/GettingStarted/WorkflowConsumption.cs) and [policy, recovery and observation costs](../../docs/src/content/docs/guide/workflow-consumption.md).
+
+
+### Replaying a workflow delivery
+
+Keep the delivery key and normalized input when a commit reply is lost. Every attempt checks the start grant again. A typed start also requires Connect for the exact proposed or retained activation. Each external policy decision applies when the callback returns. There is no grant revision in this interface. Bifrost releases the lookup connection before authorization and checks the delivery again under its transaction lock. If it changed, Bifrost releases the lock and repeats authorization, up to three attempts. Persistent contention returns `Conflict`.
+
+The version 1 delivery stores the exact admission receipt in the same transaction as the first transition. A start that waits before dispatch keeps a null `FirstInvocation` on replay even after completion. Scheduled starts use the delivery ID when this field is null.
+
+Before rollout, count legacy deliveries in each document schema. For example, in a read-only Marten query session, load `WorkflowDeliveryDocument` in bounded pages and count rows with a missing receipt or a version other than 1 after deserialization. Drain outstanding producer retries on the original deployment and retain the original activation for live runs. An unprovable receipt returns `Conflict`. Reconcile using the producer's original commit record and run ID. Never assign a replacement delivery key to recover that receipt.
+
+With `StageStartAsync`, implement `ITransactionalWorkflowStartPolicy` to query grants on the caller's read-committed transaction. Ordinary policies that request another connection need spare pool capacity. The caller owns commit, rollback and retry. Invoke `AfterCommitAsync` only after confirming commit. A missed notification leaves the committed outbox available for recovery.
+
 ## Host registration
 
 Call `UseBifrostDurableWorkflow` with the shared PostgreSQL connection and the compiled roles in the host. Register the activation catalog and dispatch routes for a coordinator. Register the pinned result reader for a worker. Select the deployment profile with `AddBifrostHostProfile`.
@@ -33,6 +53,8 @@ options.UseBifrostDurableWorkflow(
 ```
 
 To use a data source that is built elsewhere, such as one from `AddNpgsqlDataSource` or Aspire, pass a factory instead: `services => services.GetRequiredKeyedService<NpgsqlDataSource>("workflows")`. Bifrost applies no defaults to that data source.
+
+The defaults are `No Reset On Close=true` and auto-prepare of 64 statements after 2 uses. A value that the connection string sets is kept. Since 4.2.0, an explicit `No Reset On Close=true` does not turn auto-prepare off. Behind a transaction-pooling proxy, such as PgBouncer in transaction mode, set `Max Auto Prepare=0` in the connection string. The callback runs once. The wake listener gets its own unpooled connection from the same configured builder.
 
 Pass the compiled dispatcher manifests for the active and retained graphs to `DurableDispatchRoutes`. If a job declares `KeepReceiptsFor`, the route must meet that minimum at PostgreSQL precision. Leave `AllocationLimits.ReceiptRetention` unset to retain the receipt indefinitely. Scheduled routes use the same validation.
 

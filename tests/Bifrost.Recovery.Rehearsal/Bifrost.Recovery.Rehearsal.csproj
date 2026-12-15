@@ -4,7 +4,12 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../eng/Bifrost.Recovery/Bifrost.Recovery.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Server/Bifrost.Server.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Server.Sdk/Bifrost.Server.Sdk.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Testing/Bifrost.Testing.csproj" />
     <EmbeddedResource Include="Fixtures/*.sql" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

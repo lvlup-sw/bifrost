@@ -16,14 +16,14 @@ internal sealed partial class DeclarationInterpreter
     private readonly IAssemblySymbol? authoringAssembly;
     private readonly IAssemblySymbol coreAssembly;
     private readonly HashSet<IAssemblySymbol> bindingAssemblies;
-    private readonly Dictionary<(ServiceRole Role, string Id), IMethodSymbol> bindings = [];
+    private readonly Dictionary<(ServiceRole Role, string Id), BindingImplementation> bindings = [];
     private readonly Dictionary<SyntaxTree, SemanticModel> semanticModels = [];
     private readonly Dictionary<string, INamedTypeSymbol?> resolvedTypes = new(StringComparer.Ordinal);
     private readonly CancellationToken cancellationToken;
 
     internal Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> HandleTypes { get; } = [];
 
-    internal IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> Bindings => this.bindings;
+    internal IReadOnlyDictionary<(ServiceRole Role, string Id), BindingImplementation> Bindings => this.bindings;
 
     internal DeclarationInterpreter(
         Compilation compilation, IEnumerable<IAssemblySymbol>? allowedBindingAssemblies, CancellationToken cancellationToken)
@@ -162,15 +162,15 @@ internal sealed partial class DeclarationInterpreter
         return reference.Method;
     }
 
-    private string RegisterBinding(string id, IMethodSymbol method, ServiceRole role, IOperation operation)
+    private string RegisterBinding(string id, BindingImplementation implementation, ServiceRole role, IOperation operation)
     {
         var key = (role, id);
-        if (this.bindings.TryGetValue(key, out var existing) && !AuthoringSymbols.Is(existing, method))
+        if (this.bindings.TryGetValue(key, out var existing) && !existing.SameSource(implementation))
         {
             throw Unsupported(operation, "A repeated binding id must refer to the same static method throughout this role.");
         }
 
-        this.bindings[key] = method;
+        this.bindings[key] = implementation;
         this.locations[$"bindings/{role.ToString().ToLowerInvariant()}/{id}"] = InvocationLocation(operation);
         return id;
     }

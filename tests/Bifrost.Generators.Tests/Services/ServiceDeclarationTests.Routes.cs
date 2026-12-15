@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
 namespace Bifrost.Generators.Tests.Services;
@@ -189,6 +191,115 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(result.GeneratedTrees).IsEmpty();
     }
 
+    private const string PaymentChoice = """
+        s.Code switch
+        {
+            "authorized" => Decision.Authorized,
+            "declined" => Decision.Declined,
+            _ => Decision.RequiresReview,
+        }
+        """;
+
+    private const string PaymentRoutes = """
+        Branch("payment", static s => SELECTOR,
+        [
+            When(Decision.Authorized, "accept", [Finish("paid")]),
+            When(Decision.Declined, "decline", [Finish("refused")]),
+            When(Decision.RequiresReview, "review", [Finish("manual")]),
+        ])
+        """;
+
+    private static string PaymentBranch(string routes = PaymentRoutes) => InlineService
+        .Replace("public sealed record State", "public enum Decision { Authorized, Declined, RequiresReview }\n    public sealed record State", StringComparison.Ordinal)
+        .Replace("public override WorkflowPlan<State>", "private static Decision Choose(State s) => " + PaymentChoice + ";\n        public override WorkflowPlan<State>", StringComparison.Ordinal)
+        .Replace("Code = receipt.Code }),", "Code = receipt.Code }, ifFailed: Finish(\"attempt-failed\")),", StringComparison.Ordinal)
+        .Replace("Finish(\"done\")", routes.Replace("SELECTOR", PaymentChoice, StringComparison.Ordinal), StringComparison.Ordinal);
+
+    [Test]
+    public async Task TypedBranchMatchesNamedSelectorAndEquivalentPredicateSwitch()
+    {
+        var inline = PaymentBranch();
+        var named = PaymentBranch(PaymentRoutes.Replace("static s => SELECTOR", "Choose", StringComparison.Ordinal));
+        var expanded = PaymentBranch("""
+            Switch("payment",
+            [
+                When("accept", static s => s.Code == "authorized", [Finish("paid")]),
+                When("decline", static s => s.Code == "declined", [Finish("refused")]),
+            ], otherwise: [Finish("manual")], otherwiseLabel: "review")
+            """);
+        var (reference, _, _, _) = CompileInline(expanded);
+        foreach (var source in new[] { inline, named })
+        {
+            var (service, adapter, _, _) = CompileInline(source);
+            await Assert.That(service.PortableJson).IsEqualTo(reference.PortableJson);
+            await Assert.That(service.Digest).IsEqualTo(reference.Digest);
+            var table = service.Transitions.Single();
+            var success = table.FindEdge("send", EdgeKind.Success)!;
+            await Assert.That(success.Target).IsEqualTo("payment");
+            await Assert.That(table.FindEdge("send", EdgeKind.Failure)!.Target).IsEqualTo("attempt-failed");
+            var state = JsonSerializer.SerializeToElement(new { id = "invoice", deadline = DateTimeOffset.UnixEpoch });
+            foreach (var (code, expected) in new[] { ("authorized", "paid"), ("declined", "refused"), ("inconclusive", "manual") })
+            {
+                var receipt = JsonSerializer.SerializeToElement(new { code });
+                var committed = adapter.Invoke(success.Function!, [state, receipt]);
+                await Assert.That(committed.GetProperty("code").GetString()).IsEqualTo(code);
+                var selected = table.SelectBranch("payment", guard => adapter.Invoke(guard, [committed]).GetBoolean());
+                await Assert.That(selected.Target).IsEqualTo(expected);
+            }
+
+            foreach (var role in new[] { "Coordinator", "Dispatcher", "Worker" })
+            {
+                await Assert.That(Artifacts(RunForRole(role, source))).IsEqualTo(Artifacts(RunForRole(role, expanded)));
+            }
+        }
+    }
+
+    [Test]
+    [Arguments("When(Decision.RequiresReview, \"review\", [Finish(\"manual\")]),", "", "Missing route", "[")]
+    [Arguments("When(Decision.Declined", "When(Decision.Authorized", "Duplicate route", "Decision.Authorized")]
+    [Arguments("\"decline\"", "\"accept\"", "Duplicate branch label", "\"accept\"")]
+    [Arguments("\"declined\" =>", "\"declined\" when s.Id != null =>", "switch guards", "s.Id != null")]
+    [Arguments("_ => Decision.RequiresReview,", "", "exhaustive switch", "s.Code switch")]
+    public async Task TypedBranchDiagnosticsPointToInvalidDecisions(string before, string after, string expected, string span)
+    {
+        var source = PaymentBranch().Replace(before, after, StringComparison.Ordinal);
+        var result = Run(source);
+        var diagnostic = result.Diagnostics.Single(d => d.Id == "BF118");
+        await Assert.That(diagnostic.GetMessage()).Contains(expected);
+        var location = diagnostic.Location.SourceSpan;
+        await Assert.That(source.Substring(location.Start, location.Length)).StartsWith(span);
+        await Assert.That(result.GeneratedTrees).IsEmpty();
+    }
+
+    [Test]
+    public async Task TypedBranchRejectsDuplicateDestinations()
+    {
+        var source = PaymentBranch()
+            .Replace("public override WorkflowPlan<State>", "private WorkflowTerminalTarget<State> Done => Finish(\"same\"); public override WorkflowPlan<State>", StringComparison.Ordinal)
+            .Replace("Finish(\"paid\")", "Done", StringComparison.Ordinal)
+            .Replace("Finish(\"refused\")", "Done", StringComparison.Ordinal);
+        var result = Run(source);
+        await Assert.That(result.Diagnostics.Single(d => d.Id == "BF118").GetMessage()).Contains("Duplicate branch destination");
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "BF117")).IsTrue();
+    }
+
+    [Test]
+    public async Task TypedBranchRejectsImpureNamedSelectorAndUnknownRuntimeDecision()
+    {
+        var named = PaymentBranch(PaymentRoutes.Replace("static s => SELECTOR", "Choose", StringComparison.Ordinal))
+            .Replace("s.Code switch", "DateTimeOffset.UtcNow == s.Deadline ? Decision.Declined : s.Code switch", StringComparison.Ordinal);
+        var error = Run(named).Diagnostics.Single(d => d.Id == "BF114");
+        await Assert.That(named.Substring(error.Location.SourceSpan.Start, error.Location.SourceSpan.Length)).IsEqualTo("DateTimeOffset.UtcNow");
+
+        var dynamic = PaymentBranch(PaymentRoutes.Replace("SELECTOR", "s.Code == null ? (Decision)99 : Decision.Authorized", StringComparison.Ordinal));
+        var (service, adapter, _, _) = CompileInline(dynamic);
+        var state = JsonSerializer.SerializeToElement(new { id = "invoice", deadline = DateTimeOffset.UnixEpoch });
+        var table = service.Transitions.Single();
+        var failure = Assert.Throws<InvalidOperationException>(() =>
+            table.SelectBranch("payment", guard => adapter.Invoke(guard, [state]).GetBoolean()));
+        await Assert.That(failure!.Message).Contains("undeclared route");
+    }
+
     private static string RoleArtifact(GeneratorDriverRunResult result) =>
         result.GeneratedTrees.Single(t => Path.GetFileName(t.FilePath).StartsWith("BifrostService_", StringComparison.Ordinal)).ToString();
 
@@ -197,4 +308,25 @@ public sealed partial class ServiceDeclarationTests
             .GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>()
             .Single(call => call.Expression.ToString().EndsWith(".CompileJson", StringComparison.Ordinal))
             .ArgumentList.Arguments.First().Expression.GetFirstToken().ValueText;
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task TypedBranchRefusesUnverifiedSelectorConversions(bool named)
+    {
+        var routes = named ? PaymentRoutes.Replace("static s => SELECTOR", "Choose", StringComparison.Ordinal) : PaymentRoutes;
+        var source = PaymentBranch(routes)
+            .Replace("public sealed record State", """
+                public sealed record Token(string Id)
+                {
+                    public static implicit operator Decision(Token token) => DateTimeOffset.UtcNow.Second == 0 ? Decision.Authorized : Decision.Declined;
+                }
+
+                public sealed record State
+                """, StringComparison.Ordinal)
+            .Replace(PaymentChoice, "(s.Code == null ? null : new Token(s.Id)) ?? Decision.Declined", StringComparison.Ordinal);
+        var run = RunForRole("Coordinator", source);
+        await Assert.That(run.Diagnostics.Single().Id).IsEqualTo("BF114");
+        await Assert.That(run.GeneratedTrees).IsEmpty();
+    }
 }

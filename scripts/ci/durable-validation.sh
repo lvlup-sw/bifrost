@@ -27,6 +27,9 @@ cleanup() {
   rm -rf -- "$work"
 }
 trap cleanup EXIT
+if [[ "$mode" == installed* || "$mode" == source-with-coverage ]]; then
+  use_dual_target_sdk "$work"
+fi
 
 scheduler_image=mcr.microsoft.com/dts/dts-emulator@sha256:82ceb7df2fdfc2e22b0013c7b87b7a8e443bcd220d4fb37c32ced8ee23438719
 vector_image=docker.io/pgvector/pgvector@sha256:018b4a92e634c3a5715f613dd43497e3d8028ae051be7ba6fd127bcffb0e7957
@@ -46,8 +49,10 @@ start_service() {
 }
 
 start_postgres() {
-  local destination=$1 image=$2
-  start_service "$destination" 5432 "$image" --env POSTGRES_HOST_AUTH_METHOD=trust
+  local destination=$1 image=$2 container
+  container=$("$engine" run --detach --publish "127.0.0.1::5432" --env POSTGRES_HOST_AUTH_METHOD=trust "$image" -c max_connections=400)
+  containers+=("$container")
+  printf -v "$destination" '%s' "$container"
 }
 
 service_port() {
@@ -107,7 +112,7 @@ verify_schema_fast_guards() {
   bash scripts/ci/schema-ownership.sh
   ef=$(dotnet_ef_tool "$tools")
   for model in Allocator Effects Scheduler Catalog Control Runner; do
-    "$ef" migrations has-pending-model-changes --configuration Release --project src/Bifrost.Schema --context "${model}Context" --no-build
+    "$ef" migrations has-pending-model-changes --framework net10.0 --configuration Release --project src/Bifrost.Schema --context "${model}Context" --no-build
   done
 }
 
@@ -272,9 +277,17 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Bifrost.ManagedWork.dll verify-replay --runtime both
   fi
 
+  # The default test host exercises the compatibility wrapper. Also persist a native union.
+  if [[ $(dotnet --version) == 11.* ]]; then
+    echo "--- Verifying C# 15 payment decisions on PostgreSQL"
+    dotnet build tests/Bifrost.Durable.Tests -c Release -p:BifrostMultiTarget=true -f net11.0
+    dotnet tests/Bifrost.Durable.Tests/bin/Release/net11.0/Bifrost.Durable.Tests.dll \
+      --treenode-filter '/*/*/*/(Authoring*|PublicWorkflowSymbols*|CompiledExtensions*)'
+  fi
+
   echo "--- Verifying PostgreSQL runtimes"
   if [[ "$mode" == source ]]; then
-    for suite in Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Generators.Behavioral Bifrost.Transport; do
+    for suite in Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Generators Bifrost.Transport; do
       parallel=()
       if [[ "$suite" == Durable ]]; then parallel=(--maximum-parallel-tests 8); fi
       test_folder="Bifrost.${suite#Bifrost.}.Tests"

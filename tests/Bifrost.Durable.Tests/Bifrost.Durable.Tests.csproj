@@ -12,6 +12,8 @@
     <EmbeddedResource Include="../Bifrost.Quartz.Tests/Fixtures/BifrostInboxRetention.sql" LogicalName="Archive.Legacy.sql" />
     <EmbeddedResource Include="../../docs/architecture/examples/pr-assurance-terminal-v2.json" LogicalName="Terminal.Wire.json" />
     <EmbeddedResource Include="Fixtures/ArchivedPortableJournal.sql" LogicalName="Archive.Portable.sql" />
+    <None Include="../../contracts/tests/payment-union.json" Link="payment-union.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../eng/api/workflow-vocabulary.yml" Link="workflow-vocabulary.yml" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="TUnit" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
@@ -21,6 +23,7 @@
     <ProjectReference Include="..\..\src\Bifrost.WorkerRunner.Hosting\Bifrost.WorkerRunner.Hosting.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.AspNetCore\Bifrost.AspNetCore.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Client\Bifrost.Client.csproj" />
+    <ProjectReference Include="..\..\src\Bifrost.Platform.Contracts\Bifrost.Platform.Contracts.csproj" />
     <ProjectReference Include="../../samples/Bifrost.Wolverine/Bifrost.Wolverine.csproj" />
   </ItemGroup>
 </Project>

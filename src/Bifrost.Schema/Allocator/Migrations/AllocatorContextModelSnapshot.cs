@@ -163,6 +163,10 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("admitted_at");
 
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at");
+
                     b.Property<DateTime>("Deadline")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("deadline");
@@ -224,6 +228,10 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("outcome_kind");
 
+                    b.Property<string>("OutcomeReason")
+                        .HasColumnType("text")
+                        .HasColumnName("outcome_reason");
+
                     b.Property<string>("Payload")
                         .HasColumnType("text")
                         .HasColumnName("payload");
@@ -246,6 +254,10 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .IsRequired()
                         .HasColumnType("bytea")
                         .HasColumnName("request_fingerprint");
+
+                    b.Property<string>("ResultReference")
+                        .HasColumnType("text")
+                        .HasColumnName("result_reference");
 
                     b.Property<long>("Revision")
                         .HasColumnType("bigint")
@@ -280,27 +292,6 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.HasKey("Tenant", "InvocationId")
                         .HasName("intent_pkey");
 
-                    b.HasIndex(new[] { "Pool", "Tenant", "FairnessKey" }, "intent_open_fairness")
-                        .HasFilter("((fairness_key IS NOT NULL) AND (work_id IS NOT NULL) AND (outcome_kind IS NULL))");
-
-                    NpgsqlIndexBuilderExtensions.UseCollation(b.HasIndex(new[] { "Pool", "Tenant", "FairnessKey" }, "intent_open_fairness"), new[] { "C", "C", "C" });
-
-                    b.HasIndex(new[] { "Pool", "Tenant" }, "intent_open_pool")
-                        .HasFilter("((work_id IS NOT NULL) AND (outcome_kind IS NULL))");
-
-                    NpgsqlIndexBuilderExtensions.UseCollation(b.HasIndex(new[] { "Pool", "Tenant" }, "intent_open_pool"), new[] { "C", "C" });
-
-                    b.HasIndex(new[] { "Tenant", "Pool", "AdmittedAt", "WorkId" }, "intent_retained_pool_search")
-                        .IsDescending(false, false, true, true)
-                        .HasFilter("((work_id IS NOT NULL) AND (pruned_at IS NULL))");
-
-                    NpgsqlIndexBuilderExtensions.UseCollation(b.HasIndex(new[] { "Tenant", "Pool", "AdmittedAt", "WorkId" }, "intent_retained_pool_search"), new[] { "C", "C", null!, null! });
-
-                    b.HasIndex(new[] { "Tenant", "Scope", "Generation", "AdmittedAt", "WorkId" }, "intent_retained_scope_search")
-                        .HasFilter("((work_id IS NOT NULL) AND (pruned_at IS NULL))");
-
-                    NpgsqlIndexBuilderExtensions.UseCollation(b.HasIndex(new[] { "Tenant", "Scope", "Generation", "AdmittedAt", "WorkId" }, "intent_retained_scope_search"), new[] { "C", "C", null!, null!, null! });
-
                     b.HasIndex(new[] { "Tenant", "Pool", "Scope", "OperationKey" }, "intent_tenant_pool_scope_operation_key_key")
                         .IsUnique();
 
@@ -332,6 +323,8 @@ namespace Bifrost.Schema.Allocator.Migrations
                             t.HasCheckConstraint("intent_request_fingerprint_check", "(octet_length(request_fingerprint) = 32)");
 
                             t.HasCheckConstraint("intent_revision_check", "(revision >= 0)");
+
+                            t.HasCheckConstraint("intent_virtual_outcome_check", "(((completed_at IS NULL) AND (result_reference IS NULL) AND (outcome_reason IS NULL)) OR ((completed_at IS NOT NULL) AND (revision >= 1) AND (fast_lease_id IS NOT NULL) AND ((revision > 1) OR ((outcome_kind = 1) = (result_reference IS NOT NULL)))))");
                         });
                 });
 
@@ -409,6 +402,46 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasName("migration_pkey");
 
                     b.ToTable("migration", "bifrost_allocation");
+                });
+
+            modelBuilder.Entity("Bifrost.Schema.Allocator.OpenWork", b =>
+                {
+                    b.Property<string>("Pool")
+                        .HasColumnType("text")
+                        .HasColumnName("pool")
+                        .UseCollation("C");
+
+                    b.Property<string>("Tenant")
+                        .HasColumnType("text")
+                        .HasColumnName("tenant")
+                        .UseCollation("C");
+
+                    b.Property<Guid>("WorkId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("work_id");
+
+                    b.Property<string>("FairnessKey")
+                        .HasColumnType("text")
+                        .HasColumnName("fairness_key")
+                        .UseCollation("C");
+
+                    b.Property<Guid>("InvocationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("invocation_id");
+
+                    b.Property<DateTime?>("SupervisorRetryAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("supervisor_retry_at");
+
+                    b.HasKey("Pool", "Tenant", "WorkId")
+                        .HasName("open_work_pkey");
+
+                    b.HasIndex(new[] { "Pool", "Tenant", "FairnessKey" }, "open_work_pool_fairness")
+                        .HasFilter("(fairness_key IS NOT NULL)");
+
+                    NpgsqlIndexBuilderExtensions.UseCollation(b.HasIndex(new[] { "Pool", "Tenant", "FairnessKey" }, "open_work_pool_fairness"), new[] { "C", "C", "C" });
+
+                    b.ToTable("open_work", "bifrost_allocation");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Allocator.Outcome", b =>
@@ -498,6 +531,12 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnName("pool")
                         .UseCollation("C");
 
+                    b.Property<int>("ActiveCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("active_count")
+                        .HasDefaultValueSql("0");
+
                     b.Property<int?>("FairnessConcurrency")
                         .HasColumnType("integer")
                         .HasColumnName("fairness_concurrency");
@@ -548,6 +587,8 @@ namespace Bifrost.Schema.Allocator.Migrations
 
                     b.ToTable("pool", "bifrost_allocation", t =>
                         {
+                            t.HasCheckConstraint("pool_active_count_check", "(active_count >= 0)");
+
                             t.HasCheckConstraint("pool_check", "((workflow_capacity IS NULL) = (workflow_tenant_capacity IS NULL))");
 
                             t.HasCheckConstraint("pool_check1", "((fairness_pending IS NULL) = (fairness_concurrency IS NULL))");
@@ -598,6 +639,44 @@ namespace Bifrost.Schema.Allocator.Migrations
                         {
                             t.HasCheckConstraint("pool_shard_key_bounds_check", "((shard >= 0) AND (active_count >= 0) AND (last_turn >= 0))");
                         });
+                });
+
+            modelBuilder.Entity("Bifrost.Schema.Allocator.PoolTenantActive", b =>
+                {
+                    b.Property<string>("Pool").HasColumnType("text").HasColumnName("pool").UseCollation("C");
+                    b.Property<string>("Tenant").HasColumnType("text").HasColumnName("tenant").UseCollation("C");
+                    b.Property<int>("ActiveCount").ValueGeneratedOnAdd().HasColumnType("integer").HasColumnName("active_count").HasDefaultValueSql("0");
+                    b.HasKey("Pool", "Tenant").HasName("pool_tenant_active_pkey");
+                    b.ToTable("pool_tenant_active", "bifrost_allocation", t =>
+                        {
+                            t.HasCheckConstraint("pool_tenant_active_bounds_check", "(active_count >= 0)");
+                        });
+                });
+
+            modelBuilder.Entity("Bifrost.Schema.Allocator.ShardHeldWork", b =>
+                {
+                    b.Property<string>("Pool")
+                        .HasColumnType("text")
+                        .HasColumnName("pool")
+                        .UseCollation("C");
+
+                    b.Property<string>("Tenant")
+                        .HasColumnType("text")
+                        .HasColumnName("tenant")
+                        .UseCollation("C");
+
+                    b.Property<Guid>("WorkId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("work_id");
+
+                    b.Property<Guid>("InvocationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("invocation_id");
+
+                    b.HasKey("Pool", "Tenant", "WorkId")
+                        .HasName("shard_held_work_pkey");
+
+                    b.ToTable("shard_held_work", "bifrost_allocation");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowKeyTurn", b =>
@@ -672,12 +751,14 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "Position" }, "dispatch_key_position")
                         .HasFilter("((dispatch_stripe >= 0) AND (dispatch_key <> ''::text))");
 
-                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "Position" }, "dispatch_key_position"), new[] { "InvocationId", "DispatchScope", "DispatchGeneration", "DispatchDeadline" });
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "Position" }, "dispatch_key_position"), new[] { "DispatchStripe", "InvocationId", "DispatchScope", "DispatchGeneration", "DispatchDeadline" });
 
                     b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "DispatchStripe", "DispatchRank", "Position" }, "workflow_pending_lane_stripe_rank")
                         .HasFilter("(dispatch_stripe >= 0)");
 
                     NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "DispatchStripe", "DispatchRank", "Position" }, "workflow_pending_lane_stripe_rank"), new[] { "InvocationId", "DispatchScope", "DispatchGeneration", "DispatchDeadline" });
+
+                    b.HasIndex(new[] { "DispatchDeadline" }, "workflow_pending_deadline");
 
                     b.ToTable("workflow_pending", "bifrost_allocation");
                 });

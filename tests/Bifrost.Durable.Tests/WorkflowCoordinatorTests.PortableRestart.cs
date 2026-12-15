@@ -65,7 +65,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var service = Service.Create("durable-proof");
         var number = new Schema<int>(inputSchema);
-        var job = service.Job("execute", 1, number, number).In(service.Pool("logical")).Handler("durable.execute");
+        var job = service.Job("execute", 1, number, number).In(service.Pool("logical")).Recovery(JobRecovery.Idempotent).Handler("durable.execute");
         service.Workflow("flow", 1, number)
             .Branch("choose", branch => branch.When("positive", "durable.positive", IsPositive, "positive").Otherwise("done"))
             .Dispatch("positive", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)

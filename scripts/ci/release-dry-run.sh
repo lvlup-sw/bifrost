@@ -27,20 +27,7 @@ cleanup() {
 trap cleanup EXIT
 
 [[ -x /opt/dotnet11/dotnet ]] || die "the CI image lacks the .NET 11 SDK at /opt/dotnet11"
-# The SDK 11 root gets the image's .NET 10 runtimes and targeting packs beside it for net10.0,
-# the same layout lvlup-sw/.github ci/workloads/unified-release-pack.sh builds for a release.
-sdk="$work/dotnet-sdk11"
-mkdir "$sdk"
-cp -a /opt/dotnet11/. "$sdk/"
-image_root=$(dirname "$(readlink -f "$(command -v dotnet)")")
-for kind in shared/Microsoft.NETCore.App shared/Microsoft.AspNetCore.App packs/Microsoft.NETCore.App.Ref packs/Microsoft.AspNetCore.App.Ref; do
-  [[ -d "$image_root/$kind" ]] || continue
-  mkdir -p "$sdk/$kind"
-  for version in "$image_root/$kind"/*; do
-    [[ -e "$sdk/$kind/${version##*/}" ]] || ln -s "$version" "$sdk/$kind/${version##*/}"
-  done
-done
-export DOTNET_ROOT=$sdk PATH="$sdk:$PATH"
+use_dual_target_sdk "$work"
 dotnet --list-sdks
 
 # A release tags the commit of its release PR, which rolls every PublicAPI baseline

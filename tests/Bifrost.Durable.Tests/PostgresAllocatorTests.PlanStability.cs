@@ -97,6 +97,56 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(scanned).IsEmpty();
     }
 
+    /// <remarks>
+    /// An index scan can still visit the entire tenant if the planner probes (tenant, NULL)
+    /// for each new work ID. Measure this transaction's heap fetches, including trigger work.
+    /// </remarks>
+    [Test]
+    public async Task RelaxedHandoffLooksUpTheStripeFrontByInvocation()
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var seed = await dataSource.OpenConnectionAsync();
+        string pool = $"plan-front-{Guid.NewGuid():N}";
+        var limits = WarmLimits("Relaxed");
+        await this.SeedWarmPoolAsync(seed, pool, limits, 512, keyed: false);
+        await using var dispatcher = new PostgresWorkDispatcher(
+            dataSource, pool, limits, (_, _) => ValueTask.FromResult(Success),
+            new PostgresWorkDispatcherOptions { MaxShardSessions = 1 });
+        await dispatcher.WarmAsync();
+
+        var builder = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(DatabaseVariable)) { Pooling = false };
+        await using var connection = new NpgsqlConnection(builder.ConnectionString);
+        await connection.OpenAsync();
+        await using var tx = await connection.BeginTransactionAsync();
+        await ExecuteInTransactionAsync(connection, tx, "SET LOCAL plan_cache_mode = force_generic_plan");
+        var granted = await GrantRelaxedAsync(connection, tx, pool, wanted: 16, keyCap: 0);
+        await Assert.That(granted.Count).IsEqualTo(16);
+        await using var handoff = new NpgsqlCommand(PostgresAllocator.HandoffRelaxedShardSql, connection, tx);
+        AddCompletions(handoff, granted);
+        handoff.Parameters.AddWithValue(pool);
+        handoff.Parameters.AddWithValue(0);
+        handoff.Parameters.AddWithValue(16);
+        handoff.Parameters.AddWithValue(false);
+        AddRelaxedPolicy(handoff, keyCap: 0);
+        int replacements = 0;
+        await using (var reader = await handoff.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync())
+            {
+                replacements += reader.GetBoolean(0) ? 0 : 1;
+            }
+        }
+
+        await Assert.That(replacements).IsEqualTo(16);
+        await using var read = new NpgsqlCommand(
+            """
+            SELECT sum(idx_tup_fetch + seq_tup_read)::bigint FROM pg_stat_xact_user_tables
+            WHERE schemaname = 'bifrost_allocation' AND relname IN ('intent', 'workflow_pending')
+            """, connection, tx);
+        await Assert.That((long)(await read.ExecuteScalarAsync())!).IsLessThan(512L);
+        await tx.RollbackAsync();
+    }
+
     private static async Task<List<(string Tenant, Guid WorkId, Guid LeaseId)>> GrantRelaxedAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction tx,

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -29,6 +30,10 @@ internal sealed partial class DurableWebJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(PostgresRecoveryCatalog.CatalogPayload))]
 [JsonSerializable(typeof(RecoveryScopeEvidence))]
 [JsonSerializable(typeof(RecoveryScopeReconciliation))]
+[JsonSerializable(typeof(EmbeddedKernelStagedDispatch))]
+[JsonSerializable(typeof(EmbeddedKernelRunOrigin))]
+[JsonSerializable(typeof(ImmutableDictionary<string, int>))]
+[JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(JsonElement))]
 internal sealed partial class DurableDefaultJsonContext : JsonSerializerContext;
 
@@ -59,3 +64,20 @@ internal sealed record ArtifactRegistrationIdentityPayload(
     RecoveryReferenceKind Kind,
     string Location,
     string Version);
+
+internal sealed record EmbeddedKernelStagedDispatch(
+    [property: JsonPropertyName("c")] Guid CursorId,
+    [property: JsonPropertyName("i")] Guid InvocationId,
+    [property: JsonPropertyName("k")] string OperationKey,
+    [property: JsonPropertyName("u")] string DeadlineUtc);
+
+internal sealed record EmbeddedKernelRunOrigin(
+    [property: JsonPropertyName("c")] DateTimeOffset CapturedAt,
+    [property: JsonPropertyName("f")] string FactsJson,
+    [property: JsonPropertyName("a"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? IngressActor = null,
+    [property: JsonPropertyName("w"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? WorkClass = null,
+    [property: JsonPropertyName("s"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StateSchema = null,
+    [property: JsonPropertyName("v"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Service = null,
+    [property: JsonPropertyName("i"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FirstInvocationId = null,
+    [property: JsonPropertyName("u"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FirstCursorId = null,
+    [property: JsonPropertyName("k"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FirstOperationKey = null);

@@ -103,7 +103,7 @@ public sealed partial class DurableCoordinator
                 return false;
             }
 
-            var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var document = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(run), ct);
             var ticket = await context.Documents.LoadAsync<WorkflowApprovalDocument>(cursorId, ct);
             if (document is null || document.Run != run || document.CursorId != cursorId ||
                 ticket is not { Outcome: null, Deadline: { } due } || ticket.Id != cursorId || ticket.Run != document.Run || ticket.Node != document.NextNode ||
@@ -168,7 +168,7 @@ public sealed partial class DurableCoordinator
                 return new(null);
             }
 
-            var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var document = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(run), ct);
             if (document is null || document.Run != run)
             {
                 return new(null);
@@ -238,9 +238,14 @@ public sealed partial class DurableCoordinator
             }
 
             context.Record(run, "ApprovalDecided", ticket.Node, now, cursorId, detail: outcome.ToString());
-            var edge = execution.Table.FindEdge(ticket.Node,
-                outcome == DurableApprovalOutcome.Approved ? EdgeKind.Approved : EdgeKind.Rejected);
-            var cursor = ResolveCursor(execution, edge?.Target, document.State, document.LoopIterations);
+            var edge = ApprovalResolution.Resolve(execution.Table, ticket.Node, outcome switch
+            {
+                DurableApprovalOutcome.Approved => LocalApprovalDecision.Approved,
+                DurableApprovalOutcome.Rejected => LocalApprovalDecision.Rejected,
+                DurableApprovalOutcome.TimedOut => LocalApprovalDecision.TimedOut,
+                _ => throw new InvalidOperationException($"Unsupported approval outcome '{outcome}'."),
+            });
+            var cursor = ResolveCursor(execution, edge.Target, document.State, document.LoopIterations);
             var entry = await this.EnterCursorAsync(context, execution, run, checked(document.Revision + 1), cursor, null, null, now, ct);
             ticket = ticket with
             {
@@ -261,7 +266,7 @@ public sealed partial class DurableCoordinator
                 LoopIterations = entry.Cursor.Iterations,
                 Revision = checked(document.Revision + 1),
                 TerminalOutcome = document.ParentCallId.HasValue && entry.Cursor.Node is null
-                    ? outcome == DurableApprovalOutcome.Approved ? EdgeKind.Success : EdgeKind.Failure
+                    ? edge.Kind == EdgeKind.Approved ? EdgeKind.Success : EdgeKind.Failure
                     : null,
             };
             context.Documents.Store(advanced);

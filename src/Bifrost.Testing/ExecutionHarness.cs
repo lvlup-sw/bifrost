@@ -84,3 +84,63 @@ public sealed class CheckpointInterruptedException(TransactionCheckpoint checkpo
     /// <summary>Gets the checkpoint at which execution was interrupted.</summary>
     public TransactionCheckpoint Checkpoint { get; } = checkpoint;
 }
+
+/// <summary>Tracks only timers owned by the local workflow. Pool housekeeping uses the underlying fake clock.</summary>
+internal sealed class WorkflowClock(DateTimeOffset start, Action waiting) : TimeProvider
+{
+    private readonly ConcurrentDictionary<TrackedTimer, DateTimeOffset> timers = new();
+
+    internal FakeTimeProvider Time { get; private set; } = new ExecutionHarness(start).Clock;
+
+    internal DateTimeOffset? NextTimer => this.timers.Values.Cast<DateTimeOffset?>().Min();
+
+    public override DateTimeOffset GetUtcNow() => this.Time.GetUtcNow();
+
+    public override long GetTimestamp() => this.Time.GetTimestamp();
+
+    public override long TimestampFrequency => this.Time.TimestampFrequency;
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        if (period != Timeout.InfiniteTimeSpan)
+        {
+            throw new NotSupportedException("The workflow driver tracks one-shot waits only.");
+        }
+
+        var timer = new TrackedTimer(this);
+        this.timers[timer] = this.GetUtcNow() + dueTime;
+        timer.Inner = this.Time.CreateTimer(arg =>
+        {
+            this.timers.TryRemove(timer, out _);
+            callback(arg);
+        }, state, dueTime, period);
+        waiting();
+        return timer;
+    }
+
+    internal void Reset()
+    {
+        this.timers.Clear();
+        this.Time = new ExecutionHarness(start).Clock;
+    }
+
+    private sealed class TrackedTimer(WorkflowClock owner) : ITimer
+    {
+        internal ITimer Inner { get; set; } = null!;
+
+        public bool Change(TimeSpan dueTime, TimeSpan period) =>
+            throw new NotSupportedException("A workflow wait has a fixed deadline.");
+
+        public void Dispose()
+        {
+            owner.timers.TryRemove(this, out _);
+            this.Inner.Dispose();
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            this.Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+}

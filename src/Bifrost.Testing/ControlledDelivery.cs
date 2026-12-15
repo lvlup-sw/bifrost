@@ -47,3 +47,27 @@ public sealed class ControlledDelivery<T>
         return delivery;
     }
 }
+
+/// <summary>Retains immutable driver inputs in transport order for a fresh local runner.</summary>
+internal sealed class WorkflowInputs
+{
+    private readonly List<TestDelivery<Func<ValueTask<bool>>>> inputs = [];
+
+    internal async ValueTask<bool> DeliverAsync(Func<ValueTask<bool>> input)
+    {
+        var resume = await input();
+        this.inputs.Add(new(this.inputs.Count + 1, input));
+        return resume;
+    }
+
+    internal ControlledDelivery<Func<ValueTask<bool>>> Replay()
+    {
+        var deliveries = new ControlledDelivery<Func<ValueTask<bool>>>();
+        foreach (var input in this.inputs)
+        {
+            deliveries.Redeliver(input);
+        }
+
+        return deliveries;
+    }
+}

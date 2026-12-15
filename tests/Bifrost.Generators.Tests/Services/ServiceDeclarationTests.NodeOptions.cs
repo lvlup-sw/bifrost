@@ -14,6 +14,7 @@ public sealed partial class ServiceDeclarationTests
     public async Task EveryNodeKindPreservesVisitPoliciesAndIndependentLabels(string role)
     {
         var golden = JsonNode.Parse(Fixture("order-export.service.json"))!;
+        golden["jobs"]!.AsArray().Single(job => job!["key"]!["name"]!.GetValue<string>() == "preview-orders")!["recovery"] = "Idempotent";
         var workflow = golden["workflows"]!.AsArray().Single(w => w!["key"]!["name"]!.GetValue<string>() == "prepare-export")!;
         var nodes = workflow["nodes"]!.AsArray().ToDictionary(n => n!["key"]!.GetValue<string>(), n => n!);
         var compensation = nodes["preview"]["compensation"]!.DeepClone();
@@ -33,6 +34,7 @@ public sealed partial class ServiceDeclarationTests
         cancelled["label"] = "abandoned";
 
         var routes = AddVisitPolicies(Fixture("OrderExportRoutes.cs.txt")
+            .Replace("HandlerKey = \"orders.export.preview\"", "Recovery = JobRecovery.Idempotent, HandlerKey = \"orders.export.preview\"", StringComparison.Ordinal)
             .Replace(".ForkTo(LoadWindow, LoadColumns)", ".ForkTo(new Routes.ForkArm(\"window-arm\", LoadWindow), new Routes.ForkArm(\"load-columns\", LoadColumns))", StringComparison.Ordinal)
             .Replace("From(Write).FinishWith(Closed)", "From(Write).FinishWith(Closed, \"file-ready\")", StringComparison.Ordinal)
             .Replace("From(Preview).Then(", "From(Preview).IfCancelled(Closed, \"abandoned\").Then(", StringComparison.Ordinal));

@@ -24,7 +24,22 @@ public sealed record AllocatedWorkGrant(
     Guid WorkId,
     DateTimeOffset AdmittedAt,
     AllocationLease? Lease = null,
-    long Rank = 0);
+    long Rank = 0)
+{
+    internal (Guid WorkId, Guid LeaseId)? ActiveLeaseOverride { get; set; }
+
+    internal object? DirectSingleSlotRunToken { get; set; }
+
+    internal bool CompletedInline { get; set; }
+
+    /// <summary>Gets or sets an optional pre-hydrated in-memory grant payload attached directly at kernel admission.</summary>
+    internal object? ResidentPayload { get; set; }
+
+    /// <summary>Gets or sets the durable prior attempt count restored when a sweeper reclaims an expired or yielded lease.</summary>
+    internal int? RecoveredAttempt { get; set; }
+    /// <summary>Gets or sets a value indicating whether a workflow slot holds the pool place for this lease.</summary>
+    internal bool KernelLease { get; set; }
+}
 
 /// <summary>One leased work outcome submitted in a completion or handoff batch.</summary>
 /// <param name="Tenant">Authorized tenant that owns the work.</param>
@@ -62,15 +77,103 @@ public sealed partial class PostgresAllocator
         FROM bifrost_allocation.grant_workflow_batch($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         """;
 
+    /// <summary>Claims the next <c>$2</c> eligible <c>Fifo</c> rows of pool <c>$1</c> in position order.</summary>
+    /// <remarks>
+    /// Migration 36 pins the generic plan and locks both the pending row and its intent.
+    /// Under READ COMMITTED the statement snapshot can predate a wait on the pool lock.
+    /// The row locks force a recheck before an inline handler can run a step already leased by another host.
+    /// </remarks>
+    internal const string LockWakeFifoSql = """
+        SELECT tenant, invocation_id, work_id, admitted_at, lease_id, payload, lease_expires_at
+        FROM bifrost_allocation.lock_wake_fifo($1, $2, $3, $4)
+        """;
+
+    internal const string FinalizeWakeFifoSucceededSql = """
+        /* complete_workflow_batch */
+        SELECT bifrost_allocation.finish_wake_fifo($1, $2, $3, $4, $5, $6, $7)
+        """;
+
+    internal const string FinalizeWakeFifoLeaseSql = """
+        WITH retired AS (
+            DELETE FROM bifrost_allocation.workflow_pending AS wp
+            USING unnest($1::text[], $2::uuid[]) AS u(tn, inv)
+            WHERE wp.tenant = u.tn AND wp.invocation_id = u.inv
+        )
+        UPDATE bifrost_allocation.intent AS i
+        SET work_id = u.wid,
+            admitted_at = u.adm,
+            ever_leased = true,
+            fast_claim = true,
+            fast_lease_id = u.lid,
+            external_recheck_at = NULL,
+            lease_id = u.lid,
+            lease_expires_at = u.exp,
+            receipt_replay_until = CASE WHEN $7::interval > interval '0' THEN u.adm + $7::interval END
+        FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::uuid[], $5::timestamptz[], $6::timestamptz[])
+            AS u(tn, inv, wid, lid, adm, exp)
+        WHERE i.tenant = u.tn AND i.invocation_id = u.inv AND i.work_id IS NULL
+        """;
+
     internal const string CompleteBatchSql = """
         SELECT tenant, work_id, revision, recorded_at
         FROM bifrost_allocation.complete_workflow_batch($1, $2, $3, $4, $5, $6)
+        """;
+
+    internal const string CompleteInlineClaimSql = """
+        /* complete_workflow_batch */
+        WITH timing AS (SELECT clock_timestamp() AS now),
+        upd AS MATERIALIZED (
+            UPDATE bifrost_allocation.intent AS i
+            SET external_recheck_at = NULL,
+                outcome_kind = u.kd,
+                revision = i.revision + 1,
+                lease_id = NULL,
+                lease_expires_at = NULL,
+                completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN timing.now ELSE i.completed_at END,
+                result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULLIF(u.res, '') ELSE i.result_reference END,
+                outcome_reason = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULLIF(u.rsn, '') ELSE i.outcome_reason END
+            FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::smallint[], $5::text[], $6::text[])
+                AS u(tn, wid, lid, kd, res, rsn),
+            timing
+            WHERE i.tenant = u.tn
+              AND i.work_id = u.wid
+              AND i.lease_id = u.lid
+              AND i.outcome_kind IS NULL
+              AND i.lease_expires_at > clock_timestamp()
+              AND EXISTS (
+                  SELECT 1
+                  FROM bifrost_allocation.generation AS g
+                  WHERE g.tenant = i.tenant
+                    AND g.scope = i.scope
+                    AND g.generation = i.generation)
+            RETURNING i.tenant, i.work_id, i.revision, u.kd, NULLIF(u.res, '') AS res, NULLIF(u.rsn, '') AS rsn, u.lid, timing.now, i.fast_claim, i.fast_lease_id
+        ),
+        written AS (
+            INSERT INTO bifrost_allocation.outcome
+                (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
+            SELECT tenant, work_id, revision, kd, res, rsn, lid, now
+            FROM upd
+            WHERE NOT (fast_claim AND fast_lease_id IS NOT NULL AND revision = 1)
+        )
+        SELECT tenant, work_id, revision, now AS recorded_at
+        FROM upd
         """;
 
     internal const string HandoffBatchSql = """
         SELECT finished, tenant, invocation_id, work_id, revision, timestamp_utc, lease_id, payload, lease_expires_at
         FROM bifrost_allocation.handoff_workflow_batch(
             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+        """;
+
+    /// <summary>Applies <c>Fifo</c> completions and claims their replacements in position order.</summary>
+    /// <remarks>Store migration 36 holds the statement and pins it to a cached generic plan.</remarks>
+    internal const string HandoffFastFifoSql = """
+        SELECT finished, tenant, invocation_id, work_id, revision, timestamp_utc, lease_id, payload, lease_expires_at
+        FROM bifrost_allocation.handoff_fast_fifo($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        """;
+
+    internal const string SweepIdleTurnsSql = """
+        SELECT bifrost_allocation.sweep_idle_key_turns($1, 256)
         """;
 
     internal const string EnsurePoolShardsSql = """
@@ -97,6 +200,19 @@ public sealed partial class PostgresAllocator
     internal const string CompleteRelaxedShardSql = """
         SELECT tenant, work_id, revision, recorded_at
         FROM bifrost_allocation.complete_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7)
+        """;
+
+    /// <summary>
+    /// Sets <c>bifrost.relaxed_collapse</c> for the session to the pool's full stripe range, or clears it. Migration 35
+    /// makes the shard grant and handoff read it.
+    /// </summary>
+    internal const string SetRelaxedCollapseSql = """
+        SELECT set_config(
+            'bifrost.relaxed_collapse',
+            CASE WHEN $2 THEN coalesce($1 || '|' || min(ps.stripe_start)::text || '|' || max(ps.stripe_end)::text, '') ELSE '' END,
+            false)
+        FROM bifrost_allocation.pool_shard AS ps
+        WHERE ps.pool = $1
         """;
 
     internal const string HandoffRelaxedShardSql = """

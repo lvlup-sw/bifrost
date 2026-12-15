@@ -4,7 +4,7 @@ Mechanical grep / structural patterns that this skill can run against the diff o
 
 Coverage is limited to invariants where mechanical detection adds value. The remaining invariants are reasoning-driven; their checks live in the corresponding `U-N-*.md` reference files.
 
-Checks 1.1–1.3, 2.1–2.3, 3.2–3.5, 4.1, 5.1, 5.1b, 6.1, 6.2, 7.1, 7.2 and 8.3 run on every CI build as `DeterministicChecksTests` in `tests/Bifrost.Architecture.Tests` (one test per check id, anchored at the repo root so a moved path fails instead of returning zero hits); 3.1, 5.2, 5.3, 8.1 and 8.2 stay manual.
+Checks 1.1–1.4, 2.1–2.3, 3.2–3.5, 4.1, 5.1, 5.1b, 6.1, 6.2, 7.1, 7.2 and 8.3 run on every CI build as `DeterministicChecksTests` in `tests/Bifrost.Architecture.Tests` (one test per check id, anchored at the repo root so a moved path fails instead of returning zero hits); 3.1, 5.2, 5.3, 8.1 and 8.2 stay manual.
 
 ## U-1: Workflows → service graphs → Bifrost.Durable
 
@@ -41,6 +41,18 @@ Expected: empty.
 
 ```bash
 grep -rnE 'class\s+\w*Saga(Store|Repository|Persistence)\b' src/ tests/ --include='*.cs'
+```
+
+Expected: empty.
+
+### Check 1.4: Workflow kernel storage stays inside Bifrost.Schema, Bifrost.Durable, and Bifrost.Server
+
+The versioned PostgreSQL workflow kernel (`bifrost_server` schema and `WorkflowKernel`) is owned by `Bifrost.Schema` and `Bifrost.Durable` (with `Bifrost.Server` as its remote HTTP adapter), and `Bifrost.Durable` takes no reference to `Bifrost.Platform.Contracts`. No other `src/` project may touch `bifrost_server.` or `WorkflowKernel`, and within `src/Bifrost.Durable` nothing outside `src/Bifrost.Durable/Workflow/` may subclass `WorkflowKernel`.
+
+```bash
+grep -rnE '\bbifrost_server\.|\bWorkflowKernel\b' src/ --include='*.cs' \
+  | grep -vE '^src/(Bifrost\.Schema|Bifrost\.Durable|Bifrost\.Server)/'
+grep -nE 'Bifrost\.Platform\.Contracts' src/Bifrost.Durable/Bifrost.Durable.csproj
 ```
 
 Expected: empty.
@@ -152,6 +164,23 @@ grep -rinE '\b(graph|node|edge|vertex)\w*' \
 ```
 
 Expected: empty.
+
+
+### Check 4.2 Workflow declaration names
+
+[WorkflowVocabularyTests](../../../tests/Bifrost.Architecture.Tests/WorkflowVocabularyTests.cs) reads the shipped and unshipped API files across packages for both targets. It checks protected `Workflow<TState>` helpers, route declarations and extensions on workflow plans and routes. [UnifiedFlowParityTests](../../../tests/Bifrost.Generators.Tests/Services/UnifiedFlowParityTests.cs) compiles positive and negative examples and inspects Roslyn symbols, including generated workflow handles. Runtime operations and ontology vocabulary have separate meanings.
+
+Use the [shared table](../../../eng/api/workflow-vocabulary.yml) for changes to either API. Keep it in the JSON subset of YAML so both checks can read it without extra dependencies. Put the rationale for any new entry here. The table reserves `Branch` for typed choices and `Scope` for repeated fragments. A reservation does not imply a shipped overload.
+
+| Shipped declaration | Purpose |
+| --- | --- |
+| `Switch` and `When` | Ordered predicates with an optional fallback |
+| `Parallel`, `Arm` and `RepeatWhile` | Fan-out and bounded iteration |
+| `Emit`, `Compensate` and `CompensateJob` | Terminal messages and compensation |
+| Route types `Sleep`, `Signal`, `Approval`, `Subworkflow` and `End` | Existing route equivalents of plan helpers `Delay`, `AwaitSignal`, `Approve`, `Call` and `Finish` |
+| `Routes.NodeAttribute`, both arities of `Routes.WorkflowNode`, and `ApprovalReviewContract.Node` | Published route identities and review metadata. Keep these exact names for compatibility. New members still pass the naming check. |
+
+The explicit controls pin the UTF-8 portable digest, three role manifest hashes, coordinator bindings and transition paths. The invoice uses six handwritten occurrence keys, nine binding attributes, nine binding methods and one policy argument. The separate control dispatches the same job under three explicit keys and ends silently. It uses four keys, four attributes, four methods and no policy argument. Only the latter exercises a path without signal or delay checkpoints. Compare execution eligibility separately against the available runtime.
 
 ## U-5: Three-tiered validation, stable diagnostic IDs
 
