@@ -326,7 +326,7 @@ internal sealed partial class DeclarationInterpreter
         if (Unwrap(target) is IObjectCreationOperation { Type: INamedTypeSymbol { TypeArguments.Length: 2 } created } &&
             this.HasType(created, "WorkflowTarget`2") && created.TypeArguments[0] is INamedTypeSymbol workflow)
         {
-            var identity = this.Attribute(workflow, "Bifrost.Services.WorkflowAttribute", 3).ConstructorArguments;
+            var identity = this.WorkflowIdentityArguments(workflow);
             output = (string)identity[2].Value!;
             schedule = service.ScheduleWorkflow(key, generation, new VersionedKey((string)identity[0].Value!, (int)identity[1].Value!),
                 new Schema<object>(output), cadence);

@@ -34,10 +34,8 @@ public sealed partial class DurableCoordinator
     {
         var currentActivation = activations.Current;
         if (!transactions.FastPathEnabled ||
-            transactions.RecordHistoryEnabled ||
             !kernelService.IsReady ||
             grant.Generation != 1 ||
-            (grant.Scope is not null && !string.Equals(grant.Scope, deliveryKey, StringComparison.Ordinal)) ||
             job.Service != currentActivation.Manifest.Service ||
             !HasMatchingWorkflow(currentActivation.Coordinator.Workflows, key, stateSchema))
         {
