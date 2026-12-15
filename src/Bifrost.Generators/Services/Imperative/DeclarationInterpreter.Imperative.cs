@@ -39,6 +39,8 @@ internal sealed partial class DeclarationInterpreter
 
         internal string? ScopePrefix { get; } = scopePrefix;
 
+        internal string ReducerParameter(string name) => name == this.StateParameter.Name ? "_" + name : name;
+
         internal string ScopedKey(string rawKey) => this.ScopePrefix is null ? rawKey : this.ScopePrefix + ":" + rawKey;
 
         internal Dictionary<ILocalSymbol, IInvocationOperation> SignalLocals { get; } = new(SymbolEqualityComparer.Default);
@@ -244,7 +246,29 @@ internal sealed partial class DeclarationInterpreter
             throw ImperativeFlowError(ret, "Return workflow.Finish(...), workflow.Emit(...), or workflow.Unreachable().");
         }
 
-        return this.LowerImperativeTerminalCall(call, ictx, out _);
+        var end = this.LowerImperativeTerminalCall(call, ictx, out var state);
+        return this.LowerTerminalState(ictx, end, state!);
+    }
+
+    // End has no reducer. Only add a transition when the incoming edge did not apply the change.
+    private string LowerTerminalState(ImperativeContext ictx, string end, IOperation state)
+    {
+        if (this.IsUnmodifiedStateParameter(state, ictx))
+        {
+            return end;
+        }
+
+        var ctx = ictx.Flow;
+        var key = end + ":state";
+        var location = state.Syntax.GetLocation();
+        this.RecordOccurrence(ctx, key, location);
+        this.RecordNodeLocation(ctx.Flow.Key, key, location);
+        this.locations[$"workflows/{ctx.Flow.Key.Name}:{ctx.Flow.Key.Version}/nodes/{key}"] = location;
+        var schema = ctx.Flow.State.Id;
+        var reducer = this.LowerImperativeExpressionBinding(
+            ictx, key, "run", state, schema, [(ictx.StateParameter.Name, ictx.StateParameter.Type)], [schema]);
+        ctx.Nodes.Add(new NodeDefinition(key, NodeKind.Step, [new(EdgeKind.Next, "next", end)], Function: reducer));
+        return key;
     }
 
     private string LowerImperativeTerminalCall(
@@ -326,6 +350,11 @@ internal sealed partial class DeclarationInterpreter
             AuthoringSymbols.Is(paramRef.Parameter, ictx.StateParameter))
         {
             op = Unwrap(assign.Value);
+            if (op is IAwaitOperation awaited &&
+                Unwrap(awaited.Operation) is not IInvocationOperation { TargetMethod.Name: "ScopeAsync" })
+            {
+                throw ImperativeFlowError(stmt, "Use an explicit reducer to store an awaited result in workflow state.");
+            }
         }
 
         if (op is IAwaitOperation awaitOp)
@@ -721,6 +750,10 @@ internal sealed partial class DeclarationInterpreter
         return true;
     }
 
+    private bool IsImperativeTransition(IOperation value, ImperativeContext ictx) =>
+        Unwrap(value) is IAwaitOperation ||
+        (Unwrap(value) is IInvocationOperation call && this.IsWorkflowContextCall(call, ictx));
+
     private (string? Target, BindingReference OnSignaled) LowerSignalArm(
         StatementSyntax armStatement,
         string? continuation,
@@ -752,7 +785,8 @@ internal sealed partial class DeclarationInterpreter
             statements[0] is ExpressionStatementSyntax firstExpr &&
             Unwrap(this.Operation(firstExpr.Expression)) is ISimpleAssignmentOperation assign &&
             assign.Target is IParameterReferenceOperation targetParam &&
-            AuthoringSymbols.Is(targetParam.Parameter, ictx.StateParameter))
+            AuthoringSymbols.Is(targetParam.Parameter, ictx.StateParameter) &&
+            !this.IsImperativeTransition(assign.Value, ictx))
         {
             var reducer = this.LowerImperativeSignalExpressionBinding(
                 ictx, signalKey, role, assign.Value, stateSchema, payloadSchema, signalLocal, payloadType);
@@ -1011,9 +1045,9 @@ internal sealed partial class DeclarationInterpreter
             caseSections.Add((field, edgeLabel, bodyStatements, section.GetLocation()));
         }
 
-        if (!hasUnreachableDefault || seen.Count != declaredFields.Length)
+        if (!hasUnreachableDefault || seen.Count < 2 || seen.Count != declaredFields.Length)
         {
-            throw ImperativeFlowError(switchStmt, "Cover every declared enum member and end with `default: return workflow.Unreachable();`.");
+            throw ImperativeFlowError(switchStmt, "Cover at least two cases and every declared enum member and end with `default: return workflow.Unreachable();`.");
         }
 
         var edges = new List<EdgeDefinition>(caseSections.Count);
@@ -1184,6 +1218,7 @@ internal sealed partial class DeclarationInterpreter
             }
 
             var armCtx = new ImperativeContext(ctx, lambda.Symbol, lambda.Symbol.Parameters[0], lambda.Symbol.Parameters[1], ictx.LiveAtSuspensions);
+            this.BindCrossWaitLocalSlots(armBlock, armCtx);
             var beforeCount = ctx.Nodes.Count;
             var armEntry = this.LowerImperativeStatements(armStatements, continuation: joinKey, armCtx)
                 ?? throw Unsupported(armElement, "Each ParallelAsync arm must produce an entry node.");
@@ -1326,7 +1361,7 @@ internal sealed partial class DeclarationInterpreter
             this,
             ictx.Body,
             unwrapped,
-            [(ictx.StateParameter.Name, ictx.StateParameter.Type), ("payload", payloadType)],
+            [(ictx.StateParameter.Name, ictx.StateParameter.Type), (ictx.ReducerParameter("payload"), payloadType)],
             unwrapped.Type!,
             op => this.SubstituteImperativeOperation(op, ictx, signalLocal));
 
@@ -1358,7 +1393,7 @@ internal sealed partial class DeclarationInterpreter
             this,
             ictx.Body,
             site,
-            [(stateParam.Name, stateParam.Type), ("_ignored", secondType)],
+            [(stateParam.Name, stateParam.Type), (ictx.ReducerParameter("_ignored"), secondType)],
             stateParam.Type,
             _ => body);
         var id = SynthesizeInlineBindingId(ictx.Flow.Flow.Key, nodeKey, role);
@@ -1391,7 +1426,7 @@ internal sealed partial class DeclarationInterpreter
                 op.Type,
                 [],
                 Symbol: signalLocal,
-                Constant: "payload");
+                Constant: ictx.ReducerParameter("payload"));
         }
 
         if (op is ILocalReferenceOperation localRef && ictx.PersistedSlots.TryGetValue(localRef.Local, out var slotProp))
@@ -1439,9 +1474,16 @@ internal sealed partial class DeclarationInterpreter
         {
             foreach (var assignment in init.Initializers.OfType<ISimpleAssignmentOperation>())
             {
-                if (assignment.Target is IPropertyReferenceOperation { Property.Name: { } name } && !IsNullConstant(assignment.Value))
+                if (assignment.Target is IPropertyReferenceOperation { Property.Name: { } name })
                 {
-                    map[name] = assignment.Value;
+                    if (IsNullConstant(assignment.Value))
+                    {
+                        map.Remove(name);
+                    }
+                    else
+                    {
+                        map[name] = assignment.Value;
+                    }
                 }
             }
         }

@@ -89,6 +89,24 @@ internal static class ImperativeLiveness
             }
         }
 
+        // Roslyn represents each arm with its own graph. Reducer lambdas have no suspensions.
+        foreach (var block in graph.Blocks)
+        {
+            foreach (var operation in block.Operations)
+            {
+                foreach (var arm in operation.DescendantsAndSelf().OfType<IFlowAnonymousFunctionOperation>())
+                {
+                    if (arm.Symbol.IsAsync)
+                    {
+                        foreach (var entry in Analyze(graph.GetAnonymousFunctionControlFlowGraph(arm, ct), ct))
+                        {
+                            result[entry.Key] = entry.Value;
+                        }
+                    }
+                }
+            }
+        }
+
         return result;
     }
 
