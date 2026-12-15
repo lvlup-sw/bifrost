@@ -940,10 +940,13 @@ public static class BifrostServerRegistration
             provider.GetRequiredService<ServerDeploymentRegistry>(),
             provider.GetRequiredService<ServerDirectClaimSession>()));
 
-        services.AddSingleton<IHostedService>(provider => new ServerRecoverySweeperHostedService(
-            provider.GetRequiredService<ServerWorkflowRuntime>(),
-            options,
-            provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.Recovery") ?? NullLogger.Instance));
+        if (options.EnableBackgroundRecovery)
+        {
+            services.AddSingleton<IHostedService>(provider => new ServerRecoverySweeperHostedService(
+                provider.GetRequiredService<ServerWorkflowRuntime>(),
+                options,
+                provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.Recovery") ?? NullLogger.Instance));
+        }
 
         var existingInspection = services.FirstOrDefault(d => d.ServiceType == typeof(IWorkflowInspectionSource));
         if (existingInspection is not null)
