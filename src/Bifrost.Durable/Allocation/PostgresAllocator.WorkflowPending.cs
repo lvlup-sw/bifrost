@@ -130,6 +130,14 @@ public sealed partial class PostgresAllocator
     /// <summary>The same test as <see cref="HoldsTenantPlace"/> for an intent row aliased as <c>i</c>.</summary>
     internal const string HoldsTenantPlaceOfI = "(i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= clock_timestamp())";
 
+    private const string LockPoolShardsSql = """
+        SELECT 1
+        FROM bifrost_allocation.pool_shard
+        WHERE pool = $1
+        ORDER BY shard
+        FOR UPDATE
+        """;
+
     private const string DueRetryHasPlaceSql = """
         WITH me AS (
             SELECT coalesce(supervisor_retry_at, '-infinity'::timestamptz) AS due
@@ -149,6 +157,10 @@ public sealed partial class PostgresAllocator
     /// with no retry mark and the due retries before this retry in due-time order. A later retry does not count, so
     /// due retries of one tenant start one after another and never block each other.
     /// </summary>
+    /// <remarks>
+    /// On relaxed-priority pools, locks the pool's <c>pool_shard</c> rows in shard order before checking capacity so
+    /// no concurrent relaxed grant can slip in between this check and clearing <c>supervisor_retry_at</c>.
+    /// </remarks>
     /// <param name="transaction">The supervisor transaction that holds the claim of the work.</param>
     /// <param name="pool">The physical pool of the work.</param>
     /// <param name="tenant">The tenant of the work.</param>
@@ -160,6 +172,15 @@ public sealed partial class PostgresAllocator
     internal static async Task<bool> DueRetryHasPlaceAsync(NpgsqlTransaction transaction, string pool, string tenant, Guid workId,
         string? fairnessKey, AllocationLimits limits, CancellationToken cancellationToken)
     {
+        await using (var lockShards = new NpgsqlCommand(LockPoolShardsSql, transaction.Connection, transaction))
+        {
+            lockShards.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pool });
+            await using var reader = await lockShards.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+            }
+        }
+
         string? key = limits.FairnessKey is null ? null : fairnessKey;
         await using var command = new NpgsqlCommand(DueRetryHasPlaceSql, transaction.Connection, transaction);
         command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pool });

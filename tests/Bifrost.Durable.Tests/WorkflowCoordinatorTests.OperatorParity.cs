@@ -48,7 +48,7 @@ public sealed partial class WorkflowCoordinatorTests
         var full = await issuer.IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = firstId, DecisionId = Guid.NewGuid() }, new(1, "capacity checked"));
         await Assert.That(full.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Full);
         await Assert.That((await fixture.ReadVisitAsync(first.InvocationId))!.IssuedRerun).IsNull();
-        await new BifrostWorkStopClient(authorized).RequestStopAsync(job, occupyingWork, Guid.NewGuid(), "release capacity");
+        await new BifrostWorkStopClient(authorized).RequestStopAsync(new WorkDecisionTarget { Job = job, WorkId = occupyingWork, DecisionId = Guid.NewGuid() }, "release capacity");
         var childId = await BifrostOperatorParity.ReplaceUnstartedAsync(authorized, job, firstId);
         var child = (await fixture.ReadVisitAsync((await fixture.ReadVisitAsync(first.InvocationId))!.IssuedRerun!.Receipt.Child.InvocationId))!;
         await Assert.That(child.Visit.WorkId).IsEqualTo(childId);
@@ -61,7 +61,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.ReadRunAsync(first.Run))!.CurrentInvocation).IsEqualTo(consumeCancellation ? (Guid?)null : child.Id);
         var lease = await fixture.ClaimAsync(last.Run.Tenant, lastId, TimeSpan.FromMilliseconds(10));
         await Assert.That(lease).IsNotNull();
-        var stop = await new BifrostWorkStopClient(authorized).RequestStopAsync(job, lastId, Guid.NewGuid(), "prior worker");
+        var stop = await new BifrostWorkStopClient(authorized).RequestStopAsync(new WorkDecisionTarget { Job = job, WorkId = lastId, DecisionId = Guid.NewGuid() }, "prior worker");
         await Assert.That(stop.Audit!.Outcome).IsEqualTo(OutcomeKindV1.ReviewRequired);
         var ineligible = await new BifrostEffectFreeRerunClient(authorized).IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = lastId, DecisionId = Guid.NewGuid() }, new(1, "unknown outcome"));
         await Assert.That(ineligible.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Ineligible);

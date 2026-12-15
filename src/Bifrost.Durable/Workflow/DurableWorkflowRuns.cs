@@ -24,10 +24,12 @@ internal sealed class DurableWorkflowRuns(DurableWorkflowClient client, Workflow
     DurableCoordinator coordinator, JsonSerializerOptions serializers, IRunObservation? observation = null,
     IRunSignals? signals = null) : IWorkflowRunClient
 {
-    internal static WorkflowRunId Identifier<TState>(WorkflowRunIdentity run, WorkflowHandle<TState> handle, string deliveryKey)
+    internal static WorkflowRunId Identifier<TState>(WorkflowRunIdentity run, WorkflowHandle<TState> handle, string deliveryKey) =>
+        IdentifierForDelivery(run, handle, DurableStandaloneJobStore.DeliveryId(run.Tenant, "workflow",
+            new JobKeyV1(handle.Service, handle.Workflow, handle.Version), deliveryKey));
+
+    internal static WorkflowRunId IdentifierForDelivery<TState>(WorkflowRunIdentity run, WorkflowHandle<TState> handle, Guid delivery)
     {
-        var delivery = DurableStandaloneJobStore.DeliveryId(run.Tenant, "workflow",
-            new JobKeyV1(handle.Service, handle.Workflow, handle.Version), deliveryKey);
         var lineage = $"{WorkflowRunDocument.Key(run):N}:{run.GraphDigest}:{run.ActivationId}:{handle.StateSchema}";
         var fingerprint = SHA256.HashData(Encoding.UTF8.GetBytes(lineage));
         return new($"{delivery:N}{Convert.ToHexStringLower(fingerprint)}");

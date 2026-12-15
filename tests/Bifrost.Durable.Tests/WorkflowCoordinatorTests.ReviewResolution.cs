@@ -151,9 +151,10 @@ public sealed partial class WorkflowCoordinatorTests
         const string reason = "End the reviewed run.";
 
         var decision = Guid.NewGuid();
-        await Assert.That((await client.ResolveReviewAsync(job, started.WorkId, decision, 1, RemoteJobReviewOutcome.Failed, reason, ct)).Status)
+        var target = new WorkDecisionTarget { Job = job, WorkId = started.WorkId, DecisionId = decision };
+        await Assert.That((await client.ResolveReviewAsync(target, 1, RemoteJobReviewOutcome.Failed, reason, ct)).Status)
             .IsEqualTo(RemoteJobWorkReviewResolutionStatus.Conflict);
-        await Assert.That((await client.ResolveReviewAsync(job, Guid.NewGuid(), decision, 1, RemoteJobReviewOutcome.Failed, reason, ct)).Status)
+        await Assert.That((await client.ResolveReviewAsync(new WorkDecisionTarget { Job = job, WorkId = Guid.NewGuid(), DecisionId = decision }, 1, RemoteJobReviewOutcome.Failed, reason, ct)).Status)
             .IsEqualTo(RemoteJobWorkReviewResolutionStatus.NotFound);
         await Assert.That(await supervisor.VerifyRetirementAuthorityAsync(launch.LaunchId!.Value, ct)).IsTrue();
         await Assert.That(await supervisor.SweepRetiredAsync(1, ct)).IsEqualTo(1);
@@ -164,12 +165,12 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(refused.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         }
 
-        var recorded = await client.ResolveReviewAsync(job, started.WorkId, decision, 1, RemoteJobReviewOutcome.Failed, reason, ct);
+        var recorded = await client.ResolveReviewAsync(target, 1, RemoteJobReviewOutcome.Failed, reason, ct);
         await Assert.That(recorded.Status).IsEqualTo(RemoteJobWorkReviewResolutionStatus.Recorded);
         await Assert.That(recorded.Audit!.Outcome).IsEqualTo(OutcomeKindV1.Failed);
-        await Assert.That(await client.ResolveReviewAsync(job, started.WorkId, decision, 1, RemoteJobReviewOutcome.Failed, reason, ct))
+        await Assert.That(await client.ResolveReviewAsync(target, 1, RemoteJobReviewOutcome.Failed, reason, ct))
             .IsEqualTo(recorded);
-        await Assert.That((await client.ResolveReviewAsync(job, started.WorkId, Guid.NewGuid(), 2, RemoteJobReviewOutcome.Cancelled, reason, ct))
+        await Assert.That((await client.ResolveReviewAsync(new WorkDecisionTarget { Job = job, WorkId = started.WorkId, DecisionId = Guid.NewGuid() }, 2, RemoteJobReviewOutcome.Cancelled, reason, ct))
             .Status).IsEqualTo(RemoteJobWorkReviewResolutionStatus.Ineligible);
     }
 }

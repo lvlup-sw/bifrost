@@ -71,6 +71,38 @@ public sealed class DurableDefaultAlignmentTests
         await Assert.That(explicitReset.MaxAutoPrepare).IsEqualTo(64);
     }
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WorkflowRegistrationPreservesUnkeyedBatchDispatchUnlessExplicitlyOverridden(bool overrideBatch)
+    {
+        var compiled = CompileSampleService();
+        var options = new WolverineOptions();
+        var defaults = new DurableWorkflowOptions { BatchDispatch = false, EnableEagerAdmission = false };
+        options.Services.AddSingleton(defaults);
+        options.Services.AddKeyedSingleton("other", new DurableWorkflowOptions { BatchDispatch = true });
+        options.UseBifrostDurableWorkflow(
+            SampleConnectionString,
+            new DurableWorkflowSchemas { Documents = "test_docs", Messages = "test_messages", Queues = "test_queues" },
+            workflow =>
+            {
+                workflow.UseWorkflowKernel = false;
+                if (overrideBatch)
+                {
+                    workflow.BatchDispatch = true;
+                }
+            },
+            CheckRole(compiled.Coordinator, compiled.Digest));
+
+        await using var provider = options.Services.BuildServiceProvider();
+        var configured = provider.GetRequiredService<DurableWorkflowOptions>();
+        await Assert.That(configured.BatchDispatch).IsEqualTo(overrideBatch);
+        await Assert.That(configured.EnableEagerAdmission).IsFalse();
+        await Assert.That(configured.UseWorkflowKernel).IsFalse();
+        await Assert.That(defaults.BatchDispatch).IsFalse();
+        await Assert.That(defaults.UseWorkflowKernel).IsTrue();
+    }
+
     /// <summary>Verifies symmetric queue polling, completion batch defaults, and TypeLoadMode.Static preservation.</summary>
     [Test]
     public async Task UseBifrostDurableWorkflow_AlignsQueuePollingCompletionBatchAndTypeLoadMode()

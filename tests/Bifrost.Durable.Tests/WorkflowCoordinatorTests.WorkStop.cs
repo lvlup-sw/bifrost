@@ -92,8 +92,9 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(refused.Headers.CacheControl?.NoStore).IsTrue();
         }
 
-        var duplicatePair = await Task.WhenAll(op.RequestStopAsync(job, pending, pendingDecision, reason, ct),
-            op.RequestStopAsync(job, pending, pendingDecision, reason, ct));
+        var pendingTarget = new WorkDecisionTarget { Job = job, WorkId = pending, DecisionId = pendingDecision };
+        var duplicatePair = await Task.WhenAll(op.RequestStopAsync(pendingTarget, reason, ct),
+            op.RequestStopAsync(pendingTarget, reason, ct));
         var cancelled = duplicatePair[0];
         await Assert.That(duplicatePair[1]).IsEqualTo(cancelled);
         await Assert.That(cancelled.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
@@ -101,10 +102,10 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(cancelled.Audit.Outcome).IsEqualTo(OutcomeKindV1.Cancelled);
         await Assert.That((await producer.FindStatusByWorkIdAsync(job, pending, ct))!.State).IsEqualTo(JobStateV1.Cancelled);
         await Assert.That(await fixture.ClaimAsync(run.Tenant, pending)).IsNull();
-        await Assert.That(await op.RequestStopAsync(job, pending, pendingDecision, reason, ct)).IsEqualTo(cancelled);
-        await Assert.That((await op.RequestStopAsync(job, pending, pendingDecision, "Different reason.", ct)).Status)
+        await Assert.That(await op.RequestStopAsync(pendingTarget, reason, ct)).IsEqualTo(cancelled);
+        await Assert.That((await op.RequestStopAsync(pendingTarget, "Different reason.", ct)).Status)
             .IsEqualTo(RemoteJobWorkStopStatus.Conflict);
-        await Assert.That(await audit.GetActionAuditAsync(job, pending, pendingDecision, ct)).IsEqualTo(cancelled.Audit);
+        await Assert.That(await audit.GetActionAuditAsync(pendingTarget, ct)).IsEqualTo(cancelled.Audit);
 
         var historical = await ReadLegacyAuditAsync(pending, pendingDecision);
         await Assert.That(historical).IsEqualTo(new LegacyWorkStopAudit("different-actor",
@@ -127,16 +128,17 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(applied.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
         var activeDecision = Guid.NewGuid();
 
+        var activeTarget = new WorkDecisionTarget { Job = job, WorkId = active.WorkId, DecisionId = activeDecision };
         fixture.Fault.Cut(ExecutionTransaction.Outcome, "work-stop");
-        await Assert.ThrowsAsync<HttpRequestException>(() => op.RequestStopAsync(job, active.WorkId, activeDecision, reason, ct));
+        await Assert.ThrowsAsync<HttpRequestException>(() => op.RequestStopAsync(activeTarget, reason, ct));
         await Assert.That((await producer.FindStatusByWorkIdAsync(job, active.WorkId, ct))!.State).IsEqualTo(JobStateV1.Running);
-        await Assert.That(await audit.GetActionAuditAsync(job, active.WorkId, activeDecision, ct)).IsNull();
+        await Assert.That(await audit.GetActionAuditAsync(activeTarget, ct)).IsNull();
         await RefuseLegacyAuditAsync(operatorHttp, "invoice-v2", active.WorkId, activeDecision);
-        var stopped = await op.RequestStopAsync(job, active.WorkId, activeDecision, reason, ct);
+        var stopped = await op.RequestStopAsync(activeTarget, reason, ct);
         await Assert.That(stopped.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         await Assert.That(stopped.Audit!.Outcome).IsEqualTo(OutcomeKindV1.ReviewRequired);
         await Assert.That((await producer.FindStatusByWorkIdAsync(job, active.WorkId, ct))!.State).IsEqualTo(JobStateV1.ReviewRequired);
-        await Assert.That(await audit.GetActionAuditAsync(job, active.WorkId, activeDecision, ct)).IsEqualTo(stopped.Audit);
+        await Assert.That(await audit.GetActionAuditAsync(activeTarget, ct)).IsEqualTo(stopped.Audit);
         await Assert.That((await ReadLegacyAuditAsync(active.WorkId, activeDecision)).Receipt.State).IsEqualTo(LegacyWorkStopState.NeedsReview);
         await RefuseLegacyAuditAsync(operatorHttp, "invoice-v2", active.WorkId, pendingDecision);
         await Assert.That(await fixture.ClaimAsync(active.Address.Tenant, active.WorkId)).IsNull();
@@ -152,11 +154,11 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(retained.Observation).IsEqualTo(Applied(effect));
         await Assert.That(retained.ReplayUntil).IsEqualTo(effect.ReplayUntil);
         await Assert.That((await fixture.ReadVisitAsync(active.Address.InvocationId))!.StopDecisionId).IsEqualTo(activeDecision);
-        await Assert.That(await op.RequestStopAsync(job, active.WorkId, activeDecision, reason, ct)).IsEqualTo(stopped);
+        await Assert.That(await op.RequestStopAsync(activeTarget, reason, ct)).IsEqualTo(stopped);
 
         var expired = await StartSupervisedAsync(fixture);
         await fixture.ExpireLeaseAsync(expired);
-        var unlaunched = await op.RequestStopAsync(job, expired.WorkId, Guid.NewGuid(), reason, ct);
+        var unlaunched = await op.RequestStopAsync(new WorkDecisionTarget { Job = job, WorkId = expired.WorkId, DecisionId = Guid.NewGuid() }, reason, ct);
         await Assert.That(unlaunched.Audit!.Outcome).IsEqualTo(OutcomeKindV1.Cancelled);
         await Assert.That(await fixture.ClaimAsync(expired.Address.Tenant, expired.WorkId)).IsNull();
 
@@ -164,7 +166,7 @@ public sealed partial class WorkflowCoordinatorTests
         var succeeding = await supervisor.AdvanceAsync(succeeded, ct);
         runner.Succeed(succeeding.LaunchId!.Value, 27);
         await Assert.That((await supervisor.AdvanceAsync(succeeded, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        await Assert.That((await op.RequestStopAsync(job, succeeded.WorkId, Guid.NewGuid(), reason, ct)).Status)
+        await Assert.That((await op.RequestStopAsync(new WorkDecisionTarget { Job = job, WorkId = succeeded.WorkId, DecisionId = Guid.NewGuid() }, reason, ct)).Status)
             .IsEqualTo(RemoteJobWorkStopStatus.Conflict);
         await Assert.That((await producer.FindStatusByWorkIdAsync(job, succeeded.WorkId, ct))!.State).IsEqualTo(JobStateV1.Succeeded);
         var otherVisit = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
@@ -174,7 +176,7 @@ public sealed partial class WorkflowCoordinatorTests
             new(AllocationOutcomeKind.Cancelled, Reason: "Cancelled outside the stop operation."));
         await Assert.That((await fixture.Writer.DecideAsync(otherVisit.Address, otherWork, plainCancellation,
             cancellationToken: ct)).Status).IsEqualTo(OutcomeStatus.Applied);
-        await Assert.That(await audit.GetActionAuditAsync(job, otherWork, plainCancellation.DecisionId, ct)).IsNotNull();
+        await Assert.That(await audit.GetActionAuditAsync(new WorkDecisionTarget { Job = job, WorkId = otherWork, DecisionId = plainCancellation.DecisionId }, ct)).IsNotNull();
         await RefuseLegacyAuditAsync(operatorHttp, "invoice-v2", otherWork, plainCancellation.DecisionId);
 
         await Assert.That(await fixture.PruneReceiptAsync(run.Tenant, pending)).IsTrue();

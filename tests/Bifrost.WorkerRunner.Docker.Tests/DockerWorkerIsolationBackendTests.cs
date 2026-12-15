@@ -39,12 +39,18 @@ public class DockerWorkerIsolationBackendTests
             var host = container.GetProperty("HostConfig");
             await Assert.That(host.GetProperty("NetworkMode").GetString()).IsEqualTo("none");
             await Assert.That(host.GetProperty("ReadonlyRootfs").GetBoolean()).IsTrue();
-            await Assert.That(host.GetProperty("CapDrop").EnumerateArray().Select(value => value.GetString())).Contains("ALL");
+            await Assert.That(host.GetProperty("CapDrop").GetArrayLength()).IsGreaterThan(0);
+            string status = DockerFixture.Docker("exec", backend.ContainerName(launch.Request.LaunchId), "cat", "/proc/1/status");
+            foreach (string field in new[] { "CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb" })
+            {
+                await Assert.That(status).Contains($"{field}:\t0000000000000000");
+            }
+
             await Assert.That(host.GetProperty("SecurityOpt").EnumerateArray().Select(value => value.GetString())).Contains("no-new-privileges");
             await Assert.That(container.GetProperty("Config").GetProperty("User").GetString()).IsEqualTo("65534:65534");
             string[] environment = container.GetProperty("Config").GetProperty("Env").EnumerateArray().Select(value => value.GetString()!).ToArray();
             await Assert.That(environment.Where(entry => entry.StartsWith("BIFROST_", StringComparison.Ordinal)))
-                .IsEquivalentTo(["BIFROST_REQUEST=/bifrost/request.json", "BIFROST_RESULT=/bifrost/out/result.json"]);
+                .IsEquivalentTo(["BIFROST_REQUEST=/bifrost/request.json", "BIFROST_RESULT=/bifrost/out/result.json", "BIFROST_OUTCOME=/bifrost/out/outcome.json"]);
         }
         finally
         {
@@ -86,6 +92,46 @@ public class DockerWorkerIsolationBackendTests
         {
             await StopAsync(backend, launch);
         }
+    }
+
+    /// <summary>A deferred outcome remains visible until the host authorizes a stop.</summary>
+    [Test]
+    public async Task StopAsync_RefusedAfterDeferral_PreservesRetry()
+    {
+        var options = DockerFixture.Options(DockerFixture.NewDirectory());
+        var id = Guid.NewGuid();
+        var deferred = IsolatedWorkerObservation.Deferred(DateTimeOffset.UtcNow.AddMinutes(1), "busy");
+        new LaunchStateStore(options.StateDirectory).WriteTombstone(id, deferred);
+        using var backend = new DockerWorkerIsolationBackend(options);
+
+        var refused = await backend.StopAsync(id, null, _ => ValueTask.FromResult(false), CancellationToken.None);
+
+        await Assert.That(refused.State).IsEqualTo(IsolatedWorkerState.Unknown);
+        await Assert.That(await backend.LookupAsync(id, CancellationToken.None)).IsEqualTo(deferred);
+    }
+
+    /// <summary>An authorized stop replaces a deferred outcome and fences delayed starts across restarts.</summary>
+    [Test]
+    [SkipIfNoDocker]
+    public async Task StopAsync_DeferredLaunch_PersistsStopAcrossRestart()
+    {
+        var options = DockerFixture.Options(DockerFixture.NewDirectory());
+        var launch = Launch("defer", "unreachable.invalid/worker@sha256:" + new string('0', 64));
+        var id = launch.Request.LaunchId;
+        new LaunchStateStore(options.StateDirectory).WriteTombstone(id,
+            IsolatedWorkerObservation.Deferred(DateTimeOffset.UtcNow.AddMinutes(1), "busy"));
+        using var budget = new CancellationTokenSource(CallBudget);
+        using (var backend = new DockerWorkerIsolationBackend(options))
+        {
+            var stopped = await backend.StopAsync(id, null, Allow, budget.Token);
+            await Assert.That(stopped.State).IsEqualTo(IsolatedWorkerState.Stopped);
+        }
+
+        using var restarted = new DockerWorkerIsolationBackend(options);
+        var replay = await restarted.StartAsync(launch, Allow, budget.Token);
+        await Assert.That(replay.State).IsEqualTo(IsolatedWorkerState.Stopped);
+        var repeated = await restarted.StopAsync(id, null, _ => ValueTask.FromResult(false), budget.Token);
+        await Assert.That(repeated.State).IsEqualTo(IsolatedWorkerState.Stopped);
     }
 
     /// <summary>A stop with a recovery epoch is refused, because the backend does not verify epochs.</summary>
@@ -204,6 +250,30 @@ public class DockerWorkerIsolationBackendTests
         await using var provider = services.BuildServiceProvider();
         await Assert.That(() => provider.GetRequiredService<IOptions<DockerWorkerIsolationOptions>>().Value)
             .Throws<OptionsValidationException>();
+    }
+
+    /// <summary>The portable worker outcome protocol round-trips deferrals and final failures with string enums.</summary>
+    /// <returns>A task.</returns>
+    [Test]
+    public async Task WorkerIsolationProtocol_Outcome_RoundTripsDeferredAndFinalFailure()
+    {
+        var retryAt = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var deferred = new IsolatedWorkerOutcome(IsolatedWorkerOutcomeKind.Deferred, retryAt, "rate-limited");
+        var deferredJson = JsonSerializer.Serialize(deferred, WorkerIsolationProtocol.Outcome);
+        await Assert.That(deferredJson).Contains("\"kind\":\"Deferred\"");
+        var parsedDeferred = JsonSerializer.Deserialize(deferredJson, WorkerIsolationProtocol.Outcome);
+        await Assert.That(parsedDeferred).IsEqualTo(deferred);
+
+        var finalFailure = new IsolatedWorkerOutcome(IsolatedWorkerOutcomeKind.FinalFailure, Reason: "invalid-payload");
+        var finalJson = JsonSerializer.Serialize(finalFailure, WorkerIsolationProtocol.Outcome);
+        await Assert.That(finalJson).Contains("\"kind\":\"FinalFailure\"");
+        var parsedFinal = JsonSerializer.Deserialize(finalJson, WorkerIsolationProtocol.Outcome);
+        await Assert.That(parsedFinal).IsEqualTo(finalFailure);
+
+        var shellDeferred = JsonSerializer.Deserialize(
+            "{\"kind\":\"deferred\",\"retryAt\":\"2099-01-01T00:00:00Z\",\"reason\":\"conformance-defer\"}",
+            WorkerIsolationProtocol.Outcome);
+        await Assert.That(shellDeferred).IsEqualTo(new IsolatedWorkerOutcome(IsolatedWorkerOutcomeKind.Deferred, retryAt, "conformance-defer"));
     }
 
     private static async Task StopAsync(DockerWorkerIsolationBackend backend, WorkerIsolationLaunch launch)

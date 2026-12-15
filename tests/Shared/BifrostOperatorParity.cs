@@ -31,15 +31,16 @@ internal static class BifrostOperatorParity
         await Assert.That(forbidden!.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
 
         var stop = client.Operations.Stops;
-        await Assert.That((await stop.RequestStopAsync(job, first, cancelId, 4, "queued cancellation")).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
-        var result = await stop.RequestStopAsync(job, first, cancelId, status.Revision, "queued cancellation");
+        var target = new WorkDecisionTarget { Job = job, WorkId = first, DecisionId = cancelId };
+        await Assert.That((await stop.RequestStopAsync(target, 4, "queued cancellation")).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
+        var result = await stop.RequestStopAsync(target, status.Revision, "queued cancellation");
         await Assert.That(result.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         await Assert.That(result.Audit!.ExpectedRevision).IsEqualTo(status.Revision);
-        await Assert.That(await stop.RequestStopAsync(job, first, cancelId, status.Revision, "queued cancellation")).IsEqualTo(result);
-        await Assert.That((await stop.RequestStopAsync(job, first, cancelId, status.Revision + 1, "queued cancellation")).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
-        await Assert.That(await stop.RequestStopAsync(job, first, cancelId, "queued cancellation")).IsEqualTo(result);
-        await Assert.That((await stop.RequestStopAsync(job, first, cancelId, "changed")).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
-        var audit = await client.Inspection.ActionAudit.GetActionAuditAsync(job, first, cancelId);
+        await Assert.That(await stop.RequestStopAsync(target, status.Revision, "queued cancellation")).IsEqualTo(result);
+        await Assert.That((await stop.RequestStopAsync(target, status.Revision + 1, "queued cancellation")).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
+        await Assert.That(await stop.RequestStopAsync(target, "queued cancellation")).IsEqualTo(result);
+        await Assert.That((await stop.RequestStopAsync(target, "changed")).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
+        var audit = await client.Inspection.ActionAudit.GetActionAuditAsync(target);
         await Assert.That(audit).IsEqualTo(result.Audit);
         await Assert.That(audit!.DecisionReason).IsEqualTo("queued cancellation");
         var history = await client.Inspection.FindOutcomeHistoryByWorkIdAsync(job, first);
@@ -60,7 +61,7 @@ internal static class BifrostOperatorParity
         await Assert.That(result.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
         await Assert.That(await issuer.IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = workId, DecisionId = action }, request)).IsEqualTo(result);
         await Assert.That((await issuer.IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = workId, DecisionId = Guid.NewGuid() }, request)).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Conflict);
-        var audit = (await new BifrostWorkActionAuditClient(http).GetActionAuditAsync(job, workId, action))!;
+        var audit = (await new BifrostWorkActionAuditClient(http).GetActionAuditAsync(new WorkDecisionTarget { Job = job, WorkId = workId, DecisionId = action }))!;
         await Assert.That(audit.DecisionReason).IsEqualTo(request.Reason);
         await Assert.That(audit.CommittedRevision).IsEqualTo(2L);
         var child = result.Receipt!.ChildWorkId;

@@ -23,9 +23,11 @@ public sealed class BifrostWorkReviewClient
     /// The server answers <see cref="RemoteJobWorkReviewResolutionStatus.Ineligible"/> when the work does not wait in review, has an effect
     /// case, or was replaced, and <see cref="RemoteJobWorkReviewResolutionStatus.Conflict"/> when the revision differs or a launch is still open.
     /// </remarks>
-    public async Task<RemoteJobWorkReviewResolution> ResolveReviewAsync(JobKeyV1 job, Guid workId, Guid decisionId, long expectedRevision,
+    public async Task<RemoteJobWorkReviewResolution> ResolveReviewAsync(WorkDecisionTarget target, long expectedRevision,
         RemoteJobReviewOutcome outcome, string reason, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(target);
+        var (job, workId, decisionId) = (target.Job, target.WorkId, target.DecisionId);
         ArgumentNullException.ThrowIfNull(job);
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfEqual(decisionId, Guid.Empty);

@@ -61,7 +61,12 @@ public static class BifrostServerRegistration
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
 
         string normalized = NormalizeConnectionString(connectionString);
-        services.AddSingleton(_ => new ServerDataSourceHolder(NpgsqlDataSource.Create(normalized), OwnsDataSource: true));
+        services.AddSingleton(provider =>
+        {
+            int capacity = provider.GetRequiredService<BifrostServerOptions>().DefaultPoolCapacity;
+            string sized = DurableWorkflowRegistration.SizeConnectionPool(normalized, Math.Min(capacity, 128) + 32);
+            return new ServerDataSourceHolder(NpgsqlDataSource.Create(sized), OwnsDataSource: true);
+        });
         services.TryAddSingleton(static provider => provider.GetRequiredService<ServerDataSourceHolder>().DataSource);
         return RegisterCore(
             services,
@@ -940,10 +945,13 @@ public static class BifrostServerRegistration
             provider.GetRequiredService<ServerDeploymentRegistry>(),
             provider.GetRequiredService<ServerDirectClaimSession>()));
 
-        services.AddSingleton<IHostedService>(provider => new ServerRecoverySweeperHostedService(
-            provider.GetRequiredService<ServerWorkflowRuntime>(),
-            options,
-            provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.Recovery") ?? NullLogger.Instance));
+        if (options.EnableBackgroundRecovery)
+        {
+            services.AddSingleton<IHostedService>(provider => new ServerRecoverySweeperHostedService(
+                provider.GetRequiredService<ServerWorkflowRuntime>(),
+                options,
+                provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.Recovery") ?? NullLogger.Instance));
+        }
 
         var existingInspection = services.FirstOrDefault(d => d.ServiceType == typeof(IWorkflowInspectionSource));
         if (existingInspection is not null)

@@ -17,8 +17,10 @@ public sealed class BifrostWorkActionAuditClient
 
     /// <summary>Reads one authorized retained work decision by its exact identity.</summary>
     public async Task<JobActionAuditV1?> GetActionAuditAsync(
-        JobKeyV1 job, Guid workId, Guid decisionId, CancellationToken cancellationToken = default)
+        WorkDecisionTarget target, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(target);
+        var (job, workId, decisionId) = (target.Job, target.WorkId, target.DecisionId);
         ArgumentNullException.ThrowIfNull(job);
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfEqual(decisionId, Guid.Empty);

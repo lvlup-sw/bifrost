@@ -105,7 +105,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(failedHistory.Entries.Single(e => e.Kind == "outcome").FailureCount).IsEqualTo(1L);
         await Assert.That(failedHistory.Entries[^1].FailureCode).IsEqualTo("ExecutionFailed");
 
-        var result = await authorizedClient.GetActionAuditAsync(request.Job, workId, decision.DecisionId, ct);
+        var result = await authorizedClient.GetActionAuditAsync(new WorkDecisionTarget { Job = request.Job, WorkId = workId, DecisionId = decision.DecisionId }, ct);
         await Assert.That(result).IsEqualTo(new JobActionAuditV1(1, receipt, decision.DecisionId.ToString("N"), decision.Actor,
             decision.ExpectedRevision, applied.Receipt!.Revision, OutcomeKindV1.Succeeded, applied.Receipt.RecordedAt, decision.Reason));
         await Assert.That((await producer.FindStatusByWorkIdAsync(request.Job, workId, ct))!.State).IsEqualTo(JobStateV1.Succeeded);
@@ -140,7 +140,7 @@ public sealed partial class WorkflowCoordinatorTests
             new(AllocationOutcomeKind.Cancelled, Reason: "private outcome classification"));
         await Assert.That((await fixture.Writer.DecideAsync(other.Address, otherWorkId, cancel, cancellationToken: ct)).Status)
             .IsEqualTo(OutcomeStatus.Applied);
-        var cancelled = (await authorizedClient.GetActionAuditAsync(request.Job, otherWorkId, cancel.DecisionId, ct))!;
+        var cancelled = (await authorizedClient.GetActionAuditAsync(new WorkDecisionTarget { Job = request.Job, WorkId = otherWorkId, DecisionId = cancel.DecisionId }, ct))!;
         await Assert.That(cancelled.Outcome).IsEqualTo(OutcomeKindV1.Cancelled);
         await Assert.That(cancelled.DecisionReason).IsNull();
         await Assert.That(cancelled.CommittedRevision).IsEqualTo(1L);

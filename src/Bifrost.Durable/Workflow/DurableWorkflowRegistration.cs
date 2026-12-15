@@ -187,10 +187,15 @@ public static class DurableWorkflowRegistration
             throw new ArgumentException("Register at least one valid durable workflow role.", nameof(roles));
         }
 
-        DurableWorkflowOptions? configuredWorkflowOptions = null;
+        var preconfiguredWorkflowOptions = options.Services
+            .LastOrDefault(descriptor => !descriptor.IsKeyedService && descriptor.ServiceType == typeof(DurableWorkflowOptions))
+            ?.ImplementationInstance as DurableWorkflowOptions;
+        DurableWorkflowOptions? configuredWorkflowOptions = preconfiguredWorkflowOptions;
         if (configureWorkflow is not null)
         {
-            configuredWorkflowOptions = new DurableWorkflowOptions();
+            configuredWorkflowOptions = preconfiguredWorkflowOptions is null
+                ? new DurableWorkflowOptions()
+                : preconfiguredWorkflowOptions with { };
             configureWorkflow(configuredWorkflowOptions);
             options.Services.AddSingleton(configuredWorkflowOptions);
         }
@@ -200,7 +205,10 @@ public static class DurableWorkflowRegistration
         }
 
         useStorage(options);
-        if (configuredWorkflowOptions?.UseWorkflowKernel == true)
+        bool useWorkflowKernel = configuredWorkflowOptions?.UseWorkflowKernel ?? true;
+        if (useWorkflowKernel
+            && roles.Any(role => role.Role == ServiceRole.Dispatcher)
+            && roles.Any(role => role.Role == ServiceRole.Coordinator))
         {
             DurableSchemaPreflight.Register(options.Services, "workflow");
         }
@@ -262,7 +270,7 @@ public static class DurableWorkflowRegistration
             options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
         }
 
-        if (configuredWorkflowOptions?.UseWorkflowKernel == true
+        if (useWorkflowKernel
             && roles.Any(role => role.Role == ServiceRole.Dispatcher)
             && roles.Any(role => role.Role == ServiceRole.Coordinator))
         {
@@ -601,6 +609,20 @@ public static class DurableWorkflowRegistration
         ArgumentNullException.ThrowIfNull(builder);
         ApplyDefaultDataSourceSettings(builder.ConnectionStringBuilder);
         return builder;
+    }
+
+    // Size only Bifrost-owned pools. Preserve explicit connection budgets, including the driver default.
+    internal static string SizeConnectionPool(string connectionString, int capacity)
+    {
+        var builder = new NpgsqlConnectionStringBuilder(connectionString);
+        var raw = new DbConnectionStringBuilder { ConnectionString = builder.ConnectionString };
+        if (builder.Pooling && !raw.ContainsKey("Maximum Pool Size") && !raw.ContainsKey("MaxPoolSize")
+            && capacity > builder.MaxPoolSize)
+        {
+            builder.MaxPoolSize = capacity;
+        }
+
+        return builder.ConnectionString;
     }
 
     internal static NpgsqlConnectionStringBuilder ApplyDefaultDataSourceSettings(string connectionString)

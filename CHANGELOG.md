@@ -9,6 +9,15 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Operator client targets (#521)
+
+- **Breaking: operator client methods take `WorkDecisionTarget`.** `BifrostWorkActionAuditClient.GetActionAuditAsync`, `BifrostWorkReviewClient.ResolveReviewAsync`, and `BifrostWorkStopClient.RequestStopAsync` remove their positional `(string tenant, Guid workId, ...)` overloads in favor of `WorkDecisionTarget` (`Tenant`, `WorkId`, and optional `DecisionId` where applicable). The JSON wire format does not change.
+
+### Workflow defaults
+
+- Embedded `AddAllRoles` hosts use the shared kernel for eligible typed runs. Migrate the workflow store first and keep the kernel disabled during mixed-version upgrades. See [configuration and connection budgets](docs/src/content/docs/reference/configuration.md).
+- Embedded and server hosts size Bifrost-owned connection pools from worker capacity. Explicit limits and caller-owned data sources still take precedence.
+
 ## [4.1.0-rc.8] - 2026-12-14
 
 ### Workflow consumption (#545)

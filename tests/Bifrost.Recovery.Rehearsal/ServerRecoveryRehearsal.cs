@@ -100,7 +100,8 @@ internal static class ServerRecoveryRehearsal
                 harness,
                 step1RunsByScope,
                 step2MemoRunsByScope,
-                stepLeaseDuration: TimeSpan.FromSeconds(1.5)))
+                stepLeaseDuration: TimeSpan.FromSeconds(1.5),
+                enableBackgroundRecovery: false))
             {
                 var preDone = await StartAndAttachAsync(pair.Runtime, "pre-pitr-done", 10);
                 Require(preDone.Status == ServerWorkflowRunStatus.Succeeded && preDone.Revision == 3, "Pre-PITR run did not succeed at revision 3.");
@@ -264,7 +265,8 @@ internal static class ServerRecoveryRehearsal
                 harness,
                 step1RunsByScope,
                 step2MemoRunsByScope,
-                stepLeaseDuration: TimeSpan.FromSeconds(1.5));
+                stepLeaseDuration: TimeSpan.FromSeconds(1.5),
+                enableBackgroundRecovery: false);
             try
             {
                 var midflightBarrier = harness.StopAt(ServerLeaseCheckpoint.AfterMemoWrite, attempt: 1);
@@ -380,7 +382,8 @@ internal static class ServerRecoveryRehearsal
         ServerLeaseFaultHarness harness,
         ConcurrentDictionary<string, int> step1RunsByScope,
         ConcurrentDictionary<string, int> step2MemoRunsByScope,
-        TimeSpan stepLeaseDuration)
+        TimeSpan stepLeaseDuration,
+        bool enableBackgroundRecovery = true)
     {
         string workerSock = Path.Combine(root, $"{tag}-worker.sock");
         string serverSock = Path.Combine(root, $"{tag}-server.sock");
@@ -529,6 +532,7 @@ internal static class ServerRecoveryRehearsal
             opts.DefaultHandlerBaseUri = workerUri;
             opts.DefaultPoolCapacity = 16;
             opts.StepLeaseDuration = stepLeaseDuration;
+            opts.EnableBackgroundRecovery = enableBackgroundRecovery;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
             opts.HandlerHttpMessageHandlerFactory = () => CreateUnixHttp2Handler(workerSock);
         });

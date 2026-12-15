@@ -177,7 +177,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    [NotInParallel("ActivationStoreCounters")]
+    [NotInParallel]
     public async Task ThreeStepInProcessWorkflowExecutesZeroIntermediateVisitOrRunSelectsAndMaterializesTerminalDocuments()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
@@ -251,7 +251,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    [NotInParallel("ActivationStoreCounters")]
+    [NotInParallel]
     public async Task ConcurrentCursorRevisionAdvanceMidStepInvalidatesResidentSnapshotViaCasAndFallsBackToAuthoritativeReload()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));

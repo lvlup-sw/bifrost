@@ -492,6 +492,20 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         return new KernelGraphEligibility(true, sharedPool, sharedPending, sharedLimits!.Value);
     }
 
+    internal void NotifyRunCancelled(WorkflowRunIdentity run)
+    {
+        foreach (var lease in this.activeLeases.Values)
+        {
+            if (string.Equals(lease.Tenant, run.Tenant, StringComparison.Ordinal) &&
+                string.Equals(lease.WorkflowName, run.Workflow.Name, StringComparison.Ordinal) &&
+                lease.WorkflowVersion == run.Workflow.Version &&
+                string.Equals(lease.Scope, run.Scope, StringComparison.Ordinal))
+            {
+                lease.Cancel();
+            }
+        }
+    }
+
     internal async Task SweepPoolAsync(string pool, bool reclaimExpired, CancellationToken cancellationToken)
     {
         if (!this.poolKernels.TryGetValue(pool, out var poolKernel))
@@ -882,6 +896,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         ResultSchema = payload.Intent.ResultSchema,
                         ExecutionDeadline = deadline,
                     };
+
+                    if (leaseCts.IsCancellationRequested)
+                    {
+                        return;
+                    }
 
                     stepOutcome = await this.stepExecutor!.ExecuteAsync(request, leaseCts.Token);
                 }

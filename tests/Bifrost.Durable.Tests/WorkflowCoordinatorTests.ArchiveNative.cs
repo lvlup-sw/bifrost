@@ -40,9 +40,10 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(status.State).IsEqualTo(JobStateV1.Pending);
         var stop = client.Operations.Stops;
         var decision = Guid.NewGuid();
-        var recorded = await stop.RequestStopAsync(Invoice.Key, id, decision, status.Revision, "operator cancelled");
+        var target = new WorkDecisionTarget { Job = Invoice.Key, WorkId = id, DecisionId = decision };
+        var recorded = await stop.RequestStopAsync(target, status.Revision, "operator cancelled");
         await Assert.That(recorded.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
-        await Assert.That(await stop.RequestStopAsync(Invoice.Key, id, decision, status.Revision, "operator cancelled")).IsEqualTo(recorded);
+        await Assert.That(await stop.RequestStopAsync(target, status.Revision, "operator cancelled")).IsEqualTo(recorded);
         await Assert.That((await client.GetStatusAsync(Invoice.Key, id))!.State).IsEqualTo(JobStateV1.Cancelled);
         var rerun = client.Operations.Reruns;
         var replayId = Guid.NewGuid();

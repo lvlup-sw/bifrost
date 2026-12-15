@@ -1,1 +1,15 @@
 #nullable enable
+Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome
+Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome.IsolatedWorkerOutcome(Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind Kind, System.DateTimeOffset? RetryAt = null, string? Reason = null) -> void
+Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome.Kind.get -> Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind
+Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome.Kind.init -> void
+Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome.Reason.get -> string?
+Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome.Reason.init -> void
+Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome.RetryAt.get -> System.DateTimeOffset?
+Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome.RetryAt.init -> void
+Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind
+Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind.Deferred = 0 -> Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind
+Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind.FinalFailure = 1 -> Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind
+const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.OutcomePath = "/bifrost/out/outcome.json" -> string!
+const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.OutcomeVariable = "BIFROST_OUTCOME" -> string!
+static Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.Outcome.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome!>!
