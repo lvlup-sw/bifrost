@@ -36,6 +36,19 @@ public sealed partial class BifrostServerTests
     };
 
     [Test]
+    [Arguments(128, "", 160)]
+    [Arguments(64, "", 100)]
+    [Arguments(128, ";Maximum Pool Size=16", 16)]
+    public async Task ServerSizesOnlyOwnedUnconfiguredPools(int capacity, string settings, int expected)
+    {
+        await using var provider = new ServiceCollection()
+            .AddBifrostServer("Host=localhost" + settings, options => options.DefaultPoolCapacity = capacity)
+            .BuildServiceProvider();
+        var source = provider.GetRequiredService<NpgsqlDataSource>();
+        await Assert.That(new NpgsqlConnectionStringBuilder(source.ConnectionString).MaxPoolSize).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task ServerExecutesTwoStepWorkflowSignalsQueriesAndAttachesOverHttp2()
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
