@@ -206,7 +206,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             deploymentId,
             continuationContext,
             preParsedInput: null,
-            checkSuccessInWorkflowLane: false,
+            checkSuccessInBatch: false,
             attempt: null,
             cancellationToken,
             hydratePriorMemos);
@@ -214,7 +214,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     /// <summary>
     /// Only the workflow runtime may defer a successful completion's permit check. It checks inside
-    /// the fenced lane transition or before applying a fallback. Every other outcome is checked here.
+    /// the fenced kernel lane transition, inside the batched dispatcher completion, or before applying
+    /// a fallback. Every other outcome is checked here.
     /// </summary>
     internal async ValueTask<StepExecutionOutcome> ExecuteCoreInternalAsync(
         StepExecutionRequest request,
@@ -222,7 +223,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         string? deploymentId,
         StepContinuationContextV1? continuationContext,
         JsonElement? preParsedInput,
-        bool checkSuccessInWorkflowLane,
+        bool checkSuccessInBatch,
         AttemptArtifacts? attempt,
         CancellationToken cancellationToken = default,
         bool hydratePriorMemos = false,
@@ -562,7 +563,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                             };
 
                         case StepCompletedFrameV1 completed:
-                            if ((!checkSuccessInWorkflowLane || completed.Outcome != StepAttemptOutcomeKindV1.Succeeded) &&
+                            if ((!checkSuccessInBatch || completed.Outcome != StepAttemptOutcomeKindV1.Succeeded) &&
                                 await this.stepStore.HasUnconfirmedExternalEffectsAsync(
                                     request.Address.Tenant,
                                     request.Address.InvocationId,

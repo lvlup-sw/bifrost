@@ -4085,10 +4085,18 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 fastWakeLease.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
             }
 
+            bool hasPermitFence;
+            await using (var fenceProbe = new NpgsqlCommand(PostgresAllocator.HasPermitFenceProbeSql, connection))
+            {
+                hasPermitFence = await fenceProbe.ExecuteScalarAsync(cancellationToken) is true;
+            }
+
             var complete = new PlannerPinnedCommand(PostgresAllocator.CompleteBatchSql, connection);
             var completeSegments = AddCompletionSegmentParameters(complete);
 
-            var inlineComplete = new PlannerPinnedCommand(PostgresAllocator.CompleteInlineClaimSql, connection);
+            var inlineComplete = new PlannerPinnedCommand(
+                hasPermitFence ? PostgresAllocator.CompleteInlineClaimSql : PostgresAllocator.CompleteInlineClaimPre0044Sql,
+                connection);
             var inlineCompleteSegments = AddCompletionSegmentParameters(inlineComplete);
 
             var handoff = new PlannerPinnedCommand(

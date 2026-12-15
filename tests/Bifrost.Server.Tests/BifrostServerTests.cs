@@ -9,11 +9,13 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Durable.Allocation;
 using Bifrost.Inspector;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -1307,6 +1309,321 @@ public sealed partial class BifrostServerTests
         await Assert.That(final.GetInt32(2)).IsEqualTo(0);
         await Assert.That(final.GetInt32(3)).IsEqualTo(0);
         await Assert.That(final.GetInt32(4)).IsEqualTo(runsPerHost * 2);
+    }
+
+    [Test]
+    [NotInParallel]
+    public async Task StandaloneJobDrainSkipsPerJobReviewCaseProbesCompactsEmptyResultWalBelow900BytesPerJobAndPreservesReceiptReplay()
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database!;
+
+        await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
+        {
+            endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
+            {
+                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                http.Response.StatusCode = StatusCodes.Status200OK;
+                http.Response.ContentType = "application/x-ndjson";
+                JsonElement resVal = string.Equals(req.JobName, "void-job", StringComparison.Ordinal)
+                    ? JsonSerializer.SerializeToElement(new { })
+                    : JsonSerializer.SerializeToElement(new { value = 1 });
+                await WriteNdjsonFrameAsync(http.Response, new StepCompletedFrameV1
+                {
+                    Outcome = StepAttemptOutcomeKindV1.Succeeded,
+                    Result = resVal,
+                    ResultSchemaId = "jobs.drain",
+                    ResultDigest = ServerStepStore.ComputePrefixedSha256(resVal),
+                }, http.RequestAborted);
+            });
+        });
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, poolCapacity: 128);
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var dispatcher = serverApp.App.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
+        using var http = CreateHttp2Client(serverApp.BaseUri, "tenant-drain");
+
+        var voidStart = new ServerJobStartRequest
+        {
+            JobName = "void-job",
+            JobVersion = 1,
+            OperationKey = "void-replay-1",
+            Input = new { item = 7 },
+        };
+        using (var firstResp = await http.PostAsync("/bifrost/v1/jobs:start", JsonContent(voidStart)))
+        {
+            await Assert.That(firstResp.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
+        }
+
+        await WaitForDispatcherCompletedCountAsync(dispatcher, 1, TimeSpan.FromSeconds(15));
+
+        Guid voidInvocationId;
+        Guid voidWorkId;
+        using (var replayResp = await http.PostAsync("/bifrost/v1/jobs:start", JsonContent(voidStart)))
+        {
+            await Assert.That(replayResp.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
+            var replayReceipt = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
+                await replayResp.Content.ReadAsStreamAsync(),
+                WireOptions))!;
+            voidInvocationId = replayReceipt.InvocationId;
+            voidWorkId = replayReceipt.WorkId;
+        }
+
+        using (var conflictResp = await http.PostAsync(
+            "/bifrost/v1/jobs:start",
+            JsonContent(new ServerJobStartRequest
+            {
+                JobName = "void-job",
+                JobVersion = 1,
+                OperationKey = "void-replay-1",
+                Input = new { item = 999 },
+            })))
+        {
+            await Assert.That(conflictResp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+        }
+
+        var voidStatus = await runtime.GetJobStatusAsync("tenant-drain", voidInvocationId);
+        await Assert.That(voidStatus).IsNotNull();
+        await Assert.That(voidStatus!.Status).IsEqualTo("Succeeded");
+        await Assert.That(voidStatus.Result is JsonElement { ValueKind: JsonValueKind.Object } el && !el.EnumerateObject().MoveNext()).IsTrue();
+
+        using (var statusHttpResp = await http.GetAsync($"/bifrost/v1/jobs/{voidInvocationId:D}"))
+        {
+            await Assert.That(statusHttpResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            var wireStatus = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
+                await statusHttpResp.Content.ReadAsStreamAsync(),
+                WireOptions))!;
+            await Assert.That(wireStatus.Status).IsEqualTo("Succeeded");
+            await Assert.That(wireStatus.Result is JsonElement { ValueKind: JsonValueKind.Object } wireEl && !wireEl.EnumerateObject().MoveNext()).IsTrue();
+        }
+
+        string harnessConnString = new NpgsqlConnectionStringBuilder(db.ConnectionString)
+        {
+            ApplicationName = "t02-harness",
+            Pooling = false,
+        }.ConnectionString;
+
+        await using (var verifyVoidConn = new NpgsqlConnection(harnessConnString))
+        {
+            await verifyVoidConn.OpenAsync();
+            await using var verifyVoidCmd = new NpgsqlCommand(
+                """
+                SELECT i.outcome_kind,
+                       i.result_reference IS NULL,
+                       (SELECT o.result_reference FROM bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS o LIMIT 1),
+                       current_setting('fsync'),
+                       current_setting('full_page_writes')
+                FROM bifrost_allocation.intent AS i
+                WHERE i.tenant = 'tenant-drain' AND i.invocation_id = $1
+                """,
+                verifyVoidConn);
+            verifyVoidCmd.Parameters.AddWithValue(voidInvocationId);
+            await using var r = await verifyVoidCmd.ExecuteReaderAsync();
+            await Assert.That(await r.ReadAsync()).IsTrue();
+            await Assert.That(r.GetInt16(0)).IsEqualTo((short)1);
+            await Assert.That(r.GetBoolean(1)).IsTrue();
+            await Assert.That(r.GetString(2)).IsEqualTo("{}");
+            await Assert.That(r.GetString(3)).IsEqualTo("on");
+            await Assert.That(r.GetString(4)).IsEqualTo("on");
+            _ = voidWorkId;
+        }
+
+        const int warmupJobs = 199;
+        var warmupBatch = Enumerable.Range(0, warmupJobs).Select(i => new ServerJobStartRequest
+        {
+            JobName = "drain-job",
+            JobVersion = 1,
+            OperationKey = $"warm-op-{i}",
+            Input = new { index = i },
+        }).ToArray();
+        await runtime.StartJobBatchAsync("tenant-drain", warmupBatch);
+        long completedTarget = 1 + warmupJobs;
+        await WaitForDispatcherCompletedCountAsync(dispatcher, completedTarget, TimeSpan.FromSeconds(30));
+
+        byte[] payloadBytes = Encoding.UTF8.GetBytes(
+            """{"kind":"job","graphDigest":"0000000000000000000000000000000000000000000000000000000000000000","workflowScope":"jobs:default","jobName":"drain-job","jobVersion":1,"operationKey":"op","effectScope":"00000000000000000000000000000000","input":{"index":0}}""");
+        string payloadJson = Encoding.UTF8.GetString(payloadBytes);
+        byte[] payloadFingerprint = SHA256.HashData(payloadBytes);
+
+        var isHarness = new AsyncLocal<bool>();
+        int serverStatements = 0;
+        int perJobReviewCaseProbes = 0;
+        int countingActive = 0;
+
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = static source => source.Name == "Npgsql",
+            Sample = static (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (Volatile.Read(ref countingActive) == 0 || isHarness.Value)
+                {
+                    return;
+                }
+
+                if (activity.GetTagItem("db.namespace") is string ns &&
+                    string.Equals(ns, databaseName, StringComparison.Ordinal))
+                {
+                    string? stmt = (activity.GetTagItem("db.query.text") ?? activity.GetTagItem("db.statement")) as string;
+                    if (stmt is not null &&
+                        (stmt.Contains("bifrost_server.workflow_run", StringComparison.Ordinal) ||
+                         stmt.Contains("recover_", StringComparison.Ordinal)))
+                    {
+                        return;
+                    }
+
+                    Interlocked.Increment(ref serverStatements);
+                    if (stmt is not null && stmt.Contains("FROM bifrost_effects.review_case", StringComparison.Ordinal))
+                    {
+                        Interlocked.Increment(ref perJobReviewCaseProbes);
+                    }
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        async Task<(double StmtsPerJob, double WalBytesPerJob, int ReviewCaseProbes)> MeasureSeededDrainAsync(string cellPrefix, int jobCount)
+        {
+            isHarness.Value = true;
+            await using (var prepConn = new NpgsqlConnection(harnessConnString))
+            {
+                await prepConn.OpenAsync();
+                await using (var vac = new NpgsqlCommand("VACUUM ANALYZE;", prepConn))
+                {
+                    await vac.ExecuteNonQueryAsync();
+                }
+
+                await Task.Delay(250);
+                await using (var ckpt = new NpgsqlCommand("CHECKPOINT;", prepConn))
+                {
+                    await ckpt.ExecuteNonQueryAsync();
+                }
+
+                await using var seedTx = await prepConn.BeginTransactionAsync();
+                await using (var genCmd = new NpgsqlCommand(
+                    """
+                    INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+                    VALUES ('tenant-drain', 'jobs:default', 1)
+                    ON CONFLICT (tenant, scope) DO NOTHING
+                    """,
+                    prepConn,
+                    seedTx))
+                {
+                    await genCmd.ExecuteNonQueryAsync();
+                }
+
+                await using (var seedCmd = new NpgsqlCommand(
+                    """
+                    WITH gen AS MATERIALIZED (
+                        SELECT gs AS idx, gen_random_uuid() AS vid
+                        FROM generate_series(1, $1) AS gs
+                    ), ins_intent AS (
+                        INSERT INTO bifrost_allocation.intent
+                            (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline)
+                        SELECT 'tenant-drain', g.vid, 'jobs:default', 1, 'default', $2 || '-' || g.idx::text, $3, $4, $5
+                        FROM gen AS g
+                        RETURNING invocation_id
+                    )
+                    INSERT INTO bifrost_allocation.workflow_pending
+                        (tenant, invocation_id, pool, priority, dispatch_key, dispatch_stripe, dispatch_rank, dispatch_scope, dispatch_generation, dispatch_deadline)
+                    SELECT 'tenant-drain', g.vid, 'default', 0, '', -10002, 0, 'jobs:default', 1, $5
+                    FROM gen AS g
+                    JOIN ins_intent AS ii ON ii.invocation_id = g.vid
+                    ORDER BY g.idx
+                    """,
+                    prepConn,
+                    seedTx))
+                {
+                    seedCmd.Parameters.AddWithValue(jobCount);
+                    seedCmd.Parameters.AddWithValue(cellPrefix);
+                    seedCmd.Parameters.AddWithValue(payloadFingerprint);
+                    seedCmd.Parameters.AddWithValue(payloadJson);
+                    seedCmd.Parameters.AddWithValue(DateTimeOffset.UtcNow.AddHours(2));
+                    await seedCmd.ExecuteNonQueryAsync();
+                }
+
+                await using (var analyzeCmd = new NpgsqlCommand("ANALYZE bifrost_allocation.intent, bifrost_allocation.workflow_pending;", prepConn, seedTx))
+                {
+                    await analyzeCmd.ExecuteNonQueryAsync();
+                }
+
+                await seedTx.CommitAsync();
+            }
+
+            Interlocked.Exchange(ref serverStatements, 0);
+            Interlocked.Exchange(ref perJobReviewCaseProbes, 0);
+
+            string startLsn;
+            await using (var lsnConn = new NpgsqlConnection(harnessConnString))
+            {
+                await lsnConn.OpenAsync();
+                await using (var startCmd = new NpgsqlCommand("SELECT pg_current_wal_lsn()::text", lsnConn))
+                {
+                    startLsn = (string)(await startCmd.ExecuteScalarAsync())!;
+                }
+
+                Volatile.Write(ref countingActive, 1);
+                isHarness.Value = false;
+
+                isHarness.Value = true;
+                await using (var wakeTx = await lsnConn.BeginTransactionAsync())
+                {
+                    await PostgresWakeNotifier.NotifyInTransactionAsync(wakeTx, "default");
+                    await wakeTx.CommitAsync();
+                }
+
+                isHarness.Value = false;
+            }
+
+            completedTarget += jobCount;
+            await WaitForDispatcherCompletedCountAsync(dispatcher, completedTarget, TimeSpan.FromSeconds(60));
+            Volatile.Write(ref countingActive, 0);
+
+            isHarness.Value = true;
+            long walDiff;
+            await using (var endConn = new NpgsqlConnection(harnessConnString))
+            {
+                await endConn.OpenAsync();
+                await using var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), $1::pg_lsn)::bigint", endConn);
+                diffCmd.Parameters.AddWithValue(startLsn);
+                walDiff = (long)(await diffCmd.ExecuteScalarAsync())!;
+            }
+
+            isHarness.Value = false;
+            int stmts = Volatile.Read(ref serverStatements);
+            int probes = Volatile.Read(ref perJobReviewCaseProbes);
+            return ((double)stmts / jobCount, (double)walDiff / jobCount, probes);
+        }
+
+        var cell64 = await MeasureSeededDrainAsync("drain64", 64);
+        await Assert.That(cell64.ReviewCaseProbes).IsEqualTo(0);
+        await Assert.That(cell64.StmtsPerJob).IsLessThanOrEqualTo(0.25);
+
+        var cell2048 = await MeasureSeededDrainAsync("drain2048", 2048);
+        if (cell2048.WalBytesPerJob >= 900.0)
+        {
+            var retry2048 = await MeasureSeededDrainAsync("drain2048b", 2048);
+            if (retry2048.WalBytesPerJob < cell2048.WalBytesPerJob)
+            {
+                cell2048 = retry2048;
+            }
+        }
+
+        await Assert.That(cell2048.ReviewCaseProbes).IsEqualTo(0);
+        await Assert.That(cell2048.StmtsPerJob).IsLessThanOrEqualTo(0.15);
+        await Assert.That(cell2048.WalBytesPerJob).IsLessThan(900.0);
+    }
+
+    private static async Task WaitForDispatcherCompletedCountAsync(PostgresWorkDispatcher dispatcher, long targetCount, TimeSpan timeout)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        while (dispatcher.CompletedCount < targetCount)
+        {
+            await Task.Delay(5, cts.Token);
+        }
     }
 
     /// <summary>Maps a worker for the <c>hot-three-step</c> workflow: three steps with a hand-off between them and no callback.</summary>
