@@ -49,6 +49,13 @@
     "returns":"Receiver or builder",
     "examples":["AddBifrost", "UseLocalExecution", "AddLocalWorkflows", "UsePostgres", "AddRetainedActivation", "AddAllRoles", "AddSignal", "AddDurableWorkflowStarts", "AddBifrostDurableRole"]
   },
+  "dataMembers": [
+    {"receiver":"Bifrost.Execution.WorkflowRun","members":["Id"]},
+    {"receiver":"Bifrost.Durable.Workflow.StagedWorkflowStart.Accepted","members":["Id","Receipt","Replayed"]},
+    {"receiver":"Bifrost.Execution.BifrostServiceBuilder","members":["Serializers","Service","Services"]},
+    {"receiver":"Bifrost.Durable.Workflow.WorkflowDeployment","members":["Bindings","Capabilities","Settings","Workers","RetainedSignalProof"]},
+    {"receiver":"Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder","members":["Services"]}
+  ],
   "exceptions": [
     {
       "receiver":"Bifrost.Services.Routes",

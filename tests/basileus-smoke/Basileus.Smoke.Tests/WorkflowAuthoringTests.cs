@@ -40,6 +40,11 @@ public sealed class WorkflowAuthoringTests
     [Test]
     public async Task PaymentDecisionsKeepTheirRoutesAfterReplay()
     {
+#if NET11_0_OR_GREATER
+        await Assert.That(typeof(System.Runtime.CompilerServices.IUnion).IsAssignableFrom(typeof(PaymentDecision))).IsTrue();
+#else
+        await Assert.That(typeof(PaymentDecision).IsValueType).IsTrue();
+#endif
         var table = Checkout.CompiledService.Transitions.Single();
         var bindings = new CheckoutContinuationBindings(OrderJson.Default.Options);
         var initial = JsonSerializer.SerializeToElement(new Order("1", DateTimeOffset.UnixEpoch,

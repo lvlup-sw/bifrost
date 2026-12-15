@@ -11,18 +11,22 @@ namespace Bifrost.Services.Tests;
 public sealed class LocalPoolP15Tests
 {
     [Test]
-    public async Task PublicSurface_NeverExposesCSharp15UnionOrClosedTypes()
+    public async Task PublicSurface_OnlyClosesWorkflowResultsOnNet11AndNeverExposesUnions()
     {
-        var assembly = typeof(LocalDispatcher).Assembly;
-        foreach (var type in assembly.GetExportedTypes())
-        {
-            var attrs = type.GetCustomAttributesData();
-            bool hasUnionOrClosed = attrs.Any(a =>
-                a.AttributeType.FullName == "System.Runtime.CompilerServices.UnionAttribute" ||
-                a.AttributeType.FullName == "System.Runtime.CompilerServices.IsClosedTypeAttribute");
-            await Assert.That(hasUnionOrClosed).IsFalse();
-        }
+        var exported = typeof(LocalDispatcher).Assembly.GetExportedTypes();
+        var unions = exported.Where(t => HasMetadata(t, "System.Runtime.CompilerServices.UnionAttribute"));
+        var closed = exported.Where(t => HasMetadata(t, "System.Runtime.CompilerServices.IsClosedTypeAttribute"));
+#if NET11_0_OR_GREATER
+        Type[] expected = [typeof(WorkflowStartResult<>), typeof(WorkflowCancellationResult<>), typeof(DispatchOutcome<>)];
+#else
+        Type[] expected = [];
+#endif
+        await Assert.That(unions.ToArray()).IsEmpty();
+        await Assert.That(closed.ToArray()).IsEquivalentTo(expected);
     }
+
+    private static bool HasMetadata(Type type, string attribute) =>
+        type.GetCustomAttributesData().Any(a => a.AttributeType.FullName == attribute);
 
 #if NET11_0_OR_GREATER
     [Test]

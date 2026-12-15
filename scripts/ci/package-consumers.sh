@@ -3,6 +3,7 @@
 source "$(dirname "$0")/lib.sh"
 
 full_history
+export BifrostAllowNet10OnlyPack=false
 if (( $# == 0 )); then
   packages=$(mktemp -d)
   # One shared version: the template package does not inherit MinVer, and its check needs the product version.
@@ -11,9 +12,9 @@ else
   packages=$1
 fi
 python3 scripts/check-licenses.py all "$packages"
+bash scripts/verify-basileus-smoke.sh "$packages"
 bash scripts/verify-generator-consumer-build.sh "$packages"
 bash scripts/verify-step-plan-consumer.sh "$packages"
-bash scripts/verify-basileus-smoke.sh "$packages"
 bash scripts/verify-pr-delivery-template.sh "$packages"
 if (( $# == 0 )); then
   bash scripts/verify-bifrost-role-packages.sh "$packages"

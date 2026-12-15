@@ -5,7 +5,7 @@
 # Restores and runs the Basileus package-consumer smoke test from the local
 # feed supplied by the caller. The feed can contain the release archives or
 # the synthetic packages from pack-to-local-feed.sh. The restore uses a new, empty NuGet
-# global-packages directory and isolated build outputs on every invocation. It
+# global-packages directory and isolated build outputs for each required target. It
 # then compares every restored LevelUp.Bifrost nupkg byte-for-byte with the
 # freshly packed local feed artifact, so a runner-wide cache, stale project
 # assets, or a public package cannot satisfy the release-readiness gate.
@@ -33,23 +33,13 @@ FEED_DIR_ABS="$(cd "$FEED_DIR" && pwd)"
 SMOKE_WORK_DIR="$(mktemp -d -t bifrost-basileus-smoke.XXXXXX)"
 
 cleanup() {
-  # SMOKE_WORK_DIR is an exact path returned by mktemp, never a caller input.
   if [[ -n "${SMOKE_WORK_DIR:-}" && -d "$SMOKE_WORK_DIR" ]]; then
     rm -rf -- "$SMOKE_WORK_DIR"
   fi
 }
 trap cleanup EXIT HUP INT TERM
 
-SMOKE_GLOBAL_PACKAGES="$SMOKE_WORK_DIR/global-packages"
 SMOKE_NUGET_CONFIG="$SMOKE_WORK_DIR/NuGet.Config"
-SMOKE_INTERMEDIATE_OUTPUT="$SMOKE_WORK_DIR/obj/"
-SMOKE_BINARY_OUTPUT="$SMOKE_WORK_DIR/bin/"
-mkdir -p "$SMOKE_GLOBAL_PACKAGES" "$SMOKE_INTERMEDIATE_OUTPUT" "$SMOKE_BINARY_OUTPUT"
-
-if [[ -n "$(find "$SMOKE_GLOBAL_PACKAGES" -mindepth 1 -print -quit)" ]]; then
-  echo "ERROR: fresh smoke global-packages directory is unexpectedly non-empty." >&2
-  exit 1
-fi
 
 cat > "$SMOKE_NUGET_CONFIG" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
@@ -137,14 +127,10 @@ verify_restored_artifact() {
   printf '  %s %s  %s\n' "$package_id" "$package_version" "$(sha256sum "$restored_package" | cut -d' ' -f1)"
 }
 
+packages=(LevelUp.Bifrost.Contracts LevelUp.Bifrost LevelUp.Bifrost.Agents)
 declare -A FEED_PACKAGES
-for package_id in \
-  'LevelUp.Bifrost.Contracts' \
-  'LevelUp.Bifrost' \
-  'LevelUp.Bifrost.Agents'; do
-  if ! FEED_PACKAGES["$package_id"]="$(find_exact_feed_package "$package_id")"; then
-    exit 2
-  fi
+for package_id in "${packages[@]}"; do
+  FEED_PACKAGES["$package_id"]="$(find_exact_feed_package "$package_id")"
 done
 
 agents_version="$(package_metadata_value "${FEED_PACKAGES[LevelUp.Bifrost.Agents]}" version)"
@@ -153,38 +139,91 @@ if [[ -z "$agents_version" ]]; then
   exit 2
 fi
 
-echo "Restore: $SMOKE_PROJECT"
-echo "Isolated global packages: $SMOKE_GLOBAL_PACKAGES"
-NUGET_PACKAGES="$SMOKE_GLOBAL_PACKAGES" \
-  dotnet restore "$SMOKE_PROJECT" \
-    --configfile "$SMOKE_NUGET_CONFIG" \
-    --force-evaluate \
-    --no-http-cache \
-    --nologo \
-    -v:m \
-    /p:BasileusSmokeAgentsVersion="$agents_version" \
-    /p:RestorePackagesPath="$SMOKE_GLOBAL_PACKAGES" \
-    /p:NuGetPackageRoot="$SMOKE_GLOBAL_PACKAGES" \
-    /p:BaseIntermediateOutputPath="$SMOKE_INTERMEDIATE_OUTPUT" \
-    /p:BaseOutputPath="$SMOKE_BINARY_OUTPUT"
+python3 - "$FEED_DIR_ABS" <<'PYTHON'
+from pathlib import Path
+import re
+import sys
+from zipfile import ZipFile
 
-echo "Verified restored local artifacts (SHA-256):"
-for package_id in \
-  'LevelUp.Bifrost.Contracts' \
-  'LevelUp.Bifrost' \
-  'LevelUp.Bifrost.Agents'; do
-  verify_restored_artifact "$package_id" "${FEED_PACKAGES[$package_id]}"
+probe = re.compile(r"Experimental(?:Authoring|Generator)|ImperativeProbe|Bifrost[.]Probe[.]", re.I)
+for archive in Path(sys.argv[1]).glob("*.nupkg"):
+    with ZipFile(archive) as package:
+        for name in package.namelist():
+            if probe.search(name) or (name.endswith(".nuspec") and probe.search(package.read(name).decode("utf-8"))):
+                sys.exit(f"FAIL: experimental asset or dependency in {archive.name}: {name}")
+PYTHON
+
+for target in net10.0 net11.0; do
+  root="$SMOKE_WORK_DIR/$target"
+  SMOKE_GLOBAL_PACKAGES="$root/global-packages"
+  output="$root/bin/Release/$target"
+  mkdir -p "$root"
+  mkdir "$SMOKE_GLOBAL_PACKAGES"
+  props=(
+    "-p:BasileusSmokeTargetFramework=$target"
+    "-p:BasileusSmokeAgentsVersion=$agents_version"
+    "-p:RestorePackagesPath=$SMOKE_GLOBAL_PACKAGES"
+    "-p:NuGetPackageRoot=$SMOKE_GLOBAL_PACKAGES"
+    "-p:BaseIntermediateOutputPath=$root/obj/"
+    "-p:BaseOutputPath=$root/bin/"
+  )
+  export NUGET_PACKAGES="$SMOKE_GLOBAL_PACKAGES"
+  echo "Restoring $target in $root"
+  dotnet restore "$SMOKE_PROJECT" --configfile "$SMOKE_NUGET_CONFIG" --force-evaluate --no-http-cache --nologo -v:m "${props[@]}"
+  echo "Verified restored local artifacts (SHA-256):"
+  for package_id in "${packages[@]}"; do
+    verify_restored_artifact "$package_id" "${FEED_PACKAGES[$package_id]}"
+  done
+
+  dotnet build "$SMOKE_PROJECT" --configuration Release --no-restore "${props[@]}"
+  python3 - "$target" "$output" "${FEED_PACKAGES[@]}" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+from zipfile import ZipFile
+
+target, output, *archives = sys.argv[1:]
+runtime = json.loads((Path(output) / "Basileus.Smoke.Tests.runtimeconfig.json").read_text())
+if runtime["runtimeOptions"]["tfm"] != target:
+    sys.exit(f"FAIL: consumer was built for a different target than {target}")
+for archive in archives:
+    with ZipFile(archive) as package:
+        libraries = [name for name in package.namelist() if name.startswith(f"lib/{target}/") and name.endswith(".dll")]
+        if not libraries:
+            sys.exit(f"FAIL: no exact {target} assets in {archive}")
+        for name in libraries:
+            path = Path(output) / Path(name).name
+            if not path.is_file() or path.read_bytes() != package.read(name):
+                sys.exit(f"FAIL: consumer {path} differs from {archive}!{name}")
+PYTHON
+
+  dotnet "$output/Basileus.Smoke.Tests.dll" --results-directory "$root/results" --report-trx --report-trx-filename smoke.trx
 done
 
-NUGET_PACKAGES="$SMOKE_GLOBAL_PACKAGES" \
-  dotnet run \
-    --project "$SMOKE_PROJECT" \
-    --configuration Release \
-    --no-restore \
-    /p:BasileusSmokeAgentsVersion="$agents_version" \
-    /p:RestorePackagesPath="$SMOKE_GLOBAL_PACKAGES" \
-    /p:NuGetPackageRoot="$SMOKE_GLOBAL_PACKAGES" \
-    /p:BaseIntermediateOutputPath="$SMOKE_INTERMEDIATE_OUTPUT" \
-    /p:BaseOutputPath="$SMOKE_BINARY_OUTPUT"
+python3 - "$SMOKE_WORK_DIR" <<'PYTHON'
+from pathlib import Path
+import sys
+from xml.etree import ElementTree
 
-echo "OK: Basileus smoke restored the freshly packed Bifrost closure and passed from an isolated package directory."
+required = {
+    "BasileusConsumedSurface_AfterMeai105Adoption_StillCompiles",
+    "BasileusConsumedSurface_OldSingleArityIAgentStepAndAgentStepBase_AreAbsent",
+    "InvoiceReminderHandlesPaymentAndTimeout",
+    "PaymentDecisionsKeepTheirRoutesAfterReplay",
+    "GeneratedInvoiceHandlesReconnectBufferAndCancelAcrossScopes",
+    "GeneratedInvoiceReplaysTheSameRunAfterCancellation",
+}
+for target in ("net10.0", "net11.0"):
+    report = Path(sys.argv[1]) / target / "results" / "smoke.trx"
+    if not report.is_file():
+        sys.exit(f"FAIL: no test report for {target}")
+    results = ElementTree.parse(report).findall(".//{*}UnitTestResult")
+    passed = {case.attrib["testName"] for case in results if case.get("outcome") == "Passed"}
+    missing = required - passed
+    unsuccessful = [case.attrib["testName"] for case in results if case.get("outcome") != "Passed"]
+    if missing or unsuccessful:
+        sys.exit(f"FAIL: {target} missing passes for {sorted(missing)}, unsuccessful: {unsuccessful}")
+    print(f"OK: {target} passed all {len(results)} package fixtures")
+PYTHON
+
+echo "OK: Basileus passed both isolated package targets."

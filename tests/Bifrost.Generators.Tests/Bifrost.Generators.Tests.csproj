@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <Content Include="../../samples/Bifrost.PrAssurance/assurance-v1.bifrost.json" Link="Services/RouteFixtures/assurance.service.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../samples/Bifrost.SleepAndSignals/InvoiceReminderWorkflow.cs" Link="Services/RouteFixtures/InvoiceReminderWorkflow.cs.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Services/RouteFixtures/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

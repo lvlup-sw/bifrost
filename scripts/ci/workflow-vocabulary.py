@@ -4,7 +4,10 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
+from xml.etree import ElementTree
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,6 +77,17 @@ def render(source):
         "",
         f"Examples include {code(host['examples'])}.",
         "",
+        "## Synchronous properties",
+        "",
+        "| Receiver | Members |",
+        "| --- | --- |",
+    ]
+    for row in table["dataMembers"]:
+        receiver = row["receiver"].removeprefix("Bifrost.Execution.").removeprefix("Bifrost.Durable.Workflow.")
+        lines.append(f"| `{receiver}` | {code(row['members'])} |")
+
+    lines += [
+        "",
         "## Existing names",
         "",
         "These exceptions apply only on the listed receivers. Standard .NET interface implementations "
@@ -90,15 +104,45 @@ def render(source):
     return "\n".join(lines) + "\n"
 
 
+def require_symbol_results(report):
+    required = {
+        "GuideIsGeneratedFromTheCurrentTable",
+        "GeneratedCatalogsExposeOnlyValidWorkflowHandles",
+        "CompiledDeclarationsIncludeProtectedExtensionsAndGeneratedHandles",
+        "CurrentOperationsAndRegistrationsUseTheSharedVocabulary",
+        "OperationNamesAreSpecificToTheirReceiver",
+        "CompiledStreamSymbolsKeepTheBclContract",
+    }
+    results = ElementTree.parse(report).findall(".//{*}UnitTestResult")
+    passed = {result.get("testName") for result in results if result.get("outcome") == "Passed"}
+    failed = [result.get("testName") for result in results if result.get("outcome") != "Passed"]
+    missing = sorted(required - passed)
+    if missing or failed:
+        raise ValueError(f"Workflow vocabulary fixtures missing or not passed: {missing}, failed or skipped: {failed}")
+
+
+def check_symbols():
+    with TemporaryDirectory(prefix="workflow-vocabulary-") as results:
+        subprocess.run([
+            "dotnet", "run", "--project", "tests/Bifrost.Architecture.Tests", "-c", "Release", "--",
+            "--treenode-filter", "/*/*/Workflow*VocabularyTests/*", "--results-directory", results,
+            "--report-trx", "--report-trx-filename", "vocabulary.trx",
+        ], cwd=ROOT, check=True)
+        require_symbol_results(Path(results) / "vocabulary.trx")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true", help="Regenerate the tracked guide")
+    parser.add_argument("--check-symbols", action="store_true", help="Compile and check product and generated APIs")
     args = parser.parse_args()
     expected = render(TABLE.read_text(encoding="utf-8"))
     if args.write:
         GUIDE.write_text(expected, encoding="utf-8")
     elif not GUIDE.exists() or GUIDE.read_text(encoding="utf-8") != expected:
         sys.exit("Workflow vocabulary guide is stale. Run python3 scripts/ci/workflow-vocabulary.py --write")
+    if args.check_symbols:
+        check_symbols()
 
 
 if __name__ == "__main__":

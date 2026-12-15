@@ -4,6 +4,9 @@
 source "$(dirname "$0")/lib.sh"
 
 full_history
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+use_dual_target_sdk "$work"
 (cd src/Bifrost.Platform.Contracts && npm ci)
 (cd contracts && npm ci)
 bash scripts/contracts-codegen.sh

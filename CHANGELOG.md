@@ -21,7 +21,7 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - Use static expression lambdas, inferred dispatch keys, reusable plan properties and typed branches in `Workflow<TState>`. Keep explicit occurrence keys for repeated jobs and retain binding IDs for deployed plans. Rebuilding a coordinator can change activation identity even when portable bytes match.
 - Use `Retry.UpTo` for bounded attempts and `DispatchOutcome<T>` to handle all five dispatch paths in one reducer. Business declines remain successful job results.
 - Contracts adds `WorkflowCompletion<TState>` and `WorkflowUnionConverter<TUnion>` for application-defined decisions on both targets.
-- **Source compatibility on .NET 11** — `WorkflowStartResult` is closed. External derived records compiled through the copy constructor must migrate to composition before recompiling (CS9382). The .NET 10 family remains abstract. Existing admission receipts and payloads keep their wire format.
+- **Breaking change for .NET 11 consumers.** `Bifrost.Contracts.WorkflowStartResult` is closed. External subclasses must [migrate to composition](contracts/README.md#migrating-plugins-on-net-11) before recompiling (CS9382). An old plugin can still load and return a subclass that makes an exhaustive switch throw `SwitchExpressionException`. Keep a fallback while any such plugin can run. The .NET 10 family remains abstract. Admission receipts and payloads keep their wire format.
 
 ### Dispatch and ledger performance (#525)
 

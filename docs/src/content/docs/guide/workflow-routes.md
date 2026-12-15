@@ -69,11 +69,11 @@ Compare canonical JSON and graph digests before rollout. Keep the prior coordina
 | New two-visit reminder above | 1 | 0 | 0 | 0 |
 | Three dispatches and silent finish, original control | 4 | 4 | 4 | 0 |
 
-Both concise examples replace a nested policy with one direct retry argument. The full example in `samples/Bifrost.SleepAndSignals` keeps a named method to read the external review code. The workflow and sender share `ReminderCatalog.PaymentReceived`, a `WorkflowSignal<PaymentReceived>` that pairs `billing.payment-received` with the version 1 payload contract. When migrating, verify that the compiled signal name, payload schema, version, timeout and delivery trace stay the same. A waiting invoice cannot establish dispatch-only kernel eligibility. For #528, compare the three-dispatch control with identical route and host settings on both adapters.
+Both concise examples replace a nested policy with one direct retry argument. The full example in `samples/Bifrost.SleepAndSignals` keeps one named method so inline lambdas and named bindings appear together. The workflow and sender share `ReminderCatalog.PaymentReceived`, a `WorkflowSignal<PaymentReceived>` that pairs `billing.payment-received` with the version 1 payload contract. When migrating, verify that the compiled signal name, payload schema, version, timeout and delivery trace stay the same. A waiting invoice cannot establish dispatch-only kernel eligibility. For #528, compare the three-dispatch control with identical route and host settings on both adapters.
 
 ### Keep decisions deterministic
 
-Use static expression lambdas for projections, recorded deadlines and immutable updates. The compiler checks operations including source record properties, positional record construction, `with`, built-in arithmetic and comparisons, conditional expressions and supported `TimeSpan.From…` factories. BF114 points to unsupported expressions such as a captured variable, an arbitrary call, current time or a random ID. Record outside inputs in jobs. Keep existing static binding methods for reviewed logic beyond this subset.
+Use static expression lambdas for projections, recorded deadlines and immutable updates. The compiler checks operations including source and built-in Bifrost workflow record properties, positional record construction, `with`, built-in arithmetic and comparisons, conditional expressions and supported `TimeSpan.From…` factories. BF114 points to unsupported expressions such as a captured variable, an arbitrary call, current time or a random ID. Record outside inputs in jobs. Keep existing static binding methods for reviewed logic beyond this subset.
 
 Spread a plan property with `..Prepare` to inline visits in order. Reuse a linear fragment with `..Scope("left", Prepare)` and `..Scope("right", Prepare)`. Limit expanded fragment bodies to 4,096 entries per workflow, counting nested spreads. Cycles, dynamic sequences, duplicate keys and unreachable tails are errors. Use `Call` for a separately identified child workflow.
 
@@ -91,6 +91,18 @@ Branch("decision", Choose,
 A declined payment succeeds as a job and commits the decision. An attempt failure follows the retry and failure policy. `Retry.UpTo(3)` allows three calls including the first. Use 1–32 attempts and a fixed delay between zero and 4,294,967,294 milliseconds. Multiple attempts require an idempotent job. Use either `retry` or `policy.Retry`.
 
 For complex outcomes, supply `reduce: Apply` with a named static binding. Switch directly on `DispatchOutcome<T>` in the method's expression body. Handle `Succeeded`, `Failed`, `Cancelled`, `Superseded` and `ReviewRequired` with unguarded type patterns. A discard alone cannot cover a missing case. Each case uses the existing callback edge and the binding prefix plus its role, such as `payment.apply:onSuccess`. Keep simple named callbacks when only one or two paths update state. Routing and compensation stay on the dispatch.
+
+For workflow dispatch and compensation, the retry check also applies to
+hand-built graphs and imported declarations. Give each explicit timeout a
+positive duration. An approval timeout keeps its own decision in the receipt
+and follows the rejected edge.
+
+Keep inline expressions within the supported deterministic subset. Move a
+custom conversion, getter or copy operation to a named binding with a stable
+identity. Check every generated role after the change. Register versioned
+readers for nested decisions, including those reached through collections,
+serialized fields and signal payloads. Host preflight checks the actual JSON
+contract and refuses opaque converters it cannot verify.
 
 ### Read outcomes on both targets
 
