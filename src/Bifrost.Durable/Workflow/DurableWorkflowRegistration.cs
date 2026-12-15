@@ -187,10 +187,15 @@ public static class DurableWorkflowRegistration
             throw new ArgumentException("Register at least one valid durable workflow role.", nameof(roles));
         }
 
-        DurableWorkflowOptions? configuredWorkflowOptions = null;
+        var preconfiguredWorkflowOptions = options.Services
+            .LastOrDefault(descriptor => descriptor.ServiceType == typeof(DurableWorkflowOptions))
+            ?.ImplementationInstance as DurableWorkflowOptions;
+        DurableWorkflowOptions? configuredWorkflowOptions = preconfiguredWorkflowOptions;
         if (configureWorkflow is not null)
         {
-            configuredWorkflowOptions = new DurableWorkflowOptions();
+            configuredWorkflowOptions = preconfiguredWorkflowOptions is null
+                ? new DurableWorkflowOptions()
+                : preconfiguredWorkflowOptions with { };
             configureWorkflow(configuredWorkflowOptions);
             options.Services.AddSingleton(configuredWorkflowOptions);
         }
