@@ -62,6 +62,7 @@ steps:
       - "tests/legacy-approval-drain/**"
       - "scripts/ci/schema-*"
       - "scripts/ci/durable-validation.sh"
+      - "scripts/ci/services.sh"
       - "scripts/ci/lib.sh"
       - ".buildkite/pipeline.yml"
       - "Directory.Build.*"
