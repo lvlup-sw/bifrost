@@ -145,7 +145,7 @@ public sealed partial class HandlerAttemptContext
         internal MeteredOperations(IReadOnlyList<HandlerMemoEntryV1>? entries)
         {
             if (entries is null) return;
-            foreach (var entry in entries) this.Bind(entry.StepKey, entry.SchemaId == "bifrost:operation-quota.v1");
+            foreach (var entry in entries) this.Bind(entry.StepKey, entry.Metered == true);
         }
 
         internal void Bind(string step, bool metered)
