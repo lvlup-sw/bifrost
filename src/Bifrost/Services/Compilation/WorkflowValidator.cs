@@ -530,14 +530,22 @@ internal static partial class GraphValidator
                 }
                 else
                 {
-                    if (!IsValidBinding1(link.Input, child.StateSchema, state))
+                    if (link.MaxOutstanding is < 1 or > 128)
                     {
-                        BindingSlow(link.Input, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/subworkflow/input", child.StateSchema, errors, state);
+                        Add(errors, "BF122", $"{wfPrefix}/nodes/{DisplayId(node.Key)}/subworkflow/maxOutstanding",
+                            "AwaitFirstChild requires a limit from 1 through 128.");
                     }
 
-                    if (!IsValidBinding2(link.Completion, state, state, child.StateSchema))
+                    var selection = link.MaxOutstanding is null ? child.StateSchema : SubworkflowDefinition.SelectionSchema(child.StateSchema);
+                    var result = link.MaxOutstanding is null ? child.StateSchema : SubworkflowDefinition.CompletionSchema(child.StateSchema);
+                    if (!IsValidBinding1(link.Input, selection, state))
                     {
-                        BindingSlow(link.Completion, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/subworkflow/completion", state, errors, state, child.StateSchema);
+                        BindingSlow(link.Input, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/subworkflow/input", selection, errors, state);
+                    }
+
+                    if (!IsValidBinding2(link.Completion, state, state, result))
+                    {
+                        BindingSlow(link.Completion, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/subworkflow/completion", state, errors, state, result);
                     }
                 }
 

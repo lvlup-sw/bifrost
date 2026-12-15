@@ -51,6 +51,8 @@ public interface IContinuationTransaction
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(ChildSelection<JsonElement>), TypeInfoPropertyName = "ChildSelection")]
+[JsonSerializable(typeof(ChildCompletion<JsonElement>), TypeInfoPropertyName = "ChildCompletion")]
 [JsonSerializable(typeof(CompensationContext))]
 [JsonSerializable(typeof(DispatchCancellation))]
 [JsonSerializable(typeof(DispatchFailure))]

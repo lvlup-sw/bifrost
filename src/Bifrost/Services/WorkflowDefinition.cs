@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 #if !BIFROST_ANALYZER
 using Bifrost.Definitions;
 #endif
@@ -152,7 +153,18 @@ public sealed record DispatchDefinition(
 public sealed record SubworkflowDefinition(
     VersionedKey Workflow,
     BindingReference Input,
-    BindingReference Completion);
+    BindingReference Completion)
+{
+    /// <summary>Coordinator support for bounded child sets and ordered outcome selection.</summary>
+    public const string Capability = "first-child.v1";
+
+    /// <summary>Maximum live handles for first-child waits. A null limit denotes an ordinary single child call.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MaxOutstanding { get; init; }
+
+    internal static string SelectionSchema(string state) => "child-selection.v1." + state;
+    internal static string CompletionSchema(string state) => "child-completion.v1." + state;
+}
 
 /// <summary>A visit-scoped retry policy.</summary>
 public sealed record RetryPolicy(int MaxAttempts, TimeSpan Delay);

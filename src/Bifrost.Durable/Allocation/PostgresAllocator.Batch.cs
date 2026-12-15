@@ -497,6 +497,9 @@ public sealed partial class PostgresAllocator
         CancellationToken cancellationToken)
     {
         ValidateBatchGrantInputs(pool, maxCount, limits, leaseDuration, out var topology);
+        if (limits.Capacity is not null)
+            return (await CapacityHandoffAsync(connection, transaction, [], pool, maxCount, limits, leaseDuration, false, cancellationToken)).Granted;
+
         await using var command = new NpgsqlCommand(GrantBatchSql, connection, transaction);
         AddGrantParameters(command, pool, maxCount, limits, topology, leaseDuration);
         try
@@ -592,6 +595,9 @@ public sealed partial class PostgresAllocator
         {
             return new AllocationHandoffResult([], []);
         }
+
+        if (limits.Capacity is not null)
+            return await CapacityHandoffAsync(connection, transaction, completions, pool, maxGrants, limits, leaseDuration, replaceAcceptedOnly, cancellationToken);
 
         var topology = limits.RelaxedPriority?.Bind();
         string[] tenants = ArrayPool<string>.Shared.Rent(count);

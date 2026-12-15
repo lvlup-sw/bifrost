@@ -96,6 +96,7 @@ Every line has a stable id. A finding cites the id and the baseline line, for ex
 - **D11.1** Does the package README show the idiomatic registration, quoted from a scenario with a `<!-- snippet: name -->` marker so `ReadmeSnippetTests` keeps it compiled?
 - **D11.2** Does the CHANGELOG list every break, with the replacement shape?
 - **D11.3** Do docs name only mechanisms the runtime still uses?
+- **D11.4** For an opt-in workload policy, do the examples show which hosts accept it, who owns the receipt or permit, and what happens on retry, cancellation and a lost reply? Check that an older or unsupported host cannot silently skip a required policy.
 
 ## Enforced mechanically
 

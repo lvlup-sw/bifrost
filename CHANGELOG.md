@@ -13,6 +13,8 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 - Meter individual supplier calls with the [operation overload of `RunAsync`](docs/src/content/docs/guide/dispatch-policy.md#limit-each-supplier-request). Completed steps replay from their memo. An uncertain send holds its permit for review.
 - [Batch standalone jobs by key](docs/src/content/docs/guide/dispatch-policy.md#batch-independent-submissions-by-key) with count, age and byte limits. Producers keep individual receipts and can inspect or cancel their own items. Durable batch handlers run in supervised in-process workers.
+- Set [protected or elastic tenant floors](docs/src/content/docs/guide/dispatch-policy.md#reserve-capacity-for-returning-tenants). Elastic borrowers finish their current work and returning owners get priority at the next release.
+- Use [`AwaitFirstChild`](docs/src/content/docs/guide/workflow-routes.md#refill-a-bounded-set-of-children) to start ready successors while siblings continue. Durable parents select by terminal receipt order and drain outstanding children on cancellation.
 - The managed PostgreSQL commit check compares cluster identifiers when readable. Restricted roles retain the existing address, port and timeline checks.
 
 ### Operator client targets (#521)

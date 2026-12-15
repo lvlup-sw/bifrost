@@ -239,6 +239,13 @@ public sealed partial class DurableCoordinator
                 var recordedAt = await DatabaseNowAsync(context, ct);
                 var execution = this.RestoreExecution(document, recordedAt);
 
+                if (document.NextNode is { } waiting && execution.Table.Nodes[waiting].Subworkflow?.MaxOutstanding is not null)
+                {
+                    var draining = await DrainChildWaitAsync(context, document,
+                        new(request.DecisionId, request.Reason, request.Actor, EdgeKind.Cancelled), recordedAt, ct);
+                    return new(true, draining.Rollback);
+                }
+
                 if (document.NextNode is { } currentNode &&
                     execution.Table.Nodes.TryGetValue(currentNode, out var currentDef) &&
                     currentDef.Kind == NodeKind.Fork &&

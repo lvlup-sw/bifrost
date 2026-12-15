@@ -66,6 +66,21 @@ public sealed partial class DurableCoordinator
         {
             if (execution.Table.Nodes[node].Kind == NodeKind.Subworkflow)
             {
+                if (execution.Table.Nodes[node].Subworkflow?.MaxOutstanding is not null)
+                {
+                    var waiting = await this.RegisterChildWaitAsync(context, execution, run, revision, cursor, [],
+                        recordedAt, cancellationToken);
+                    if (waiting is not null)
+                    {
+                        return waiting with { ArmTerminals = armTerminals.ToImmutable() };
+                    }
+
+                    cursor = ResolveCursor(execution, execution.Table.FindEdge(node, EdgeKind.Next)?.Target, cursor.State, cursor.Iterations);
+                    cursorId = null;
+                    projected = null;
+                    continue;
+                }
+
                 var callId = ChildCallId(run, revision, node);
                 var childIntent = await this.EnterChildAsync(context, execution, run, node, cursor, callId, recordedAt, cancellationToken);
                 return new CursorEntry(cursor, callId, FirstIntent: childIntent, ArmTerminals: armTerminals.ToImmutable());

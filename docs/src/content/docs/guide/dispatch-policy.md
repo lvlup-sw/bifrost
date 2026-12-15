@@ -156,3 +156,30 @@ Return exactly one `BatchOutcome<T>` for every supplied ID. Use `Retry` only aft
 Install the additive workflow document schema before enabling producers. Upgrade participating roles together. To drain, stop new starts and leave compatible dispatchers and workers running through the oldest open timer, retries and pending execution. Retain the original activation until all members settle. Set receipt retention explicitly to expire settled payloads. Groups with retries wait for the final subset's recovery window. Review cases stay available. The delivery identity remains reserved after cleanup.
 
 Run `dotnet test --project tests/Bifrost.Scenarios --treenode-filter '/*/*/BatchConsumerTests/*'` for the controllable-clock example. The [installed importer](https://github.com/lvlup-sw/bifrost/blob/main/tests/installed-durable-worker/InlineOperations.cs) and [receipt checks](https://github.com/lvlup-sw/bifrost/blob/main/tests/installed-durable-worker/SubmissionPolicyProof.cs) use two keys, five rows and three metered requests.
+
+## Reserve capacity for returning tenants
+
+Use exact tenant rotation for a pool with guaranteed shares. Set the same policy on every host for that pool. A floor reserves concurrent allocations, so it cannot guarantee a start time when workers are offline or a supplier is throttled. A ceiling is always a hard limit.
+
+```csharp
+var shares = new TenantCapacityPolicy(
+    Revision: 1, Mode: CapacityMode.Elastic, BestEffortCeiling: 2,
+    Shares: [new("A", 2, 10), new("B", 2, 10)]);
+var local = new LocalPoolLimits
+{
+    Concurrency = 10, Pending = 32, PendingPerTenant = 32, Capacity = shares,
+};
+var durable = new AllocationLimits { Pool = 10, PerTenant = 10, Capacity = shares };
+```
+
+In this example A can occupy ten slots while B is idle. When B returns with two eligible requests it gets the next two releases. Running work continues. For immediate access to idle reservations, use `CapacityMode.Protected`. A then tops out at eight while B is absent. An unlisted tenant can use at most two slots. A sealed batch counts once.
+
+For keyed pools add a share with `Key` set. The effective tenant floor is the larger of its own floor and the sum of its key floors. Keep each key ceiling within its tenant ceiling and the sum of effective tenant floors within the pool. Configure the host to authenticate tenant identity and derive keys from trusted inputs. The scheduler rejects incompatible FIFO, relaxed and pool-wide priority modes.
+
+### Inspect and change a policy
+
+After authorizing the operator for the requested tenant and optional key, call `PostgresAllocator.ReadCapacityAsync(transaction, pool, tenant, key, ct)`. Compare allocated slots, live leases, borrowed slots above the floor, waiting work, blocked work and the oldest wait. Delayed work may still hold an allocation. Check provider limits before adding workers.
+
+Use a new physical pool for first deployment. Keep old binaries away from the new pool. Stop submissions and drain pending work, retries and leases before changing an existing policy. Call `PostgresAllocator.TryChangeCapacityAsync(transaction, pool, expectedRevision, replacement, ct)` with a higher revision. A false result leaves the old policy in effect. Commit a successful change, deploy the matching limits everywhere and reopen ingress. To stop lending, install the protected policy the same way. To revert, use the previous shares at a higher revision. Preserve the old deployment until its work has drained.
+
+Run the [ten-slot example](https://github.com/lvlup-sw/bifrost/blob/main/tests/Bifrost.Scenarios/CapacityConsumerTests.cs) with `dotnet test --project tests/Bifrost.Scenarios --treenode-filter '/*/*/CapacityConsumerTests/*'`.

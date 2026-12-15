@@ -191,7 +191,8 @@ public sealed partial class DurableStandaloneJobStore
                     if (recorded != IntentStatus.Recorded) throw new InvalidOperationException("A batch requires a unique allocator intent.");
                     context.Documents.Store(group with { CheckAt = null });
                     var wake = new DurableAdmissionMessage(intent.Address);
-                    var admission = await dispatcher.AdmitCoreAsync(context, wake, null, ct, visit with { PendingReserved = true });
+                    var admission = await dispatcher.AdmitCoreAsync(context, wake, null, ct, visit with { PendingReserved = true },
+                        grantNext: visit.Route.Limits.Capacity is not null);
                     if (admission.Status is not (AdmissionStatus.Accepted or AdmissionStatus.Full))
                         throw new InvalidOperationException($"Unexpected batch admission status {admission.Status}.");
                     context.StagePoolWake(visit.Route.Pool);

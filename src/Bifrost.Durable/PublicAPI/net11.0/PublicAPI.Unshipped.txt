@@ -1,4 +1,28 @@
 #nullable enable
+Bifrost.Durable.Allocation.AllocationLimits.Capacity.get -> Bifrost.Execution.TenantCapacityPolicy?
+Bifrost.Durable.Allocation.AllocationLimits.Capacity.init -> void
+Bifrost.Durable.Allocation.CapacityStatus
+Bifrost.Durable.Allocation.CapacityStatus.Allocated.get -> long
+Bifrost.Durable.Allocation.CapacityStatus.Allocated.init -> void
+Bifrost.Durable.Allocation.CapacityStatus.Blocked.get -> long
+Bifrost.Durable.Allocation.CapacityStatus.Blocked.init -> void
+Bifrost.Durable.Allocation.CapacityStatus.Borrowed.get -> long
+Bifrost.Durable.Allocation.CapacityStatus.Borrowed.init -> void
+Bifrost.Durable.Allocation.CapacityStatus.CapacityStatus(long Revision, Bifrost.Execution.CapacityMode Mode, int Floor, int Ceiling, long Allocated, long Running, long Borrowed, long Waiting, long Blocked, System.TimeSpan? OldestWait) -> void
+Bifrost.Durable.Allocation.CapacityStatus.Ceiling.get -> int
+Bifrost.Durable.Allocation.CapacityStatus.Ceiling.init -> void
+Bifrost.Durable.Allocation.CapacityStatus.Floor.get -> int
+Bifrost.Durable.Allocation.CapacityStatus.Floor.init -> void
+Bifrost.Durable.Allocation.CapacityStatus.Mode.get -> Bifrost.Execution.CapacityMode
+Bifrost.Durable.Allocation.CapacityStatus.Mode.init -> void
+Bifrost.Durable.Allocation.CapacityStatus.OldestWait.get -> System.TimeSpan?
+Bifrost.Durable.Allocation.CapacityStatus.OldestWait.init -> void
+Bifrost.Durable.Allocation.CapacityStatus.Revision.get -> long
+Bifrost.Durable.Allocation.CapacityStatus.Revision.init -> void
+Bifrost.Durable.Allocation.CapacityStatus.Running.get -> long
+Bifrost.Durable.Allocation.CapacityStatus.Running.init -> void
+Bifrost.Durable.Allocation.CapacityStatus.Waiting.get -> long
+Bifrost.Durable.Allocation.CapacityStatus.Waiting.init -> void
 Bifrost.Durable.Workflow.DurableBatchBinding
 Bifrost.Durable.Workflow.DurableJobRoute.Batch.get -> Bifrost.Durable.Workflow.DurableBatchBinding?
 Bifrost.Durable.Workflow.DurableJobRoute.Batch.init -> void
@@ -55,8 +79,41 @@ Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind.Deferred = 
 Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind.FinalFailure = 1 -> Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcomeKind
 Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.VerificationTimeout.get -> System.TimeSpan?
 Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.VerificationTimeout.init -> void
+Bifrost.Durable.Workflow.WorkflowChildCallDocument.ItemKey.get -> string?
+Bifrost.Durable.Workflow.WorkflowChildCallDocument.ItemKey.init -> void
+Bifrost.Durable.Workflow.WorkflowChildSelection
+Bifrost.Durable.Workflow.WorkflowChildSelection.Children.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Durable.Workflow.WorkflowChildStatus!>
+Bifrost.Durable.Workflow.WorkflowChildSelection.Children.init -> void
+Bifrost.Durable.Workflow.WorkflowChildSelection.Id.get -> System.Guid
+Bifrost.Durable.Workflow.WorkflowChildSelection.Id.init -> void
+Bifrost.Durable.Workflow.WorkflowChildSelection.Node.get -> string!
+Bifrost.Durable.Workflow.WorkflowChildSelection.Node.init -> void
+Bifrost.Durable.Workflow.WorkflowChildSelection.Revision.get -> long
+Bifrost.Durable.Workflow.WorkflowChildSelection.Revision.init -> void
+Bifrost.Durable.Workflow.WorkflowChildSelection.Successor.get -> System.Guid?
+Bifrost.Durable.Workflow.WorkflowChildSelection.Successor.init -> void
+Bifrost.Durable.Workflow.WorkflowChildSelection.Winner.get -> System.Guid?
+Bifrost.Durable.Workflow.WorkflowChildSelection.Winner.init -> void
+Bifrost.Durable.Workflow.WorkflowChildSelection.WorkflowChildSelection(System.Guid Id, string! Node, long Revision, System.Collections.Immutable.ImmutableArray<Bifrost.Durable.Workflow.WorkflowChildStatus!> Children, System.Guid? Winner, System.Guid? Successor) -> void
+Bifrost.Durable.Workflow.WorkflowChildStatus
+Bifrost.Durable.Workflow.WorkflowChildStatus.CallId.get -> System.Guid
+Bifrost.Durable.Workflow.WorkflowChildStatus.CallId.init -> void
+Bifrost.Durable.Workflow.WorkflowChildStatus.Eligible.get -> bool
+Bifrost.Durable.Workflow.WorkflowChildStatus.Eligible.init -> void
+Bifrost.Durable.Workflow.WorkflowChildStatus.Key.get -> string!
+Bifrost.Durable.Workflow.WorkflowChildStatus.Key.init -> void
+Bifrost.Durable.Workflow.WorkflowChildStatus.Outcome.get -> Bifrost.Services.EdgeKind?
+Bifrost.Durable.Workflow.WorkflowChildStatus.Outcome.init -> void
+Bifrost.Durable.Workflow.WorkflowChildStatus.Sequence.get -> long?
+Bifrost.Durable.Workflow.WorkflowChildStatus.Sequence.init -> void
+Bifrost.Durable.Workflow.WorkflowChildStatus.WorkflowChildStatus(string! Key, System.Guid CallId, bool Eligible, long? Sequence, Bifrost.Services.EdgeKind? Outcome) -> void
+Bifrost.Durable.Workflow.WorkflowChildTerminalDocument.Sequence.get -> long
+Bifrost.Durable.Workflow.WorkflowChildTerminalDocument.Sequence.init -> void
+Bifrost.Durable.Workflow.WorkflowHistoryReader.ReadChildSelectionAsync(Bifrost.Execution.Continuation.WorkflowRunIdentity! parent, System.Guid? occurrence = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.WorkflowChildSelection?>!
 const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.OutcomePath = "/bifrost/out/outcome.json" -> string!
 const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.OutcomeVariable = "BIFROST_OUTCOME" -> string!
+static Bifrost.Durable.Allocation.PostgresAllocator.ReadCapacityAsync(Npgsql.NpgsqlTransaction! transaction, string! pool, string! tenant, string? key = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Allocation.CapacityStatus?>!
+static Bifrost.Durable.Allocation.PostgresAllocator.TryChangeCapacityAsync(Npgsql.NpgsqlTransaction! transaction, string! pool, long expectedRevision, Bifrost.Durable.Allocation.AllocationLimits replacement, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 static Bifrost.Durable.Workflow.DurableBatchBinding.Create<T, TResult>(Bifrost.Contracts.JobHandle<T, TResult>! job, Bifrost.Execution.BatchBinding<T>! binding) -> Bifrost.Durable.Workflow.DurableBatchBinding!
 static Bifrost.Durable.Workflow.Supervisor.DurableOperationAdministration.GetBifrostOperationAsync(this System.IServiceProvider! services, Bifrost.Execution.Continuation.DispatchAddress! address, System.Guid launchId, string! stepKey, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus?>!
 static Bifrost.Durable.Workflow.Supervisor.DurableOperationAdministration.ReconcileBifrostOperationAsync(this System.IServiceProvider! services, Bifrost.Execution.Continuation.DispatchAddress! address, System.Guid launchId, string! stepKey, System.Guid grant, string! evidence, System.Text.Json.JsonElement? result, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!

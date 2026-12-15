@@ -250,7 +250,8 @@ public sealed partial class PostgresAllocator
     private const string ReserveWorkflowPendingSql = """
         INSERT INTO bifrost_allocation.workflow_pending
             (tenant, invocation_id, pool, priority, virtual_time, dispatch_key, dispatch_stripe, dispatch_rank, dispatch_scope, dispatch_generation, dispatch_deadline)
-        SELECT $1, $2, $3, $4, v.vt, $11, $12, coalesce(v.vt, -$4::bigint), $13, $14, $15
+        SELECT $1, $2, $3, $4, CASE WHEN $16 THEN (EXTRACT(EPOCH FROM statement_timestamp()) * 1000000)::bigint ELSE v.vt END,
+               $11, $12, coalesce(v.vt, -$4::bigint), $13, $14, $15
         FROM (SELECT CASE WHEN $9 THEN (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint + $10::bigint END AS vt) AS v
         WHERE (SELECT count(*) FROM (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool = $3 LIMIT $5) AS c1) < $5
             AND (SELECT count(*) FROM (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool = $3 AND tenant = $1 LIMIT $6) AS c2) < $6
@@ -903,6 +904,7 @@ public sealed partial class PostgresAllocator
         AddTextParam(reserve, request.Scope);
         AddLongParam(reserve, request.Generation);
         AddTimestampParam(reserve, request.Deadline);
+        AddBoolParam(reserve, limits.Capacity is not null);
         if (await reserve.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
             await transaction.RollbackAsync(savepoint, cancellationToken);
@@ -1120,6 +1122,7 @@ public sealed partial class PostgresAllocator
         NpgsqlTransaction transaction, string pool, AllocationLimits limits, RelaxedDispatchTopology? topology,
         PoolRotationCursor cursor, CancellationToken cancellationToken, GrantTarget? expected = null)
     {
+        if (limits.Capacity is not null) return SelectCapacityAsync(transaction, pool, limits, cursor, cancellationToken);
         if (limits.FirstInFirstOut || limits.VirtualPriority?.PoolWide == true)
         {
             return SelectGlobalWorkflowAsync(transaction, pool, limits, cancellationToken, expected);

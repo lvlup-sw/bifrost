@@ -467,7 +467,7 @@ public static class DurableWorkflowRegistration
             DataSource(services),
             services.GetRequiredService<IServiceScopeFactory>()));
         options.Services.TryAddSingleton<IWorkerDemandSource>(services => new PostgresWorkerDemandSource(
-            DataSource(services), schemas.Documents, services.GetRequiredService<SupervisorLimits>()));
+            DataSource(services), schemas.Documents, services.GetRequiredService<SupervisorLimits>(), services.GetService<DurableDispatchRoutes>()));
         options.Services.TryAddScoped(services => new PostgresAllocator(services.GetService<ITransactionObserver>()));
         options.Services.TryAddScoped(services => new WorkflowTransactions(
             DataSource(services),

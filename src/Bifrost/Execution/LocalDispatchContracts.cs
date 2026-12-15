@@ -15,6 +15,9 @@ public sealed record LocalPoolLimits
     /// <summary>Gets the number of handlers that may run in parallel.</summary>
     public required int Concurrency { get; init; }
 
+    /// <summary>Gets the optional tenant and key guarantees for exact tenant rotation.</summary>
+    public TenantCapacityPolicy? Capacity { get; init; }
+
     /// <summary>Gets how far to advance an interactive admission within its tenant's ranking. Zero, the default, gives no boost.</summary>
     public TimeSpan InteractiveBoost { get; init; }
 

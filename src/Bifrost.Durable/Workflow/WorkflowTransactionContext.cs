@@ -62,6 +62,8 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     // Pools this transaction already found without pending work, so a batch probes each pool once.
     internal HashSet<string>? PoolsWithoutPending { get; set; }
 
+    internal Dictionary<Guid, long>? ChildSequences { get; set; }
+
     /// <summary>The active PostgreSQL transaction for immediate Bifrost writes.</summary>
     public NpgsqlTransaction Transaction { get; }
 

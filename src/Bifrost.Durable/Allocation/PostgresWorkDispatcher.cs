@@ -216,7 +216,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             ? (resolved.WakeNotifier ?? PostgresWakeNotifier.SharedFor(dataSource))
             : null;
         long desiredWindow = (long)resolved.WorkerCount * (1L + resolved.PrefetchPerWorker);
-        this.targetWindow = (int)Math.Clamp(desiredWindow, 1L, limits.Pool);
+        this.targetWindow = (int)Math.Clamp(limits.Capacity is null ? desiredWindow : resolved.WorkerCount, 1L, limits.Pool);
         this.flushThreshold = Math.Min(resolved.CompletionBatchSize, this.targetWindow);
     }
 
@@ -1668,7 +1668,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         if (wanted > 0)
                         {
                             grantBuffer.Clear();
-                            if (!stopWhenDrained &&
+                            if (!stopWhenDrained && this.limits.Capacity is null &&
                                 inFlight == 0 &&
                                 !this.options.RequireCommittedLease &&
                                 !this.options.AsynchronousGrantCommit &&
@@ -3937,6 +3937,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     internal sealed class PreparedBatchSession : IAsyncDisposable
     {
         private readonly NpgsqlConnection connection;
+        private (string Pool, AllocationLimits Limits)? Capacity { get; init; }
         private readonly PlannerPinnedCommand grantCommand;
         private readonly NpgsqlParameter<int> grantWantedParam;
         private readonly PlannerPinnedCommand? fastWakeLockCommand;
@@ -4109,7 +4110,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 handoffMaxGrants,
                 handoffReplaceOnly,
                 initialCompletionCapacity,
-                leaseDuration);
+                leaseDuration)
+            {
+                Capacity = limits.Capacity is null ? null : (pool, limits),
+            };
         }
 
         public async Task SweepIdleTurnsAsync(string pool, CancellationToken cancellationToken)
@@ -4384,6 +4388,14 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             List<AllocatedWorkGrant> destination,
             CancellationToken cancellationToken)
         {
+            if (this.Capacity is { } capacity)
+            {
+                var grants = await new PostgresAllocator().GrantBatchAsync(this.connection, capacity.Pool, wanted,
+                    capacity.Limits, this.leaseDuration, cancellationToken);
+                destination.AddRange(grants);
+                return;
+            }
+
             this.grantWantedParam.TypedValue = wanted;
             try
             {
@@ -4467,6 +4479,14 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             List<AllocatedWorkGrant> grantedDestination,
             CancellationToken cancellationToken)
         {
+            if (this.Capacity is { } capacity)
+            {
+                var result = await new PostgresAllocator().HandoffBatchAsync(this.connection, completions, capacity.Pool,
+                    maxGrants, capacity.Limits, this.leaseDuration, replaceAcceptedOnly, cancellationToken);
+                grantedDestination.AddRange(result.Granted);
+                return result.Completed.Count;
+            }
+
             this.completionBuffers.Bind(completions, in this.handoffCompletionParams);
             this.handoffMaxGrantsParam.TypedValue = maxGrants;
             this.handoffReplaceAcceptedParam.TypedValue = replaceAcceptedOnly;

@@ -47,6 +47,19 @@ Bifrost.Execution.BatchRequest<T>.Key.get -> string!
 Bifrost.Execution.BatchRequest<T>.Key.init -> void
 Bifrost.Execution.BatchRequest<T>.Members.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Execution.BatchMember<T>!>
 Bifrost.Execution.BatchRequest<T>.Members.init -> void
+Bifrost.Execution.CapacityMode
+Bifrost.Execution.CapacityMode.Elastic = 1 -> Bifrost.Execution.CapacityMode
+Bifrost.Execution.CapacityMode.Protected = 0 -> Bifrost.Execution.CapacityMode
+Bifrost.Execution.CapacityShare
+Bifrost.Execution.CapacityShare.CapacityShare(string! Tenant, int Floor, int Ceiling, string? Key = null) -> void
+Bifrost.Execution.CapacityShare.Ceiling.get -> int
+Bifrost.Execution.CapacityShare.Ceiling.init -> void
+Bifrost.Execution.CapacityShare.Floor.get -> int
+Bifrost.Execution.CapacityShare.Floor.init -> void
+Bifrost.Execution.CapacityShare.Key.get -> string?
+Bifrost.Execution.CapacityShare.Key.init -> void
+Bifrost.Execution.CapacityShare.Tenant.get -> string!
+Bifrost.Execution.CapacityShare.Tenant.init -> void
 Bifrost.Execution.JobAttemptContext.RunAsync<T>(string! stepKey, Bifrost.Execution.OperationDependency! dependency, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>! typeInfo, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<T>>! action, string! schemaId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T>
 Bifrost.Execution.LocalBatchProducer<T, TResult>
 Bifrost.Execution.LocalBatchProducer<T, TResult>.Cancel(string! tenant, string! scope, string! deliveryKey) -> Bifrost.Execution.LocalBatchReceipt<TResult>?
@@ -75,11 +88,23 @@ Bifrost.Execution.LocalOperationQuota.MaximumConcurrent.get -> int
 Bifrost.Execution.LocalOperationQuota.MaximumConcurrent.init -> void
 Bifrost.Execution.LocalOperationQuota.StartsPerSecond.get -> decimal
 Bifrost.Execution.LocalOperationQuota.StartsPerSecond.init -> void
+Bifrost.Execution.LocalPoolLimits.Capacity.get -> Bifrost.Execution.TenantCapacityPolicy?
+Bifrost.Execution.LocalPoolLimits.Capacity.init -> void
 Bifrost.Execution.LocalPoolLimits.OperationQuotas.get -> System.Collections.Generic.IReadOnlyDictionary<string!, Bifrost.Execution.LocalOperationQuota!>?
 Bifrost.Execution.LocalPoolLimits.OperationQuotas.init -> void
 Bifrost.Execution.OperationDependency
 Bifrost.Execution.OperationDependency.Name.get -> string!
 Bifrost.Execution.OperationDependency.OperationDependency(string! name) -> void
+Bifrost.Execution.TenantCapacityPolicy
+Bifrost.Execution.TenantCapacityPolicy.BestEffortCeiling.get -> int
+Bifrost.Execution.TenantCapacityPolicy.BestEffortCeiling.init -> void
+Bifrost.Execution.TenantCapacityPolicy.Mode.get -> Bifrost.Execution.CapacityMode
+Bifrost.Execution.TenantCapacityPolicy.Mode.init -> void
+Bifrost.Execution.TenantCapacityPolicy.Revision.get -> long
+Bifrost.Execution.TenantCapacityPolicy.Revision.init -> void
+Bifrost.Execution.TenantCapacityPolicy.Shares.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Execution.CapacityShare!>
+Bifrost.Execution.TenantCapacityPolicy.Shares.init -> void
+Bifrost.Execution.TenantCapacityPolicy.TenantCapacityPolicy(long Revision, Bifrost.Execution.CapacityMode Mode, int BestEffortCeiling, System.Collections.Immutable.ImmutableArray<Bifrost.Execution.CapacityShare!> Shares) -> void
 Bifrost.Execution.WorkerBindings.AddBatchHandler<T, TResult>(Bifrost.Execution.TypedJob<T, TResult>! job, string! handlerBinding, System.Func<Bifrost.Execution.JobAttemptContext!, Bifrost.Execution.BatchRequest<T>!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<System.Collections.Immutable.ImmutableArray<Bifrost.Execution.BatchOutcome<TResult>!>>>! handler) -> Bifrost.Execution.WorkerBindings!
 Bifrost.Execution.WorkerBindings.BindResumable<TRequest, TResult>(Bifrost.Execution.TypedJob<TRequest, TResult>! job, string! handlerBinding, System.Func<Bifrost.Execution.JobAttemptContext!, TRequest, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<TResult>>! handler) -> Bifrost.Execution.WorkerBindings!
 Bifrost.Services.BatchPolicy
@@ -93,6 +118,30 @@ Bifrost.Services.BatchPolicy.MaxBytes.get -> int
 Bifrost.Services.BatchPolicy.MaxBytes.init -> void
 Bifrost.Services.BatchPolicy.MaxItems.get -> int
 Bifrost.Services.BatchPolicy.MaxItems.init -> void
+Bifrost.Services.ChildCompletion<T>
+Bifrost.Services.ChildCompletion<T>.CallId.get -> System.Guid
+Bifrost.Services.ChildCompletion<T>.CallId.init -> void
+Bifrost.Services.ChildCompletion<T>.ChildCompletion(string! Key, System.Guid CallId, Bifrost.Services.EdgeKind Outcome, T State) -> void
+Bifrost.Services.ChildCompletion<T>.Key.get -> string!
+Bifrost.Services.ChildCompletion<T>.Key.init -> void
+Bifrost.Services.ChildCompletion<T>.Outcome.get -> Bifrost.Services.EdgeKind
+Bifrost.Services.ChildCompletion<T>.Outcome.init -> void
+Bifrost.Services.ChildCompletion<T>.State.get -> T
+Bifrost.Services.ChildCompletion<T>.State.init -> void
+Bifrost.Services.ChildSelection<T>
+Bifrost.Services.ChildSelection<T>.ChildSelection(System.Collections.Immutable.ImmutableArray<Bifrost.Services.ChildStart<T>!> Starts, System.Collections.Immutable.ImmutableArray<string!> Eligible, bool Complete = false) -> void
+Bifrost.Services.ChildSelection<T>.Complete.get -> bool
+Bifrost.Services.ChildSelection<T>.Complete.init -> void
+Bifrost.Services.ChildSelection<T>.Eligible.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Services.ChildSelection<T>.Eligible.init -> void
+Bifrost.Services.ChildSelection<T>.Starts.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Services.ChildStart<T>!>
+Bifrost.Services.ChildSelection<T>.Starts.init -> void
+Bifrost.Services.ChildStart<T>
+Bifrost.Services.ChildStart<T>.ChildStart(string! Key, T Input) -> void
+Bifrost.Services.ChildStart<T>.Input.get -> T
+Bifrost.Services.ChildStart<T>.Input.init -> void
+Bifrost.Services.ChildStart<T>.Key.get -> string!
+Bifrost.Services.ChildStart<T>.Key.init -> void
 Bifrost.Services.Compilation.DispatchJobContract.Batch.get -> Bifrost.Services.BatchPolicy?
 Bifrost.Services.Compilation.DispatchJobContract.Batch.init -> void
 Bifrost.Services.Compilation.DispatchJobContract.OperationDependencies.get -> System.Collections.Immutable.ImmutableArray<string!>
@@ -105,9 +154,20 @@ Bifrost.Services.JobDefinition.Batch.get -> Bifrost.Services.BatchPolicy?
 Bifrost.Services.JobDefinition.Batch.init -> void
 Bifrost.Services.JobDefinition.OperationDependencies.get -> System.Collections.Immutable.ImmutableArray<string!>
 Bifrost.Services.JobDefinition.OperationDependencies.init -> void
+Bifrost.Services.Routes.AwaitFirstChild<TState, TChild, TWorkflow>
+Bifrost.Services.Routes.AwaitFirstChild<TState, TChild, TWorkflow>.AwaitFirstChild() -> void
+Bifrost.Services.Routes.AwaitFirstChild<TState, TChild, TWorkflow>.MaxOutstanding.get -> int
+Bifrost.Services.Routes.AwaitFirstChild<TState, TChild, TWorkflow>.MaxOutstanding.init -> void
+Bifrost.Services.Routes.AwaitFirstChild<TState, TChild, TWorkflow>.OnFirst.get -> System.Func<TState, Bifrost.Services.ChildCompletion<TChild>!, TState>!
+Bifrost.Services.Routes.AwaitFirstChild<TState, TChild, TWorkflow>.OnFirst.init -> void
+Bifrost.Services.Routes.AwaitFirstChild<TState, TChild, TWorkflow>.Select.get -> System.Func<TState, Bifrost.Services.ChildSelection<TChild>!>!
+Bifrost.Services.Routes.AwaitFirstChild<TState, TChild, TWorkflow>.Select.init -> void
 Bifrost.Services.Routes.Job<TRequest, TResult>.Batch.get -> Bifrost.Services.BatchPolicy?
 Bifrost.Services.Routes.Job<TRequest, TResult>.Batch.init -> void
 Bifrost.Services.Routes.Job<TRequest, TResult>.OperationDependencies.get -> System.Collections.Immutable.ImmutableArray<string!>
 Bifrost.Services.Routes.Job<TRequest, TResult>.OperationDependencies.init -> void
+Bifrost.Services.SubworkflowDefinition.MaxOutstanding.get -> int?
+Bifrost.Services.SubworkflowDefinition.MaxOutstanding.init -> void
 const Bifrost.Execution.OperationDependency.Capability = "operation-quota.v1" -> string!
 const Bifrost.Services.BatchPolicy.Capability = "keyed-batch.v1" -> string!
+const Bifrost.Services.SubworkflowDefinition.Capability = "first-child.v1" -> string!
