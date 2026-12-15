@@ -1,0 +1,123 @@
+{
+  "started_utc": "2026-12-15T08:59:41+00:00",
+  "bifrost_commit": "a90ae8079572c6d71554c7c09ede0e8dfc6dfde8",
+  "bifrost_describe": "v4.1.0-rc.8-1-ga90ae807",
+  "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.39",
+  "kernel": "7.0.0-1020-azure",
+  "lscpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           46 bits physical, 57 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  8\nOn-line CPU(s) list:                     0-7\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz\nCPU family:                              6\nModel:                                   106\nThread(s) per core:                      2\nCore(s) per socket:                      4\nSocket(s):                               1\nStepping:                                6\nCPU(s) scaling MHz:                      125%\nCPU max MHz:                             2800.0000\nCPU min MHz:                             800.0000\nBogoMIPS:                                5586.87\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology tsc_reliable nonstop_tsc cpuid aperfmperf tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch tpr_shadow ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves vnmi avx512vbmi umip avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq la57 rdpid fsrm arch_capabilities\nVirtualization:                          VT-x\nHypervisor vendor:                       Microsoft\nVirtualization type:                     full\nL1d cache:                               192 KiB (4 instances)\nL1i cache:                               128 KiB (4 instances)\nL2 cache:                                5 MiB (4 instances)\nL3 cache:                                48 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-7\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Mitigation; Aligned branch/return thunks\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Vulnerable: Clear CPU buffers attempted, no microcode; SMT Host state unknown\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Not affected\nVulnerability Retbleed:                  Vulnerable\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Vulnerable\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Retpolines; STIBP disabled; RSB filling; PBRSB-eIBRS Not affected; BHI Retpoline\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+  "nproc": 8,
+  "meminfo_total": "MemTotal:       32855572 kB",
+  "disk": "Filesystem     Type  Size  Used Avail Use% Mounted on\n/dev/sdb1      ext4  295G   36K  280G   1% /mnt",
+  "block_devices": "NAME ROTA  SIZE MODEL\nsda     1   64G Virtual Disk\nsdb     1  300G Virtual Disk\nsr0     1  628K Virtual DVD-ROM",
+  "container_runtime": "4.9.3",
+  "loadavg_start": "1.10 1.26 1.32 2/223 24830",
+  "store_cpus": "0,1",
+  "store_data_dir": "/mnt/pgdata",
+  "worker_cpus": "2,3",
+  "repeats": 5,
+  "block_cooldown_seconds": 0.0,
+  "order_seed": 1907345249,
+  "postgres_settings": {
+    "max_connections": "300",
+    "fsync": "on",
+    "synchronous_commit": "on",
+    "full_page_writes": "on",
+    "wal_compression": "lz4",
+    "shared_buffers": "1GB",
+    "max_wal_size": "4GB",
+    "checkpoint_timeout": "30min",
+    "shared_preload_libraries": "pg_stat_statements",
+    "pg_stat_statements.track": "top",
+    "pg_stat_statements.track_planning": "off"
+  },
+  "wal_segment_mb": 16,
+  "warm_wal": false,
+  "bifrost_latency_modes": "hosted",
+  "pg_test_fsync": {
+    "pin_mode": "cgroup-cpuset",
+    "single_8kb_write": {
+      "open_datasync": {
+        "ops_per_sec": 17953.15,
+        "usecs_per_op": 56.0
+      },
+      "fdatasync": {
+        "ops_per_sec": 18477.232,
+        "usecs_per_op": 54.0
+      },
+      "fsync": {
+        "ops_per_sec": 17527.536,
+        "usecs_per_op": 57.0
+      },
+      "open_sync": {
+        "ops_per_sec": 16202.338,
+        "usecs_per_op": 62.0
+      }
+    }
+  },
+  "tools": {
+    "dotnet": "Microsoft.AspNetCore.App 10.0.16 [/usr/lib/dotnet/shared/Microsoft.AspNetCore.App]\nMicrosoft.NETCore.App 10.0.16 [/usr/lib/dotnet/shared/Microsoft.NETCore.App]"
+  },
+  "finished_utc": "2026-12-15T09:48:22+00:00",
+  "loadavg_end": "2.06 1.18 0.98 1/224 37116",
+  "rounds": [
+    {
+      "round": 1,
+      "order": [
+        "bifrost-latency",
+        "bifrost-server-latency",
+        "bifrost-server",
+        "bifrost"
+      ],
+      "started_utc": "2026-12-15T08:59:41+00:00",
+      "failed_blocks": []
+    },
+    {
+      "round": 2,
+      "order": [
+        "bifrost",
+        "bifrost-latency",
+        "bifrost-server-latency",
+        "bifrost-server"
+      ],
+      "started_utc": "2026-12-15T09:05:28+00:00",
+      "failed_blocks": [
+        "bifrost-server-latency"
+      ]
+    },
+    {
+      "round": 3,
+      "order": [
+        "bifrost-server",
+        "bifrost",
+        "bifrost-server-latency",
+        "bifrost-latency"
+      ],
+      "started_utc": "2026-12-15T09:21:52+00:00",
+      "failed_blocks": []
+    },
+    {
+      "round": 4,
+      "order": [
+        "bifrost-latency",
+        "bifrost-server-latency",
+        "bifrost-server",
+        "bifrost"
+      ],
+      "started_utc": "2026-12-15T09:27:30+00:00",
+      "failed_blocks": [
+        "bifrost-server-latency"
+      ]
+    },
+    {
+      "round": 5,
+      "order": [
+        "bifrost-server",
+        "bifrost-latency",
+        "bifrost-server-latency",
+        "bifrost"
+      ],
+      "started_utc": "2026-12-15T09:42:43+00:00",
+      "failed_blocks": []
+    }
+  ]
+}
