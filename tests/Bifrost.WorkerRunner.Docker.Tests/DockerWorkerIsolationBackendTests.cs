@@ -88,6 +88,46 @@ public class DockerWorkerIsolationBackendTests
         }
     }
 
+    /// <summary>A deferred outcome remains visible until the host authorizes a stop.</summary>
+    [Test]
+    public async Task StopAsync_RefusedAfterDeferral_PreservesRetry()
+    {
+        var options = DockerFixture.Options(DockerFixture.NewDirectory());
+        var id = Guid.NewGuid();
+        var deferred = IsolatedWorkerObservation.Deferred(DateTimeOffset.UtcNow.AddMinutes(1), "busy");
+        new LaunchStateStore(options.StateDirectory).WriteTombstone(id, deferred);
+        using var backend = new DockerWorkerIsolationBackend(options);
+
+        var refused = await backend.StopAsync(id, null, _ => ValueTask.FromResult(false), CancellationToken.None);
+
+        await Assert.That(refused.State).IsEqualTo(IsolatedWorkerState.Unknown);
+        await Assert.That(await backend.LookupAsync(id, CancellationToken.None)).IsEqualTo(deferred);
+    }
+
+    /// <summary>An authorized stop replaces a deferred outcome and fences delayed starts across restarts.</summary>
+    [Test]
+    [SkipIfNoDocker]
+    public async Task StopAsync_DeferredLaunch_PersistsStopAcrossRestart()
+    {
+        var options = DockerFixture.Options(DockerFixture.NewDirectory());
+        var launch = Launch("defer", "unreachable.invalid/worker@sha256:" + new string('0', 64));
+        var id = launch.Request.LaunchId;
+        new LaunchStateStore(options.StateDirectory).WriteTombstone(id,
+            IsolatedWorkerObservation.Deferred(DateTimeOffset.UtcNow.AddMinutes(1), "busy"));
+        using var budget = new CancellationTokenSource(CallBudget);
+        using (var backend = new DockerWorkerIsolationBackend(options))
+        {
+            var stopped = await backend.StopAsync(id, null, Allow, budget.Token);
+            await Assert.That(stopped.State).IsEqualTo(IsolatedWorkerState.Stopped);
+        }
+
+        using var restarted = new DockerWorkerIsolationBackend(options);
+        var replay = await restarted.StartAsync(launch, Allow, budget.Token);
+        await Assert.That(replay.State).IsEqualTo(IsolatedWorkerState.Stopped);
+        var repeated = await restarted.StopAsync(id, null, _ => ValueTask.FromResult(false), budget.Token);
+        await Assert.That(repeated.State).IsEqualTo(IsolatedWorkerState.Stopped);
+    }
+
     /// <summary>A stop with a recovery epoch is refused, because the backend does not verify epochs.</summary>
     /// <returns>A task.</returns>
     [Test]

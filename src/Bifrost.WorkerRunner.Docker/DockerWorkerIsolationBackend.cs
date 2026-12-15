@@ -171,7 +171,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
                 return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
             }
 
-            if (prior is not null)
+            if (prior is { State: not IsolatedWorkerState.Deferred })
             {
                 return prior;
             }
