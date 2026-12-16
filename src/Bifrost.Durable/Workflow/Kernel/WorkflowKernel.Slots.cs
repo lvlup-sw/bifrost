@@ -128,7 +128,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             await Task.Yield();
             long now = Stopwatch.GetTimestamp();
             int count = queued(this);
-            if (count >= MaxGroupCommitBatchSize || this.IsActiveAndQueuedBelowRoundMinimum())
+            if (count >= MaxGroupCommitBatchSize || (this.IsActiveAndQueuedBelowRoundMinimum(out int loopActive) && loopActive > 0))
             {
                 return;
             }
@@ -367,7 +367,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         baselineCompleted = nowCompleted;
                         stallSinceTicks = Stopwatch.GetTimestamp();
                     }
-                    else if (Stopwatch.GetElapsedTime(stallSinceTicks) >= TimeSpan.FromMilliseconds(15))
+                    else if (Stopwatch.GetElapsedTime(stallSinceTicks) >= TimeSpan.FromMilliseconds(250))
                     {
                         allowOverflowFallback = true;
                         break;

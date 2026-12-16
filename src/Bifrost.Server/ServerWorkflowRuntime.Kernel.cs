@@ -70,6 +70,8 @@ public sealed partial class ServerWorkflowRuntime
         protected override int EffectiveRoundCouplingMinimumStarts =>
             LaneRoundMinimumStarts == 4 ? ServerRoundCouplingMinimumStarts : LaneRoundMinimumStarts;
 
+        protected override int InProcessStartTargetWaitMicroseconds => 400;
+
         protected override NpgsqlDataSource DataSource => runtime.dataSource;
 
         protected override string DefaultPool => runtime.options.DefaultPool;

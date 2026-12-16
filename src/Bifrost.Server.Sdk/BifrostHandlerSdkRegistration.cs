@@ -477,11 +477,13 @@ public sealed class BifrostHandlerRegistry
                 .ToArray(),
             Bindings = this.bindingDescriptors.ToArray(),
             Upcasters = upcasterChain.ToDiscoveryDescriptors(),
-            Capabilities = enableFusedStepSession ? [FusedStepSessionCapability] : null,
+            Capabilities = enableFusedStepSession ? [FusedStepSessionCapability, ReusableStepSessionCapability] : null,
             WorkflowStarts = this.workflowStartDescriptors.Count > 0 ? this.workflowStartDescriptors.ToArray() : null,
         };
 
     internal const string FusedStepSessionCapability = "fused-step-session.v1";
+
+    internal const string ReusableStepSessionCapability = "reusable-step-session.v1";
 
     private static string FormatVersionedKey(string name, int version) =>
         string.Create(CultureInfo.InvariantCulture, $"{name}@{version}");
@@ -723,7 +725,7 @@ public static class BifrostHandlerSdkRegistration
             StepExecuteRequestV1? currentRequest;
             try
             {
-                currentRequest = await ReadNextSessionCommandAsync(
+                currentRequest = await ReadNextSessionCommandAsync<StepExecuteRequestV1?>(
                     http.Request.BodyReader,
                     ParseSessionInitialRequest,
                     http.RequestAborted);
@@ -768,21 +770,29 @@ public static class BifrostHandlerSdkRegistration
                     serverUri,
                     currentRequest,
                     currentJobEntry);
-                if (emittedFrame is not StepCompletedFrameV1 completedFrame ||
-                    completedFrame.Outcome != StepAttemptOutcomeKindV1.Succeeded ||
-                    completedFrame.SpeculativeContinuation is not { NextNode: { Length: > 0 }, NextDispatch: { } stagedNext } lastSpec ||
-                    currentRequest.ContinuationContext is not { } priorContCtx)
+                if (emittedFrame is null)
                 {
-                    await DrainSessionRequestToEofAsync(http.Request.BodyReader, http.RequestAborted);
                     return;
                 }
 
-                StepSessionContinueV1? nextCmd;
+                StepContinuationContextV1? priorContCtx = null;
+                SpeculativeContinuationV1? lastSpec = null;
+                StagedDispatchIntentV1? stagedNext = null;
+                if (emittedFrame is StepCompletedFrameV1 { Outcome: StepAttemptOutcomeKindV1.Succeeded } completedFrame &&
+                    completedFrame.SpeculativeContinuation is { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch } spec &&
+                    currentRequest.ContinuationContext is { } activeContCtx)
+                {
+                    priorContCtx = activeContCtx;
+                    lastSpec = spec;
+                    stagedNext = nextDispatch;
+                }
+
+                SessionNextCommand nextCommand;
                 try
                 {
-                    nextCmd = await ReadNextSessionCommandAsync(
+                    nextCommand = await ReadNextSessionCommandAsync<SessionNextCommand>(
                         http.Request.BodyReader,
-                        ParseSessionContinueCommand,
+                        priorContCtx is not null ? ParseSessionContinueOrExecuteCommand : ParseSessionExecuteOnlyCommand,
                         http.RequestAborted);
                 }
                 catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested)
@@ -808,11 +818,36 @@ public static class BifrostHandlerSdkRegistration
                     return;
                 }
 
-                if (nextCmd is null)
+                if (nextCommand.IsEmpty)
                 {
                     return;
                 }
 
+                if (nextCommand.Execute is { } nextRequest)
+                {
+                    if (!registry.TryGetJob(nextRequest.JobName, nextRequest.JobVersion, out currentJobEntry) ||
+                        currentJobEntry.OperationPolicy is not null ||
+                        nextRequest.OperationPolicy is not null ||
+                        nextRequest.OperationActivationId is not null)
+                    {
+                        WriteNdjsonFrameToPipe(
+                            http.Response.BodyWriter,
+                            new StepCompletedFrameV1
+                            {
+                                Outcome = StepAttemptOutcomeKindV1.Failed,
+                                FailureCode = "HandlerJobNotFound",
+                                FailureMessage = $"Job '{nextRequest.JobName}@{nextRequest.JobVersion}' is not available for duplex sessions on this worker.",
+                                Retryable = false,
+                            });
+                        _ = await http.Response.BodyWriter.FlushAsync(http.RequestAborted);
+                        return;
+                    }
+
+                    currentRequest = nextRequest;
+                    continue;
+                }
+
+                var nextCmd = nextCommand.Continue!;
                 if (!registry.TryGetJob(nextCmd.JobName, nextCmd.JobVersion, out currentJobEntry) ||
                     currentJobEntry.OperationPolicy is not null)
                 {
@@ -831,15 +866,15 @@ public static class BifrostHandlerSdkRegistration
 
                 var nextContCtx = new StepContinuationContextV1
                 {
-                    WorkflowName = priorContCtx.WorkflowName,
+                    WorkflowName = priorContCtx!.WorkflowName,
                     WorkflowVersion = priorContCtx.WorkflowVersion,
                     Scope = priorContCtx.Scope,
                     DeploymentId = priorContCtx.DeploymentId,
                     GraphDigest = priorContCtx.GraphDigest,
                     CurrentNode = nextCmd.CurrentNode,
                     ExpectedRunRevision = nextCmd.ExpectedRunRevision,
-                    CurrentState = nextCmd.CurrentState ?? lastSpec.NextState,
-                    LoopIterations = nextCmd.LoopIterations ?? lastSpec.LoopIterations,
+                    CurrentState = nextCmd.CurrentState ?? lastSpec!.NextState,
+                    LoopIterations = nextCmd.LoopIterations ?? lastSpec!.LoopIterations,
                     ActivationInputs = priorContCtx.ActivationInputs,
                 };
                 currentRequest = new StepExecuteRequestV1
@@ -858,7 +893,7 @@ public static class BifrostHandlerSdkRegistration
                     DeadlineUtc = nextCmd.DeadlineUtc,
                     Traceparent = nextCmd.Traceparent,
                     Tracestate = nextCmd.Tracestate,
-                    Input = nextCmd.Input ?? stagedNext.Request,
+                    Input = nextCmd.Input ?? stagedNext!.Request,
                     MemoSnapshot = nextCmd.MemoSnapshot,
                     ContinuationContext = nextContCtx,
                 };
@@ -928,8 +963,12 @@ public static class BifrostHandlerSdkRegistration
         return group;
     }
 
-    private delegate T? SessionLineParser<out T>(ReadOnlySpan<byte> utf8Line)
-        where T : class;
+    private delegate T SessionLineParser<out T>(ReadOnlySpan<byte> utf8Line);
+
+    private readonly record struct SessionNextCommand(StepExecuteRequestV1? Execute, StepSessionContinueV1? Continue)
+    {
+        public bool IsEmpty => this.Execute is null && this.Continue is null;
+    }
 
     private static async ValueTask<StepStreamFrameV1?> ExecuteSingleStepAttemptAsync(
         HttpContext http,
@@ -1062,38 +1101,85 @@ public static class BifrostHandlerSdkRegistration
             ? fast
             : JsonSerializer.Deserialize(utf8Line, SdkWireJson.StepExecuteRequestV1);
 
-    private static StepSessionContinueV1? ParseSessionContinueCommand(ReadOnlySpan<byte> utf8Line) =>
-        TryReadFastSessionContinue(utf8Line, out var fast)
-            ? fast
-            : JsonSerializer.Deserialize(utf8Line, SdkWireJson.StepSessionContinueV1);
-
-    private static async ValueTask DrainSessionRequestToEofAsync(
-        PipeReader reader,
-        CancellationToken requestAborted)
+    private static SessionNextCommand ParseSessionExecuteOnlyCommand(ReadOnlySpan<byte> utf8Line)
     {
-        if (requestAborted.IsCancellationRequested)
+        if (TryReadFastStepExecuteRequest(utf8Line, out var fastExecute))
         {
-            return;
+            return new SessionNextCommand(fastExecute, null);
         }
 
-        try
+        if (IsContinueSessionCommand(utf8Line))
         {
-            while (true)
+            throw new JsonException("A session continue command requires an active speculative continuation.");
+        }
+
+        return new SessionNextCommand(
+            JsonSerializer.Deserialize(utf8Line, SdkWireJson.StepExecuteRequestV1),
+            null);
+    }
+
+    private static SessionNextCommand ParseSessionContinueOrExecuteCommand(ReadOnlySpan<byte> utf8Line)
+    {
+        if (TryReadFastSessionContinue(utf8Line, out var fastContinue))
+        {
+            return new SessionNextCommand(null, fastContinue);
+        }
+
+        if (TryReadFastStepExecuteRequest(utf8Line, out var fastExecute))
+        {
+            return new SessionNextCommand(fastExecute, null);
+        }
+
+        if (IsContinueSessionCommand(utf8Line))
+        {
+            return new SessionNextCommand(
+                null,
+                JsonSerializer.Deserialize(utf8Line, SdkWireJson.StepSessionContinueV1));
+        }
+
+        return new SessionNextCommand(
+            JsonSerializer.Deserialize(utf8Line, SdkWireJson.StepExecuteRequestV1),
+            null);
+    }
+
+    private static bool IsContinueSessionCommand(ReadOnlySpan<byte> utf8Line)
+    {
+        var reader = new Utf8JsonReader(utf8Line, isFinalBlock: true, state: default);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
+            return false;
+        }
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
             {
-                ReadResult read = await reader.ReadAsync(requestAborted);
-                reader.AdvanceTo(read.Buffer.End);
-                if (read.IsCompleted)
-                {
-                    return;
-                }
+                return false;
+            }
+
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                return false;
+            }
+
+            bool isKind = reader.ValueTextEquals("kind"u8);
+            if (!reader.Read())
+            {
+                return false;
+            }
+
+            if (isKind)
+            {
+                return reader.TokenType == JsonTokenType.String && reader.ValueTextEquals("continue"u8);
+            }
+
+            if (!reader.TrySkip())
+            {
+                return false;
             }
         }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (IOException)
-        {
-        }
+
+        return false;
     }
 
     private static ReadOnlySpan<byte> TrimSessionLineSpan(ReadOnlySpan<byte> span)
@@ -1120,7 +1206,6 @@ public static class BifrostHandlerSdkRegistration
         PipeReader reader,
         SessionLineParser<T> parser,
         CancellationToken cancellationToken)
-        where T : class
     {
         while (true)
         {
@@ -1175,7 +1260,7 @@ public static class BifrostHandlerSdkRegistration
                 if (buffer.IsEmpty)
                 {
                     reader.AdvanceTo(buffer.End);
-                    return null;
+                    return default;
                 }
 
                 if (buffer.IsSingleSegment)
@@ -1183,7 +1268,7 @@ public static class BifrostHandlerSdkRegistration
                     ReadOnlySpan<byte> tail = TrimSessionLineSpan(buffer.FirstSpan);
                     try
                     {
-                        return tail.IsEmpty ? null : parser(tail);
+                        return tail.IsEmpty ? default : parser(tail);
                     }
                     finally
                     {
@@ -1198,7 +1283,7 @@ public static class BifrostHandlerSdkRegistration
                     buffer.CopyTo(rentedTail);
                     reader.AdvanceTo(buffer.End);
                     ReadOnlySpan<byte> tail = TrimSessionLineSpan(rentedTail.AsSpan(0, tailLen));
-                    return tail.IsEmpty ? null : parser(tail);
+                    return tail.IsEmpty ? default : parser(tail);
                 }
                 finally
                 {

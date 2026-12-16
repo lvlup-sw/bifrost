@@ -229,8 +229,9 @@ public sealed partial class PostgresAllocatorTests
 
     [Test]
     [Arguments(12, 0)]
-    [Arguments(16, 1)]
-    public async Task RunUntilCompletedAsync_ExpandsOnlyAtShardCapacity(int jobs, int expansions)
+    [Arguments(16, 0)]
+    [Arguments(17, 1)]
+    public async Task RunUntilCompletedAsync_ExpandsOnlyWithPendingWorkAtShardCapacity(int jobs, int expansions)
     {
         await using var dataSource = await this.StartAsync();
         await using var connection = await dataSource.OpenConnectionAsync();

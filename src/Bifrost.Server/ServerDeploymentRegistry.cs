@@ -1526,7 +1526,10 @@ public sealed class ServerDeploymentRegistry : IDisposable
         this.endpointRegistry.RegisterDeployment(tenant, deploymentId, baseUri);
         bool supportsFusedStepSession = manifest.Capabilities is not null &&
             manifest.Capabilities.Contains("fused-step-session.v1", StringComparer.Ordinal);
+        bool supportsReusableStepSession = manifest.Capabilities is not null &&
+            manifest.Capabilities.Contains("reusable-step-session.v1", StringComparer.Ordinal);
         this.endpointRegistry.SetDeploymentFusedStepSession(tenant, deploymentId, supportsFusedStepSession);
+        this.endpointRegistry.SetDeploymentReusableStepSession(tenant, deploymentId, supportsReusableStepSession);
         if (manifest.Bindings is not null)
         {
             foreach (var binding in manifest.Bindings)

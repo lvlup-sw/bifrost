@@ -860,7 +860,7 @@ internal static class Program
                 (tenant, invocation_id, pool, priority, dispatch_key, dispatch_stripe, dispatch_rank, dispatch_scope, dispatch_generation, dispatch_deadline)
             SELECT $2, g.vid, 'default', 0,
                    CASE WHEN $6 THEN 'k' || ((g.idx - 1) % 8)::text ELSE '' END,
-                   CASE WHEN $6 THEN 0 ELSE -10002 END, 0, 'jobs:default', 1, $5
+                   CASE WHEN $6 THEN -16 ELSE -10002 END, 0, 'jobs:default', 1, $5
             FROM gen AS g
             JOIN ins_intent AS ii ON ii.invocation_id = g.vid
             ORDER BY g.idx
@@ -890,50 +890,38 @@ internal static class Program
     }
 
 #if !HISTORICAL_SERVER
-    // Keep the same hosted pump, scope lifetime, executor and data source. Only the
-    // benchmark's isolated default pool changes from FIFO to capped tenant rotation.
-    private static async Task ConfigureKeyedPoolAsync(IServiceCollection services, string connectionString)
+    private static Task ConfigureKeyedPoolAsync(IServiceCollection services, string connectionString)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
-        await using var transaction = await connection.BeginTransactionAsync();
-        await new PostgresAllocator().InitializeAsync(transaction);
-        await using var seed = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_allocation.pool
-                (pool, workflow_capacity, workflow_tenant_capacity, fairness_pending, fairness_concurrency)
-            VALUES ('default', $1, $1, $1, $2)
-            """, connection, transaction);
-        seed.Parameters.AddWithValue(PendingCapacity);
-        seed.Parameters.AddWithValue(KeyConcurrency);
-        await seed.ExecuteNonQueryAsync();
-        await transaction.CommitAsync();
-
+        _ = connectionString;
         var limits = new AllocationLimits
         {
             Pool = PoolWindow,
             PerTenant = PoolWindow,
             FairnessKey = new() { Pending = PendingCapacity, Concurrency = KeyConcurrency },
+            RelaxedPriority = new(2, 16),
         };
         var original = services.Single(d => d.ServiceType == typeof(PostgresWorkDispatcher) && Equals(d.ServiceKey, "default"));
         services.Remove(original);
-        services.AddKeyedSingleton("default", (provider, _) => new PostgresWorkDispatcher(
-            provider.GetRequiredService<NpgsqlDataSource>(),
-            "default",
-            limits,
-            async (grant, cancellationToken) =>
-            {
-                await using var scope = provider.CreateAsyncScope();
-                return await scope.ServiceProvider.GetRequiredService<ServerWorkflowRuntime>().ExecuteDispatchedGrantAsync(grant, cancellationToken);
-            },
-            new PostgresWorkDispatcherOptions
-            {
-                WorkerCount = 64,
-                PrefetchPerWorker = 1,
-                LeaseDuration = TimeSpan.FromSeconds(30),
-                RequireCommittedLease = true,
-                WakeNotifier = provider.GetRequiredService<IPoolWakeNotifier>(),
-            }));
+        services.AddKeyedSingleton("default", (provider, _) =>
+        {
+            ServerWorkflowRuntime? cachedRuntime = null;
+            return new PostgresWorkDispatcher(
+                provider.GetRequiredService<NpgsqlDataSource>(),
+                "default",
+                limits,
+                (grant, cancellationToken) =>
+                    (cachedRuntime ??= provider.GetRequiredService<ServerWorkflowRuntime>()).ExecuteDispatchedGrantAsync(grant, cancellationToken),
+                new PostgresWorkDispatcherOptions
+                {
+                    WorkerCount = 64,
+                    PrefetchPerWorker = 1,
+                    MaxShardSessions = 2,
+                    LeaseDuration = TimeSpan.FromSeconds(30),
+                    RequireCommittedLease = true,
+                    WakeNotifier = provider.GetRequiredService<IPoolWakeNotifier>(),
+                });
+        });
+        return Task.CompletedTask;
     }
 #endif
 
