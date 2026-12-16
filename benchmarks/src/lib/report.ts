@@ -1,7 +1,7 @@
-import drains from '../../../docs/architecture/benchmarks/postgres-dispatch-2026-12-15-unified.csv?raw';
-import arrivals from '../../../docs/architecture/benchmarks/postgres-dispatch-2026-12-15-latency.csv?raw';
-import throughput from '../../../docs/architecture/benchmarks/postgres-dispatch-2026-12-15-summary.csv?raw';
-import latency from '../../../docs/architecture/benchmarks/postgres-dispatch-2026-12-15-latency-summary.csv?raw';
+import drains from '../../../docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1.0-unified.csv?raw';
+import arrivals from '../../../docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1.0-latency.csv?raw';
+import throughput from '../../../docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1.0-summary.csv?raw';
+import latency from '../../../docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1.0-latency-summary.csv?raw';
 
 const names: Record<string, string> = {
   'Bifrost Fifo': 'Bifrost FIFO',

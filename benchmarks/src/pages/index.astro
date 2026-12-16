@@ -2,12 +2,12 @@
 import Layout from '../layouts/Layout.astro';
 import Explorer from '../components/Explorer.astro';
 import { reports } from '../lib/report';
-const csv = 'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-2026-12-15-';
+const csv = 'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-2026-12-16-v4.1.0-';
 ---
 <Layout title="Bifrost, Restate and DBOS benchmarks">
   <article>
     <header>
-      <div class="eyebrow">Benchmarks &nbsp; / &nbsp; 15 December 2026</div>
+      <div class="eyebrow">Benchmarks &nbsp; / &nbsp; v4.1.0 &nbsp; / &nbsp; 16 December 2026</div>
       <h1>Bifrost, Restate and DBOS</h1>
       <p>Five randomized rounds on the same Azure host, with two vCPUs for storage and two for workers. <a href="#method">Method and data ↓</a></p>
     </header>
@@ -17,8 +17,8 @@ const csv = 'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/ben
       <h2>How we measured performance</h2>
       <p>We randomized the order of engines in each of five rounds. Each median uses the five measurements for one engine and workload. Latency medians summarize per-round percentiles.</p>
       <dl>
-        <dt>Host</dt><dd>Intel Xeon Platinum 8573C on Azure. We pinned storage to two vCPUs and workers to two more.</dd>
-        <dt>Bifrost</dt><dd>Commit <a href="https://github.com/lvlup-sw/bifrost/commit/3e6b48ce">3e6b48ce</a>.
+        <dt>Host</dt><dd>Intel Xeon Platinum 8573C on Azure (<code>Standard_FX8mds_v2</code>, <code>centralus</code>). We pinned storage to two vCPUs and workers to two more.</dd>
+        <dt>Bifrost</dt><dd>Release v4.1.0 (<a href="https://github.com/lvlup-sw/bifrost/commit/09885fca">09885fca</a>).
           The embedded host used the shared workflow kernel. Bifrost.Server called handlers over HTTP/2.</dd>
         <dt>Concurrency</dt><dd>Bifrost allowed 128 workflows in flight. Embedded job drains allowed 64 jobs in flight and Bifrost.Server allowed 128.
           Restate and DBOS used no in-flight limit for workflows or unkeyed jobs and a limit of 128 for keyed jobs.</dd>
