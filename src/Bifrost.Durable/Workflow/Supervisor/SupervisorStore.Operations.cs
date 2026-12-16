@@ -55,7 +55,7 @@ internal sealed partial class SupervisorStore
                 var key = new AttemptStepKey(address.Tenant, request.EffectId.ToString("N"), step);
                 var id = OperationId(key);
                 await LockStepAsync(context, id, ct);
-                var prior = await context.Documents.LoadAsync<WorkflowOperation>(id, ct);
+                var prior = await SqlSupervisorAndBatchStore.LoadOperationAsync(context, id, ct);
                 if (prior is not null && (prior.Tenant != key.Tenant || prior.Step != step || prior.EffectId != request.EffectId ||
                     prior.Resource != resource.Key || prior.Dependency != dependency || prior.Schema != schema))
                     throw new InvalidOperationException("An operation changed dependency or schema across replay.");
@@ -83,7 +83,7 @@ internal sealed partial class SupervisorStore
                         throw new InvalidOperationException("The grant does not belong to the current launch.");
                     if (value is null && prior.Phase == OperationPhase.Reserved)
                     {
-                        context.Documents.Store(prior with { Phase = OperationPhase.Sending });
+                        await SqlSupervisorAndBatchStore.StoreOperationAsync(context, prior with { Phase = OperationPhase.Sending }, ct);
                         await context.ObserveWriteAsync("operation-dispatched", ct);
                         return new(prior.Grant);
                     }
@@ -106,7 +106,7 @@ internal sealed partial class SupervisorStore
                     if (prior.LaunchId != launch.Id || prior.WorkId != claim.WorkId)
                         throw new InvalidOperationException("Another launch owns this reservation.");
                     if (prior.LeaseId != claim.LeaseId)
-                        context.Documents.Store(prior with { LeaseId = claim.LeaseId });
+                        await SqlSupervisorAndBatchStore.StoreOperationAsync(context, prior with { LeaseId = claim.LeaseId }, ct);
                     return new(prior.Grant);
                 }
 
@@ -116,10 +116,13 @@ internal sealed partial class SupervisorStore
 
                 var wait = await DebitAsync(context, resource.Key, resource.Quota, now, null, ct);
                 var issued = wait is null ? Guid.NewGuid() : Guid.Empty;
-                context.Documents.Store(new WorkflowOperation(id, key.Tenant, request.EffectId, step, schema, dependency, resource.Key,
-                    claim.WorkId, launch.Id, claim.LeaseId, request.ActivationId, checked((prior?.Ordinal ?? 0) + (wait is null ? 1 : 0)),
-                    issued, wait is null ? OperationPhase.Reserved : OperationPhase.Waiting,
-                    wait is null ? now : null, wait?.At, wait?.Reason) { Holding = wait is null });
+                await SqlSupervisorAndBatchStore.StoreOperationAsync(
+                    context,
+                    new WorkflowOperation(id, key.Tenant, request.EffectId, step, schema, dependency, resource.Key,
+                        claim.WorkId, launch.Id, claim.LeaseId, request.ActivationId, checked((prior?.Ordinal ?? 0) + (wait is null ? 1 : 0)),
+                        issued, wait is null ? OperationPhase.Reserved : OperationPhase.Waiting,
+                        wait is null ? now : null, wait?.At, wait?.Reason) { Holding = wait is null },
+                    ct);
                 await context.ObserveWriteAsync(wait is null ? "operation-granted" : "operation-parked", ct);
                 return new(issued, Wait: wait);
             }, token);
@@ -142,8 +145,7 @@ internal sealed partial class SupervisorStore
     private static async Task<bool> CloseOperationsAsync(WorkflowTransactionContext context, WorkflowSupervisorLaunch launch,
         DateTimeOffset now, CancellationToken token)
     {
-        var holders = await context.Documents.Query<WorkflowOperation>()
-            .Where(item => item.LaunchId == launch.Id && item.Holding).ToListAsync(token);
+        var holders = await SqlSupervisorAndBatchStore.ListHoldingOperationsByLaunchAsync(context, launch.Id, token);
         foreach (var item in holders.Where(item => item.Phase == OperationPhase.Reserved))
             await ReleaseOperationAsync(context, item, OperationPhase.Stopped, now, "Closed before dispatch", token);
         return holders.Any(item => item.Phase == OperationPhase.Sending);
@@ -163,11 +165,12 @@ internal sealed partial class SupervisorStore
     internal static async Task ReleaseOperationAsync(WorkflowTransactionContext context, WorkflowOperation prior, OperationPhase phase,
         DateTimeOffset now, string? resolution, CancellationToken token)
     {
-        context.Documents.Store(prior with { Phase = phase, Holding = false, ReleasedAt = now, Resolution = resolution });
+        await SqlSupervisorAndBatchStore.StoreOperationAsync(
+            context,
+            prior with { Phase = phase, Holding = false, ReleasedAt = now, Resolution = resolution },
+            token);
         var resource = prior.Resource;
-        var waiting = await context.Documents.Query<WorkflowOperation>()
-            .Where(item => item.Resource == resource && item.Reason == "operation-capacity" && item.RetryAt > now)
-            .OrderBy(item => item.RetryAt).Take(8).ToListAsync(token);
+        var waiting = await SqlSupervisorAndBatchStore.ListWaitingOperationsByResourceAsync(context, resource, now, 8, token);
         foreach (var waiter in waiting)
         {
             if (waiter.RetryAt is not { } retryAt) continue;

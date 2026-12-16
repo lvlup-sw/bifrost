@@ -22,10 +22,11 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
         await using (var command = new NpgsqlCommand(
             $"""
             WITH launched AS MATERIALIZED (
-                SELECT (data->>'WorkId')::uuid AS work_id, data->>'Budget' AS budget,
-                    data->>'DependencyKey' AS key, coalesce((data->>'DependencyHeld')::boolean, false) AS held,
-                    (data->>'DependencyWakeUntil')::timestamptz AS wake_until
-                FROM "{documentSchema}".mt_doc_workflowsupervisorlaunch WHERE (data->>'Phase')::int <> 2
+                SELECT work_id, budget_id AS budget,
+                    dependency_key AS key, dependency_held AS held,
+                    dependency_wake_until AS wake_until
+                FROM bifrost_allocation.supervisor_launch
+                WHERE service_schema = $4 AND phase <> 2
             ), candidates AS MATERIALIZED (
                 SELECT tenant, invocation_id FROM bifrost_allocation.open_work WHERE pool = $1
                 UNION
@@ -73,9 +74,10 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                 SELECT tenant, key, count(*) AS due FROM eligible WHERE NOT active AND key IS NOT NULL GROUP BY tenant, key
             ), configured AS (
                 SELECT DISTINCT ON (e.key) e.key,
-                    coalesce(b.data->'Quota', nullif(e.declared, 'null'::jsonb)) AS quota,
-                    (b.data->>'Tokens')::numeric AS tokens, (b.data->>'RefilledAt')::timestamptz AS refilled
-                FROM eligible e LEFT JOIN "{documentSchema}".mt_doc_workflowdependencybucket b ON b.id=e.key
+                    coalesce(b.quota_json, nullif(e.declared, 'null'::jsonb)) AS quota,
+                    b.tokens AS tokens, b.refilled_at AS refilled
+                FROM eligible e LEFT JOIN bifrost_allocation.dependency_bucket b
+                    ON b.service_schema = $4 AND b.dependency_key = e.key
                 WHERE NOT e.active AND e.key IS NOT NULL
             ), resources AS (
                 SELECT c.key, least(
@@ -105,6 +107,7 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
             command.Parameters.AddWithValue(pool);
             command.Parameters.AddWithValue((long)limits.ProviderPermits);
             command.Parameters.AddWithValue(lanes is not null);
+            command.Parameters.AddWithValue(documentSchema);
             await using var rows = await command.ExecuteReaderAsync(cancellationToken);
             while (await rows.ReadAsync(cancellationToken))
             {

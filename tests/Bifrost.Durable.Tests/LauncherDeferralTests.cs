@@ -40,11 +40,10 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(stored.GetProperty("Number").GetInt32()).IsEqualTo(deferral);
             await Assert.That(stored.TryGetProperty("Outcome", out var outcome) && outcome.ValueKind != System.Text.Json.JsonValueKind.Null).IsFalse();
             await Assert.That(stored.GetProperty("DependencyKey").GetString()).IsEqualTo(dependency);
-            await using (var session = fixture.Documents.QuerySession())
             {
-                var bucket = (await session.LoadAsync<WorkflowDependencyBucket>(dependency))!;
+                var bucket = (await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(fixture.Documents, dependency))!;
                 await Assert.That(bucket.Tokens).IsGreaterThanOrEqualTo(1m);
-                var budget = (await session.LoadAsync<WorkflowSupervisorBudget>(limits.Budget))!;
+                var budget = (await SqlSupervisorAndBatchStore.LoadBudgetAsync(fixture.Documents, limits.Budget))!;
                 await Assert.That((budget.Cpu, budget.Providers, budget.Spend)).IsEqualTo((0, 0, 0L));
             }
 
@@ -121,12 +120,8 @@ public sealed partial class WorkflowCoordinatorTests
         Fixture fixture, AttemptSupervisor supervisor, SupervisedClaim claim, Guid launchId)
     {
         var now = await DatabaseNowAsync(fixture);
-        await using (var session = fixture.Documents.LightweightSession())
-        {
-            var launch = (await session.LoadAsync<WorkflowSupervisorLaunch>(launchId))!;
-            session.Store(launch with { RetryAt = now });
-            await session.SaveChangesAsync();
-        }
+        var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId))!;
+        await SqlSupervisorAndBatchStore.StoreLaunchAsync(fixture.Documents, launch with { RetryAt = now });
 
         await fixture.ExecuteEffectFixtureSqlAsync(
             "UPDATE bifrost_allocation.intent SET supervisor_retry_at = $3 WHERE tenant = $1 AND work_id = $2 AND supervisor_retry_at IS NOT NULL",
@@ -139,12 +134,8 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task ElapseExternalDeadlineAsync(Fixture fixture, SupervisedClaim claim, Guid launchId)
     {
         var now = await DatabaseNowAsync(fixture);
-        await using (var session = fixture.Documents.LightweightSession())
-        {
-            var launch = (await session.LoadAsync<WorkflowSupervisorLaunch>(launchId))!;
-            session.Store(launch with { WaitUntil = now, RecheckAt = now });
-            await session.SaveChangesAsync();
-        }
+        var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId))!;
+        await SqlSupervisorAndBatchStore.StoreLaunchAsync(fixture.Documents, launch with { WaitUntil = now, RecheckAt = now });
 
         await fixture.MakeExternalRecheckDueAsync(claim);
     }
@@ -221,10 +212,9 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(stored.GetProperty("Deferred").GetBoolean()).IsTrue();
         await Assert.That(stored.GetProperty("RetryAt").GetDateTimeOffset()).IsGreaterThan(DateTimeOffset.UtcNow.AddSeconds(30));
         await Assert.That((await supervisor.ReadProviderOccupancyAsync(claim.Address.Tenant)).Total).IsEqualTo(0);
-        await using (var session = fixture.Documents.QuerySession())
         {
-            await Assert.That((await session.LoadAsync<WorkflowDependencyBucket>(dependency))!.Tokens).IsGreaterThanOrEqualTo(1m);
-            var budget = (await session.LoadAsync<WorkflowSupervisorBudget>(limits.Budget))!;
+            await Assert.That((await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(fixture.Documents, dependency))!.Tokens).IsGreaterThanOrEqualTo(1m);
+            var budget = (await SqlSupervisorAndBatchStore.LoadBudgetAsync(fixture.Documents, limits.Budget))!;
             await Assert.That((budget.Cpu, budget.Providers, budget.Spend)).IsEqualTo((0, 0, 0L));
         }
 

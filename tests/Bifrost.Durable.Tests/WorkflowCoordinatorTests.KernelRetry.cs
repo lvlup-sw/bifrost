@@ -476,7 +476,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             await using (var verifyQuery = store.QuerySession())
             {
-                int supervisorLaunches = await verifyQuery.Query<WorkflowSupervisorLaunch>().CountAsync(ct);
+                int supervisorLaunches = await SqlSupervisorAndBatchStore.CountAllLaunchesAsync(store, ct);
                 await Assert.That(supervisorLaunches).IsEqualTo(0)
                     .Because("caller-transaction retries run in-place on DirectStepExecutionService while SupervisorPollingService remains dormant");
                 int kernelDocCount = await verifyQuery.Query<WorkflowRunDocument>()

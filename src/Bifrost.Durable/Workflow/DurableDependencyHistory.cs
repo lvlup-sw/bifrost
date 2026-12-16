@@ -48,10 +48,11 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, IDocum
         var resolved = await ResolveAsync(principal, job, workId, session, tx, cancellationToken);
         if (resolved is null) return null;
         var wire = resolved.Value.Receipt;
-        var current = await session.Query<WorkflowSupervisorLaunch>().Where(l => l.WorkId == workId)
-            .OrderByDescending(l => l.Number).FirstOrDefaultAsync(cancellationToken);
-        var rows = await session.Query<WorkflowDependencyTransition>().Where(e => e.WorkId == workId && e.Revision > after)
-            .OrderBy(e => e.Revision).Take(limit + 1).ToListAsync(cancellationToken);
+        string serviceSchema = documents.Options.DatabaseSchemaName;
+        var current = await SqlSupervisorAndBatchStore.FindLatestLaunchByWorkAsync(
+            conn, tx, serviceSchema, workId, cancellationToken);
+        var rows = await SqlSupervisorAndBatchStore.ListDependencyTransitionsAsync(
+            conn, tx, serviceSchema, workId, after, limit + 1, cancellationToken);
         var entries = rows.Take(limit).Select(e => new JobDependencyTransitionV1(e.Revision, e.Launch, e.RecordedAt, e.Phase switch
         {
             SupervisorLaunchPhase.Reserved => JobWorkerLaunchStateV1.Reserved,

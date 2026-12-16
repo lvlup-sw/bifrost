@@ -49,12 +49,12 @@ public static class DurableOperationAdministration
         return await transactions.ExecuteScopedAsync<DurableOperationStatus?>(ExecutionTransaction.Outcome,
             address.InvocationId, null, SupervisorStore.Scope(address), async (context, ct) =>
             {
-                var launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct);
+                var launch = await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, ct);
                 if (launch?.Request.Address != address || !launch.Metered) return null;
                 var key = new AttemptStepKey(address.Tenant, launch.Request.EffectId.ToString("N"), stepKey);
                 var id = SupervisorStore.OperationId(key);
                 await SupervisorStore.LockStepAsync(context, id, ct);
-                var entry = await context.Documents.LoadAsync<WorkflowOperation>(id, ct);
+                var entry = await SqlSupervisorAndBatchStore.LoadOperationAsync(context, id, ct);
                 if (entry?.LaunchId != launchId || entry.Tenant != address.Tenant || entry.WorkId != launch.WorkId) return null;
                 if (grant is not null)
                 {

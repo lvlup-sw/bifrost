@@ -59,16 +59,16 @@ internal static class PerItemResourceProof
         await using var read = new NpgsqlConnection(database);
         await read.OpenAsync(ct);
         await using var check = new NpgsqlCommand($"""
-            SELECT (SELECT count(*)=2 AND count(DISTINCT encode(convert_to(id,'UTF8'),'hex'))=2
-                FROM {pool}doc.mt_doc_workflowdependencybucket WHERE id IN ($1,$2))
+            SELECT (SELECT count(*)=2 AND count(DISTINCT encode(convert_to(dependency_key,'UTF8'),'hex'))=2
+                FROM bifrost_allocation.dependency_bucket WHERE service_schema=$7 AND dependency_key IN ($1,$2))
             AND (SELECT count(*)=4 AND bool_and(v.data->'Route'->>'LogicalDependency'='renderer')
                 AND bool_and(convert_to(v.data->'Route'->>'Dependency','UTF8') IS NOT DISTINCT FROM
                     convert_to(CASE i.work_id WHEN $3 THEN $1 WHEN $4 THEN $1 WHEN $5 THEN $2 END,'UTF8'))
-                AND bool_and((l.data->>'DependencyKey') IS NOT DISTINCT FROM (v.data->'Route'->>'Dependency'))
+                AND bool_and(l.dependency_key IS NOT DISTINCT FROM (v.data->'Route'->>'Dependency'))
                 FROM bifrost_allocation.intent i JOIN {pool}doc.mt_doc_workflowvisitdocument v ON v.id=i.invocation_id
-                JOIN {pool}doc.mt_doc_workflowsupervisorlaunch l ON (l.data->>'WorkId')::uuid=i.work_id WHERE i.pool=$6)
+                JOIN bifrost_allocation.supervisor_launch l ON l.service_schema=$7 AND l.work_id=i.work_id WHERE i.pool=$6)
             """, read);
-        foreach (var value in new object[]{first, second, held, waiting, independent, pool}) check.Parameters.AddWithValue(value);
+        foreach (var value in new object[]{first, second, held, waiting, independent, pool, pool + "doc"}) check.Parameters.AddWithValue(value);
         if (await check.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("Stored resource bytes, launch or logical declaration changed.");
         await after.StopAsync(ct);
         await producer.StopAsync(ct);

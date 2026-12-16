@@ -168,8 +168,7 @@ public sealed partial class WorkflowCoordinatorTests
             await first.WaitForExitAsync(token);
             await Assert.That(first.ExitCode).IsNotEqualTo(0);
             await Assert.That(result.Disposition).IsEqualTo(SupervisorDisposition.Committed);
-            await using var session = fixture.Documents.QuerySession();
-            var operation = await session.Query<WorkflowOperation>().SingleAsync(item => item.WorkId == claim.WorkId, token);
+            var operation = (await SqlSupervisorAndBatchStore.ListOperationsAsync(fixture.Documents, claim.WorkId, token)).Single();
             await Assert.That(sends.ToArray()).IsEquivalentTo([operation.EffectId.ToString("N")]);
             await Assert.That(operation.Ordinal).IsEqualTo(cut == "acquire" ? 2 : 1);
             await Assert.That(operation.Holding).IsEqualTo(cut == "provider");

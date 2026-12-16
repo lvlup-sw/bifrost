@@ -308,8 +308,6 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowDeliveryDocument>();
         options.Schema.For<WorkflowVisitDocument>();
         options.Schema.For<WorkflowResultDocument>();
-        options.Schema.For<WorkflowInferenceEvidenceDocument>();
-        options.Schema.For<WorkflowReconciliationDocument>();
         options.Schema.For<WorkflowForkDocument>();
         options.Schema.For<WorkflowChildCallDocument>();
         options.Schema.For<WorkflowChildTerminalDocument>();
@@ -324,23 +322,6 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowEmissionReceipt>();
         options.Schema.For<WorkflowCompensationDocument>();
         options.Schema.For<WorkflowCompensationDecisionDocument>();
-        options.Schema.For<WorkflowSupervisorLaunch>().Index(launch => launch.WorkId);
-        options.Schema.For<WorkflowSupervisorBudget>();
-        options.Schema.For<WorkflowDependencyBucket>();
-        options.Schema.For<WorkflowBatchItem>()
-            .Index([member => member.Budget, member => member.Pending])
-            .Index([member => member.Partition, member => member.Pending])
-            .Index(member => member.Group);
-        options.Schema.For<WorkflowBatchGroup>()
-            .Index([group => group.Partition, group => group.Open])
-            .Index(group => group.CheckAt)
-            .Index(group => group.CleanupAt);
-        options.Schema.For<WorkflowOperation>()
-            .Index([operation => operation.Resource, operation => operation.Holding])
-            .Index(operation => operation.LaunchId)
-            .Index(operation => operation.WorkId);
-        options.Schema.For<WorkflowDependencyTransition>().Index([entry => entry.WorkId, entry => entry.Revision]);
-        options.Schema.For<InProcessLaunchOutputDocument>().Index(document => document.ExpiresAt);
     }
 
     internal static async Task OpenCaseAsync(
@@ -348,9 +329,9 @@ public static class DurableWorkflowDocuments
         DateTimeOffset openedAt, CancellationToken cancellationToken)
     {
         string id = WorkflowReconciliationDocument.Key(address.InvocationId, revision);
-        if (await context.Documents.LoadAsync<WorkflowReconciliationDocument>(id, cancellationToken) is null)
+        var document = new WorkflowReconciliationDocument(id, address, revision, reason, openedAt);
+        if (await SqlSupervisorAndBatchStore.InsertReconciliationCaseIfAbsentAsync(context, document, cancellationToken))
         {
-            context.Documents.Insert(new WorkflowReconciliationDocument(id, address, revision, reason, openedAt));
             await context.ObserveWriteAsync("reconciliation", cancellationToken);
         }
     }

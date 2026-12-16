@@ -40,6 +40,13 @@ internal sealed partial class DurableWebJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(BatchRequest<JsonElement>), TypeInfoPropertyName = "BatchInput")]
 [JsonSerializable(typeof(ImmutableArray<BatchOutcome<JsonElement>>), TypeInfoPropertyName = "BatchOutputs")]
 [JsonSerializable(typeof(JsonElement))]
+[JsonSerializable(typeof(SupervisorLimits))]
+[JsonSerializable(typeof(WorkflowSupervisorLaunch))]
+[JsonSerializable(typeof(DurableDependencyQuota))]
+[JsonSerializable(typeof(WorkflowOperation))]
+[JsonSerializable(typeof(WorkflowBatchGroup))]
+[JsonSerializable(typeof(WorkflowBatchItem))]
+[JsonSerializable(typeof(WorkflowInferenceEvidenceDocument))]
 internal sealed partial class DurableDefaultJsonContext : JsonSerializerContext;
 
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]

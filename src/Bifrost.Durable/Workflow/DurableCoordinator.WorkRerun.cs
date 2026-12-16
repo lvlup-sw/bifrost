@@ -307,8 +307,8 @@ public sealed partial class DurableCoordinator
         bool current = parent.ForkArm is not null
             ? frame is not null
             : origin is not null || run!.CurrentInvocation == original.InvocationId && run.CursorId == original.CursorId && run.NextNode == original.Node;
-        var latestLaunch = await context.Documents.Query<WorkflowSupervisorLaunch>().Where(launch => launch.WorkId == request.ParentWorkId)
-            .OrderByDescending(launch => launch.Number).FirstOrDefaultAsync(cancellationToken);
+        var latestLaunch = await Supervisor.SqlSupervisorAndBatchStore.FindLatestLaunchByWorkAsync(
+            context, request.ParentWorkId, cancellationToken);
         if (observed.CurrentOutcome.Outcome.Kind == AllocationOutcomeKind.Cancelled)
         {
             if (run is null || parent.ForkArm is not null || request.ExternalEffect is not null || latestLaunch is not null || parent.StopDecisionId is null ||

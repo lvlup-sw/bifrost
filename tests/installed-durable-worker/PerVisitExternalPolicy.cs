@@ -35,12 +35,13 @@ internal static class PerVisitExternalPolicy
         await read.OpenAsync(ct);
         async Task Parked(Guid work, bool held)
         {
-            await using var state = new NpgsqlCommand($"""
-                SELECT EXISTS(SELECT FROM {physicalPool}doc.mt_doc_workflowsupervisorlaunch
-                    WHERE (data->>'WorkId')::uuid=$1 AND (data->>'Phase')::int=1 AND (data->>'DependencyHeld')::boolean=$2)
+            await using var state = new NpgsqlCommand("""
+                SELECT EXISTS(SELECT FROM bifrost_allocation.supervisor_launch
+                    WHERE service_schema=$3 AND work_id=$1 AND phase=1 AND dependency_held=$2)
                 """, read);
             state.Parameters.AddWithValue(work);
             state.Parameters.AddWithValue(held);
+            state.Parameters.AddWithValue(physicalPool + "doc");
             while (await state.ExecuteScalarAsync(ct) is not true) await Task.Delay(25, ct);
         }
 
@@ -104,15 +105,16 @@ internal static class PerVisitExternalPolicy
         await using var dates = new NpgsqlCommand($"""
             SELECT count(*)=4 AND bool_and((v.data->>'ExternalDeadline')::timestamptz =
                 i.admitted_at + CASE WHEN i.work_id=$2 THEN interval '1 microsecond' WHEN i.work_id=$3 THEN interval '90 seconds' ELSE interval '24 seconds' END)
-                AND count(l.id)=3 AND bool_and(l.id IS NULL OR (l.data->'Request'->'DurableProgress'->>'ExternalDeadline')::timestamptz =
+                AND count(l.launch_id)=3 AND bool_and(l.launch_id IS NULL OR (l.payload->'Request'->'DurableProgress'->>'ExternalDeadline')::timestamptz =
                     (v.data->>'ExternalDeadline')::timestamptz)
             FROM bifrost_allocation.intent i JOIN {physicalPool}doc.mt_doc_workflowvisitdocument v ON v.id=i.invocation_id
-            LEFT JOIN {physicalPool}doc.mt_doc_workflowsupervisorlaunch l ON (l.data->>'WorkId')::uuid=i.work_id
+            LEFT JOIN bifrost_allocation.supervisor_launch l ON l.service_schema=$4 AND l.work_id=i.work_id
             WHERE i.pool=$1
             """, read);
         dates.Parameters.AddWithValue(physicalPool);
         dates.Parameters.AddWithValue(expired);
         dates.Parameters.AddWithValue(follower);
+        dates.Parameters.AddWithValue(physicalPool + "doc");
         if (await dates.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("The original acceptance did not pin the external deadline.");
         await recovered.StopAsync(ct);
         await producer.StopAsync(ct);
