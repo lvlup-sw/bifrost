@@ -152,13 +152,31 @@ public sealed partial class DurableCoordinator
     }
 
     // Older unbounded cursors recorded only the workflow position. Persist the recovered evidence with the decision.
-    private Task<DurableApprovalResult> ResolveApprovalAsync(
+    private async Task<DurableApprovalResult> ResolveApprovalAsync(
         WorkflowRunIdentity run, Guid cursorId, DurableApprovalOutcome outcome, WorkflowApprovalDecision? decision, Guid? wakeToken,
         Envelope? incoming, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentOutOfRangeException.ThrowIfEqual(cursorId, Guid.Empty);
-        return transactions.ExecuteScopedAsync<DurableApprovalResult>(ExecutionTransaction.Resume, cursorId, incoming,
+        if (incoming is null && transactions.FastPathEnabled)
+        {
+            var kernelResolved = await EmbeddedWorkflowKernelStore.TryResolveKernelApprovalAsync(
+                transactions,
+                activations,
+                routes,
+                run,
+                cursorId,
+                outcome,
+                decision,
+                wakeToken,
+                cancellationToken);
+            if (kernelResolved is not null)
+            {
+                return kernelResolved;
+            }
+        }
+
+        return await transactions.ExecuteScopedAsync<DurableApprovalResult>(ExecutionTransaction.Resume, cursorId, incoming,
             new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
         {
             var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct);

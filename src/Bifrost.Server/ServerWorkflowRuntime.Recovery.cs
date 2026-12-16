@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Kernel;
 using Npgsql;
 
 namespace Bifrost.Server;
@@ -809,20 +810,47 @@ public sealed partial class ServerWorkflowRuntime
         bool kernelQueueCompatible = this.allocationLimits.RelaxedPriority is null && this.allocationLimits.FairnessKey is null;
         while (!cancellationToken.IsCancellationRequested)
         {
-            var dueSleeps = await this.kernel.ClaimDueSleepsAsync(this.options.DefaultPool, 64, cancellationToken);
-            if (dueSleeps.Count == 0)
+            var dueWaits = await this.kernel.ClaimDueWaitsAsync(this.options.DefaultPool, 64, cancellationToken);
+            if (dueWaits.Count == 0)
             {
                 break;
             }
 
-            for (int i = 0; i < dueSleeps.Count; i++)
+            for (int i = 0; i < dueWaits.Count; i++)
             {
-                var due = dueSleeps[i];
+                var due = dueWaits[i];
                 var state = DeserializeStoredStateEnvelope(due.StateJson);
                 if (state is null)
                 {
                     continue;
                 }
+
+                if (due.QueueKind == WorkflowKernel.QueueKindApprovalTimeout)
+                {
+                    bool markedTimedOut = await this.TryMarkServerApprovalTimedOutAsync(due, cancellationToken);
+                    if (!markedTimedOut)
+                    {
+                        continue;
+                    }
+                }
+                else if (due.QueueKind == WorkflowKernel.QueueKindSignalTimeout)
+                {
+                    bool markedSigTimedOut = await this.TryMarkServerSignalTimedOutAsync(due, cancellationToken);
+                    if (!markedSigTimedOut)
+                    {
+                        continue;
+                    }
+                }
+
+                var evalKind = due.QueueKind switch
+                {
+                    WorkflowKernel.QueueKindSignalTimeout => BindingEvaluateKindV1.SignalTimedOut,
+                    WorkflowKernel.QueueKindApprovalTimeout => BindingEvaluateKindV1.ApprovalDecided,
+                    _ => BindingEvaluateKindV1.SleepWake,
+                };
+                object[] evalArgs = due.QueueKind == WorkflowKernel.QueueKindApprovalTimeout
+                    ? [JsonSerializer.SerializeToElement(new { outcome = "TimedOut" }, WireOptions)]
+                    : [];
 
                 var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(due.LoopsJson, WireOptions)
                     ?? new Dictionary<string, int>(StringComparer.Ordinal);
@@ -833,13 +861,13 @@ public sealed partial class ServerWorkflowRuntime
                     new BindingEvaluateItemV1
                     {
                         ItemId = Guid.CreateVersion7().ToString("N"),
-                        EvaluateKind = BindingEvaluateKindV1.SleepWake,
+                        EvaluateKind = evalKind,
                         WorkflowName = due.Run.WorkflowName,
                         WorkflowVersion = due.Run.WorkflowVersion,
                         CurrentNode = due.CurrentNode,
                         ExpectedRunRevision = due.Revision,
                         CurrentState = state,
-                        Arguments = [],
+                        Arguments = evalArgs,
                         LoopIterations = loops,
                         EvaluatedAtUtc = this.clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture),
                     },
@@ -1002,6 +1030,16 @@ public sealed partial class ServerWorkflowRuntime
                         cancellationToken);
                     if (waitingOutcome.Applied && string.Equals(transition.Status, "Waiting", StringComparison.Ordinal))
                     {
+                        await this.EnsureServerWaitCursorRegisteredAsync(
+                            due.Tenant,
+                            due.Run.WorkflowName,
+                            due.Run.WorkflowVersion,
+                            due.Run.Scope,
+                            due.Run.DeploymentId,
+                            due.Run.Generation,
+                            due.Revision + 1,
+                            transition.NextNode,
+                            cancellationToken);
                         _ = await this.DrainBufferedSignalsAsync(
                             due.Tenant,
                             due.Run.WorkflowName,
@@ -1039,11 +1077,58 @@ public sealed partial class ServerWorkflowRuntime
                 }
             }
 
-            if (dueSleeps.Count < 64)
+            if (dueWaits.Count < 64)
             {
                 break;
             }
         }
+    }
+
+    private async Task<bool> TryMarkServerApprovalTimedOutAsync(
+        WorkflowKernel.DueSleepCursor due,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            "SELECT o_status FROM bifrost_server.decide_approval_v1($1, $2, $3, $4, $5, $6, 'TimedOut', NULL, NULL, ARRAY[]::text[], NULL, false)",
+            conn,
+            tx);
+        cmd.Parameters.AddWithValue(due.CursorId);
+        cmd.Parameters.AddWithValue(due.Tenant);
+        cmd.Parameters.AddWithValue(due.Run.WorkflowName);
+        cmd.Parameters.AddWithValue(due.Run.WorkflowVersion);
+        cmd.Parameters.AddWithValue(due.Run.Scope);
+        cmd.Parameters.AddWithValue(due.Run.Generation);
+        short status = Convert.ToInt16(await cmd.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+        if (status == 1)
+        {
+            await tx.CommitAsync(cancellationToken);
+            return true;
+        }
+
+        await tx.RollbackAsync(cancellationToken);
+        return false;
+    }
+
+    private async Task<bool> TryMarkServerSignalTimedOutAsync(
+        WorkflowKernel.DueSleepCursor due,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            """
+            UPDATE bifrost_server.workflow_signal_cursor
+            SET status = 'TimedOut',
+                resolved_at = clock_timestamp()
+            WHERE cursor_id = $1
+              AND status = 'Pending'
+              AND timeout_at IS NOT NULL
+              AND clock_timestamp() >= timeout_at
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(due.CursorId);
+        return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
     private async Task RefreshServerTimedWakeHorizonAsync(CancellationToken cancellationToken)

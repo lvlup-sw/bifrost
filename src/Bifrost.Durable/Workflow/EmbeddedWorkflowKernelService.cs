@@ -198,6 +198,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     internal TimeProvider Clock => clock;
 
+    internal string? FallbackPoolName => this.controlPoolName ?? this.poolKernels.Keys.FirstOrDefault();
+
     internal void CancelActiveLease(Guid workId)
     {
         if (this.activeLeases.TryGetValue(workId, out var lease))
@@ -522,6 +524,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 case NodeKind.Branch:
                 case NodeKind.Loop:
                 case NodeKind.Sleep:
+                case NodeKind.Signal:
+                case NodeKind.Approval:
                     foreach (var edge in node.Edges)
                     {
                         if (edge?.Target is { } target && visited.Add(target))
@@ -950,15 +954,27 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         while (!cancellationToken.IsCancellationRequested)
         {
-            var dueSleeps = await poolKernel.ClaimDueSleepsAsync(poolKernel.PoolName, 64, cancellationToken);
-            if (dueSleeps.Count == 0)
+            var dueWaits = await poolKernel.ClaimDueWaitsAsync(poolKernel.PoolName, 64, cancellationToken);
+            if (dueWaits.Count == 0)
             {
                 break;
             }
 
-            for (int i = 0; i < dueSleeps.Count; i++)
+            for (int i = 0; i < dueWaits.Count; i++)
             {
-                var due = dueSleeps[i];
+                var due = dueWaits[i];
+                if (due.QueueKind == WorkflowKernel.QueueKindSignalTimeout)
+                {
+                    await this.ExpireDueKernelSignalAsync(due, cancellationToken);
+                    continue;
+                }
+
+                if (due.QueueKind == WorkflowKernel.QueueKindApprovalTimeout)
+                {
+                    await this.ExpireDueKernelApprovalAsync(due, cancellationToken);
+                    continue;
+                }
+
                 var transition = DurableCoordinator.PlanEmbeddedKernelSleepWake(
                     this.activations,
                     this.routes,
@@ -1030,6 +1046,21 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     continue;
                 }
 
+                if (transition.WaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval && transition.NextNode is not null)
+                {
+                    _ = await this.TryEnterKernelSignalOrApprovalAsync(
+                        poolKernel,
+                        due.Tenant,
+                        due.Run,
+                        due.Revision,
+                        Guid.Empty,
+                        Guid.Empty,
+                        due.RunOriginJson,
+                        transition,
+                        cancellationToken);
+                    continue;
+                }
+
                 if (transition.WakeAtUtc is { } nextWakeAt && transition.NextNode is not null)
                 {
                     Guid nextSleepCursorId = transition.PreparedInvocationId ?? Guid.CreateVersion7();
@@ -1079,11 +1110,117 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     cancellationToken);
             }
 
-            if (dueSleeps.Count < 64)
+            if (dueWaits.Count < 64)
             {
                 break;
             }
         }
+    }
+
+    private async Task ExpireDueKernelSignalAsync(WorkflowKernel.DueSleepCursor due, CancellationToken cancellationToken)
+    {
+        var transactions = rootServices.GetService<WorkflowTransactions>();
+        if (transactions is null || this.activations is null)
+        {
+            return;
+        }
+
+        var runIdentity = new WorkflowRunIdentity(
+            due.Tenant,
+            due.Run.Scope,
+            due.Run.Generation,
+            new VersionedKey(due.Run.WorkflowName, due.Run.WorkflowVersion),
+            due.Run.GraphDigest)
+        {
+            ActivationId = due.Run.DeploymentId,
+        };
+        _ = await EmbeddedWorkflowKernelStore.TryExpireKernelSignalAsync(
+            transactions,
+            this.activations,
+            this.routes,
+            runIdentity,
+            due.CursorId,
+            expectedWakeToken: null,
+            cancellationToken);
+    }
+
+    private async Task ExpireDueKernelApprovalAsync(WorkflowKernel.DueSleepCursor due, CancellationToken cancellationToken)
+    {
+        var transactions = rootServices.GetService<WorkflowTransactions>();
+        if (transactions is null || this.activations is null)
+        {
+            return;
+        }
+
+        var runIdentity = new WorkflowRunIdentity(
+            due.Tenant,
+            due.Run.Scope,
+            due.Run.Generation,
+            new VersionedKey(due.Run.WorkflowName, due.Run.WorkflowVersion),
+            due.Run.GraphDigest)
+        {
+            ActivationId = due.Run.DeploymentId,
+        };
+        _ = await EmbeddedWorkflowKernelStore.TryResolveKernelApprovalAsync(
+            transactions,
+            this.activations,
+            this.routes,
+            runIdentity,
+            due.CursorId,
+            DurableApprovalOutcome.TimedOut,
+            decision: null,
+            wakeToken: null,
+            cancellationToken);
+    }
+
+    private async Task<bool> TryEnterKernelSignalOrApprovalAsync(
+        EmbeddedPoolKernel poolKernel,
+        string tenant,
+        WorkflowKernel.Run kernelRun,
+        int expectedRevision,
+        Guid sourceWorkId,
+        Guid sourceLeaseId,
+        string? runOriginJson,
+        DurableCoordinator.EmbeddedKernelTransition transition,
+        CancellationToken cancellationToken)
+    {
+        if (this.dataSource is null || this.documentStore is null || this.activations is null)
+        {
+            return false;
+        }
+
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+        var applied = await EmbeddedWorkflowKernelStore.ApplyResolvedKernelTransitionInTxAsync(
+            conn,
+            tx,
+            this.documentStore.Options.DatabaseSchemaName,
+            poolKernel.PoolName,
+            tenant,
+            kernelRun,
+            expectedRevision,
+            sourceWorkId,
+            sourceLeaseId,
+            runOriginJson,
+            transition,
+            this.activations,
+            this.routes,
+            clock.GetUtcNow(),
+            cancellationToken);
+        if (!applied.Applied)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return false;
+        }
+
+        await tx.CommitAsync(cancellationToken);
+        var transactions = rootServices.GetService<WorkflowTransactions>();
+        if (transactions is not null)
+        {
+            EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
+        }
+
+        return true;
     }
 
     private async Task RefreshPoolTimedWakeHorizonAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
@@ -1546,6 +1683,35 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     trackedLease.InTransition = false;
                     currentGrant.ResidentPayload = next.NextPayload;
                     continue;
+                }
+
+                if (!transition.HasDispatch && transition.WaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval && transition.NextNode is not null)
+                {
+                    string originJson = JsonSerializer.Serialize(
+                        new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } pwc ? (int)pwc : null),
+                        DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+                    trackedLease.InTransition = true;
+                    bool enteredWait = await this.TryEnterKernelSignalOrApprovalAsync(
+                        poolKernel,
+                        currentGrant.Tenant,
+                        kernelRun,
+                        transition.ExpectedRunRevision,
+                        currentGrant.WorkId,
+                        currentLease.LeaseId,
+                        originJson,
+                        transition,
+                        stoppingToken);
+                    if (enteredWait)
+                    {
+                        localSlotOwned = false;
+                        poolKernel.SlotTracker.Release(1);
+                        this.TriggerTimedPoolSweep(poolKernel.PoolName);
+                        return;
+                    }
+
+                    trackedLease.InTransition = false;
+                    await this.HandleFencedKernelTransitionAsync(poolKernel, currentGrant, currentLease, kernelRun, stoppingToken);
+                    return;
                 }
 
                 if (!transition.HasDispatch && transition.WakeAtUtc is { } sleepWakeAt && transition.NextNode is not null)

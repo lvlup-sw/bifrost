@@ -17,6 +17,14 @@ using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow;
 
+internal enum KernelWaitKind : short
+{
+    None = 0,
+    Sleep = WorkflowKernel.QueueKindSleepWake,
+    Signal = WorkflowKernel.QueueKindSignalTimeout,
+    Approval = WorkflowKernel.QueueKindApprovalTimeout,
+}
+
 public sealed partial class DurableCoordinator
 {
     internal async Task<WorkflowStartResult?> TryStartProducerOnKernelAsync(
@@ -54,19 +62,49 @@ public sealed partial class DurableCoordinator
         var cursor = ResolveCursor(execution, execution.Table.Entry, state, ImmutableDictionary<string, int>.Empty);
         DispatchIntent? firstIntent = null;
         Guid? firstCursorId = null;
-        string? startSleepNode = null;
+        KernelWaitKind startWaitKind = KernelWaitKind.None;
+        string? startWaitNode = null;
         TimeSpan? startSleepDuration = null;
-        DateTimeOffset? startSleepWakeAt = null;
+        DateTimeOffset? startWaitWakeAt = null;
+        string? startSignalName = null;
+        string? startSignalSchema = null;
+        string? startApprovalGrant = null;
+        Guid? startWakeToken = null;
         string startPoolName = eligibility.Pool;
         if (cursor.Node is not null)
         {
             firstCursorId = Guid.CreateVersion7();
-            if (execution.Table.Nodes[cursor.Node] is { Kind: NodeKind.Sleep } startSleep)
+            var startNode = execution.Table.Nodes[cursor.Node];
+            if (startNode.Kind == NodeKind.Sleep)
             {
-                (TimeSpan dur, DateTimeOffset wakeAt) = ComputeSleepDurationAndWake(execution, startSleep, cursor.State, now);
-                startSleepNode = cursor.Node;
+                (TimeSpan dur, DateTimeOffset wakeAt) = ComputeSleepDurationAndWake(execution, startNode, cursor.State, now);
+                startWaitKind = KernelWaitKind.Sleep;
+                startWaitNode = cursor.Node;
                 startSleepDuration = dur;
-                startSleepWakeAt = wakeAt;
+                startWaitWakeAt = wakeAt;
+            }
+            else if (startNode.Kind == NodeKind.Signal && startNode.Signal is { } sigDef)
+            {
+                startWaitKind = KernelWaitKind.Signal;
+                startWaitNode = cursor.Node;
+                startSignalName = sigDef.SignalName;
+                startSignalSchema = sigDef.PayloadSchema;
+                if (startNode.Timeout is { } sigTimeout)
+                {
+                    startWaitWakeAt = sigTimeout < DateTimeOffset.MaxValue - now ? now + sigTimeout : DateTimeOffset.MaxValue;
+                    startWakeToken = Guid.CreateVersion7();
+                }
+            }
+            else if (startNode.Kind == NodeKind.Approval)
+            {
+                startWaitKind = KernelWaitKind.Approval;
+                startWaitNode = cursor.Node;
+                startApprovalGrant = startNode.ApprovalGrant ?? string.Empty;
+                if (startNode.Timeout is { } appTimeout)
+                {
+                    startWaitWakeAt = appTimeout < DateTimeOffset.MaxValue - now ? now + appTimeout : DateTimeOffset.MaxValue;
+                    startWakeToken = Guid.CreateVersion7();
+                }
             }
             else
             {
@@ -104,17 +142,22 @@ public sealed partial class DurableCoordinator
             inputs,
             principal.ActorId,
             grant.WorkClass,
-            cursor.Node is null ? "Succeeded" : (startSleepNode is not null ? "Waiting" : "Running"),
+            cursor.Node is null ? "Succeeded" : (startWaitNode is not null ? "Waiting" : "Running"),
             cursor.State,
             cursor.Iterations,
             firstCursorId,
             firstIntent,
             deterministicRunId: runDocumentId,
             originJson: originJson,
-            sleepNode: startSleepNode,
+            sleepNode: startWaitNode,
             sleepDuration: startSleepDuration,
-            sleepWakeAt: startSleepWakeAt,
-            targetPool: firstIntent is not null ? startPoolName : null);
+            sleepWakeAt: startWaitWakeAt,
+            targetPool: firstIntent is not null ? startPoolName : null,
+            waitKind: startWaitKind,
+            signalName: startSignalName,
+            signalPayloadSchema: startSignalSchema,
+            approvalRequiredGrant: startApprovalGrant,
+            wakeToken: startWakeToken);
         var kernelRun = new WorkflowKernel.Run(
             key.Name,
             key.Version,
@@ -122,6 +165,41 @@ public sealed partial class DurableCoordinator
             currentActivation.Manifest.Identity,
             currentActivation.Manifest.GraphDigest,
             run.Generation);
+
+        if (startWaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval)
+        {
+            bool insertedWaitStart = await EmbeddedWorkflowKernelStore.TryInsertWaitingKernelStartAsync(
+                transactions.DataSource,
+                transactions.DocumentStore.Options.DatabaseSchemaName,
+                poolKernel.PoolName,
+                principal.TenantId,
+                kernelRun,
+                deliveryKey,
+                transition,
+                cancellationToken);
+            if (!insertedWaitStart)
+            {
+                return null;
+            }
+
+            if (startWaitWakeAt is { } startDue)
+            {
+                poolKernel.RecordTimedWaitParked();
+                poolKernel.ArmLocalWakeTimer(startDue, notifyPeers: true);
+            }
+
+            return new WorkflowStartResult.Accepted(
+                new WorkflowStartReceipt(
+                    run.Tenant,
+                    run.Scope,
+                    run.Generation,
+                    job.Service,
+                    key.Name,
+                    key.Version,
+                    run.GraphDigest,
+                    run.ActivationId!),
+                false);
+        }
 
         try
         {
@@ -190,19 +268,49 @@ public sealed partial class DurableCoordinator
         var now = transactions.Clock.GetUtcNow();
         DispatchIntent? firstIntent = null;
         Guid? firstCursorId = null;
-        string? startSleepNode = null;
+        KernelWaitKind startWaitKind = KernelWaitKind.None;
+        string? startWaitNode = null;
         TimeSpan? startSleepDuration = null;
-        DateTimeOffset? startSleepWakeAt = null;
+        DateTimeOffset? startWaitWakeAt = null;
+        string? startSignalName = null;
+        string? startSignalSchema = null;
+        string? startApprovalGrant = null;
+        Guid? startWakeToken = null;
         string startPoolName = eligibility.Pool;
         if (cursor.Node is not null)
         {
             firstCursorId = Guid.CreateVersion7();
-            if (execution.Table.Nodes[cursor.Node] is { Kind: NodeKind.Sleep } startSleep)
+            var startNode = execution.Table.Nodes[cursor.Node];
+            if (startNode.Kind == NodeKind.Sleep)
             {
-                (TimeSpan dur, DateTimeOffset wakeAt) = ComputeSleepDurationAndWake(execution, startSleep, cursor.State, now);
-                startSleepNode = cursor.Node;
+                (TimeSpan dur, DateTimeOffset wakeAt) = ComputeSleepDurationAndWake(execution, startNode, cursor.State, now);
+                startWaitKind = KernelWaitKind.Sleep;
+                startWaitNode = cursor.Node;
                 startSleepDuration = dur;
-                startSleepWakeAt = wakeAt;
+                startWaitWakeAt = wakeAt;
+            }
+            else if (startNode.Kind == NodeKind.Signal && startNode.Signal is { } sigDef)
+            {
+                startWaitKind = KernelWaitKind.Signal;
+                startWaitNode = cursor.Node;
+                startSignalName = sigDef.SignalName;
+                startSignalSchema = sigDef.PayloadSchema;
+                if (startNode.Timeout is { } sigTimeout)
+                {
+                    startWaitWakeAt = sigTimeout < DateTimeOffset.MaxValue - now ? now + sigTimeout : DateTimeOffset.MaxValue;
+                    startWakeToken = Guid.CreateVersion7();
+                }
+            }
+            else if (startNode.Kind == NodeKind.Approval)
+            {
+                startWaitKind = KernelWaitKind.Approval;
+                startWaitNode = cursor.Node;
+                startApprovalGrant = startNode.ApprovalGrant ?? string.Empty;
+                if (startNode.Timeout is { } appTimeout)
+                {
+                    startWaitWakeAt = appTimeout < DateTimeOffset.MaxValue - now ? now + appTimeout : DateTimeOffset.MaxValue;
+                    startWakeToken = Guid.CreateVersion7();
+                }
             }
             else
             {
@@ -239,17 +347,22 @@ public sealed partial class DurableCoordinator
             inputs,
             ingressActor,
             workClass,
-            cursor.Node is null ? "Succeeded" : (startSleepNode is not null ? "Waiting" : "Running"),
+            cursor.Node is null ? "Succeeded" : (startWaitNode is not null ? "Waiting" : "Running"),
             cursor.State,
             cursor.Iterations,
             firstCursorId,
             firstIntent,
             deterministicRunId: runDocumentId,
             originJson: originJson,
-            sleepNode: startSleepNode,
+            sleepNode: startWaitNode,
             sleepDuration: startSleepDuration,
-            sleepWakeAt: startSleepWakeAt,
-            targetPool: firstIntent is not null ? startPoolName : null);
+            sleepWakeAt: startWaitWakeAt,
+            targetPool: firstIntent is not null ? startPoolName : null,
+            waitKind: startWaitKind,
+            signalName: startSignalName,
+            signalPayloadSchema: startSignalSchema,
+            approvalRequiredGrant: startApprovalGrant,
+            wakeToken: startWakeToken);
         var kernelRun = new WorkflowKernel.Run(
             run.Workflow.Name,
             run.Workflow.Version,
@@ -257,6 +370,31 @@ public sealed partial class DurableCoordinator
             currentActivation.Manifest.Identity,
             currentActivation.Manifest.GraphDigest,
             run.Generation);
+
+        if (startWaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval)
+        {
+            bool insertedWaitStart = await EmbeddedWorkflowKernelStore.TryInsertWaitingKernelStartAsync(
+                transactions.DataSource,
+                transactions.DocumentStore.Options.DatabaseSchemaName,
+                poolKernel.PoolName,
+                run.Tenant,
+                kernelRun,
+                operationKey: null,
+                transition,
+                cancellationToken);
+            if (!insertedWaitStart)
+            {
+                return (false, null);
+            }
+
+            if (startWaitWakeAt is { } startDue)
+            {
+                poolKernel.RecordTimedWaitParked();
+                poolKernel.ArmLocalWakeTimer(startDue, notifyPeers: true);
+            }
+
+            return (true, null);
+        }
 
         try
         {
@@ -735,9 +873,308 @@ public sealed partial class DurableCoordinator
         return (duration, wakeAt);
     }
 
-    private static EmbeddedKernelTransition? PlanResolvedKernelCursor(
-        CoordinatorExecution execution,
+    internal static void ValidateKernelSignalDelivery(
+        WorkflowActivationCatalog activations,
+        WorkflowRunIdentity runIdentity,
+        string? runOriginJson,
+        JsonElement currentState,
+        string signalName,
+        string payloadSchema,
+        JsonElement payload,
+        DateTimeOffset now)
+    {
+        var activation = activations.Find(runIdentity.ActivationId ?? string.Empty)
+            ?? throw new InvalidOperationException("The workflow activation is unavailable on this host.");
+        EmbeddedKernelRunOrigin? origin = string.IsNullOrWhiteSpace(runOriginJson)
+            ? null
+            : JsonSerializer.Deserialize(runOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+        var inputs = origin is not null
+            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            : new WorkflowActivationInputs(now, "{}");
+        WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
+        var plan = DurableActivationExecutionCache.ResolveCurrent(
+            activations,
+            activation,
+            runIdentity,
+            inputs,
+            recordedAt: now,
+            ingressActor: origin?.IngressActor);
+        var execution = new CoordinatorExecution(
+            plan.Table,
+            plan.Planner,
+            plan.Bindings,
+            plan.Activation,
+            plan.Inputs,
+            plan.IngressActor,
+            workClass);
+        var declared = ValidateDeclaredSignalContract(execution.Table, signalName, payloadSchema);
+        ValidateSignalPayload(execution, declared, currentState, signalName, payloadSchema, payload);
+    }
+
+    internal static EmbeddedKernelTransition? PlanEmbeddedKernelSignalConsumed(
+        WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
+        WorkflowRunIdentity runIdentity,
+        int expectedRevision,
+        string signalNodeKey,
+        JsonElement currentState,
+        ImmutableDictionary<string, int> currentLoops,
+        string? runOriginJson,
+        JsonElement signalPayload,
+        DateTimeOffset now)
+    {
+        var activation = activations.Find(runIdentity.ActivationId ?? string.Empty);
+        if (activation is null)
+        {
+            return null;
+        }
+
+        EmbeddedKernelRunOrigin? origin = string.IsNullOrWhiteSpace(runOriginJson)
+            ? null
+            : JsonSerializer.Deserialize(runOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+        var inputs = origin is not null
+            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            : new WorkflowActivationInputs(now, "{}");
+        WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
+        var plan = DurableActivationExecutionCache.ResolveCurrent(
+            activations,
+            activation,
+            runIdentity,
+            inputs,
+            recordedAt: now,
+            ingressActor: origin?.IngressActor);
+        if (!plan.Table.Nodes.TryGetValue(signalNodeKey, out var node) || node.Kind != NodeKind.Signal)
+        {
+            return null;
+        }
+
+        var execution = new CoordinatorExecution(
+            plan.Table,
+            plan.Planner,
+            plan.Bindings,
+            plan.Activation,
+            plan.Inputs,
+            plan.IngressActor,
+            workClass);
+        var signaledEdge = execution.Table.FindEdge(signalNodeKey, EdgeKind.Signaled)
+            ?? throw new InvalidOperationException($"Signal node '{signalNodeKey}' has no compiled Signaled edge.");
+        JsonElement nextState = execution.Bindings.Invoke(signaledEdge.Function!, [currentState, signalPayload]).Clone();
+        var cursor = ResolveCursor(execution, signaledEdge.Target, nextState, currentLoops, stateAlreadyCloned: true);
+        if (cursor.Node is null)
+        {
+            return new EmbeddedKernelTransition(
+                expectedRevision,
+                runIdentity,
+                inputs,
+                origin?.IngressActor,
+                workClass,
+                "Succeeded",
+                cursor.State,
+                cursor.Iterations,
+                nextCursorId: null,
+                nextIntent: null,
+                deterministicRunId: null,
+                originJson: null);
+        }
+
+        return PlanResolvedKernelCursor(
+            execution,
+            routes,
+            expectedRevision,
+            runIdentity,
+            inputs,
+            origin?.IngressActor,
+            workClass,
+            cursor,
+            Guid.CreateVersion7(),
+            projectedIntent: null,
+            workId: Guid.CreateVersion7(),
+            now);
+    }
+
+    internal static EmbeddedKernelTransition? PlanEmbeddedKernelSignalTimeout(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        WorkflowKernel.DueSleepCursor due,
+        DateTimeOffset now)
+    {
+        var activation = activations.Find(due.Run.DeploymentId);
+        if (activation is null)
+        {
+            return null;
+        }
+
+        var runIdentity = new WorkflowRunIdentity(
+            due.Tenant,
+            due.Run.Scope,
+            due.Run.Generation,
+            new VersionedKey(due.Run.WorkflowName, due.Run.WorkflowVersion),
+            due.Run.GraphDigest)
+        {
+            ActivationId = due.Run.DeploymentId,
+        };
+        EmbeddedKernelRunOrigin? origin = string.IsNullOrWhiteSpace(due.RunOriginJson)
+            ? null
+            : JsonSerializer.Deserialize(due.RunOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+        var inputs = origin is not null
+            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            : new WorkflowActivationInputs(now, "{}");
+        WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
+        var plan = DurableActivationExecutionCache.ResolveCurrent(
+            activations,
+            activation,
+            runIdentity,
+            inputs,
+            recordedAt: now,
+            ingressActor: origin?.IngressActor);
+        if (!plan.Table.Nodes.TryGetValue(due.CurrentNode, out var node) || node.Kind != NodeKind.Signal)
+        {
+            return null;
+        }
+
+        using var stateDoc = JsonDocument.Parse(due.StateJson);
+        JsonElement state = stateDoc.RootElement.Clone();
+        var loops = string.IsNullOrWhiteSpace(due.LoopsJson) || due.LoopsJson == "{}"
+            ? ImmutableDictionary<string, int>.Empty
+            : JsonSerializer.Deserialize(due.LoopsJson, DurableDefaultJsonContext.Default.ImmutableDictionaryStringInt32)
+                ?? ImmutableDictionary<string, int>.Empty;
+
+        var execution = new CoordinatorExecution(
+            plan.Table,
+            plan.Planner,
+            plan.Bindings,
+            plan.Activation,
+            plan.Inputs,
+            plan.IngressActor,
+            workClass);
+        var timedOutEdge = execution.Table.FindEdge(due.CurrentNode, EdgeKind.TimedOut);
+        JsonElement nextState = timedOutEdge?.Function is { } timeoutReducer
+            ? execution.Bindings.Invoke(timeoutReducer, [state]).Clone()
+            : state;
+        var cursor = ResolveCursor(execution, timedOutEdge?.Target, nextState, loops, stateAlreadyCloned: true);
+        if (cursor.Node is null)
+        {
+            string terminalStatus = timedOutEdge?.Target is not null ? "Succeeded" : "TimedOut";
+            return new EmbeddedKernelTransition(
+                due.Revision,
+                runIdentity,
+                inputs,
+                origin?.IngressActor,
+                workClass,
+                terminalStatus,
+                cursor.State,
+                cursor.Iterations,
+                nextCursorId: null,
+                nextIntent: null,
+                deterministicRunId: null,
+                originJson: null);
+        }
+
+        return PlanResolvedKernelCursor(
+            execution,
+            routes,
+            due.Revision,
+            runIdentity,
+            inputs,
+            origin?.IngressActor,
+            workClass,
+            cursor,
+            Guid.CreateVersion7(),
+            projectedIntent: null,
+            workId: Guid.CreateVersion7(),
+            now);
+    }
+
+    internal static EmbeddedKernelTransition? PlanEmbeddedKernelApprovalDecision(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        WorkflowRunIdentity runIdentity,
+        int expectedRevision,
+        string approvalNodeKey,
+        JsonElement currentState,
+        ImmutableDictionary<string, int> currentLoops,
+        string? runOriginJson,
+        DurableApprovalOutcome outcome,
+        DateTimeOffset now)
+    {
+        var activation = activations.Find(runIdentity.ActivationId ?? string.Empty);
+        if (activation is null)
+        {
+            return null;
+        }
+
+        EmbeddedKernelRunOrigin? origin = string.IsNullOrWhiteSpace(runOriginJson)
+            ? null
+            : JsonSerializer.Deserialize(runOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+        var inputs = origin is not null
+            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            : new WorkflowActivationInputs(now, "{}");
+        WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
+        var plan = DurableActivationExecutionCache.ResolveCurrent(
+            activations,
+            activation,
+            runIdentity,
+            inputs,
+            recordedAt: now,
+            ingressActor: origin?.IngressActor);
+        if (!plan.Table.Nodes.TryGetValue(approvalNodeKey, out var node) || node.Kind != NodeKind.Approval)
+        {
+            return null;
+        }
+
+        var execution = new CoordinatorExecution(
+            plan.Table,
+            plan.Planner,
+            plan.Bindings,
+            plan.Activation,
+            plan.Inputs,
+            plan.IngressActor,
+            workClass);
+        var edge = ApprovalResolution.Resolve(
+            execution.Table,
+            approvalNodeKey,
+            outcome switch
+            {
+                DurableApprovalOutcome.Approved => LocalApprovalDecision.Approved,
+                DurableApprovalOutcome.Rejected => LocalApprovalDecision.Rejected,
+                DurableApprovalOutcome.TimedOut => LocalApprovalDecision.TimedOut,
+                _ => throw new InvalidOperationException($"Unsupported approval outcome '{outcome}'."),
+            });
+        var cursor = ResolveCursor(execution, edge.Target, currentState, currentLoops);
+        if (cursor.Node is null)
+        {
+            return new EmbeddedKernelTransition(
+                expectedRevision,
+                runIdentity,
+                inputs,
+                origin?.IngressActor,
+                workClass,
+                "Succeeded",
+                cursor.State,
+                cursor.Iterations,
+                nextCursorId: null,
+                nextIntent: null,
+                deterministicRunId: null,
+                originJson: null);
+        }
+
+        return PlanResolvedKernelCursor(
+            execution,
+            routes,
+            expectedRevision,
+            runIdentity,
+            inputs,
+            origin?.IngressActor,
+            workClass,
+            cursor,
+            Guid.CreateVersion7(),
+            projectedIntent: null,
+            workId: Guid.CreateVersion7(),
+            now);
+    }
+
+    private static EmbeddedKernelTransition? TryPlanNonDispatchWaitTransition(
+        CoordinatorExecution execution,
         int expectedRunRevision,
         WorkflowRunIdentity runIdentity,
         WorkflowActivationInputs inputs,
@@ -745,13 +1182,17 @@ public sealed partial class DurableCoordinator
         WorkflowWorkClass? workClass,
         Cursor cursor,
         Guid nextCursorId,
-        DispatchIntent? projectedIntent,
-        Guid workId,
         DateTimeOffset now)
     {
-        if (cursor.Node is not null && execution.Table.Nodes[cursor.Node] is { Kind: NodeKind.Sleep } sleepNode)
+        if (cursor.Node is null)
         {
-            (TimeSpan dur, DateTimeOffset wakeAt) = ComputeSleepDurationAndWake(execution, sleepNode, cursor.State, now);
+            return null;
+        }
+
+        var targetNode = execution.Table.Nodes[cursor.Node];
+        if (targetNode.Kind == NodeKind.Sleep)
+        {
+            (TimeSpan dur, DateTimeOffset wakeAt) = ComputeSleepDurationAndWake(execution, targetNode, cursor.State, now);
             return new EmbeddedKernelTransition(
                 expectedRunRevision,
                 runIdentity,
@@ -767,7 +1208,92 @@ public sealed partial class DurableCoordinator
                 originJson: null,
                 sleepNode: cursor.Node,
                 sleepDuration: dur,
-                sleepWakeAt: wakeAt);
+                sleepWakeAt: wakeAt,
+                waitKind: KernelWaitKind.Sleep);
+        }
+
+        if (targetNode.Kind == NodeKind.Signal && targetNode.Signal is { } sigDef)
+        {
+            DateTimeOffset? timeoutAt = targetNode.Timeout is { } sigTimeout
+                ? (sigTimeout < DateTimeOffset.MaxValue - now ? now + sigTimeout : DateTimeOffset.MaxValue)
+                : null;
+            Guid? wakeToken = timeoutAt.HasValue ? Guid.CreateVersion7() : null;
+            return new EmbeddedKernelTransition(
+                expectedRunRevision,
+                runIdentity,
+                inputs,
+                ingressActor,
+                workClass,
+                "Waiting",
+                cursor.State,
+                cursor.Iterations,
+                nextCursorId,
+                nextIntent: null,
+                deterministicRunId: null,
+                originJson: null,
+                sleepNode: cursor.Node,
+                sleepWakeAt: timeoutAt,
+                waitKind: KernelWaitKind.Signal,
+                signalName: sigDef.SignalName,
+                signalPayloadSchema: sigDef.PayloadSchema,
+                wakeToken: wakeToken);
+        }
+
+        if (targetNode.Kind == NodeKind.Approval)
+        {
+            DateTimeOffset? timeoutAt = targetNode.Timeout is { } appTimeout
+                ? (appTimeout < DateTimeOffset.MaxValue - now ? now + appTimeout : DateTimeOffset.MaxValue)
+                : null;
+            Guid? wakeToken = timeoutAt.HasValue ? Guid.CreateVersion7() : null;
+            return new EmbeddedKernelTransition(
+                expectedRunRevision,
+                runIdentity,
+                inputs,
+                ingressActor,
+                workClass,
+                "Waiting",
+                cursor.State,
+                cursor.Iterations,
+                nextCursorId,
+                nextIntent: null,
+                deterministicRunId: null,
+                originJson: null,
+                sleepNode: cursor.Node,
+                sleepWakeAt: timeoutAt,
+                waitKind: KernelWaitKind.Approval,
+                approvalRequiredGrant: targetNode.ApprovalGrant ?? string.Empty,
+                wakeToken: wakeToken);
+        }
+
+        return null;
+    }
+
+    private static EmbeddedKernelTransition? PlanResolvedKernelCursor(
+        CoordinatorExecution execution,
+        DurableDispatchRoutes? routes,
+        int expectedRunRevision,
+        WorkflowRunIdentity runIdentity,
+        WorkflowActivationInputs inputs,
+        string? ingressActor,
+        WorkflowWorkClass? workClass,
+        Cursor cursor,
+        Guid nextCursorId,
+        DispatchIntent? projectedIntent,
+        Guid workId,
+        DateTimeOffset now)
+    {
+        if (TryPlanNonDispatchWaitTransition(
+            execution,
+            expectedRunRevision,
+            runIdentity,
+            inputs,
+            ingressActor,
+            workClass,
+            cursor,
+            nextCursorId,
+            now) is { } waitTransition)
+        {
+            return waitTransition;
         }
 
         var nextIntent = projectedIntent ?? Prepare(execution, runIdentity, cursor, nextCursorId);
@@ -827,25 +1353,18 @@ public sealed partial class DurableCoordinator
             }
 
             nextCursorId = expiredMutation.NextCursorId ?? Guid.CreateVersion7();
-            if (execution.Table.Nodes[cursor.Node] is { Kind: NodeKind.Sleep } fallbackSleep)
+            if (TryPlanNonDispatchWaitTransition(
+                execution,
+                expectedRunRevision,
+                runIdentity,
+                inputs,
+                ingressActor,
+                workClass,
+                cursor,
+                nextCursorId,
+                now) is { } fallbackWaitTransition)
             {
-                (TimeSpan dur, DateTimeOffset wakeAt) = ComputeSleepDurationAndWake(execution, fallbackSleep, cursor.State, now);
-                return new EmbeddedKernelTransition(
-                    expectedRunRevision,
-                    runIdentity,
-                    inputs,
-                    ingressActor,
-                    workClass,
-                    "Waiting",
-                    cursor.State,
-                    cursor.Iterations,
-                    nextCursorId,
-                    nextIntent: null,
-                    deterministicRunId: null,
-                    originJson: null,
-                    sleepNode: cursor.Node,
-                    sleepDuration: dur,
-                    sleepWakeAt: wakeAt);
+                return fallbackWaitTransition;
             }
 
             nextIntent = expiredMutation.NextIntent ?? Prepare(execution, runIdentity, cursor, nextCursorId);
@@ -907,6 +1426,11 @@ public sealed partial class DurableCoordinator
         private readonly TimeSpan? sleepDuration;
         private readonly DateTimeOffset? sleepWakeAt;
         private readonly string? targetPool;
+        private readonly KernelWaitKind waitKind;
+        private readonly string? signalName;
+        private readonly string? signalPayloadSchema;
+        private readonly string? approvalRequiredGrant;
+        private readonly Guid? wakeToken;
         private string? cachedStateJson;
         private string? cachedLoopsJson;
         private string? cachedStagedJson;
@@ -927,7 +1451,12 @@ public sealed partial class DurableCoordinator
             string? sleepNode = null,
             TimeSpan? sleepDuration = null,
             DateTimeOffset? sleepWakeAt = null,
-            string? targetPool = null)
+            string? targetPool = null,
+            KernelWaitKind waitKind = KernelWaitKind.None,
+            string? signalName = null,
+            string? signalPayloadSchema = null,
+            string? approvalRequiredGrant = null,
+            Guid? wakeToken = null)
         {
             this.expectedRunRevision = expectedRunRevision;
             this.runIdentity = runIdentity;
@@ -945,9 +1474,32 @@ public sealed partial class DurableCoordinator
             this.sleepDuration = sleepDuration;
             this.sleepWakeAt = sleepWakeAt;
             this.targetPool = targetPool;
+            this.waitKind = waitKind == KernelWaitKind.None && sleepNode is not null ? KernelWaitKind.Sleep : waitKind;
+            this.signalName = signalName;
+            this.signalPayloadSchema = signalPayloadSchema;
+            this.approvalRequiredGrant = approvalRequiredGrant;
+            this.wakeToken = wakeToken;
         }
 
+        internal WorkflowRunIdentity RunIdentity => this.runIdentity;
+
+        internal JsonElement StateElement => this.state;
+
+        internal ImmutableDictionary<string, int> LoopIterations => this.loopIterations;
+
+        internal DispatchIntent? NextIntent => this.nextIntent;
+
         internal string? TargetPool => this.targetPool;
+
+        internal KernelWaitKind WaitKind => this.waitKind;
+
+        internal string? SignalName => this.signalName;
+
+        internal string? SignalPayloadSchema => this.signalPayloadSchema;
+
+        internal string? ApprovalRequiredGrant => this.approvalRequiredGrant;
+
+        internal Guid? WakeToken => this.wakeToken;
 
         internal override int ExpectedRunRevision => this.expectedRunRevision;
 
@@ -983,12 +1535,12 @@ public sealed partial class DurableCoordinator
                     intent.OperationKey,
                     intent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)),
                 DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
-            : (this.sleepNode is not null && this.nextCursorId is { } scid && this.sleepWakeAt is { } wakeAt
+            : (this.sleepNode is not null && this.nextCursorId is { } scid
                 ? JsonSerializer.Serialize(
                     new EmbeddedKernelStagedDispatch(
                         scid,
-                        WakeAtUtc: wakeAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
-                        Duration: (this.sleepDuration ?? TimeSpan.Zero).ToString("c", CultureInfo.InvariantCulture)),
+                        WakeAtUtc: this.sleepWakeAt?.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                        Duration: this.sleepDuration is { } sd ? sd.ToString("c", CultureInfo.InvariantCulture) : null),
                     DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
                 : string.Empty);
 

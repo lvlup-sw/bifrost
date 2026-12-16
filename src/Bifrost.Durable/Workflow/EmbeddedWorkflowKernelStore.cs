@@ -85,7 +85,7 @@ internal sealed record ResolvedKernelWork(
 /// <c>workflow_checkpoint</c>, and <c>workflow_operator_event</c> for embedded readers, stop, supersede, and coexistence
 /// (#533 DR-4, DR-9, DR-10).
 /// </summary>
-internal static class EmbeddedWorkflowKernelStore
+internal static partial class EmbeddedWorkflowKernelStore
 {
     internal const string KernelRunRerunRefusalReason = "kernel-run-rerun-unsupported";
 
@@ -1911,6 +1911,8 @@ internal static class EmbeddedWorkflowKernelStore
         "Cancelled" or "Stopped" => EdgeKind.Cancelled,
         "Superseded" => EdgeKind.Superseded,
         "ReviewRequired" => EdgeKind.ReviewRequired,
+        "TimedOut" => EdgeKind.TimedOut,
+        "Rejected" => EdgeKind.Rejected,
         _ => null,
     };
 

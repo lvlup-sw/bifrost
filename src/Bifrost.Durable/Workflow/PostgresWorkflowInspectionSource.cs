@@ -423,7 +423,24 @@ internal sealed class PostgresWorkflowInspectionSource(
                     .ToListAsync(cancellationToken);
         }
 
-        return docs.Select(MapApproval).ToArray();
+        var kernelDocs = await EmbeddedWorkflowKernelStore.ReadKernelApprovalsAsync(
+            dataSource,
+            documents.Options.DatabaseSchemaName,
+            tenant,
+            includeResolved,
+            maxApprovals,
+            cancellationToken);
+        if (kernelDocs.Count == 0)
+        {
+            return docs.Select(MapApproval).ToArray();
+        }
+
+        return docs
+            .Concat(kernelDocs)
+            .OrderByDescending(static doc => doc.OpenedAt)
+            .Take(maxApprovals)
+            .Select(MapApproval)
+            .ToArray();
     }
 
     /// <inheritdoc/>
@@ -437,7 +454,12 @@ internal sealed class PostgresWorkflowInspectionSource(
         }
 
         await using var session = documents.QuerySession();
-        var doc = await session.LoadAsync<WorkflowApprovalDocument>(cursorId, cancellationToken);
+        var doc = await session.LoadAsync<WorkflowApprovalDocument>(cursorId, cancellationToken)
+            ?? await EmbeddedWorkflowKernelStore.TryFindKernelApprovalDocumentAsync(
+                dataSource,
+                documents.Options.DatabaseSchemaName,
+                cursorId,
+                cancellationToken);
         return doc is null ? null : MapApproval(doc);
     }
 
@@ -451,7 +473,12 @@ internal sealed class PostgresWorkflowInspectionSource(
         CancellationToken cancellationToken = default)
     {
         await using var session = documents.QuerySession();
-        var doc = await session.LoadAsync<WorkflowApprovalDocument>(cursorId, cancellationToken);
+        var doc = await session.LoadAsync<WorkflowApprovalDocument>(cursorId, cancellationToken)
+            ?? await EmbeddedWorkflowKernelStore.TryFindKernelApprovalDocumentAsync(
+                dataSource,
+                documents.Options.DatabaseSchemaName,
+                cursorId,
+                cancellationToken);
         if (doc is null)
         {
             return null;

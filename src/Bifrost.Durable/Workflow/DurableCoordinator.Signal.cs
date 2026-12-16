@@ -143,7 +143,7 @@ public static class DurableSignalTimeoutHandler
 public sealed partial class DurableCoordinator
 {
     /// <summary>Delivers an external signal to a workflow run under the generation lock, consuming an active signal cursor or buffering early arrivals in FIFO order.</summary>
-    public Task<DurableSignalDeliveryResult> DeliverSignalAsync(
+    public async Task<DurableSignalDeliveryResult> DeliverSignalAsync(
         WorkflowRunIdentity run,
         WorkflowSignal signal,
         JsonElement payload,
@@ -161,8 +161,25 @@ public sealed partial class DurableCoordinator
             throw new ArgumentException("Signal payload must be a defined JSON value.", nameof(payload));
         }
 
+        if (transactions.FastPathEnabled)
+        {
+            var kernelDelivered = await EmbeddedWorkflowKernelStore.TryDeliverKernelSignalAsync(
+                transactions,
+                activations,
+                routes,
+                run,
+                signal,
+                payload,
+                actor,
+                cancellationToken);
+            if (kernelDelivered is not null)
+            {
+                return kernelDelivered;
+            }
+        }
+
         Guid deliveryDocId = WorkflowBufferedSignalDocument.Key(run, signalName, deliveryId);
-        return transactions.ExecuteScopedAsync<DurableSignalDeliveryResult>(
+        return await transactions.ExecuteScopedAsync<DurableSignalDeliveryResult>(
             ExecutionTransaction.Resume,
             deliveryDocId,
             null,
@@ -313,7 +330,7 @@ public sealed partial class DurableCoordinator
     }
 
     /// <summary>Expires an active signal wait cursor once its recorded PostgreSQL deadline is reached.</summary>
-    public Task<DurableSignalTimeoutResult> ExpireSignalAsync(
+    public async Task<DurableSignalTimeoutResult> ExpireSignalAsync(
         DurableSignalTimeout message,
         Envelope? incoming = null,
         CancellationToken cancellationToken = default)
@@ -326,7 +343,23 @@ public sealed partial class DurableCoordinator
         var run = message.Run;
         var cursorId = message.CursorId;
         var wakeToken = message.WakeToken;
-        return transactions.ExecuteScopedAsync<DurableSignalTimeoutResult>(
+        if (incoming is null && transactions.FastPathEnabled)
+        {
+            var kernelExpired = await EmbeddedWorkflowKernelStore.TryExpireKernelSignalAsync(
+                transactions,
+                activations,
+                routes,
+                run,
+                cursorId,
+                wakeToken,
+                cancellationToken);
+            if (kernelExpired is not null)
+            {
+                return kernelExpired;
+            }
+        }
+
+        return await transactions.ExecuteScopedAsync<DurableSignalTimeoutResult>(
             ExecutionTransaction.Resume,
             cursorId,
             incoming,

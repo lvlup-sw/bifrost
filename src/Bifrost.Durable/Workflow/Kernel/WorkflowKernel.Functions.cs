@@ -149,10 +149,16 @@ internal abstract partial class WorkflowKernel
         "o_generation, o_revision, o_current_node, o_effect_scope, o_state, o_loops, o_staged, o_run_origin " +
         "FROM bifrost_server.claim_due_sleeps_v1($1, $2, $3, $4, $5)";
 
+    /// <summary>Leases due sleep, signal-timeout, and approval-timeout cursors in-place on <c>bifrost_server.workflow_queue</c>.</summary>
+    internal const string ClaimDueWaitsCallSql =
+        "SELECT o_queue_kind, o_tenant, o_wf_name, o_wf_ver, o_scope, o_invocation_id, o_deployment_id, o_graph_digest, " +
+        "o_generation, o_revision, o_current_node, o_effect_scope, o_state_json, o_loops_json, o_staged_json, o_origin_json " +
+        "FROM bifrost_server.claim_due_waits_v1($1, $2, $3, $4, $5)";
+
     /// <summary>Advances a waiting run after a due sleep or external wait into settlement, another wait, or a dispatch step.</summary>
     internal const string AdvanceWaitingRunCallSql =
         "SELECT o_applied, o_admitted, o_taken_at, o_expires_at FROM bifrost_server.advance_waiting_run_v1(" +
-        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)";
+        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)";
 
     internal const short QueueKindStart = 0;
 
@@ -161,6 +167,10 @@ internal abstract partial class WorkflowKernel
     internal const short QueueKindSleepWake = 2;
 
     internal const short QueueKindResumedContinuation = 3;
+
+    internal const short QueueKindSignalTimeout = 4;
+
+    internal const short QueueKindApprovalTimeout = 5;
 
     /// <summary>The result kind of a finished run in <see cref="AdvanceLeasesCallSql"/>.</summary>
     internal const short SlotResultFinish = 1;
