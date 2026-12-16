@@ -215,7 +215,20 @@ public sealed partial class ServerWorkflowRuntime
             poolSeed.Parameters.AddWithValue(relaxedStripes);
             poolSeed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = fairnessPending });
             poolSeed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = fairnessConcurrency });
-            await poolSeed.ExecuteNonQueryAsync(cancellationToken);
+            if (await poolSeed.ExecuteNonQueryAsync(cancellationToken) == 0)
+            {
+                poolSeed.CommandText = """
+                    SELECT (virtual_policy, relaxed_version, relaxed_sizing_input, relaxed_explicit,
+                            relaxed_stripes, fairness_pending, fairness_concurrency)
+                        IS NOT DISTINCT FROM ($4, $5, $6, $7, $8, $9, $10)
+                    FROM bifrost_allocation.pool WHERE pool = $1
+                    """;
+                if (await poolSeed.ExecuteScalarAsync(cancellationToken) is not true)
+                {
+                    throw new InvalidOperationException(
+                        $"Pool '{defaultPool}' has a different stored dispatch topology. Restore the configured limits or use a new pool.");
+                }
+            }
         }
     }
 

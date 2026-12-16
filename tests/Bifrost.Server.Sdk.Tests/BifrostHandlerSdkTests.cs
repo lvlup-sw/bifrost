@@ -958,20 +958,21 @@ public sealed class BifrostHandlerSdkTests
             resolveLateServerUri: null);
 
         using var client = CreateHttp2Client(worker.BaseUri);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var pipe = new System.IO.Pipelines.Pipe();
         using var req = new HttpRequestMessage(HttpMethod.Post, "/bifrost/v1/steps:session")
         {
             Version = HttpVersion.Version20,
             VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-            Content = new PipeDuplexTestContent(pipe.Reader),
+            Content = new PipeDuplexTestContent(pipe.Reader, deadline.Token),
         };
 
         async Task WriteCommandLineAsync<T>(T cmd)
         {
             byte[] line = JsonSerializer.SerializeToUtf8Bytes(cmd, WireOptions);
-            await pipe.Writer.WriteAsync(line);
-            await pipe.Writer.WriteAsync("\n"u8.ToArray());
-            await pipe.Writer.FlushAsync();
+            await pipe.Writer.WriteAsync(line, deadline.Token);
+            await pipe.Writer.WriteAsync("\n"u8.ToArray(), deadline.Token);
+            await pipe.Writer.FlushAsync(deadline.Token);
         }
 
         await WriteCommandLineAsync(new StepExecuteRequestV1
@@ -991,14 +992,14 @@ public sealed class BifrostHandlerSdkTests
             Input = JsonSerializer.SerializeToElement(new OrderInput(10), WireOptions),
         });
 
-        using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
         try
         {
+            using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             await Assert.That(resp.StatusCode).IsEqualTo(HttpStatusCode.OK);
-            await using var respStream = await resp.Content.ReadAsStreamAsync();
+            await using var respStream = await resp.Content.ReadAsStreamAsync(deadline.Token);
             using var reader = new StreamReader(respStream);
 
-            string? line1 = await reader.ReadLineAsync();
+            string? line1 = await reader.ReadLineAsync(deadline.Token);
             await Assert.That(line1).IsNotNull();
             var frame1 = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(line1!, WireOptions)!;
             await Assert.That(frame1.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
@@ -1041,7 +1042,7 @@ public sealed class BifrostHandlerSdkTests
                 },
             });
 
-            string? line2 = await reader.ReadLineAsync();
+            string? line2 = await reader.ReadLineAsync(deadline.Token);
             await Assert.That(line2).IsNotNull();
             var frame2 = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(line2!, WireOptions)!;
             await Assert.That(frame2.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
@@ -1065,7 +1066,7 @@ public sealed class BifrostHandlerSdkTests
                 ExpectedRunRevision = 2,
             });
 
-            string? line3 = await reader.ReadLineAsync();
+            string? line3 = await reader.ReadLineAsync(deadline.Token);
             await Assert.That(line3).IsNotNull();
             var frame3 = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(line3!, WireOptions)!;
             await Assert.That(frame3.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
@@ -1088,14 +1089,14 @@ public sealed class BifrostHandlerSdkTests
                 Input = JsonSerializer.SerializeToElement(new OrderInput(21), WireOptions),
             });
 
-            string? line4 = await reader.ReadLineAsync();
+            string? line4 = await reader.ReadLineAsync(deadline.Token);
             await Assert.That(line4).IsNotNull();
             var frame4 = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(line4!, WireOptions)!;
             await Assert.That(frame4.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
             await Assert.That(JsonSerializer.Deserialize<OrderOutput>((JsonElement)frame4.Result!, WireOptions)!.FinalTotal).IsEqualTo(42);
 
             await pipe.Writer.CompleteAsync();
-            string? eofLine = await reader.ReadLineAsync();
+            string? eofLine = await reader.ReadLineAsync(deadline.Token);
             await Assert.That(eofLine).IsNull();
         }
         finally
@@ -1104,7 +1105,7 @@ public sealed class BifrostHandlerSdkTests
         }
     }
 
-    private sealed class PipeDuplexTestContent(System.IO.Pipelines.PipeReader reader) : HttpContent
+    private sealed class PipeDuplexTestContent(System.IO.Pipelines.PipeReader reader, CancellationToken token) : HttpContent
     {
         protected override bool TryComputeLength(out long length)
         {
@@ -1118,13 +1119,13 @@ public sealed class BifrostHandlerSdkTests
             {
                 while (true)
                 {
-                    var read = await reader.ReadAsync();
+                    var read = await reader.ReadAsync(token);
                     foreach (var seg in read.Buffer)
                     {
-                        await stream.WriteAsync(seg);
+                        await stream.WriteAsync(seg, token);
                     }
 
-                    await stream.FlushAsync();
+                    await stream.FlushAsync(token);
                     reader.AdvanceTo(read.Buffer.End);
                     if (read.IsCompleted)
                     {
