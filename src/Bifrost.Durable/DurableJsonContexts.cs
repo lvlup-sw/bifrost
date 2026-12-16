@@ -70,9 +70,11 @@ internal sealed record ArtifactRegistrationIdentityPayload(
 
 internal sealed record EmbeddedKernelStagedDispatch(
     [property: JsonPropertyName("c")] Guid CursorId,
-    [property: JsonPropertyName("i")] Guid InvocationId,
-    [property: JsonPropertyName("k")] string OperationKey,
-    [property: JsonPropertyName("u")] string DeadlineUtc);
+    [property: JsonPropertyName("i"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid InvocationId = default,
+    [property: JsonPropertyName("k"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OperationKey = null,
+    [property: JsonPropertyName("u"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeadlineUtc = null,
+    [property: JsonPropertyName("w"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WakeAtUtc = null,
+    [property: JsonPropertyName("d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Duration = null);
 
 internal sealed record EmbeddedKernelRunOrigin(
     [property: JsonPropertyName("c")] DateTimeOffset CapturedAt,

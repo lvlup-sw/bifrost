@@ -76,13 +76,14 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
          AND wr.scope = wq.scope
         LEFT JOIN bifrost_server.workflow_checkpoint AS cp
           ON cp.run_id = wr.run_id
-         AND cp.revision = 1
+         AND cp.revision = wr.revision
         WHERE wr.service_schema = $1
+          AND wq.queue_kind IN (0, 3)
           AND wr.status = 'Running'
           AND wr.active_work_id IS NULL
           AND wr.lease_id IS NULL
-          AND wr.generation = 1
-          AND wr.revision = 1
+          AND wr.generation >= 1
+          AND wr.revision >= 1
           AND wr.staged_dispatch->>'u' IS NOT NULL
           AND pg_input_is_valid(wr.staged_dispatch->>'u', 'timestamptz')
           AND (wr.staged_dispatch->>'u')::timestamptz <= $2
@@ -100,11 +101,12 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
               AND wq.workflow_name = $4
               AND wq.workflow_version = $5
               AND wq.scope = $6
+              AND wq.queue_kind IN (0, 3)
             RETURNING wq.invocation_id
         ),
         settled_run AS (
             UPDATE bifrost_server.workflow_run AS wr
-            SET revision = 2,
+            SET revision = wr.revision + 1,
                 status = $7,
                 current_node = NULL,
                 current_effect_scope = NULL,
@@ -122,14 +124,12 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
               AND wr.status = 'Running'
               AND wr.active_work_id IS NULL
               AND wr.lease_id IS NULL
-              AND wr.generation = 1
-              AND wr.revision = 1
-            RETURNING wr.run_id, wr.updated_at
+            RETURNING wr.run_id, wr.generation, wr.revision, wr.updated_at
         ),
         terminal_cp AS (
             INSERT INTO bifrost_server.workflow_checkpoint
                 (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-            SELECT sr.run_id, 2, 1, NULL, NULL, $9::jsonb, $10::jsonb, NULL, sr.updated_at
+            SELECT sr.run_id, sr.revision, sr.generation, NULL, NULL, $9::jsonb, $10::jsonb, NULL, sr.updated_at
             FROM settled_run AS sr
         )
         SELECT EXISTS (SELECT 1 FROM settled_run)

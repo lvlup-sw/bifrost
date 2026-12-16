@@ -147,6 +147,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         internal virtual string? RunOriginJson => null;
 
+        internal virtual DateTimeOffset? WakeAtUtc => null;
+
         internal abstract TPayload CreatePayload(Run run, int revision, Guid invocationId, Guid effectId, string effectScope);
 
         internal abstract AllocationRequest BuildAllocation(string tenant, Run run, int revision, string effectScope);
@@ -170,26 +172,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     /// run rows in <c>bifrost_server.workflow_queue</c> instead of spilling carrier intents to the allocator (#533 DR-6).
     /// </summary>
     internal bool QueueDeniedStarts { get; set; }
-
-    private int pendingQueuedStarts;
-
-    internal void RecordQueuedStartsClaimed(int count)
-    {
-        if (count <= 0)
-        {
-            return;
-        }
-
-        while (true)
-        {
-            int current = Volatile.Read(ref this.pendingQueuedStarts);
-            int next = count >= current ? 0 : current - count;
-            if (Interlocked.CompareExchange(ref this.pendingQueuedStarts, next, current) == current)
-            {
-                return;
-            }
-        }
-    }
 
     private const string BatchUpdateContinuationsUnnestSql = """
         WITH input AS MATERIALIZED (

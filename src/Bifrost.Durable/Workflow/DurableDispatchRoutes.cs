@@ -566,14 +566,23 @@ public sealed class DurableDispatchRoutes
         }
     }
 
+    internal static bool IsKernelTimedRetriesEnabled(IServiceProvider services)
+    {
+        var options = services.GetService<DurableWorkflowOptions>();
+        return options?.UseWorkflowKernel == true &&
+            services.GetService<Bifrost.Durable.Workflow.Recovery.RecoveryRuntimeSession>() is null &&
+            services.GetService<ITransactionObserver>() is null;
+    }
+
     internal string[] DirectPoolsFor(
         IReadOnlySet<string> graphs,
         IsolatedWorkerLaunchers? customLaunchers,
         bool recoveryEnabled,
         WorkflowActivationCatalog? activations,
-        bool customEffectReconciler = false) =>
+        bool customEffectReconciler = false,
+        bool kernelTimedRetries = false) =>
         this.PoolsFor(graphs)
-            .Where(pool => !this.PoolRequiresSupervision(pool, customLaunchers, recoveryEnabled, activations, customEffectReconciler))
+            .Where(pool => !this.PoolRequiresSupervision(pool, customLaunchers, recoveryEnabled, activations, customEffectReconciler, kernelTimedRetries))
             .ToArray();
 
     internal string[] SupervisedPoolsFor(
@@ -581,9 +590,10 @@ public sealed class DurableDispatchRoutes
         IsolatedWorkerLaunchers? customLaunchers,
         bool recoveryEnabled,
         WorkflowActivationCatalog? activations,
-        bool customEffectReconciler = false) =>
+        bool customEffectReconciler = false,
+        bool kernelTimedRetries = false) =>
         this.PoolsFor(graphs)
-            .Where(pool => this.PoolRequiresSupervision(pool, customLaunchers, recoveryEnabled, activations, customEffectReconciler))
+            .Where(pool => this.PoolRequiresSupervision(pool, customLaunchers, recoveryEnabled, activations, customEffectReconciler, kernelTimedRetries))
             .ToArray();
 
     internal bool PoolRequiresSupervision(
@@ -591,7 +601,8 @@ public sealed class DurableDispatchRoutes
         IsolatedWorkerLaunchers? customLaunchers,
         bool recoveryEnabled,
         WorkflowActivationCatalog? activations,
-        bool customEffectReconciler = false)
+        bool customEffectReconciler = false,
+        bool kernelTimedRetries = false)
     {
         if (recoveryEnabled)
         {
@@ -605,7 +616,7 @@ public sealed class DurableDispatchRoutes
                 continue;
             }
 
-            if (this.RequiresSupervision(key, route, customLaunchers, activations, customEffectReconciler))
+            if (this.RequiresSupervision(key, route, customLaunchers, activations, customEffectReconciler, kernelTimedRetries))
             {
                 return true;
             }
@@ -619,7 +630,8 @@ public sealed class DurableDispatchRoutes
         DurableJobRoute route,
         IsolatedWorkerLaunchers? customLaunchers,
         WorkflowActivationCatalog? activations,
-        bool customEffectReconciler = false)
+        bool customEffectReconciler = false,
+        bool kernelTimedRetries = false)
     {
         if (route.Batch is not null
             || route.LaunchSpend is not null
@@ -640,7 +652,7 @@ public sealed class DurableDispatchRoutes
             {
                 if (string.Equals(activation.Manifest.GraphDigest, key.Graph, StringComparison.Ordinal)
                     && (InferenceCompletion.RequiresEvidence(activation.Manifest, key.Job)
-                        || HasAuthoredRetry(activation, key.Job, customEffectReconciler)))
+                        || HasAuthoredRetry(activation, key.Job, customEffectReconciler, kernelTimedRetries)))
                 {
                     return true;
                 }
@@ -652,10 +664,13 @@ public sealed class DurableDispatchRoutes
 
     /// <summary>
     /// Finds an authored retry for the job that still requires supervisor parking or custom effect reconciliation.
-    /// Zero-delay retries run in-place on direct pools unless a custom non-journal reconciler is registered; timed
-    /// retries remain supervised so parked waits release their tenant place.
+    /// When the workflow kernel is active, timed retries release their tenant place directly via <c>workflow_queue</c>.
     /// </summary>
-    private static bool HasAuthoredRetry(WorkflowActivation activation, VersionedKey job, bool customEffectReconciler)
+    private static bool HasAuthoredRetry(
+        WorkflowActivation activation,
+        VersionedKey job,
+        bool customEffectReconciler,
+        bool kernelTimedRetries)
     {
         foreach (var workflow in activation.Coordinator.Workflows)
         {
@@ -669,7 +684,7 @@ public sealed class DurableDispatchRoutes
                 if (node.Dispatch is { } dispatch &&
                     dispatch.Job == job &&
                     node.Retry is { MaxAttempts: > 1 } retry &&
-                    (customEffectReconciler || retry.Delay.Ticks > 0))
+                    (customEffectReconciler || (!kernelTimedRetries && retry.Delay.Ticks > 0)))
                 {
                     return true;
                 }

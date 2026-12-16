@@ -11,6 +11,40 @@ namespace Bifrost.Durable.Workflow.Kernel;
 
 internal abstract partial class WorkflowKernel
 {
+    private protected int pendingQueuedStarts;
+    private protected int pendingTimedWaits;
+
+    internal void RecordTimedWaitParked() => Interlocked.Increment(ref this.pendingTimedWaits);
+
+    internal void RecordQueuedWaiterAdded() => Interlocked.Increment(ref this.pendingQueuedStarts);
+
+    internal bool HasPotentialQueuedWaiters =>
+        Volatile.Read(ref this.pendingQueuedStarts) > 0 || Volatile.Read(ref this.pendingTimedWaits) > 0;
+
+    internal void ClearPotentialTimedWaits() => Volatile.Write(ref this.pendingTimedWaits, 0);
+
+    internal void RecordQueuedStartsClaimed(int count)
+    {
+        if (count <= 0)
+        {
+            return;
+        }
+
+        while (true)
+        {
+            int current = Volatile.Read(ref this.pendingQueuedStarts);
+            int next = count >= current ? 0 : current - count;
+            if (Interlocked.CompareExchange(ref this.pendingQueuedStarts, next, current) == current)
+            {
+                return;
+            }
+        }
+    }
+
+    protected virtual void OnTimedWaitScheduled(string pool, DateTimeOffset wakeAtUtc)
+    {
+    }
+
     private const string RotateKernelLeaseForRetrySql = """
         UPDATE bifrost_server.workflow_run
         SET lease_id = $7,
@@ -226,7 +260,7 @@ internal abstract partial class WorkflowKernel
             takenAt,
             new AllocationLease(workId, leaseId, expiresAt, this.SerializeCarrierStubPayload(workflowName, workflowVersion)))
         {
-            RecoveredAttempt = recovered ? attempt : null,
+            RecoveredAttempt = recovered || attempt > 0 ? attempt : null,
             KernelLease = true,
         };
         return new RecoveredStep(
@@ -301,5 +335,267 @@ internal abstract partial class WorkflowKernel
         cmd.Parameters.AddWithValue(lease.LeaseId);
         cmd.Parameters.AddWithValue(recheckAt);
         return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    internal sealed record DueSleepCursor(
+        string Tenant,
+        Run Run,
+        Guid CursorId,
+        int Revision,
+        string CurrentNode,
+        string? EffectScope,
+        string StateJson,
+        string LoopsJson,
+        string? StagedJson,
+        string? RunOriginJson);
+
+    internal sealed record WaitingAdvanceOutcome(
+        bool Applied,
+        bool Admitted,
+        DateTimeOffset? TakenAt,
+        DateTimeOffset? ExpiresAt);
+
+    private const string ReadEarliestDueWakeSql = """
+        SELECT MIN(wq.not_before)
+        FROM bifrost_server.workflow_queue AS wq
+        WHERE wq.pool = $1
+          AND wq.not_before IS NOT NULL
+        """;
+
+    internal async ValueTask<DateTimeOffset?> ReadEarliestDueWakeAsync(string pool, CancellationToken cancellationToken)
+    {
+        await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(ReadEarliestDueWakeSql, conn);
+        cmd.Parameters.AddWithValue(pool);
+        return await cmd.ExecuteScalarAsync(cancellationToken) switch
+        {
+            DateTimeOffset dto => dto,
+            DateTime dt => new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
+            _ => null,
+        };
+    }
+
+    internal async ValueTask<bool> TryParkRetryBackoffAsync(
+        AllocatedWorkGrant grant,
+        AllocationLease lease,
+        Run run,
+        int expectedRevision,
+        string targetPool,
+        DateTimeOffset wakeAtUtc,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(ParkTimedWaitCallSql, conn);
+        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = [0] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [targetPool] });
+        cmd.Parameters.Add(new NpgsqlParameter<short[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Smallint, TypedValue = [QueueKindRetryBackoff] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [grant.Tenant] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [run.WorkflowName] });
+        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = [run.WorkflowVersion] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [run.Scope] });
+        cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint, TypedValue = [run.Generation] });
+        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = [expectedRevision] });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid?[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = [grant.WorkId] });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid?[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = [lease.LeaseId] });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = [grant.InvocationId] });
+        cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.TimestampTz, TypedValue = [wakeAtUtc] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [string.Empty] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [string.Empty] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = ["{}"] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = ["{}"] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [string.Empty] });
+        cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        bool parked = await reader.ReadAsync(cancellationToken);
+        if (parked)
+        {
+            this.RecordTimedWaitParked();
+            this.OnTimedWaitScheduled(targetPool, wakeAtUtc);
+        }
+
+        return parked;
+    }
+
+    internal async ValueTask<bool> TryParkSleepAsync(
+        string tenant,
+        Run run,
+        int expectedRevision,
+        Guid? workId,
+        Guid? prevLeaseId,
+        Guid sleepCursorId,
+        string targetPool,
+        DateTimeOffset wakeAtUtc,
+        string nextNode,
+        string nextEffectScope,
+        string stateJson,
+        string loopsJson,
+        string stagedJson,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(ParkTimedWaitCallSql, conn);
+        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = [0] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [targetPool] });
+        cmd.Parameters.Add(new NpgsqlParameter<short[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Smallint, TypedValue = [QueueKindSleepWake] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [tenant] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [run.WorkflowName] });
+        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = [run.WorkflowVersion] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [run.Scope] });
+        cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint, TypedValue = [run.Generation] });
+        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = [expectedRevision] });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid?[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = [workId] });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid?[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = [prevLeaseId] });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = [sleepCursorId] });
+        cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.TimestampTz, TypedValue = [wakeAtUtc] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [nextNode] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [nextEffectScope] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [stateJson] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [loopsJson] });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [stagedJson] });
+        cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        bool parked = await reader.ReadAsync(cancellationToken);
+        if (parked)
+        {
+            this.RecordTimedWaitParked();
+            this.OnTimedWaitScheduled(targetPool, wakeAtUtc);
+        }
+
+        return parked;
+    }
+
+    internal async Task<List<DueSleepCursor>> ClaimDueSleepsAsync(
+        string pool,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var items = new List<DueSleepCursor>();
+        if (limit <= 0)
+        {
+            return items;
+        }
+
+        await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(ClaimDueSleepsCallSql, conn);
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pool });
+        cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
+        cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = limit });
+        cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = this.ServiceSchema });
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            string tenant = reader.GetString(0);
+            string wfName = reader.GetString(1);
+            int wfVer = reader.GetInt32(2);
+            string scope = reader.GetString(3);
+            Guid cursorId = reader.GetGuid(4);
+            string depId = reader.GetString(5);
+            string graphDigest = reader.GetString(6);
+            long generation = reader.GetInt64(7);
+            int revision = reader.GetInt32(8);
+            string currentNode = reader.GetString(9);
+            string? effectScope = await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10);
+            string stateJson = reader.GetString(11);
+            string loopsJson = reader.GetString(12);
+            string? stagedJson = await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13);
+            string? runOriginJson = await reader.IsDBNullAsync(14, cancellationToken) ? null : reader.GetString(14);
+            items.Add(new DueSleepCursor(
+                tenant,
+                new Run(wfName, wfVer, scope, depId, graphDigest, generation),
+                cursorId,
+                revision,
+                currentNode,
+                effectScope,
+                stateJson,
+                loopsJson,
+                stagedJson,
+                runOriginJson));
+        }
+
+        return items;
+    }
+
+    internal async ValueTask<WaitingAdvanceOutcome> AdvanceWaitingRunAsync(
+        string tenant,
+        Run run,
+        int expectedRevision,
+        string status,
+        string? nextNode,
+        string? effectScope,
+        string stateJson,
+        string loopsJson,
+        string? stagedJson,
+        string targetPool,
+        Guid invocationId,
+        DateTimeOffset? wakeAtUtc,
+        bool canDirect,
+        bool allowDirectLease,
+        Guid workId,
+        Guid leaseId,
+        WorkflowPendingLimits pendingLimits,
+        AllocationLimits allocationLimits,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(AdvanceWaitingRunCallSql, conn);
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = tenant });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = run.WorkflowName });
+        cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = run.WorkflowVersion });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = run.Scope });
+        cmd.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, TypedValue = run.Generation });
+        cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = expectedRevision });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = status });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = nextNode ?? string.Empty });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = effectScope ?? string.Empty });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = stateJson });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = loopsJson });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = stagedJson ?? string.Empty });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = targetPool });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = invocationId });
+        cmd.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz,
+            Value = wakeAtUtc is { } due ? due : DBNull.Value,
+        });
+        cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean, TypedValue = canDirect });
+        cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean, TypedValue = allowDirectLease });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = workId });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = leaseId });
+        cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = pendingLimits.Pool });
+        cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = pendingLimits.PerTenant });
+        cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = allocationLimits.Pool });
+        cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = allocationLimits.PerTenant });
+        cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = this.VirtualPolicy });
+        cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return new WaitingAdvanceOutcome(false, false, null, null);
+        }
+
+        bool applied = reader.GetBoolean(0);
+        bool admitted = reader.GetBoolean(1);
+        DateTimeOffset? takenAt = await reader.IsDBNullAsync(2, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
+        DateTimeOffset? expiresAt = await reader.IsDBNullAsync(3, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
+        if (applied)
+        {
+            if (wakeAtUtc is { } nextWake)
+            {
+                this.RecordTimedWaitParked();
+                this.OnTimedWaitScheduled(targetPool, nextWake);
+            }
+            else if (!admitted && status == "Running" && !string.IsNullOrEmpty(nextNode) && canDirect)
+            {
+                this.RecordQueuedWaiterAdded();
+            }
+        }
+
+        return new WaitingAdvanceOutcome(applied, admitted, takenAt, expiresAt);
     }
 }

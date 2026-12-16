@@ -70,7 +70,8 @@ internal sealed partial class DirectStepExecutionService(
         bool recoveryEnabled = rootServices.GetService<RecoveryRuntimeSession>() is not null;
         var activations = rootServices.GetService<WorkflowActivationCatalog>();
         bool customEffectReconciler = DurableDispatchRoutes.HasCustomWorkerEffectReconciler(rootServices);
-        string[] pools = routes.DirectPoolsFor(graphs, customLaunchers, recoveryEnabled, activations, customEffectReconciler);
+        bool kernelTimedRetries = DurableDispatchRoutes.IsKernelTimedRetriesEnabled(rootServices);
+        string[] pools = routes.DirectPoolsFor(graphs, customLaunchers, recoveryEnabled, activations, customEffectReconciler, kernelTimedRetries);
         if (pools.Length == 0)
         {
             return Task.CompletedTask;
@@ -118,7 +119,8 @@ internal sealed partial class DirectStepExecutionService(
         bool recoveryEnabled = rootServices.GetService<RecoveryRuntimeSession>() is not null;
         var activations = rootServices.GetService<WorkflowActivationCatalog>();
         bool customEffectReconciler = DurableDispatchRoutes.HasCustomWorkerEffectReconciler(rootServices);
-        string[] pools = routes.DirectPoolsFor(graphs, customLaunchers, recoveryEnabled, activations, customEffectReconciler);
+        bool kernelTimedRetries = DurableDispatchRoutes.IsKernelTimedRetriesEnabled(rootServices);
+        string[] pools = routes.DirectPoolsFor(graphs, customLaunchers, recoveryEnabled, activations, customEffectReconciler, kernelTimedRetries);
         if (pools.Length == 0)
         {
             return;
@@ -339,6 +341,11 @@ internal sealed partial class DirectStepExecutionService(
                         continue;
                     }
 
+                    if (kernelService is not null)
+                    {
+                        await kernelService.SweepPoolAsync(pool, reclaimExpired: false, stoppingToken, checkTimedHorizon: true);
+                    }
+
                     observedEpoch = wakeNotifier.ReadEpoch(pool);
                 }
 
@@ -397,7 +404,7 @@ internal sealed partial class DirectStepExecutionService(
                     DrainSignal(slotReleased);
                     if (kernelService is not null && woken)
                     {
-                        await kernelService.SweepPoolAsync(pool, reclaimExpired: false, stoppingToken);
+                        await kernelService.SweepPoolAsync(pool, reclaimExpired: false, stoppingToken, checkTimedHorizon: true);
                     }
 
                     continue;
@@ -760,6 +767,23 @@ internal sealed partial class DirectStepExecutionService(
                 continue;
             }
 
+            if (await HasPendingRetryMarkAsync(tx, candidate.Address.Tenant, candidate.WorkId, cancellationToken))
+            {
+                if (!await PostgresAllocator.DueRetryHasPlaceAsync(
+                    tx,
+                    pool,
+                    candidate.Address.Tenant,
+                    candidate.WorkId,
+                    visit.FairnessKey,
+                    visit.Route.Limits,
+                    cancellationToken))
+                {
+                    continue;
+                }
+
+                await ClearRetryMarkAsync(tx, candidate.Address.Tenant, candidate.WorkId, cancellationToken);
+            }
+
             var lease = await allocator.ClaimAsync(tx, candidate.Address.Tenant, candidate.WorkId, leaseDuration, cancellationToken);
             if (lease is null)
             {
@@ -990,6 +1014,23 @@ internal sealed partial class DirectStepExecutionService(
                     (visit.ExternalDeadline is { } retryCap && clock.GetUtcNow() >= retryCap))
                 {
                     break;
+                }
+
+                if (intent.AuthoredRetry?.Delay is { Ticks: > 0 } retryDelay)
+                {
+                    bool parked = await TryParkDirectLeaseForTimedRetryAsync(
+                        dataSource,
+                        allocatorClaim,
+                        item.Carrier,
+                        retryDelay,
+                        stoppingToken);
+                    if (parked)
+                    {
+                        this.ScheduleDirectRetryWake(pool, retryDelay, wakeNotifier, stoppingToken);
+                    }
+
+                    active.Cancel();
+                    return;
                 }
 
                 var rotated = await TryRotateDirectLeaseForRetryAsync(
@@ -1272,6 +1313,130 @@ internal sealed partial class DirectStepExecutionService(
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await PostgresAllocator.ReleaseForExternalRecheckAsync(tx, claim.Address.Tenant, claim.WorkId, claim.LeaseId, recheckAt, cancellationToken);
         await tx.CommitAsync(cancellationToken);
+    }
+
+    private const string ParkDirectIntentForTimedRetrySql = """
+        WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
+        eligible AS MATERIALIZED (
+            SELECT i.fast_lease_id, i.admitted_at AS granted_at, timing.now
+            FROM bifrost_allocation.intent AS i
+            CROSS JOIN timing
+            WHERE i.tenant = $1
+              AND i.work_id = $2
+              AND i.generation = $4
+              AND i.outcome_kind IS NULL
+              AND i.lease_id = $5
+              AND i.lease_expires_at > timing.now
+        ),
+        parked AS MATERIALIZED (
+            UPDATE bifrost_allocation.intent AS i
+            SET fast_claim = false,
+                lease_id = NULL,
+                lease_expires_at = NULL,
+                external_recheck_at = eligible.now + $3,
+                supervisor_retry_at = eligible.now + $3
+            FROM eligible
+            WHERE i.tenant = $1
+              AND i.work_id = $2
+            RETURNING eligible.now, eligible.fast_lease_id, eligible.granted_at
+        ),
+        journal AS (
+            INSERT INTO bifrost_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint)
+            SELECT $1, $2, 1, 1, 1, p.granted_at, sha256(uuid_send(p.fast_lease_id))
+            FROM parked AS p
+            WHERE p.fast_lease_id IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.attempt_event WHERE tenant = $1 AND work_id = $2)
+        )
+        SELECT EXISTS (SELECT 1 FROM parked)
+        """;
+
+    private const string ParkDirectCarrierForTimedRetrySql = """
+        UPDATE bifrost_allocation.intent AS i
+        SET lease_id = NULL,
+            lease_expires_at = NULL,
+            external_recheck_at = clock_timestamp() + $3,
+            supervisor_retry_at = clock_timestamp() + $3
+        WHERE i.tenant = $1
+          AND i.work_id = $2
+          AND i.generation = $4
+          AND i.outcome_kind IS NULL
+          AND i.lease_id = $5
+          AND i.lease_expires_at > clock_timestamp()
+        """;
+
+    private static async Task<bool> TryParkDirectLeaseForTimedRetryAsync(
+        NpgsqlDataSource dataSource,
+        SupervisedClaim allocatorClaim,
+        AllocatorCarrier? carrier,
+        TimeSpan retryDelay,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            carrier is null ? ParkDirectIntentForTimedRetrySql : ParkDirectCarrierForTimedRetrySql,
+            connection);
+        cmd.Parameters.AddWithValue(allocatorClaim.Address.Tenant);
+        cmd.Parameters.AddWithValue(allocatorClaim.WorkId);
+        cmd.Parameters.AddWithValue(retryDelay);
+        cmd.Parameters.AddWithValue(allocatorClaim.Address.Generation);
+        cmd.Parameters.AddWithValue(allocatorClaim.LeaseId);
+        if (carrier is null)
+        {
+            return await cmd.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
+        return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    private static async Task<bool> HasPendingRetryMarkAsync(
+        NpgsqlTransaction tx,
+        string tenant,
+        Guid workId,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT supervisor_retry_at IS NOT NULL FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id = $2",
+            tx.Connection,
+            tx);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(workId);
+        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    private static async Task ClearRetryMarkAsync(
+        NpgsqlTransaction tx,
+        string tenant,
+        Guid workId,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "UPDATE bifrost_allocation.intent SET supervisor_retry_at = NULL, external_recheck_at = NULL WHERE tenant = $1 AND work_id = $2",
+            tx.Connection,
+            tx);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(workId);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private void ScheduleDirectRetryWake(
+        string pool,
+        TimeSpan retryDelay,
+        IPoolWakeNotifier wakeNotifier,
+        CancellationToken stoppingToken)
+    {
+        _ = Task.Run(
+            async () =>
+            {
+                try
+                {
+                    await Task.Delay(retryDelay, clock, stoppingToken);
+                    wakeNotifier.PulseLocal(pool);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            },
+            CancellationToken.None);
     }
 
     private async Task RunBatchedLeaseRenewalLoopAsync(

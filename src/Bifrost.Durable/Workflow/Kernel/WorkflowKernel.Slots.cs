@@ -57,7 +57,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             allocLimits.Pool <= roundMin ||
             allocLimits.PerTenant <= roundMin ||
             this.WorkerPool.HasOverflowPendingWork ||
-            Volatile.Read(ref this.pendingQueuedStarts) > 0)
+            this.HasPotentialQueuedWaiters)
         {
             return false;
         }
@@ -952,7 +952,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             }
             else
             {
-                stagedJsons[i] = string.Empty;
+                stagedJsons[i] = entry.Continuation.StagedJson;
             }
 
             canDirect[i] = false;
@@ -1143,6 +1143,11 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         if (!entry.Continuation.HasDispatch && entry.Continuation.IsSettled)
                         {
                             this.PulseAttachWaiters(entry.Tenant, entry.Run.WorkflowName, entry.Run.WorkflowVersion, entry.Run.Scope);
+                        }
+                        else if (entry.Continuation.WakeAtUtc is { } wakeAt)
+                        {
+                            this.RecordTimedWaitParked();
+                            this.OnTimedWaitScheduled(this.DefaultPool, wakeAt);
                         }
 
                         CompleteStartedWaiter(entry, runIds[i], committedAt);
@@ -1384,7 +1389,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 if (phase3Error is null &&
                     this.QueueDeniedStarts &&
                     !this.AdmitThroughAllocatorOnly &&
-                    Volatile.Read(ref this.pendingQueuedStarts) > 0 &&
+                    this.HasPotentialQueuedWaiters &&
                     this.WorkerPool.AvailableDirectSlots >= 0)
                 {
                     int appliedTransferable = 0;

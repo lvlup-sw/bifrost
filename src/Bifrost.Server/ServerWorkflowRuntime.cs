@@ -54,6 +54,7 @@ public sealed partial class ServerWorkflowRuntime
     private readonly PostgresWorkDispatcher dispatcher;
     private readonly ServerDeploymentRegistry? deploymentRegistry;
     private readonly ServerDirectClaimSession? directClaimSession;
+    private readonly TimeProvider clock;
     private readonly WorkflowPendingLimits pendingLimits;
     private readonly AllocationLimits allocationLimits;
     private readonly ConcurrentDictionary<string, RegisteredWorkflowBinding> workflowsByKey = new(StringComparer.Ordinal);
@@ -62,6 +63,12 @@ public sealed partial class ServerWorkflowRuntime
     private readonly ConcurrentDictionary<Guid, DispatchedGrantPayload> residentPayloadsByInvocation = new(concurrencyLevel: 64, capacity: 256);
     private readonly Guid[] residentPayloadRing = new Guid[ResidentPayloadRingMask + 1];
     private readonly Lock[] residentRingLocks;
+    private readonly Lock wakeTimerGate = new();
+    private readonly SemaphoreSlim timedSweepGate = new(1, 1);
+    private ITimer? wakeTimer;
+    private long armedWakeUtcTicks = long.MaxValue;
+    private bool timersDisposed;
+    private int pendingTimedResweep;
     internal const string UnadmittedCheckpointWakeKey = "bifrost_unadmitted_checkpoint";
     private static long nonFusedStagedCheckpointEpoch;
 
@@ -97,7 +104,8 @@ public sealed partial class ServerWorkflowRuntime
         HttpRemoteContinuationBindings remoteBindings,
         PostgresWorkDispatcher dispatcher,
         ServerDeploymentRegistry? deploymentRegistry,
-        ServerDirectClaimSession? directClaimSession)
+        ServerDirectClaimSession? directClaimSession,
+        TimeProvider? clock = null)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(options);
@@ -112,6 +120,7 @@ public sealed partial class ServerWorkflowRuntime
         this.dispatcher = dispatcher;
         this.deploymentRegistry = deploymentRegistry;
         this.directClaimSession = directClaimSession;
+        this.clock = clock ?? TimeProvider.System;
         this.allocationLimits = dispatcher.Limits;
         int cap = Math.Max(options.DefaultPoolCapacity, this.allocationLimits.Pool);
         int pendingCap = this.allocationLimits.FairnessKey?.Pending ?? Math.Max(131_072, cap * 1024);
@@ -1638,6 +1647,37 @@ public sealed partial class ServerWorkflowRuntime
                         }
                     }
 
+                    if (canFuse &&
+                        speculative is { NextDispatch: null, NextNode: { Length: > 0 }, SleepDurationMs: { } } &&
+                        !await this.stepExecutor.StepStore.HasUnconfirmedExternalEffectsAsync(
+                            currentGrant.Tenant, currentGrant.InvocationId, currentGrant.WorkId, cancellationToken))
+                    {
+                        var sleepTransition = new ServerTransition(this, speculative, validatedNext);
+                        if (sleepTransition.WakeAtUtc is { } fusedSleepWake &&
+                            await this.kernel.TryParkSleepAsync(
+                                currentGrant.Tenant,
+                                DescribeRun(currentPayload),
+                                sleepTransition.ExpectedRunRevision,
+                                currentGrant.WorkId,
+                                currentLease.LeaseId,
+                                sleepTransition.PreparedInvocationId ?? Guid.CreateVersion7(),
+                                this.options.DefaultPool,
+                                fusedSleepWake,
+                                sleepTransition.NextNode!,
+                                Guid.CreateVersion7().ToString("N"),
+                                sleepTransition.StateJson,
+                                sleepTransition.LoopsJson,
+                                sleepTransition.StagedJson,
+                                cancellationToken))
+                        {
+                            grant.CompletedInline = true;
+                            this.dispatcher.RecordInlineDispatcherCompletion(grant.DirectSingleSlotRunToken, fromDispatcherWorker);
+                            return new AllocationOutcome(
+                                AllocationOutcomeKind.Succeeded,
+                                ResultReference: resultText);
+                        }
+                    }
+
                     if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
                         await this.stepExecutor.StepStore.HasUnconfirmedExternalEffectsAsync(
                             currentGrant.Tenant, currentGrant.InvocationId, currentGrant.WorkId, cancellationToken))
@@ -2218,6 +2258,20 @@ public sealed partial class ServerWorkflowRuntime
 
             if (inserted)
             {
+                string? initialSleepStagedJson = null;
+                DateTimeOffset? initialSleepWakeAt = null;
+                Guid initialSleepCursorId = Guid.Empty;
+                if (continuation.NextDispatch is null &&
+                    !string.IsNullOrWhiteSpace(continuation.NextNode) &&
+                    continuation.SleepDurationMs is { } initialSleepMs)
+                {
+                    DateTimeOffset now = this.clock.GetUtcNow();
+                    TimeSpan dur = TimeSpan.FromMilliseconds(Math.Max(0, initialSleepMs));
+                    initialSleepWakeAt = dur < DateTimeOffset.MaxValue - now ? now + dur : DateTimeOffset.MaxValue;
+                    initialSleepCursorId = Guid.CreateVersion7();
+                    initialSleepStagedJson = SerializeStoredSleepTicket(initialSleepCursorId, initialSleepWakeAt.Value, dur);
+                }
+
                 await RecordCheckpointAsync(
                     tx,
                     runId,
@@ -2228,7 +2282,22 @@ public sealed partial class ServerWorkflowRuntime
                     stateJson,
                     loopsJson,
                     continuation.NextDispatch,
-                    cancellationToken);
+                    cancellationToken,
+                    rawStagedJsonOverride: initialSleepStagedJson);
+
+                if (initialSleepWakeAt is { } startWakeAt)
+                {
+                    await UpsertSleepQueueRowInTransactionAsync(
+                        tx,
+                        this.options.DefaultPool,
+                        tenant,
+                        workflowName,
+                        workflowVersion,
+                        scope,
+                        initialSleepCursorId,
+                        startWakeAt,
+                        cancellationToken);
+                }
             }
 
             if (initialSignal is not null)
@@ -2276,6 +2345,14 @@ public sealed partial class ServerWorkflowRuntime
         else if (inserted && IsSettledForAttach(status))
         {
             this.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
+        }
+        else if (inserted && continuation.NextDispatch is null && !string.IsNullOrWhiteSpace(continuation.NextNode) && continuation.SleepDurationMs is { } sigStartSleepMs)
+        {
+            DateTimeOffset now = this.clock.GetUtcNow();
+            TimeSpan dur = TimeSpan.FromMilliseconds(Math.Max(0, sigStartSleepMs));
+            DateTimeOffset wakeAt = dur < DateTimeOffset.MaxValue - now ? now + dur : DateTimeOffset.MaxValue;
+            this.kernel.RecordTimedWaitParked();
+            this.ArmLocalWakeTimer(wakeAt, notifyPeers: true);
         }
 
         return (await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken))!;
@@ -2699,14 +2776,30 @@ public sealed partial class ServerWorkflowRuntime
 
             try
             {
-                return await this.kernel.EnqueueContinuationCasCommitAsync(
+                var casTransition = this.ValidatedTransition(continuation);
+                bool casApplied = await this.kernel.EnqueueContinuationCasCommitAsync(
                     tenant,
                     new WorkflowKernel.Run(workflowName, workflowVersion, scope, deploymentId, graphDigest, expectedGeneration),
                     expectedRevision,
-                    this.ValidatedTransition(continuation),
+                    casTransition,
                     requiredWorkId,
                     requiredLeaseId,
                     cancellationToken);
+                if (casApplied && casTransition.WakeAtUtc is { } casSleepWake)
+                {
+                    await this.UpsertSleepQueueRowAsync(
+                        tenant,
+                        workflowName,
+                        workflowVersion,
+                        scope,
+                        expectedGeneration,
+                        expectedRevision + 1,
+                        casTransition.PreparedInvocationId ?? Guid.CreateVersion7(),
+                        casSleepWake,
+                        cancellationToken);
+                }
+
+                return casApplied;
             }
             catch (Exception) when (hasStagedDispatch)
             {
@@ -2797,6 +2890,20 @@ public sealed partial class ServerWorkflowRuntime
             await markSig.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        string? signalSleepStagedJson = null;
+        DateTimeOffset? signalSleepWakeAt = null;
+        Guid signalSleepCursorId = Guid.Empty;
+        if (continuation.NextDispatch is null &&
+            !string.IsNullOrWhiteSpace(continuation.NextNode) &&
+            continuation.SleepDurationMs is { } signalSleepMs)
+        {
+            DateTimeOffset now = this.clock.GetUtcNow();
+            TimeSpan dur = TimeSpan.FromMilliseconds(Math.Max(0, signalSleepMs));
+            signalSleepWakeAt = dur < DateTimeOffset.MaxValue - now ? now + dur : DateTimeOffset.MaxValue;
+            signalSleepCursorId = Guid.CreateVersion7();
+            signalSleepStagedJson = SerializeStoredSleepTicket(signalSleepCursorId, signalSleepWakeAt.Value, dur);
+        }
+
         await RecordCheckpointAsync(
             tx,
             updatedRunId,
@@ -2807,7 +2914,22 @@ public sealed partial class ServerWorkflowRuntime
             stateJson,
             loopsJson,
             continuation.NextDispatch,
-            cancellationToken);
+            cancellationToken,
+            rawStagedJsonOverride: signalSleepStagedJson);
+
+        if (signalSleepWakeAt is { } sigWakeAt)
+        {
+            await UpsertSleepQueueRowInTransactionAsync(
+                tx,
+                this.options.DefaultPool,
+                tenant,
+                workflowName,
+                workflowVersion,
+                scope,
+                signalSleepCursorId,
+                sigWakeAt,
+                cancellationToken);
+        }
 
         await tx.CommitAsync(cancellationToken);
 
@@ -2832,6 +2954,11 @@ public sealed partial class ServerWorkflowRuntime
         else if (IsSettledForAttach(nextStatus))
         {
             this.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
+        }
+        else if (signalSleepWakeAt is { } scheduledWakeAt)
+        {
+            this.kernel.RecordTimedWaitParked();
+            this.ArmLocalWakeTimer(scheduledWakeAt, notifyPeers: true);
         }
         else if (nextStatus == ServerWorkflowRunStatus.Waiting && consumedSignalDedupId is null)
         {
@@ -2912,16 +3039,17 @@ public sealed partial class ServerWorkflowRuntime
         string stateJson,
         string loopsJson,
         StagedDispatchIntentV1? stagedDispatch,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? rawStagedJsonOverride = null)
     {
         if (stagedDispatch is not null)
         {
             Interlocked.Increment(ref nonFusedStagedCheckpointEpoch);
         }
 
-        string? stagedJson = stagedDispatch is not null
+        string? stagedJson = rawStagedJsonOverride ?? (stagedDispatch is not null
             ? JsonSerializer.Serialize(stagedDispatch, WireOptions)
-            : null;
+            : null);
         await using var cmd = new NpgsqlCommand(
             """
             WITH upserted AS (
@@ -3756,6 +3884,207 @@ public sealed partial class ServerWorkflowRuntime
             },
             ServerWireJson.CompactStoredStagedDispatch);
 
+    internal static string SerializeStoredSleepTicket(Guid cursorId, DateTimeOffset wakeAtUtc, TimeSpan duration) =>
+        JsonSerializer.Serialize(
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["c"] = cursorId.ToString("D", CultureInfo.InvariantCulture),
+                ["w"] = wakeAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                ["d"] = duration.ToString("c", CultureInfo.InvariantCulture),
+            },
+            WireOptions);
+
+    internal static bool TryParseStoredSleepTicket(string? json, out Guid cursorId, out DateTimeOffset wakeAtUtc)
+    {
+        cursorId = Guid.Empty;
+        wakeAtUtc = default;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return false;
+        }
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("w", out var wProp) ||
+            wProp.ValueKind != JsonValueKind.String ||
+            !DateTimeOffset.TryParse(wProp.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out wakeAtUtc))
+        {
+            return false;
+        }
+
+        if (root.TryGetProperty("c", out var cProp) &&
+            cProp.ValueKind == JsonValueKind.String &&
+            Guid.TryParse(cProp.GetString(), out var parsedCursor))
+        {
+            cursorId = parsedCursor;
+        }
+        else
+        {
+            cursorId = Guid.CreateVersion7();
+        }
+
+        return true;
+    }
+
+    internal static async Task UpsertSleepQueueRowInTransactionAsync(
+        NpgsqlTransaction tx,
+        string pool,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        Guid cursorId,
+        DateTimeOffset wakeAtUtc,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_server.workflow_queue
+                (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+            VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp(), $7, 2)
+            ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
+            SET pool = EXCLUDED.pool,
+                invocation_id = EXCLUDED.invocation_id,
+                queued_at = EXCLUDED.queued_at,
+                not_before = EXCLUDED.not_before,
+                queue_kind = 2
+            """,
+            tx.Connection,
+            tx);
+        cmd.Parameters.AddWithValue(pool);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(workflowName);
+        cmd.Parameters.AddWithValue(workflowVersion);
+        cmd.Parameters.AddWithValue(scope);
+        cmd.Parameters.AddWithValue(cursorId);
+        cmd.Parameters.AddWithValue(wakeAtUtc);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private async Task UpsertSleepQueueRowAsync(
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        long expectedGeneration,
+        int expectedRevision,
+        Guid cursorId,
+        DateTimeOffset wakeAtUtc,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_server.workflow_queue
+                (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+            SELECT $1, $2, $3, $4, $5, $8, clock_timestamp(), $9, 2
+            FROM bifrost_server.workflow_run AS wr
+            WHERE wr.tenant = $2
+              AND wr.workflow_name = $3
+              AND wr.workflow_version = $4
+              AND wr.scope = $5
+              AND wr.generation = $6
+              AND wr.revision = $7
+              AND wr.status = 'Waiting'
+            ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
+            SET pool = EXCLUDED.pool,
+                invocation_id = EXCLUDED.invocation_id,
+                queued_at = EXCLUDED.queued_at,
+                not_before = EXCLUDED.not_before,
+                queue_kind = 2
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(this.options.DefaultPool);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(workflowName);
+        cmd.Parameters.AddWithValue(workflowVersion);
+        cmd.Parameters.AddWithValue(scope);
+        cmd.Parameters.AddWithValue(expectedGeneration);
+        cmd.Parameters.AddWithValue(expectedRevision);
+        cmd.Parameters.AddWithValue(cursorId);
+        cmd.Parameters.AddWithValue(wakeAtUtc);
+        if (await cmd.ExecuteNonQueryAsync(cancellationToken) > 0)
+        {
+            this.kernel.RecordTimedWaitParked();
+            this.ArmLocalWakeTimer(wakeAtUtc, notifyPeers: true);
+        }
+    }
+
+    internal void ArmLocalWakeTimer(DateTimeOffset wakeAtUtc, bool notifyPeers)
+    {
+        if (notifyPeers)
+        {
+            PostgresWakeNotifier.SharedFor(this.dataSource).ScheduleNotify(this.options.DefaultPool);
+        }
+
+        long targetTicks = wakeAtUtc.UtcTicks;
+        lock (this.wakeTimerGate)
+        {
+            if (this.timersDisposed)
+            {
+                return;
+            }
+
+            if (this.wakeTimer is not null && targetTicks >= this.armedWakeUtcTicks)
+            {
+                return;
+            }
+
+            DateTimeOffset now = this.clock.GetUtcNow();
+            TimeSpan due = wakeAtUtc > now ? wakeAtUtc - now : TimeSpan.Zero;
+            if (due > TimeSpan.FromDays(1))
+            {
+                due = TimeSpan.FromDays(1);
+            }
+
+            this.armedWakeUtcTicks = targetTicks;
+            if (this.wakeTimer is null)
+            {
+                this.wakeTimer = this.clock.CreateTimer(
+                    static s => ((ServerWorkflowRuntime)s!).OnWakeTimerFired(),
+                    this,
+                    due,
+                    Timeout.InfiniteTimeSpan);
+            }
+            else
+            {
+                this.wakeTimer.Change(due, Timeout.InfiniteTimeSpan);
+            }
+        }
+    }
+
+    internal async ValueTask DisposeTimersAsync()
+    {
+        ITimer? timer;
+        lock (this.wakeTimerGate)
+        {
+            this.timersDisposed = true;
+            this.armedWakeUtcTicks = long.MaxValue;
+            timer = this.wakeTimer;
+            this.wakeTimer = null;
+        }
+
+        if (timer is not null)
+        {
+            await timer.DisposeAsync();
+        }
+    }
+
+    private void OnWakeTimerFired()
+    {
+        lock (this.wakeTimerGate)
+        {
+            this.armedWakeUtcTicks = long.MaxValue;
+            if (this.timersDisposed)
+            {
+                return;
+            }
+        }
+
+        _ = Task.Run(() => this.DrainDueTimedWaitsAsync(CancellationToken.None), CancellationToken.None);
+    }
+
     internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(string json)
     {
         if (string.IsNullOrWhiteSpace(json))
@@ -3768,6 +4097,11 @@ public sealed partial class ServerWorkflowRuntime
         if (root.TryGetProperty("jobName", out _))
         {
             return JsonSerializer.Deserialize(json, ServerWireJson.StagedDispatchIntentV1);
+        }
+
+        if (!root.TryGetProperty("j", out _))
+        {
+            return null;
         }
 
         return HydrateCompactStagedDispatchElement(root);

@@ -1011,7 +1011,8 @@ public static class BifrostServerRegistration
             provider.GetRequiredService<HttpRemoteContinuationBindings>(),
             provider.GetRequiredKeyedService<PostgresWorkDispatcher>(options.DefaultPool),
             provider.GetRequiredService<ServerDeploymentRegistry>(),
-            provider.GetRequiredService<ServerDirectClaimSession>()));
+            provider.GetRequiredService<ServerDirectClaimSession>(),
+            provider.GetService<TimeProvider>()));
 
         if (options.EnableBackgroundRecovery)
         {
@@ -1686,6 +1687,7 @@ public static class BifrostServerRegistration
         public override async Task StopAsync(CancellationToken cancellationToken)
         {
             await base.StopAsync(cancellationToken);
+            await runtime.DisposeTimersAsync();
             await runtime.WaitForRecoveredTasksAsync(cancellationToken);
         }
     }

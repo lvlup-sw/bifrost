@@ -131,12 +131,36 @@ internal abstract partial class WorkflowKernel
         "o_current_node, o_effect_scope, o_state, o_loops, o_staged, o_run_origin " +
         "FROM bifrost_server.claim_expired_leases_v1($1, $2, $3, $4, $5, $6, $7, $8, $9)";
 
-    /// <summary>Admits the oldest eligible queued kernel runs on a pool when no pending or fairness work waits ahead of them.</summary>
+    /// <summary>Admits the oldest eligible due queued kernel runs on a pool when no pending or fairness work waits ahead of them.</summary>
     internal const string ClaimQueuedLeasesCallSql =
         "SELECT o_tenant, o_workflow_name, o_workflow_version, o_scope, o_work_id, o_invocation_id, o_taken_at, " +
         "o_lease_id, o_lease_expires_at, o_attempt, o_deployment_id, o_graph_digest, o_generation, o_revision, " +
         "o_current_node, o_effect_scope, o_state, o_loops, o_staged, o_run_origin " +
-        "FROM bifrost_server.claim_queued_leases_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+        "FROM bifrost_server.claim_queued_leases_v2($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+
+    /// <summary>Parks timed retry backoffs or durable sleep cursors in <c>bifrost_server.workflow_queue</c>, releasing held slots.</summary>
+    internal const string ParkTimedWaitCallSql =
+        "SELECT o_ord, o_parked_at FROM bifrost_server.park_timed_wait_v1(" +
+        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)";
+
+    /// <summary>Leases due sleep wake cursors in-place on <c>bifrost_server.workflow_queue</c> for continuation evaluation.</summary>
+    internal const string ClaimDueSleepsCallSql =
+        "SELECT o_tenant, o_workflow_name, o_workflow_version, o_scope, o_cursor_id, o_deployment_id, o_graph_digest, " +
+        "o_generation, o_revision, o_current_node, o_effect_scope, o_state, o_loops, o_staged, o_run_origin " +
+        "FROM bifrost_server.claim_due_sleeps_v1($1, $2, $3, $4, $5)";
+
+    /// <summary>Advances a waiting run after a due sleep or external wait into settlement, another wait, or a dispatch step.</summary>
+    internal const string AdvanceWaitingRunCallSql =
+        "SELECT o_applied, o_admitted, o_taken_at, o_expires_at FROM bifrost_server.advance_waiting_run_v1(" +
+        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)";
+
+    internal const short QueueKindStart = 0;
+
+    internal const short QueueKindRetryBackoff = 1;
+
+    internal const short QueueKindSleepWake = 2;
+
+    internal const short QueueKindResumedContinuation = 3;
 
     /// <summary>The result kind of a finished run in <see cref="AdvanceLeasesCallSql"/>.</summary>
     internal const short SlotResultFinish = 1;

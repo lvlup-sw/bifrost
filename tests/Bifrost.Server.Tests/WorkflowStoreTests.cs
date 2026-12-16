@@ -30,13 +30,14 @@ public sealed class WorkflowStoreTests
 
         var plan = await PlanAsync(dataSource);
         await Assert.That(plan.State).IsEqualTo("current");
-        await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(3L);
+        await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(4L);
         await Assert.That(await ScalarAsync<long>(
             dataSource,
             "SELECT count(*) FROM pg_proc WHERE pronamespace = 'bifrost_server'::regnamespace AND proname IN (" +
             "'hand_off_v1', 'finish_carriers_v1', 'hand_off_lease_v1', 'advance_leases_v1', 'release_slot_v1', " +
-            "'claim_expired_leases_v1', 'claim_queued_leases_v1', 'materialize_carrier_v1', 'lower_pool_counts_v1')"))
-            .IsEqualTo(9L);
+            "'claim_expired_leases_v1', 'claim_queued_leases_v1', 'claim_queued_leases_v2', 'park_timed_wait_v1', " +
+            "'claim_due_sleeps_v1', 'advance_waiting_run_v1', 'materialize_carrier_v1', 'lower_pool_counts_v1')"))
+            .IsEqualTo(13L);
         await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_server.workflow_slot")).IsEqualTo(0L);
     }
 
@@ -59,7 +60,7 @@ public sealed class WorkflowStoreTests
 
         var before = await PlanAsync(dataSource);
         await Assert.That(before.State).IsEqualTo("legacy");
-        await Assert.That(before.Adopt.Count).IsEqualTo(3);
+        await Assert.That(before.Adopt.Count).IsEqualTo(4);
         await Assert.That(before.Apply.Count).IsEqualTo(0);
 
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
