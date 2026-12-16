@@ -10,10 +10,9 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Bifrost.Schema.Workflow.Migrations;
 
 /// <summary>
-/// Pins every point lookup and row lock on <c>bifrost_server.workflow_run</c> inside the kernel lane and recovery
-/// functions to <c>workflow_run_pkey (tenant, workflow_name, workflow_version, scope)</c> followed by <c>ctid</c>
-/// updates, preventing generic plans cached on empty or warm-up statistics from scanning
-/// <c>workflow_run_by_workflow_idx (workflow_name, workflow_version, started_at DESC)</c>.
+/// Uses ordered primary key probes to lock workflow runs even with sparse warm-up statistics.
+/// Kernel updates use tuple IDs. Expired lease recovery matches the logical key because
+/// a lock can follow a concurrent update beyond the statement snapshot.
 /// </summary>
 [DbContext(typeof(WorkflowContext))]
 [Migration("20261204000003_IndexPinnedWorkflowRunPlans")]
@@ -1190,10 +1189,12 @@ internal sealed class IndexPinnedWorkflowRunPlans : Microsoft.EntityFrameworkCor
             v_pools text[];
             v_tenants text[];
         BEGIN
+            -- A row lock can follow an update beyond the statement snapshot.
+            -- Match by logical key so both updates can find the visible version.
             IF $4 IS NULL THEN
                 IF $8 THEN
                     WITH stale_targets AS MATERIALIZED (
-                        SELECT t.tid
+                        SELECT s.tenant, s.workflow_name, s.workflow_version, s.scope, s.work_id
                         FROM (
                             SELECT s.tenant, s.workflow_name, s.workflow_version, s.scope, s.work_id
                             FROM bifrost_server.workflow_slot AS s
@@ -1202,7 +1203,7 @@ internal sealed class IndexPinnedWorkflowRunPlans : Microsoft.EntityFrameworkCor
                             OFFSET 0
                         ) AS s
                         CROSS JOIN LATERAL (
-                            SELECT wr0.ctid AS tid
+                            SELECT 1
                             FROM bifrost_server.workflow_run AS wr0
                             WHERE wr0.tenant = s.tenant
                               AND wr0.workflow_name = s.workflow_name
@@ -1229,7 +1230,11 @@ internal sealed class IndexPinnedWorkflowRunPlans : Microsoft.EntityFrameworkCor
                         lease_expires_at = NULL,
                         active_work_id = NULL
                     FROM stale_targets AS st
-                    WHERE wr.ctid = st.tid;
+                    WHERE wr.tenant = st.tenant
+                      AND wr.workflow_name = st.workflow_name
+                      AND wr.workflow_version = st.workflow_version
+                      AND wr.scope = st.scope
+                      AND wr.active_work_id = st.work_id;
                 END IF;
 
                 WITH gone AS (
@@ -1264,7 +1269,7 @@ internal sealed class IndexPinnedWorkflowRunPlans : Microsoft.EntityFrameworkCor
 
             RETURN QUERY
             WITH due AS MATERIALIZED (
-                SELECT s.tenant, s.workflow_name, s.workflow_version, s.scope, s.work_id, s.invocation_id, s.taken_at, t.tid, t.run_id
+                SELECT s.tenant, s.workflow_name, s.workflow_version, s.scope, s.work_id, s.invocation_id, s.taken_at
                 FROM (
                     SELECT s0.tenant, s0.workflow_name, s0.workflow_version, s0.scope, s0.work_id, s0.invocation_id, s0.taken_at
                     FROM bifrost_server.workflow_slot AS s0
@@ -1274,7 +1279,7 @@ internal sealed class IndexPinnedWorkflowRunPlans : Microsoft.EntityFrameworkCor
                     OFFSET 0
                 ) AS s
                 CROSS JOIN LATERAL (
-                    SELECT wr.ctid AS tid, wr.run_id
+                    SELECT 1
                     FROM bifrost_server.workflow_run AS wr
                     WHERE wr.tenant = s.tenant
                       AND wr.workflow_name = s.workflow_name
@@ -1303,7 +1308,10 @@ internal sealed class IndexPinnedWorkflowRunPlans : Microsoft.EntityFrameworkCor
                     lease_expires_at = clock_timestamp() + $2,
                     attempt = wr.attempt + 1
                 FROM due AS d
-                WHERE wr.ctid = d.tid
+                WHERE wr.tenant = d.tenant
+                  AND wr.workflow_name = d.workflow_name
+                  AND wr.workflow_version = d.workflow_version
+                  AND wr.scope = d.scope
                   AND wr.active_work_id = d.work_id
                 RETURNING d.tenant, d.workflow_name, d.workflow_version, d.scope,
                           d.work_id, d.invocation_id, d.taken_at, wr.run_id,

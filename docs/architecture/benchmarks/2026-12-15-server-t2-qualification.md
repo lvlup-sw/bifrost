@@ -25,8 +25,8 @@ All `105/105` throughput runs and `60/60` open-loop arrival runs exited cleanly 
 | **`bifrost-server-workflow` (`2,048` HTTP/2)** | `>= 4,300/s` | `3,619.0/s` | **`4,708.0/s`** (`4,539.0..4,989.0`, `1.10x` spread) | **`1.301x`** | `3,681.5/s` (`.NET`), `2,209.0/s` (Go) | **Pass** (`1.28x` Restate `.NET`, `2.13x` Restate Go) |
 | **`bifrost-server-workflow` (`20,000` HTTP/2)** | `spread <= 1.25x` | `4,168.1/s` | **`5,244.1/s`** (`5,206.0..5,280.5`, **`1.01x` spread**) | **`1.258x`** | `3,573.1/s` (`.NET`), `1,979.8/s` (Go) | **Pass** (`1.47x` Restate `.NET`, `2.65x` Restate Go, `3.14x` DBOS Go) |
 | **`bifrost-workflow` (`2,048` embedded)** | `stmts <= 0.20` | `6,084.4/s` (`0.163` stmts) | **`5,415.1/s`** (`5,354.2..5,486.2`, **`0.166` stmts**) | `0.890x` | — | **Pass** (`1.02x` spread, `5,899.5/s` at `20,000` `1.01x`) |
-| **Hosted drains (`20,000`)** | No regression | `26,423.6` / `15,715.9` / `11,435.8` | **`25,980.8`** / **`14,992.5`** / **`12,658.2/s`** | `0.983x` / `0.954x` / **`1.107x`** | — | **Pass** (`1.01x..1.02x` spread) |
-| **Open-loop latency (`100..4,000/s`)** | `0/5` saturated | `0/5` saturated | **`0/5` saturated** across all 12 cells | — | Restate `4,000/s`: `5/5` saturated | **Pass** (`bifrost-server` `4,000/s` `p99 = 28.78 ms`) |
+| **Hosted drains (`20,000`)** | No drop over 3% | `26,423.6` / `15,715.9` / `11,435.8` | **`25,980.8`** / **`14,992.5`** / **`12,658.2/s`** | `0.983x` / `0.954x` / **`1.107x`** | — | **Fail** (Relaxed fell 4.6%) (`1.01x..1.02x` spread) |
+| **Open-loop latency (`100..4,000/s`)** at `7559ec93` | `0/5` saturated | `0/5` saturated | **`0/5` saturated** across all 12 cells | — | Restate `4,000/s`: `5/5` saturated | **Pass** (`bifrost-server` `4,000/s` `p99 = 28.78 ms`) |
 
 ## 2. Five-Round T2 Throughput Medians (`e7350e51`)
 
@@ -60,7 +60,7 @@ All `105/105` throughput runs and `60/60` open-loop arrival runs exited cleanly 
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `Bifrost Fifo` | `100` | `0/5` | `100.0` | `3.389` | `5.459` | `6.122` | `7.552` | `3.276` | `6.022` |
 | `Bifrost Relaxed` | `100` | `0/5` | `100.0` | `4.127` | `6.200` | `6.841` | `7.266` | `4.031` | `6.733` |
-| `Bifrost KeyedRelaxed` | `100` | `0/5` | `100.0` | `4.422` | `6.537` | `7.528` | `7.793` | `4.330` | `6.432` |
+| `Bifrost KeyedRelaxed` | `100` | `0/5` | `100.0` | `4.422` | `6.537` | `7.528` | `7.793` | `4.330` | `7.353` |
 | `bifrost-server` | `100` | `0/5` | `100.0` | `3.570` | `5.744` | `6.391` | `6.596` | `3.342` | `6.153` |
 | `Bifrost Fifo` | `1,000` | `0/5` | `1,000.0` | `3.912` | `6.198` | `6.784` | `6.799` | `3.648` | `6.474` |
 | `Bifrost Relaxed` | `1,000` | `0/5` | `1,000.0` | `4.774` | `7.179` | `7.702` | `7.757` | `4.680` | `7.605` |
