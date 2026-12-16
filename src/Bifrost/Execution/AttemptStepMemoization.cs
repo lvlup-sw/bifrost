@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Collections.Concurrent;
+using EffectScope = (string Tenant, string EffectScope);
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -36,7 +37,7 @@ public interface IAttemptStepMemoizer
 /// <summary>Thread-safe in-process <see cref="IAttemptStepMemoizer"/> used by local execution pools and unit tests.</summary>
 /// <remarks>
 /// Entries are grouped by tenant and effect. A host releases an effect once its visit settles with
-/// <see cref="ReleaseEffect"/>; as a backstop, the memoizer keeps at most a fixed number of effects and
+/// <see cref="ReleaseEffect"/>; the memoizer retains a bounded number of inactive effects and
 /// evicts the oldest one first. An evicted effect only loses replay: a later retry runs its steps again.
 /// </remarks>
 public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
@@ -44,16 +45,19 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
     private const int DefaultMaxEffects = 65_536;
 
     private readonly ConcurrentDictionary<(string Tenant, string EffectScope), ConcurrentDictionary<string, Entry>> effects = new();
-    private readonly ConcurrentQueue<(string Tenant, string EffectScope)> admissionOrder = new();
+    private readonly Lock retention = new();
+    private readonly LinkedList<EffectScope> inactive = [];
+    private readonly Dictionary<EffectScope, LinkedListNode<EffectScope>> retained = [];
+    private readonly Dictionary<EffectScope, (int Count, bool Release)> active = [];
     private readonly int maxEffects;
 
-    /// <summary>Creates a memoizer that retains at most 65,536 effects.</summary>
+    /// <summary>Creates a memoizer that retains at most 65,536 inactive effects.</summary>
     public InMemoryAttemptStepMemoizer()
         : this(DefaultMaxEffects)
     {
     }
 
-    /// <summary>Creates a memoizer that retains at most <paramref name="maxEffects"/> effects, evicting the oldest first.</summary>
+    /// <summary>Creates a memoizer that retains at most <paramref name="maxEffects"/> inactive effects, evicting the oldest first.</summary>
     /// <param name="maxEffects">The positive number of effects to retain.</param>
     public InMemoryAttemptStepMemoizer(int maxEffects)
     {
@@ -79,6 +83,7 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
             return ValueTask.FromResult<JsonElement?>(null);
         }
 
+        RequireOrdinaryStep(entry);
         ValidateSchema(key, entry.SchemaId, expectedSchemaId);
         return ValueTask.FromResult<JsonElement?>(entry.Value);
     }
@@ -99,8 +104,9 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
 
         cancellationToken.ThrowIfCancellationRequested();
         var scope = (key.Tenant, key.EffectScope);
-        var steps = this.effects.GetOrAdd(scope, this.AdmitEffect);
+        var steps = this.GetSteps(scope);
         var winner = steps.GetOrAdd(key.StepKey, new Entry(value.Clone(), schemaId));
+        RequireOrdinaryStep(winner);
         ValidateSchema(key, winner.SchemaId, schemaId);
         return ValueTask.FromResult(winner.Value);
     }
@@ -112,22 +118,79 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(effectScope);
-        this.effects.TryRemove((tenant, effectScope), out _);
+        lock (this.retention)
+        {
+            var key = (tenant, effectScope);
+            if (this.active.TryGetValue(key, out var pins))
+            {
+                this.active[key] = (pins.Count, true);
+                return;
+            }
+
+            if (this.retained.Remove(key, out var node)) this.inactive.Remove(node);
+            this.RemoveEffect(key);
+        }
     }
 
-    private ConcurrentDictionary<string, Entry> AdmitEffect((string Tenant, string EffectScope) scope)
+    // A metered attempt pins its whole effect until every sibling callback and duplicate attempt drains.
+    internal void Pin(EffectScope key)
     {
-        this.admissionOrder.Enqueue(scope);
-
-        while (this.admissionOrder.Count > this.maxEffects && this.admissionOrder.TryDequeue(out var oldest))
+        lock (this.retention)
         {
-            if (oldest != scope)
-            {
-                this.effects.TryRemove(oldest, out _);
-            }
+            if (this.retained.Remove(key, out var node)) this.inactive.Remove(node);
+            var pins = this.active.GetValueOrDefault(key);
+            this.active[key] = (pins.Count + 1, pins.Release);
         }
+    }
 
-        return new ConcurrentDictionary<string, Entry>(StringComparer.Ordinal);
+    internal void Unpin(EffectScope key)
+    {
+        lock (this.retention)
+        {
+            var pins = this.active[key];
+            if (pins.Count > 1)
+            {
+                this.active[key] = (pins.Count - 1, pins.Release);
+                return;
+            }
+
+            this.active.Remove(key);
+            if (pins.Release) this.RemoveEffect(key);
+            else if (this.effects.ContainsKey(key)) this.Retain(key);
+        }
+    }
+
+    private ConcurrentDictionary<string, Entry> GetSteps(EffectScope scope)
+    {
+        if (this.effects.TryGetValue(scope, out var existing)) return existing;
+        lock (this.retention)
+        {
+            if (this.effects.TryGetValue(scope, out existing)) return existing;
+            var steps = new ConcurrentDictionary<string, Entry>(StringComparer.Ordinal);
+            this.effects[scope] = steps;
+            if (!this.active.ContainsKey(scope)) this.Retain(scope);
+            return steps;
+        }
+    }
+
+    // Under the retention lock, only after the last pin and its sibling callbacks drain.
+    private void RemoveEffect(EffectScope key)
+    {
+        if (this.effects.TryRemove(key, out var entries))
+        {
+            foreach (var pair in entries) pair.Value.Operation?.Gate.Dispose();
+        }
+    }
+
+    private void Retain(EffectScope scope)
+    {
+        this.retained.Add(scope, this.inactive.AddLast(scope));
+        if (this.retained.Count > this.maxEffects && this.inactive.First is { } oldest)
+        {
+            this.inactive.RemoveFirst();
+            this.retained.Remove(oldest.Value);
+            this.RemoveEffect(oldest.Value);
+        }
     }
 
     private static void ValidateKey(AttemptStepKey key)
@@ -148,7 +211,35 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
         }
     }
 
-    private readonly record struct Entry(JsonElement Value, string? SchemaId);
+    // Pin the supplier and schema even if the callback throws. A schema-less ordinary
+    // memo must never satisfy a metered read or overwrite a pending operation.
+    internal OperationMemo BindOperation(AttemptStepKey key, string dependency, string schemaId)
+    {
+        var steps = this.GetSteps((key.Tenant, key.EffectScope));
+        var entry = steps.GetOrAdd(key.StepKey, static (_, binding) =>
+            new Entry(default, binding.Schema, new OperationMemo(binding.Dependency)), (Dependency: dependency, Schema: schemaId));
+        if (entry.Operation is not { } operation || operation.Dependency != dependency || entry.SchemaId != schemaId)
+        {
+            throw new InvalidOperationException("The step was bound to a different operation or schema.");
+        }
+
+        return operation;
+    }
+
+    private static void RequireOrdinaryStep(Entry entry)
+    {
+        if (entry.Operation is not null)
+            throw new InvalidOperationException("The step is reserved for a metered operation.");
+    }
+
+    internal sealed class OperationMemo(string dependency)
+    {
+        internal string Dependency { get; } = dependency;
+        internal SemaphoreSlim Gate { get; } = new(1, 1);
+        internal JsonElement? Result { get; set; }
+    }
+
+    private readonly record struct Entry(JsonElement Value, string? SchemaId, OperationMemo? Operation = null);
 }
 
 internal static class AttemptStepMemoizerRunner
@@ -175,7 +266,7 @@ internal static class AttemptStepMemoizerRunner
         return DeserializeStepValue(committed, typeInfo);
     }
 
-    private static T DeserializeStepValue<T>(JsonElement element, JsonTypeInfo<T> typeInfo)
+    internal static T DeserializeStepValue<T>(JsonElement element, JsonTypeInfo<T> typeInfo)
     {
         if (element.ValueKind == JsonValueKind.Null)
         {

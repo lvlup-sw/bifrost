@@ -1,0 +1,38 @@
+using Bifrost.Services;
+using Bifrost.Services.Routes;
+using Routes = Bifrost.Services.Routes;
+
+[Service("children")]
+[IncludesWorkflow(typeof(Parent))]
+[IncludesWorkflow(typeof(Child))]
+internal static partial class Children { }
+
+[Workflow("parent", 1, "count.v1")]
+internal sealed class Parent : Routes.WorkflowDefinition<int>
+{
+    public override void Define(WorkflowRoute<int> flow) => flow.StartWith(Wait).Complete();
+
+    [Node("wait")]
+    public AwaitFirstChild<int, string, Child> Wait { get; } = new()
+    {
+        MaxOutstanding = 2,
+        Select = Select,
+        OnFirst = Reduce,
+    };
+
+    [Binding("select")]
+    public static ChildSelection<string> Select(int count) =>
+        count == 0 ? new([new("a", "input")], ["a"]) : new([], [], true);
+
+    [Binding("reduce")]
+    public static int Reduce(int count, ChildCompletion<string> result) => count + 1;
+}
+
+[Workflow("child", 1, "input.v1")]
+internal sealed class Child : Routes.WorkflowDefinition<string>
+{
+    public override void Define(WorkflowRoute<string> flow) => flow.StartWith(Done);
+
+    [Node("done")]
+    public End<string> Done { get; } = new();
+}

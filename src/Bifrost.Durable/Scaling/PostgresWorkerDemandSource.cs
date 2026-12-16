@@ -1,9 +1,11 @@
 using Npgsql;
+using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 
 namespace Bifrost.Durable;
 
-internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string documentSchema, SupervisorLimits limits) : IWorkerDemandSource
+internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string documentSchema, SupervisorLimits limits,
+    DurableDispatchRoutes? routes = null) : IWorkerDemandSource
 {
     // The host registration validates the schema identifier. PostgreSQL groups due rows before returning
     // them so demand includes the entire pool without fetching submitted payloads or using poller prefetch.
@@ -11,6 +13,8 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tenantConcurrency);
+        var allocationLimits = routes?.LimitsInPool(pool).FirstOrDefault() ?? default;
+        var lanes = allocationLimits.Capacity is null ? null : new List<CapacityLane>();
         var tenantCounts = new Dictionary<string, (long Active, long Due, long Unkeyed)>(StringComparer.Ordinal);
         var keyedWaiting = new List<(string Tenant, string Key, long KeySlots, long Due)>();
 
@@ -44,7 +48,7 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                 UNION
                 SELECT tenant, invocation_id FROM bifrost_allocation.workflow_pending WHERE pool = $1
             ), eligible AS MATERIALIZED (
-                SELECT i.tenant, coalesce(i.lease_expires_at > statement_timestamp(), false) AS active,
+                SELECT i.tenant, i.fairness_key, coalesce(i.lease_expires_at > statement_timestamp(), false) AS active,
                     CASE WHEN l.work_id IS NOT NULL AND (l.key IS NULL OR (l.held AND
                         (l.wake_until IS NULL OR l.wake_until > statement_timestamp()))) THEN NULL
                         ELSE v.data->'Route'->>'Dependency' END AS key, v.data->'Route'->'DependencyQuota' AS declared
@@ -84,22 +88,33 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                     ))) AS slots
                 FROM configured c
             )
-            SELECT t.tenant, NULL::text, t.active_cnt, t.due_cnt, t.unkeyed_cnt
-            FROM tenants t
+            SELECT t.tenant, NULL::text, t.active_cnt, t.due_cnt, t.unkeyed_cnt, NULL::text
+            FROM tenants t WHERE NOT $3
             UNION ALL
-            SELECT w.tenant, w.key, r.slots, w.due, 0::bigint
+            SELECT w.tenant, w.key, r.slots, w.due, 0::bigint, NULL::text
             FROM waiting w JOIN resources r USING (key)
-            WHERE r.slots > 0
+            WHERE r.slots > 0 AND NOT $3
+            UNION ALL
+            SELECT e.tenant, e.key, coalesce(r.slots, 0), count(*) FILTER (WHERE NOT e.active),
+                count(*) FILTER (WHERE e.active), coalesce(e.fairness_key, '')
+            FROM eligible e LEFT JOIN resources r USING (key)
+            WHERE $3 GROUP BY e.tenant, e.key, r.slots, e.fairness_key
             """,
             conn))
         {
             command.Parameters.AddWithValue(pool);
             command.Parameters.AddWithValue((long)limits.ProviderPermits);
+            command.Parameters.AddWithValue(lanes is not null);
             await using var rows = await command.ExecuteReaderAsync(cancellationToken);
             while (await rows.ReadAsync(cancellationToken))
             {
                 string tenant = rows.GetString(0);
-                if (await rows.IsDBNullAsync(1, cancellationToken))
+                if (lanes is not null)
+                {
+                    lanes.Add(new(tenant, rows.GetString(5), await rows.IsDBNullAsync(1, cancellationToken) ? null : rows.GetString(1),
+                        rows.GetInt64(2), rows.GetInt64(4), rows.GetInt64(3)));
+                }
+                else if (await rows.IsDBNullAsync(1, cancellationToken))
                 {
                     tenantCounts[tenant] = (rows.GetInt64(2), rows.GetInt64(3), rows.GetInt64(4));
                 }
@@ -109,6 +124,8 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                 }
             }
         }
+
+        if (lanes is not null) return new DependencyDemand().Measure(allocationLimits, tenantConcurrency, lanes, cancellationToken);
 
         await using (var checkKernel = new NpgsqlCommand("SELECT to_regclass('bifrost_server.workflow_slot') IS NOT NULL", conn))
         {

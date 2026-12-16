@@ -216,12 +216,14 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             ? (resolved.WakeNotifier ?? PostgresWakeNotifier.SharedFor(dataSource))
             : null;
         long desiredWindow = (long)resolved.WorkerCount * (1L + resolved.PrefetchPerWorker);
-        this.targetWindow = (int)Math.Clamp(desiredWindow, 1L, limits.Pool);
+        this.targetWindow = (int)Math.Clamp(limits.Capacity is null ? desiredWindow : resolved.WorkerCount, 1L, limits.Pool);
         this.flushThreshold = Math.Min(resolved.CompletionBatchSize, this.targetWindow);
     }
 
     /// <summary>Total number of outcomes durably applied by this dispatcher instance.</summary>
     public long CompletedCount => Volatile.Read(ref this.completedCount);
+
+    internal AllocationLimits Limits => this.limits;
 
     /// <summary>Gets how many times a live sharded Relaxed run collapsed to one shard pump after it fanned out.</summary>
     internal long LowDepthCollapses => Interlocked.Read(ref this.lowDepthCollapses);
@@ -231,12 +233,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
     /// <summary>
     /// Returns whether a run can collapse to one shard pump at low depth: a live run with more than one shard on a pool
-    /// without fairness keys and without a tenant limit below the pool limit. The shards split the key and tenant
-    /// capacities, so on other pools one collapsed pump stays below the configured concurrency. A grant batch of one row
-    /// cannot tell a low-depth grant from a full one, so that setting never collapses.
+    /// without a tenant limit below the pool limit. Keyed pools pass full <c>FairnessKey.Concurrency</c> while collapsed on
+    /// shard 0 and restore per-shard key capacities on expansion. A grant batch of one row cannot tell a low-depth grant
+    /// from a full one, so that setting never collapses.
     /// </summary>
     internal bool CanCollapseLowDepth(bool stopWhenDrained, int shardCount) =>
-        !stopWhenDrained && shardCount > 1 && this.limits.FairnessKey is null && this.limits.PerTenant >= this.limits.Pool &&
+        !stopWhenDrained && shardCount > 1 && this.limits.PerTenant >= this.limits.Pool &&
+        (this.limits.FairnessKey is null || this.limits.FairnessKey.Concurrency >= shardCount) &&
         this.options.MaxGrantBatchSize >= 2;
 
     internal Task<long> WaitForCompletedCountAsync(long targetCount, CancellationToken cancellationToken = default)
@@ -1303,7 +1306,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             return;
         }
 
-        int count = Math.Min(this.ComputeExpectedShardCount(desiredShards), Math.Max(1, csb.MaxPoolSize - 1));
+        int expectedShards = this.ComputeExpectedShardCount(desiredShards);
+        int count = Math.Min(expectedShards, Math.Max(1, csb.MaxPoolSize - 1));
         var connections = new NpgsqlConnection?[count];
         var sessions = new PreparedShardSession?[count];
         try
@@ -1343,7 +1347,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                             this.options.CompletionBatchSize,
                             this.options.AsynchronousGrantCommit,
                             cancellationToken,
-                            warmPlpgsqlPlans: true);
+                            warmPlpgsqlPlans: true,
+                            shardCount: expectedShards);
                     },
                     cancellationToken);
             }
@@ -1362,8 +1367,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         bool warmPlpgsqlPlans,
         CancellationToken cancellationToken)
     {
-        var initTasks = new Task[connections.Length];
-        for (int s = 0; s < connections.Length; s++)
+        int shardCount = connections.Length;
+        var initTasks = new Task[shardCount];
+        for (int s = 0; s < shardCount; s++)
         {
             int shard = s;
             initTasks[s] = Task.Run(
@@ -1383,7 +1389,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         this.options.CompletionBatchSize,
                         this.options.AsynchronousGrantCommit,
                         cancellationToken,
-                        warmPlpgsqlPlans);
+                        warmPlpgsqlPlans,
+                        shardCount);
                 },
                 cancellationToken);
         }
@@ -1515,7 +1522,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         acceptingNewWork &&
                         !targetCovered &&
                         lastClaimTimestamp > 0 &&
-                        (lastClaimedBatchSize > 2 || lastClaimGap <= TimeSpan.FromMilliseconds(4)) &&
+                        ((lastClaimedBatchSize > 2 && shortProbeWakeEpoch is null) || lastClaimGap <= TimeSpan.FromMilliseconds(4)) &&
                         Stopwatch.GetElapsedTime(lastClaimTimestamp) <= TimeSpan.FromMilliseconds(15);
                     long preCoalesceWakeEpoch = !stopWhenDrained && this.wakeNotifier is not null
                         ? this.wakeNotifier.ReadEpoch(this.pool)
@@ -1668,7 +1675,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         if (wanted > 0)
                         {
                             grantBuffer.Clear();
-                            if (!stopWhenDrained &&
+                            if (!stopWhenDrained && this.limits.Capacity is null &&
                                 inFlight == 0 &&
                                 !this.options.RequireCommittedLease &&
                                 !this.options.AsynchronousGrantCommit &&
@@ -2752,10 +2759,18 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     bool blockedOwner = fallback && collapseOwner && sessionCollapsed && currentShardOpen == 0 &&
                         grantBuffer.Count == 0 && (this.options.PollDelay > TimeSpan.Zero ||
                         await session.PoolHasPendingAsync(CancellationToken.None));
+                    bool collapsedDrainedAll = false;
                     if (blockedOwner)
                     {
                         epochBefore = Interlocked.Increment(ref state.ActivityEpoch);
                         Expand();
+                    }
+                    else if (collapseOwner &&
+                             sessionCollapsed &&
+                             (grantBuffer.Count >= expandYield || currentShardOpen + grantBuffer.Count >= shardWindow) &&
+                             !await session.PoolHasPendingAsync(CancellationToken.None))
+                    {
+                        collapsedDrainedAll = true;
                     }
                     else
                     {
@@ -2771,7 +2786,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         }
 
                         long epochAfterGrant = Interlocked.Increment(ref state.ActivityEpoch);
-                        bool shortGrant = grantedItems.Length < reserved;
+                        bool shortGrant = grantedItems.Length < reserved || collapsedDrainedAll;
                         shortProbeEpoch = shortGrant ? epochAfterGrant : -1L;
                         shortProbeWakeEpoch = !stopWhenDrained && shortGrant && this.wakeNotifier is not null
                             ? wakeEpoch
@@ -3484,28 +3499,36 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     {
         private readonly NpgsqlCommand grantCommand;
         private readonly NpgsqlParameter<int> grantWantedParam;
+        private readonly NpgsqlParameter<int> grantKeyCapParam;
         private readonly NpgsqlCommand completeCommand;
         private readonly CompletionSegmentParameters completeParams;
         private readonly NpgsqlCommand handoffCommand;
         private readonly CompletionSegmentParameters handoffCompletionParams;
         private readonly NpgsqlParameter<int> handoffMaxGrantsParam;
+        private readonly NpgsqlParameter<int> handoffKeyCapParam;
         private readonly NpgsqlCommand pendingCommand;
         private readonly NpgsqlCommand collapseCommand;
         private readonly NpgsqlParameter<bool> collapseParam;
+        private readonly int expandedKeyCap;
+        private readonly int collapsedKeyCap;
         private ReusableCompletionBuffers completionBuffers;
         private bool collapseSettingMayBeSet;
 
         private PreparedShardSession(
             NpgsqlCommand grantCommand,
             NpgsqlParameter<int> grantWantedParam,
+            NpgsqlParameter<int> grantKeyCapParam,
             NpgsqlCommand completeCommand,
             CompletionSegmentParameters completeParams,
             NpgsqlCommand handoffCommand,
             CompletionSegmentParameters handoffCompletionParams,
             NpgsqlParameter<int> handoffMaxGrantsParam,
+            NpgsqlParameter<int> handoffKeyCapParam,
             NpgsqlCommand pendingCommand,
             NpgsqlCommand collapseCommand,
             NpgsqlParameter<bool> collapseParam,
+            int expandedKeyCap,
+            int collapsedKeyCap,
             int initialCompletionCapacity)
         {
             this.pendingCommand = pendingCommand;
@@ -3513,11 +3536,15 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             this.collapseParam = collapseParam;
             this.grantCommand = grantCommand;
             this.grantWantedParam = grantWantedParam;
+            this.grantKeyCapParam = grantKeyCapParam;
             this.completeCommand = completeCommand;
             this.completeParams = completeParams;
             this.handoffCommand = handoffCommand;
             this.handoffCompletionParams = handoffCompletionParams;
             this.handoffMaxGrantsParam = handoffMaxGrantsParam;
+            this.handoffKeyCapParam = handoffKeyCapParam;
+            this.expandedKeyCap = expandedKeyCap;
+            this.collapsedKeyCap = collapsedKeyCap;
             this.completionBuffers = new ReusableCompletionBuffers(initialCompletionCapacity);
         }
 
@@ -3530,9 +3557,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             int initialCompletionCapacity,
             bool asynchronousGrantCommit,
             CancellationToken cancellationToken = default,
-            bool warmPlpgsqlPlans = false)
+            bool warmPlpgsqlPlans = false,
+            int shardCount = 1)
         {
-            int keyCap = limits.FairnessKey?.Concurrency ?? 0;
+            int collapsedKeyCap = limits.FairnessKey?.Concurrency ?? 0;
+            int expandedKeyCap = PostgresAllocator.GetRelaxedShardKeyCapacity(collapsedKeyCap, shardIndex, shardCount);
             TimeSpan retention = limits.ReceiptRetention ?? TimeSpan.Zero;
 
             var grant = new NpgsqlCommand(
@@ -3542,7 +3571,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             grant.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = shardIndex });
             var grantWanted = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
             grant.Parameters.Add(grantWanted);
-            AddShardPolicyParameters(grant, keyCap, retention, limits.MaximumAdmissionWindow, leaseDuration);
+            var grantKeyCap = AddShardPolicyParameters(grant, expandedKeyCap, retention, limits.MaximumAdmissionWindow, leaseDuration);
 
             var complete = new NpgsqlCommand(PostgresAllocator.CompleteRelaxedShardSql, connection);
             var completeSegments = AddCompletionSegmentParameters(complete);
@@ -3555,7 +3584,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             var handoffMaxGrants = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
             handoff.Parameters.Add(handoffMaxGrants);
             handoff.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = false });
-            AddShardPolicyParameters(handoff, keyCap, retention, limits.MaximumAdmissionWindow, leaseDuration);
+            var handoffKeyCap = AddShardPolicyParameters(handoff, expandedKeyCap, retention, limits.MaximumAdmissionWindow, leaseDuration);
 
             var pending = new NpgsqlCommand(PostgresAllocator.PoolHasPendingSql, connection);
             pending.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
@@ -3578,14 +3607,18 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             return new PreparedShardSession(
                 grant,
                 grantWanted,
+                grantKeyCap,
                 complete,
                 completeSegments,
                 handoff,
                 handoffSegments,
                 handoffMaxGrants,
+                handoffKeyCap,
                 pending,
                 collapse,
                 collapseParam,
+                expandedKeyCap,
+                collapsedKeyCap,
                 initialCompletionCapacity);
         }
 
@@ -3700,15 +3733,25 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         }
 
         /// <summary>
-        /// Points this session's grants and handoffs at every stripe of the pool, or back at the shard's own stripes. The
-        /// setting lives on the session, so the pump sends it only when the collapse state changes.
+        /// Points this session's grants and handoffs at every stripe of the pool with full pool key concurrency, or back at
+        /// the shard's own stripes and per-shard key share. The setting lives on the session, so the pump sends it only when
+        /// the collapse state changes.
         /// </summary>
         public async Task SetCollapsedAsync(bool collapsed, CancellationToken cancellationToken)
         {
+            int nextKeyCap = collapsed ? this.collapsedKeyCap : this.expandedKeyCap;
+            if (!collapsed)
+            {
+                this.grantKeyCapParam.TypedValue = nextKeyCap;
+                this.handoffKeyCapParam.TypedValue = nextKeyCap;
+            }
+
             this.collapseSettingMayBeSet |= collapsed;
             this.collapseParam.TypedValue = collapsed;
             await this.collapseCommand.ExecuteNonQueryAsync(cancellationToken);
             this.collapseSettingMayBeSet = collapsed;
+            this.grantKeyCapParam.TypedValue = nextKeyCap;
+            this.handoffKeyCapParam.TypedValue = nextKeyCap;
         }
 
         /// <summary>Returns whether any reservation of the pool still waits for a grant, without writing or locking.</summary>
@@ -3751,14 +3794,15 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             }
         }
 
-        private static void AddShardPolicyParameters(
+        private static NpgsqlParameter<int> AddShardPolicyParameters(
             NpgsqlCommand command,
             int keyCap,
             TimeSpan retention,
             TimeSpan? maximumAdmissionWindow,
             TimeSpan leaseDuration)
         {
-            command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = keyCap });
+            var keyCapParam = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = keyCap };
+            command.Parameters.Add(keyCapParam);
             command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
             if (maximumAdmissionWindow is { } maxWindow)
             {
@@ -3771,6 +3815,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
             command.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = true });
             command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
+            return keyCapParam;
         }
     }
 
@@ -3937,6 +3982,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     internal sealed class PreparedBatchSession : IAsyncDisposable
     {
         private readonly NpgsqlConnection connection;
+        private (string Pool, AllocationLimits Limits)? Capacity { get; init; }
         private readonly PlannerPinnedCommand grantCommand;
         private readonly NpgsqlParameter<int> grantWantedParam;
         private readonly PlannerPinnedCommand? fastWakeLockCommand;
@@ -4050,10 +4096,18 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 fastWakeLease.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
             }
 
+            bool hasPermitFence;
+            await using (var fenceProbe = new NpgsqlCommand(PostgresAllocator.HasPermitFenceProbeSql, connection))
+            {
+                hasPermitFence = await fenceProbe.ExecuteScalarAsync(cancellationToken) is true;
+            }
+
             var complete = new PlannerPinnedCommand(PostgresAllocator.CompleteBatchSql, connection);
             var completeSegments = AddCompletionSegmentParameters(complete);
 
-            var inlineComplete = new PlannerPinnedCommand(PostgresAllocator.CompleteInlineClaimSql, connection);
+            var inlineComplete = new PlannerPinnedCommand(
+                hasPermitFence ? PostgresAllocator.CompleteInlineClaimSql : PostgresAllocator.CompleteInlineClaimPre0044Sql,
+                connection);
             var inlineCompleteSegments = AddCompletionSegmentParameters(inlineComplete);
 
             var handoff = new PlannerPinnedCommand(
@@ -4109,7 +4163,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 handoffMaxGrants,
                 handoffReplaceOnly,
                 initialCompletionCapacity,
-                leaseDuration);
+                leaseDuration)
+            {
+                Capacity = limits.Capacity is null ? null : (pool, limits),
+            };
         }
 
         public async Task SweepIdleTurnsAsync(string pool, CancellationToken cancellationToken)
@@ -4384,6 +4441,14 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             List<AllocatedWorkGrant> destination,
             CancellationToken cancellationToken)
         {
+            if (this.Capacity is { } capacity)
+            {
+                var grants = await new PostgresAllocator().GrantBatchAsync(this.connection, capacity.Pool, wanted,
+                    capacity.Limits, this.leaseDuration, cancellationToken);
+                destination.AddRange(grants);
+                return;
+            }
+
             this.grantWantedParam.TypedValue = wanted;
             try
             {
@@ -4467,6 +4532,14 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             List<AllocatedWorkGrant> grantedDestination,
             CancellationToken cancellationToken)
         {
+            if (this.Capacity is { } capacity)
+            {
+                var result = await new PostgresAllocator().HandoffBatchAsync(this.connection, completions, capacity.Pool,
+                    maxGrants, capacity.Limits, this.leaseDuration, replaceAcceptedOnly, cancellationToken);
+                grantedDestination.AddRange(result.Granted);
+                return result.Completed.Count;
+            }
+
             this.completionBuffers.Bind(completions, in this.handoffCompletionParams);
             this.handoffMaxGrantsParam.TypedValue = maxGrants;
             this.handoffReplaceAcceptedParam.TypedValue = replaceAcceptedOnly;

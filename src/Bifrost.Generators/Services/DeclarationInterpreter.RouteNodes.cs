@@ -97,8 +97,14 @@ internal sealed partial class DeclarationInterpreter
 
                 definition = WithDefault(definition, EdgeKind.Next, "next") with
                 {
-                    Subworkflow = new(child.Key, this.RouteFunction(settings["Input"], child.State.Id, state),
-                        this.RouteFunction(settings["OnCompleted"], state, state, child.State.Id)),
+                    Subworkflow = this.HasType(node.Property.Type, "AwaitFirstChild`3")
+                        ? new(child.Key, this.RouteFunction(settings["Select"], SubworkflowDefinition.SelectionSchema(child.State.Id), state),
+                            this.RouteFunction(settings["OnFirst"], state, state, SubworkflowDefinition.CompletionSchema(child.State.Id)))
+                        {
+                            MaxOutstanding = this.Value<int>(settings["MaxOutstanding"]),
+                        }
+                        : new(child.Key, this.RouteFunction(settings["Input"], child.State.Id, state),
+                            this.RouteFunction(settings["OnCompleted"], state, state, child.State.Id)),
                 };
                 break;
             case NodeKind.Dispatch:

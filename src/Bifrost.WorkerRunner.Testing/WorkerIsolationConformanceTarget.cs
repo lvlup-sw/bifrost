@@ -19,6 +19,12 @@ public enum WorkerConformanceBehavior
 
     /// <summary>The worker runs until it is stopped.</summary>
     Wait,
+
+    /// <summary>The worker defers execution with a retry time and exits without spending an attempt.</summary>
+    Defer,
+
+    /// <summary>The worker reports a non-retryable final failure and exits.</summary>
+    FinalFailure,
 }
 
 /// <summary>The backend under test and the deployments its conformance workers use.</summary>

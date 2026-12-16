@@ -57,7 +57,10 @@ public sealed partial class WorkflowTransactions
         }
     }
 
-    internal IDurableCompensationEvidence? CompensationEvidence => this.runtime.Services.GetService<IDurableCompensationEvidence>();
+    internal IDurableCompensationEvidence ScopedCompensationEvidence =>
+        this.scopedCompensationEvidence ??= new ScopedCompensationEvidenceProvider(this.runtime.Services);
+
+    private ScopedCompensationEvidenceProvider? scopedCompensationEvidence;
 
     internal bool CanFuseWithObserver =>
         this.recovery is null && (this.observer is null || this.EagerBridge?.Options.AllowObserverOnFusedContinuation == true);
@@ -389,4 +392,42 @@ public sealed class WorkflowCommitUncertainException : InvalidOperationException
 
     /// <summary>Gets the stable invocation to reconcile.</summary>
     public Guid InvocationId { get; }
+}
+
+internal sealed class ScopedCompensationEvidenceProvider(IServiceProvider rootServices) : IDurableCompensationEvidence
+{
+    public async ValueTask<string?> FindAppliedEffectAsync(
+        NpgsqlTransaction transaction,
+        OutcomeNotification proof,
+        CancellationToken cancellationToken)
+    {
+        var (_, effectId) = await this.ResolveAndFindAsync(transaction, proof, cancellationToken);
+        return effectId;
+    }
+
+    internal async ValueTask<(bool Registered, string? EffectId)> ResolveAndFindAsync(
+        NpgsqlTransaction transaction,
+        OutcomeNotification proof,
+        CancellationToken cancellationToken)
+    {
+        if (rootServices.GetService<IServiceScopeFactory>() is { } scopeFactory)
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var scoped = scope.ServiceProvider.GetService<IDurableCompensationEvidence>();
+            if (scoped is null)
+            {
+                return (false, null);
+            }
+
+            return (true, await scoped.FindAppliedEffectAsync(transaction, proof, cancellationToken));
+        }
+
+        var evidence = rootServices.GetService<IDurableCompensationEvidence>();
+        if (evidence is null)
+        {
+            return (false, null);
+        }
+
+        return (true, await evidence.FindAppliedEffectAsync(transaction, proof, cancellationToken));
+    }
 }

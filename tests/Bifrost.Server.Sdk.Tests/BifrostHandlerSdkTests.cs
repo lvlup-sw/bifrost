@@ -35,6 +35,68 @@ public sealed class BifrostHandlerSdkTests
     };
 
     [Test]
+    public async Task MeteredHandlersRejectOrdinaryDispatchAndIncompatiblePoliciesBeforeInvocation()
+    {
+        var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        var calls = 0;
+        ValueTask<int> Handle(HandlerAttemptContext context, int input, CancellationToken token) =>
+            ValueTask.FromResult(Interlocked.Increment(ref calls));
+        await using var worker = await StartSdkWorkerAsync(options =>
+        {
+            options.DeploymentName = "metered-worker";
+            options.TransportSigningKey = key;
+            options.ServerBaseUri = new Uri("http://127.0.0.1:1");
+        }, registry => registry
+            .AddMeteredJobHandler<int, int>("metered", 1, new() { OperationPolicy = "reentry-v1", ActivationId = "active", InputSchemaId = "number", ResultSchemaId = "number" }, Handle)
+            .AddJobHandler<int, int>("legacy", 1, Handle), null);
+        using var client = new HttpClient(new BifrostTransportSigningHandler(new SocketsHttpHandler(), key)) { BaseAddress = worker.BaseUri };
+        var request = new StepExecuteRequestV1
+        {
+            ProtocolVersion = "1.0",
+            Tenant = "tenant",
+            InvocationId = Guid.NewGuid().ToString("N"),
+            WorkId = Guid.NewGuid().ToString("D"),
+            EffectScope = Guid.NewGuid().ToString("N"),
+            LeaseToken = "not-usable",
+            Generation = 1,
+            Attempt = 1,
+            JobName = "metered",
+            JobVersion = 1,
+            OperationKey = "request",
+            DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(1).ToString("O", CultureInfo.InvariantCulture),
+            Input = JsonSerializer.SerializeToElement(1, WireOptions),
+        };
+        async Task<HttpStatusCode> PostAsync(string method, StepExecuteRequestV1 payload)
+        {
+            using var message = new HttpRequestMessage(HttpMethod.Post, "/bifrost/v1/steps:" + method)
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                Content = JsonContent(payload),
+            };
+            using var reply = await client.SendAsync(message);
+            return reply.StatusCode;
+        }
+
+        await Assert.That(await PostAsync("execute", request)).IsEqualTo(HttpStatusCode.Conflict);
+        await Assert.That(await PostAsync("executeMetered", request)).IsEqualTo(HttpStatusCode.Conflict);
+        var metered = request with { OperationPolicy = "reentry-v1", OperationActivationId = "active" };
+        await Assert.That(await PostAsync("executeMetered", metered with { JobName = "legacy" })).IsEqualTo(HttpStatusCode.Conflict);
+        await Assert.That(await PostAsync("executeMetered", metered with { OperationPolicy = "stale" })).IsEqualTo(HttpStatusCode.Conflict);
+        await using var unsignedWorker = await StartSdkWorkerAsync(
+            options => options.DeploymentName = "session-worker",
+            registry => registry.AddMeteredJobHandler<int, int>("metered", 1, new() { OperationPolicy = "reentry-v1", ActivationId = "active", InputSchemaId = "number", ResultSchemaId = "number" }, Handle),
+            null);
+        using var unsignedClient = CreateHttp2Client(unsignedWorker.BaseUri);
+        using var command = new StringContent(JsonSerializer.Serialize(request, WireOptions) + "\n");
+        using var session = await unsignedClient.PostAsync("/bifrost/v1/steps:session", command);
+        await Assert.That(session.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+        await Assert.That(calls).IsZero();
+        await Assert.That(await PostAsync("executeMetered", metered)).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task MidStreamKillReplaysAttemptOneMemosWithZeroExtraReadsAndRejectsZombieAttemptOneMemoWrite()
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
@@ -785,6 +847,297 @@ public sealed class BifrostHandlerSdkTests
         intentCmd.Parameters.AddWithValue(workId);
         intentCmd.Parameters.AddWithValue(leaseId);
         await intentCmd.ExecuteNonQueryAsync();
+    }
+
+    [Test]
+    public async Task DiscoveryAdvertisesFusedStepSessionCapabilityAndWorkflowStartsUnlessHmacSigningOrDisabled()
+    {
+        await using var defaultWorker = await StartSdkWorkerAsync(
+            configureOptions: opts => opts.DeploymentName = "sdk-cap-default",
+            configureHandlers: registry =>
+            {
+                registry
+                    .AddPortableServiceJson("""{"format":1,"service":"orders","version":1}""")
+                    .AddWorkflowStartDescriptor(new HandlerWorkflowStartDescriptorV1
+                    {
+                        WorkflowName = "checkout",
+                        WorkflowVersion = 1,
+                        StateSchemaId = "orders.state",
+                        StateSchemaVersion = 1,
+                        EntryNode = "charge",
+                        JobName = "charge-card",
+                        JobVersion = 1,
+                        RequestSchemaId = "orders.charge",
+                        OperationKey = "op-charge",
+                        InputJsonPointer = "/payment",
+                    });
+            },
+            resolveLateServerUri: null);
+
+        using var defaultClient = CreateHttp2Client(defaultWorker.BaseUri);
+        using var resp = await defaultClient.GetAsync("/bifrost/v1/discovery");
+        await Assert.That(resp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var manifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(await resp.Content.ReadAsStringAsync(), WireOptions);
+        await Assert.That(manifest).IsNotNull();
+        await Assert.That(manifest!.Capabilities).IsNotNull();
+        await Assert.That(manifest.Capabilities!).Contains("fused-step-session.v1");
+        await Assert.That(manifest.Capabilities!).Contains("reusable-step-session.v1");
+        await Assert.That(manifest.WorkflowStarts).IsNotNull();
+        await Assert.That(manifest.WorkflowStarts![0].InputJsonPointer).IsEqualTo("/payment");
+
+        await using var disabledWorker = await StartSdkWorkerAsync(
+            configureOptions: opts =>
+            {
+                opts.DeploymentName = "sdk-cap-disabled";
+                opts.EnableFusedStepSession = false;
+            },
+            configureHandlers: registry => registry.AddPortableServiceJson("""{"format":1,"service":"orders","version":1}"""),
+            resolveLateServerUri: null);
+
+        using var disabledClient = CreateHttp2Client(disabledWorker.BaseUri);
+        using var disabledResp = await disabledClient.GetAsync("/bifrost/v1/discovery");
+        await Assert.That(disabledResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var disabledManifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(await disabledResp.Content.ReadAsStringAsync(), WireOptions);
+        await Assert.That(disabledManifest).IsNotNull();
+        await Assert.That(disabledManifest!.Capabilities).IsNull();
+
+        using var badSessionResp = await disabledClient.PostAsync("/bifrost/v1/steps:session", JsonContent(new { }));
+        await Assert.That(badSessionResp.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+    }
+
+    [Test]
+    public async Task ReusableStepSessionProcessesMultipleStandaloneAndFusedInvocationsOnOneDuplexStream()
+    {
+        string deadlineUtc = DateTimeOffset.UtcNow.AddMinutes(10).ToString("O", CultureInfo.InvariantCulture);
+        await using var worker = await StartSdkWorkerAsync(
+            configureOptions: opts => opts.DeploymentName = "sdk-reusable-session",
+            configureHandlers: registry =>
+            {
+                registry
+                    .AddJobHandler<OrderInput, OrderOutput>(
+                        "standalone-echo",
+                        1,
+                        (_, input, _) => ValueTask.FromResult(new OrderOutput(input.Amount * 2)))
+                    .AddJobHandler<OrderInput, OrderOutput>(
+                        "wf-step",
+                        1,
+                        (ctx, input, _) =>
+                        {
+                            if (ctx.ContinuationContext is { CurrentNode: "step1" } cont)
+                            {
+                                JsonElement nextStatePayload = JsonSerializer.SerializeToElement(new { amountCents = input.Amount + 5 }, WireOptions);
+                                ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                                {
+                                    ExpectedRunRevision = cont.ExpectedRunRevision,
+                                    NextState = new StateEnvelopeV1
+                                    {
+                                        SchemaId = "orders.state",
+                                        SchemaVersion = 1,
+                                        Digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                                        Encoding = "inline",
+                                        MaxInlineBytes = 262_144,
+                                        Payload = nextStatePayload,
+                                    },
+                                    NextNode = "step2",
+                                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                    NextDispatch = new StagedDispatchIntentV1
+                                    {
+                                        JobName = "wf-step",
+                                        JobVersion = 1,
+                                        Request = JsonSerializer.SerializeToElement(new OrderInput(input.Amount + 5), WireOptions),
+                                        RequestSchemaId = "orders.input",
+                                        OperationKey = "op-wf-2",
+                                        DeadlineUtc = deadlineUtc,
+                                    },
+                                });
+                            }
+
+                            return ValueTask.FromResult(new OrderOutput(input.Amount + 1));
+                        });
+            },
+            resolveLateServerUri: null);
+
+        using var client = CreateHttp2Client(worker.BaseUri);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var pipe = new System.IO.Pipelines.Pipe();
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/bifrost/v1/steps:session")
+        {
+            Version = HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            Content = new PipeDuplexTestContent(pipe.Reader, deadline.Token),
+        };
+
+        async Task WriteCommandLineAsync<T>(T cmd)
+        {
+            byte[] line = JsonSerializer.SerializeToUtf8Bytes(cmd, WireOptions);
+            await pipe.Writer.WriteAsync(line, deadline.Token);
+            await pipe.Writer.WriteAsync("\n"u8.ToArray(), deadline.Token);
+            await pipe.Writer.FlushAsync(deadline.Token);
+        }
+
+        await WriteCommandLineAsync(new StepExecuteRequestV1
+        {
+            ProtocolVersion = "1.0",
+            Tenant = "t1",
+            InvocationId = Guid.CreateVersion7().ToString("N"),
+            WorkId = Guid.CreateVersion7().ToString("D"),
+            EffectScope = Guid.CreateVersion7().ToString("N"),
+            LeaseToken = "tok-1",
+            Generation = 1,
+            Attempt = 1,
+            JobName = "standalone-echo",
+            JobVersion = 1,
+            OperationKey = "op-job-1",
+            DeadlineUtc = deadlineUtc,
+            Input = JsonSerializer.SerializeToElement(new OrderInput(10), WireOptions),
+        });
+
+        try
+        {
+            using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            await Assert.That(resp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            await using var respStream = await resp.Content.ReadAsStreamAsync(deadline.Token);
+            using var reader = new StreamReader(respStream);
+
+            string? line1 = await reader.ReadLineAsync(deadline.Token);
+            await Assert.That(line1).IsNotNull();
+            var frame1 = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(line1!, WireOptions)!;
+            await Assert.That(frame1.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
+            await Assert.That(JsonSerializer.Deserialize<OrderOutput>((JsonElement)frame1.Result!, WireOptions)!.FinalTotal).IsEqualTo(20);
+
+            await WriteCommandLineAsync(new StepExecuteRequestV1
+            {
+                ProtocolVersion = "1.0",
+                Tenant = "t1",
+                InvocationId = Guid.CreateVersion7().ToString("N"),
+                WorkId = Guid.CreateVersion7().ToString("D"),
+                EffectScope = Guid.CreateVersion7().ToString("N"),
+                LeaseToken = "tok-wf-1",
+                Generation = 1,
+                Attempt = 1,
+                JobName = "wf-step",
+                JobVersion = 1,
+                OperationKey = "op-wf-1",
+                DeadlineUtc = deadlineUtc,
+                Input = JsonSerializer.SerializeToElement(new OrderInput(100), WireOptions),
+                ContinuationContext = new StepContinuationContextV1
+                {
+                    WorkflowName = "checkout",
+                    WorkflowVersion = 1,
+                    Scope = "order-1",
+                    DeploymentId = "dep-1",
+                    GraphDigest = "0000000000000000000000000000000000000000000000000000000000000000",
+                    CurrentNode = "step1",
+                    ExpectedRunRevision = 1,
+                    CurrentState = new StateEnvelopeV1
+                    {
+                        SchemaId = "orders.state",
+                        SchemaVersion = 1,
+                        Digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                        Encoding = "inline",
+                        MaxInlineBytes = 262_144,
+                        Payload = JsonSerializer.SerializeToElement(new { amountCents = 100 }, WireOptions),
+                    },
+                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                },
+            });
+
+            string? line2 = await reader.ReadLineAsync(deadline.Token);
+            await Assert.That(line2).IsNotNull();
+            var frame2 = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(line2!, WireOptions)!;
+            await Assert.That(frame2.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
+            await Assert.That(JsonSerializer.Deserialize<OrderOutput>((JsonElement)frame2.Result!, WireOptions)!.FinalTotal).IsEqualTo(101);
+
+            await WriteCommandLineAsync(new StepSessionContinueV1
+            {
+                ProtocolVersion = "1.0",
+                Kind = "continue",
+                InvocationId = Guid.CreateVersion7().ToString("N"),
+                WorkId = Guid.CreateVersion7().ToString("D"),
+                EffectScope = Guid.CreateVersion7().ToString("N"),
+                LeaseToken = "tok-wf-2",
+                Generation = 1,
+                Attempt = 1,
+                JobName = "wf-step",
+                JobVersion = 1,
+                OperationKey = "op-wf-2",
+                DeadlineUtc = deadlineUtc,
+                CurrentNode = "step2",
+                ExpectedRunRevision = 2,
+            });
+
+            string? line3 = await reader.ReadLineAsync(deadline.Token);
+            await Assert.That(line3).IsNotNull();
+            var frame3 = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(line3!, WireOptions)!;
+            await Assert.That(frame3.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
+            await Assert.That(JsonSerializer.Deserialize<OrderOutput>((JsonElement)frame3.Result!, WireOptions)!.FinalTotal).IsEqualTo(106);
+
+            await WriteCommandLineAsync(new StepExecuteRequestV1
+            {
+                ProtocolVersion = "1.0",
+                Tenant = "t1",
+                InvocationId = Guid.CreateVersion7().ToString("N"),
+                WorkId = Guid.CreateVersion7().ToString("D"),
+                EffectScope = Guid.CreateVersion7().ToString("N"),
+                LeaseToken = "tok-2",
+                Generation = 1,
+                Attempt = 1,
+                JobName = "standalone-echo",
+                JobVersion = 1,
+                OperationKey = "op-job-2",
+                DeadlineUtc = deadlineUtc,
+                Input = JsonSerializer.SerializeToElement(new OrderInput(21), WireOptions),
+            });
+
+            string? line4 = await reader.ReadLineAsync(deadline.Token);
+            await Assert.That(line4).IsNotNull();
+            var frame4 = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(line4!, WireOptions)!;
+            await Assert.That(frame4.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
+            await Assert.That(JsonSerializer.Deserialize<OrderOutput>((JsonElement)frame4.Result!, WireOptions)!.FinalTotal).IsEqualTo(42);
+
+            await pipe.Writer.CompleteAsync();
+            string? eofLine = await reader.ReadLineAsync(deadline.Token);
+            await Assert.That(eofLine).IsNull();
+        }
+        finally
+        {
+            await pipe.Writer.CompleteAsync();
+        }
+    }
+
+    private sealed class PipeDuplexTestContent(System.IO.Pipelines.PipeReader reader, CancellationToken token) : HttpContent
+    {
+        protected override bool TryComputeLength(out long length)
+        {
+            length = -1;
+            return false;
+        }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            try
+            {
+                while (true)
+                {
+                    var read = await reader.ReadAsync(token);
+                    foreach (var seg in read.Buffer)
+                    {
+                        await stream.WriteAsync(seg, token);
+                    }
+
+                    await stream.FlushAsync(token);
+                    reader.AdvanceTo(read.Buffer.End);
+                    if (read.IsCompleted)
+                    {
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                await reader.CompleteAsync();
+            }
+        }
     }
 
     private static async Task RotateActiveAllocatorLeaseAsync(

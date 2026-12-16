@@ -34,7 +34,7 @@ public sealed class WorkStopClientBufferTests
         using var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.invalid/") };
         var client = new BifrostWorkStopClient(http);
 
-        var result = await client.RequestStopAsync(job, workId, decisionId, 0, reason);
+        var result = await client.RequestStopAsync(new WorkDecisionTarget { Job = job, WorkId = workId, DecisionId = decisionId }, 0, reason);
 
         await Assert.That(result.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         await Assert.That(result.Audit).IsEqualTo(audit);

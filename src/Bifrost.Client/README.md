@@ -46,7 +46,7 @@ visits are available through the ordinary pool search.
 
 Use `FindAttemptHistoryV2ByWorkIdAsync` to include completion correlations for authorized retained work. The `outcomeRevision` on a finished entry identifies the matching committed revision from `FindOutcomeHistoryByWorkIdAsync`. Attempt history pagination uses the event sequence.
 
-Use `BifrostWorkActionAuditClient.GetActionAuditAsync` with the application's operator credentials to read one exact committed decision on a retained work item. Supply the job key, allocated work ID and original decision ID. Hosts must opt in to the audit route.
+Use `BifrostWorkActionAuditClient.GetActionAuditAsync` with the application's operator credentials to read one exact committed decision on a retained work item. Supply a `WorkDecisionTarget` with the job key, allocated work ID, and original decision ID. Hosts must opt in to the audit route.
 
 For a worker that polls an external service, compose its outbound client with
 `new RetryAfterHandler(TimeSpan.FromSeconds(30)) { InnerHandler = transport }`.

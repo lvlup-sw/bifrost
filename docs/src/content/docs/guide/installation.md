@@ -42,6 +42,8 @@ The durable runtime stores its allocator tables and Marten documents in PostgreS
 }
 ```
 
+> **Direct session required:** Durable hosts must connect directly to PostgreSQL (typically port `5432`). Transaction poolers such as Cloudflare Hyperdrive, PgBouncer in transaction mode, or PlanetScale's pooled port `6432` are not supported. Even if `PostgresWorkDispatcher.EnableListenNotifyWake` is disabled or replaced with a Redis wake backplane, Wolverine's PostgreSQL queues still require a non-multiplexed session for `LISTEN wolverine_queue_wakeup` and session-level advisory locks (`pg_advisory_lock`). At startup, `DurableSchemaPreflight` verifies `LISTEN`/`NOTIFY` delivery and fails fast if the connection is behind a transaction pooler. A separate edge Worker can still use Hyperdrive for its own data and call Bifrost over HTTP.
+
 ### Docker Quick Start
 
 For local development:

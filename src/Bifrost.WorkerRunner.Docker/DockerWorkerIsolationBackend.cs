@@ -139,7 +139,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
                 }
 
                 await this.engine.StartContainerAsync(name, ct);
-                return new IsolatedWorkerObservation(IsolatedWorkerState.Running) { ExternalReference = name };
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Running);
             }
             catch (Exception error) when (error is DockerEngineException or LaunchStateException)
             {
@@ -171,7 +171,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
                 return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
             }
 
-            if (prior is not null)
+            if (prior is { State: not IsolatedWorkerState.Deferred })
             {
                 return prior;
             }
@@ -239,7 +239,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
                         : await this.ObserveAsync(launchId, cancellationToken, afterKill: true);
                 }
 
-                return new IsolatedWorkerObservation(IsolatedWorkerState.Running) { ExternalReference = name };
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Running);
             }
 
             if (container.Status is not ("exited" or "dead"))
@@ -249,7 +249,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
 
             if (container.ExitCode != 0)
             {
-                return new IsolatedWorkerObservation(IsolatedWorkerState.Failed, ActualSpend: 0) { ExternalReference = name };
+                return await this.ObserveNonZeroExitAsync(launchId, name, cancellationToken);
             }
 
             byte[]? bytes = await this.engine.GetFileAsync(name, WorkerIsolationProtocol.ResultPath, this.options.MaxResultBytes, cancellationToken);
@@ -280,6 +280,43 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
         {
             return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
         }
+    }
+
+    private async Task<IsolatedWorkerObservation> ObserveNonZeroExitAsync(Guid launchId, string containerName, CancellationToken cancellationToken)
+    {
+        const long MaxOutcomeBytes = 16 * 1024;
+        byte[]? outcomeBytes = await this.engine.GetFileAsync(containerName, WorkerIsolationProtocol.OutcomePath, MaxOutcomeBytes, cancellationToken);
+        if (outcomeBytes is not null)
+        {
+            try
+            {
+                var outcome = JsonSerializer.Deserialize(outcomeBytes, WorkerIsolationProtocol.Outcome);
+                if (outcome is { Kind: IsolatedWorkerOutcomeKind.Deferred, RetryAt: { } retryAt })
+                {
+                    var deferred = IsolatedWorkerObservation.Deferred(retryAt, outcome.Reason);
+                    this.state.WriteTombstone(launchId, deferred);
+                    try
+                    {
+                        await this.engine.RemoveContainerAsync(containerName, cancellationToken);
+                    }
+                    catch (DockerEngineException)
+                    {
+                    }
+
+                    return deferred;
+                }
+
+                if (outcome is { Kind: IsolatedWorkerOutcomeKind.FinalFailure })
+                {
+                    return IsolatedWorkerObservation.FinalFailure(outcome.Reason, actualSpend: 0) with { ExternalReference = containerName };
+                }
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return new IsolatedWorkerObservation(IsolatedWorkerState.Failed, ActualSpend: 0) { ExternalReference = containerName };
     }
 
     private async Task<string?> ResolveImageAsync(string reference, CancellationToken cancellationToken)
@@ -336,7 +373,8 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
                 ["dev.bifrost.worker-identity"] = launch.Deployment.WorkerIdentity,
             },
             ["Env"] = new JsonArray($"{WorkerIsolationProtocol.RequestVariable}={WorkerIsolationProtocol.RequestPath}",
-                $"{WorkerIsolationProtocol.ResultVariable}={WorkerIsolationProtocol.ResultPath}"),
+                $"{WorkerIsolationProtocol.ResultVariable}={WorkerIsolationProtocol.ResultPath}",
+                $"{WorkerIsolationProtocol.OutcomeVariable}={WorkerIsolationProtocol.OutcomePath}"),
             ["Volumes"] = new JsonObject { [WorkerIsolationProtocol.WorkDirectory] = new JsonObject() },
             ["NetworkDisabled"] = this.options.NetworkMode == "none",
             ["HostConfig"] = host,

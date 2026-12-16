@@ -788,6 +788,7 @@ public sealed partial class PostgresAllocator
         AllocationLimits limits,
         CancellationToken cancellationToken)
     {
+        if (limits.Capacity is not null) return null;
         var topology = limits.RelaxedPriority?.Bind();
         var fairness = limits.FairnessKey;
         var rank = limits.VirtualPriority;
@@ -1011,7 +1012,7 @@ public sealed partial class PostgresAllocator
     {
         var inserted = new HashSet<int>(items.Count);
         int count = items.Count;
-        if (count == 0 || limits.FairnessKey is not null || pending.ClassWatermarks is not null || pending.TenantClassWatermarks is not null)
+        if (count == 0 || limits.Capacity is not null || limits.FairnessKey is not null || pending.ClassWatermarks is not null || pending.TenantClassWatermarks is not null)
         {
             return (false, inserted);
         }

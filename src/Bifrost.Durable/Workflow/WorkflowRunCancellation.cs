@@ -20,21 +20,49 @@ public sealed partial class DurableCoordinator
     /// RollbackWorkflowAsync also accepts completed runs. A consumer cancellation may only win
     /// while the cursor is live, so decide eligibility and advance the existing rollback under one lock.
     /// </remarks>
-    internal Task<RunPosition> CancelRunAsync(WorkflowRunIdentity run, string actor, bool compensate, CancellationToken cancellationToken)
+    internal async Task<RunPosition> CancelRunAsync(WorkflowRunIdentity run, string actor, bool compensate, CancellationToken cancellationToken)
     {
         var decision = Guid.NewGuid();
         const string reason = "Workflow cancellation requested.";
-        return transactions.ExecuteScopedAsync<RunPosition>(ExecutionTransaction.Resume, decision, null,
+        bool notifyKernelCancelled = false;
+        var result = await transactions.ExecuteScopedAsync<RunPosition>(ExecutionTransaction.Resume, decision, null,
             new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
             {
                 var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct);
+                if (active is null || active < run.Generation)
+                {
+                    throw new UnauthorizedAccessException("Workflow unavailable.");
+                }
+
                 var current = await WorkflowActivationStore.LoadRunWithCursorAsync(
                     context,
                     transactions.DataSource,
                     transactions.DocumentStore,
                     WorkflowRunDocument.Key(run),
                     ct);
-                if (active is null || active < run.Generation || current is null || current.Run != run)
+                if (current is null)
+                {
+                    var kernelRow = await EmbeddedWorkflowKernelStore.CancelKernelRunAsync(
+                        transactions.DataSource,
+                        context.Transaction,
+                        transactions.DocumentStore.Options.DatabaseSchemaName,
+                        run,
+                        active.Value,
+                        decision,
+                        actor,
+                        reason,
+                        ct);
+                    if (kernelRow is null)
+                    {
+                        throw new UnauthorizedAccessException("Workflow unavailable.");
+                    }
+
+                    notifyKernelCancelled = string.Equals(kernelRow.Status, "Cancelled", StringComparison.Ordinal);
+                    var kernelDoc = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+                    return new RunPosition(kernelDoc, RunPosition.Classify(kernelDoc, active.Value, false));
+                }
+
+                if (current.Run != run)
                 {
                     throw new UnauthorizedAccessException("Workflow unavailable.");
                 }
@@ -119,6 +147,12 @@ public sealed partial class DurableCoordinator
                         PendingReserved = false,
                     });
                 }
+                else if (execution.Table.Nodes[current.NextNode].Subworkflow?.MaxOutstanding is not null)
+                {
+                    var draining = await DrainChildWaitAsync(context, current,
+                        new(decision, reason, actor, EdgeKind.Cancelled), now, ct);
+                    return new(draining, RunPosition.Classify(draining, active, false));
+                }
                 else if (execution.Table.Nodes[current.NextNode].Kind is not (NodeKind.Sleep or NodeKind.Signal or NodeKind.Approval))
                 {
                     return position;
@@ -134,5 +168,11 @@ public sealed partial class DurableCoordinator
                     current.CurrentInvocation ?? current.LastTerminalInvocation);
                 return new(saved, RunPosition.Classify(saved, active, false));
             }, cancellationToken);
+        if (notifyKernelCancelled)
+        {
+            transactions.EmbeddedKernel?.NotifyRunCancelled(run);
+        }
+
+        return result;
     }
 }

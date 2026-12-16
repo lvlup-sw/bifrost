@@ -481,6 +481,7 @@ internal static partial class ServiceDeclarationPipeline
             a.AttributeClass?.Name == "ServiceAttribute" && a.ConstructorArguments.Length == 1);
         var serviceKey = serviceAttr?.ConstructorArguments[0].Value as string ?? catalog.Name;
         var wfAttrType = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.WorkflowAttribute");
+        var durableBodyAttrType = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.DurableBodyAttribute");
         foreach (var include in includes)
         {
             var includedSymbol = include.AttributeClass is { IsGenericType: true, TypeArguments.Length: 1 } genericInclude
@@ -491,7 +492,15 @@ internal static partial class ServiceDeclarationPipeline
                 continue;
             }
 
-            var wfAttr = includedSymbol.GetAttributes().FirstOrDefault(a =>
+            AttributeData? wfAttr = null;
+            if (durableBodyAttrType is not null)
+            {
+                wfAttr = includedSymbol.GetMembers()
+                    .OfType<IMethodSymbol>()
+                    .SelectMany(static m => m.GetAttributes())
+                    .FirstOrDefault(a => AuthoringSymbols.Is(a.AttributeClass, durableBodyAttrType) && a.ConstructorArguments.Length == 3);
+            }
+            wfAttr ??= includedSymbol.GetAttributes().FirstOrDefault(a =>
                 AuthoringSymbols.Is(a.AttributeClass, wfAttrType) && a.ConstructorArguments.Length == 3);
             if (wfAttr?.ConstructorArguments[0].Value is string wfName && !string.IsNullOrWhiteSpace(wfName))
             {

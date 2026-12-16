@@ -166,10 +166,7 @@ public sealed partial class DurableOutcomeWriter
 
                 if (visit.Origin is not null)
                 {
-                    var phase = entry.OutcomeKind == AllocationOutcomeKind.ReviewRequired
-                        ? DispatchPhase.AwaitingReview
-                        : DispatchPhase.Completed;
-                    context.Documents.Store(visit with { Visit = visit.Visit with { Phase = phase, LastOutcomeRevision = revision } });
+                    await CompleteStandaloneAsync(context, visit, receipt, item.Result, cancellationToken);
                     continue;
                 }
 
@@ -583,7 +580,7 @@ public sealed partial class DurableOutcomeWriter
             return null;
         }
 
-        var created = new DurableCoordinator(transactions, allocator, activations, routes, transactions.CompensationEvidence);
+        var created = new DurableCoordinator(transactions, allocator, activations, routes, transactions.ScopedCompensationEvidence);
         this.fusedCoordinator = created;
         return created;
     }

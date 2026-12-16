@@ -197,12 +197,16 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
     /// <summary>Locks the epoch row in the workload transaction, so the mutation commits only under its own epoch.</summary>
     /// <remarks>
     /// The row must also name the server of the transaction connection. A promoted copy of the row keeps the epoch number but
-    /// runs on a new timeline, so a permit admitted before the failover cannot commit on the promoted server.
+    /// runs on a new timeline. An independent replacement can reuse the same timeline and endpoint, so also compare
+    /// the cluster identity when both the stored row and the transaction role provide it, as at admission.
+    /// PostgreSQL can check EXECUTE even on an unused branch. Prepare the control query separately under the epoch lock.
     /// </remarks>
     internal static async Task StageAsync(NpgsqlTransaction transaction, RecoveryEpoch epoch, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand($"""
-            SELECT 1 FROM bifrost_allocation.managed_epoch
+            SELECT CASE WHEN pg_catalog.has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE')
+                        THEN pg_catalog.split_part(system_identifier, '/', 1) ELSE '' END
+            FROM bifrost_allocation.managed_epoch
             WHERE installation = $1 AND epoch = $2 AND NOT pg_catalog.pg_is_in_recovery()
               AND server_address IS NOT DISTINCT FROM pg_catalog.host(pg_catalog.inet_server_addr())
               AND server_port IS NOT DISTINCT FROM pg_catalog.inet_server_port()
@@ -222,7 +226,15 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
             throw new RecoveryGateException($"The managed workload server is read-only ({error.SqlState}). The mutation is refused.");
         }
 
-        if (row is not 1)
+        if (row is string { Length: > 0 } expected)
+        {
+            await using var cluster = new NpgsqlCommand(
+                "SELECT system_identifier::text FROM pg_catalog.pg_control_system()", transaction.Connection, transaction);
+            if (await cluster.ExecuteScalarAsync(cancellationToken) as string != expected)
+                row = null;
+        }
+
+        if (row is not string)
         {
             Refusals.Add(1);
             throw new RecoveryGateException("The managed recovery epoch moved before the mutation committed.");

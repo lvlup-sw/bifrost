@@ -29,7 +29,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
     private static readonly MediaTypeHeaderValue JsonContentTypeHeader = new("application/json");
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
-    private readonly HttpClient httpClient;
+    private readonly HttpClient[] httpClients;
     private readonly bool ownsHttpClient;
     private readonly IServerHandlerEndpointResolver endpointResolver;
     private readonly int maxBatchSize;
@@ -37,10 +37,13 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
     private readonly ConcurrentDictionary<Uri, Uri> bindingUris = new();
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId, string GraphDigest), Channel<PendingItem>> lanes = new();
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId, string BindingId), string> pointerHints = new();
+    private readonly ConcurrentDictionary<(string Tenant, string DeploymentId, string WorkflowName, int WorkflowVersion), CachedWorkflowStartDescriptor> workflowStartDescriptors = new();
     private readonly CancellationTokenSource shutdownCts = new();
     private readonly ConcurrentBag<Task> pumpTasks = [];
     private readonly object admissionGate = new();
     private int disposed;
+    private int clientStripeCursor;
+    private long sentBatchCount;
 
     /// <summary>Initializes a new instance of the <see cref="HttpRemoteContinuationBindings"/> class.</summary>
     /// <param name="httpClient">The HTTP/2 client targeting Handler SDK endpoints.</param>
@@ -62,18 +65,41 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         IServerHandlerEndpointResolver endpointResolver,
         int maxBatchSize,
         TimeSpan unaryTimeout)
+        : this([httpClient ?? throw new ArgumentNullException(nameof(httpClient))], ownsHttpClient, endpointResolver, maxBatchSize, unaryTimeout)
     {
-        ArgumentNullException.ThrowIfNull(httpClient);
+    }
+
+    internal HttpRemoteContinuationBindings(
+        HttpClient[] httpClients,
+        bool ownsHttpClient,
+        IServerHandlerEndpointResolver endpointResolver,
+        int maxBatchSize,
+        TimeSpan unaryTimeout)
+    {
+        ArgumentNullException.ThrowIfNull(httpClients);
+        ArgumentOutOfRangeException.ThrowIfZero(httpClients.Length);
+        for (int i = 0; i < httpClients.Length; i++)
+        {
+            ArgumentNullException.ThrowIfNull(httpClients[i]);
+        }
+
         ArgumentNullException.ThrowIfNull(endpointResolver);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxBatchSize, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxBatchSize, 128);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(unaryTimeout, TimeSpan.Zero);
-        this.httpClient = httpClient;
+        this.httpClients = httpClients;
         this.ownsHttpClient = ownsHttpClient;
         this.endpointResolver = endpointResolver;
         this.maxBatchSize = maxBatchSize;
         this.unaryTimeout = unaryTimeout;
     }
+
+    private HttpClient SelectHttpClient() =>
+        this.httpClients.Length == 1
+            ? this.httpClients[0]
+            : this.httpClients[(uint)Interlocked.Increment(ref this.clientStripeCursor) % (uint)this.httpClients.Length];
+
+    internal long SentBatchCount => Interlocked.Read(ref this.sentBatchCount);
 
     /// <summary>Registers a compiler-emitted <c>B3-lite</c> RFC 6901 JSON Pointer hint discovered for a tenant deployment binding.</summary>
     /// <param name="tenant">The owning tenant identifier.</param>
@@ -88,6 +114,108 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(jsonPointer);
         _ = Rfc6901JsonPointer.TryEvaluate(default, jsonPointer, out _);
         this.pointerHints[(tenant, deploymentId, bindingId)] = jsonPointer;
+    }
+
+    internal void RegisterWorkflowStartDescriptor(
+        string tenant,
+        string deploymentId,
+        HandlerWorkflowStartDescriptorV1 descriptor)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
+        ArgumentNullException.ThrowIfNull(descriptor);
+
+        if (descriptor.InputJsonPointer is not null)
+        {
+            _ = Rfc6901JsonPointer.TryEvaluate(default, descriptor.InputJsonPointer, out _);
+        }
+
+        if (descriptor.FairnessKeyJsonPointer is not null)
+        {
+            _ = Rfc6901JsonPointer.TryEvaluate(default, descriptor.FairnessKeyJsonPointer, out _);
+        }
+
+        JsonElement? preSerializedConstantInput = descriptor.ConstantInput switch
+        {
+            null => null,
+            JsonElement el => el.Clone(),
+            _ => JsonSerializer.SerializeToElement(descriptor.ConstantInput, WireOptions),
+        };
+        this.workflowStartDescriptors[(tenant, deploymentId, descriptor.WorkflowName, descriptor.WorkflowVersion)] =
+            new CachedWorkflowStartDescriptor(descriptor, preSerializedConstantInput);
+    }
+
+    internal bool TrySynthesizeWorkflowStart(
+        string tenant,
+        string deploymentId,
+        string workflowName,
+        int workflowVersion,
+        StateEnvelopeV1 initialState,
+        JsonElement validatedStatePayload,
+        out SpeculativeContinuationV1 continuation)
+    {
+        continuation = null!;
+        if (!this.workflowStartDescriptors.TryGetValue(
+                (tenant, deploymentId, workflowName, workflowVersion),
+                out var cached))
+        {
+            return false;
+        }
+
+        var descriptor = cached.Descriptor;
+        if (!string.Equals(initialState.SchemaId, descriptor.StateSchemaId, StringComparison.Ordinal) ||
+            initialState.SchemaVersion != descriptor.StateSchemaVersion)
+        {
+            return false;
+        }
+
+        object? requestPayload;
+        if (descriptor.InputJsonPointer is { } inputPtr)
+        {
+            if (!Rfc6901JsonPointer.TryEvaluate(validatedStatePayload, inputPtr, out JsonElement extractedInput))
+            {
+                return false;
+            }
+
+            requestPayload = extractedInput;
+        }
+        else
+        {
+            requestPayload = cached.PreSerializedConstantInput;
+        }
+
+        string? fairnessKey = null;
+        if (descriptor.FairnessKeyJsonPointer is { } fkPtr)
+        {
+            if (!Rfc6901JsonPointer.TryExtractScalarKey(validatedStatePayload, fkPtr, out fairnessKey) ||
+                string.IsNullOrWhiteSpace(fairnessKey))
+            {
+                return false;
+            }
+        }
+
+        int deadlineSeconds = descriptor.DefaultDeadlineSeconds is > 0 ? descriptor.DefaultDeadlineSeconds.Value : 3600;
+        string deadlineUtc = DateTimeOffset.UtcNow.AddSeconds(deadlineSeconds).UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
+
+        continuation = new SpeculativeContinuationV1
+        {
+            ExpectedRunRevision = 0,
+            NextState = initialState,
+            NextNode = descriptor.EntryNode,
+            LoopIterations = HttpStepExecutor.SharedEmptyLoops,
+            NextDispatch = new StagedDispatchIntentV1
+            {
+                JobName = descriptor.JobName,
+                JobVersion = descriptor.JobVersion,
+                Request = requestPayload,
+                RequestSchemaId = descriptor.RequestSchemaId,
+                OperationKey = descriptor.OperationKey,
+                DeadlineUtc = deadlineUtc,
+                FairnessKey = fairnessKey,
+                Pool = descriptor.Pool,
+            },
+        };
+        return true;
     }
 
     /// <summary>
@@ -238,7 +366,8 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
 
         try
         {
-            using var response = await this.httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, effectiveToken);
+            Interlocked.Increment(ref this.sentBatchCount);
+            using var response = await this.SelectHttpClient().SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, effectiveToken);
             response.EnsureSuccessStatusCode();
             pooledBody.MarkConfirmedConsumed();
             await using var responseStream = await response.Content.ReadAsStreamAsync(effectiveToken);
@@ -327,18 +456,25 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         this.shutdownCts.Dispose();
         if (this.ownsHttpClient)
         {
-            this.httpClient.Dispose();
+            for (int i = 0; i < this.httpClients.Length; i++)
+            {
+                this.httpClients[i].Dispose();
+            }
         }
     }
+
+    private const int MaxConcurrentInFlightBatchesPerLane = 4;
 
     private async Task RunBatchPumpAsync(string tenant, string deploymentId, string graphDigest, ChannelReader<PendingItem> reader)
     {
         var batch = new List<PendingItem>(this.maxBatchSize);
+        var inFlightGate = new SemaphoreSlim(MaxConcurrentInFlightBatchesPerLane, MaxConcurrentInFlightBatchesPerLane);
         var token = this.shutdownCts.Token;
         try
         {
             while (await reader.WaitToReadAsync(CancellationToken.None))
             {
+                await inFlightGate.WaitAsync(CancellationToken.None);
                 batch.Clear();
                 while (batch.Count < this.maxBatchSize && reader.TryRead(out var next))
                 {
@@ -347,6 +483,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
 
                 if (batch.Count == 0)
                 {
+                    inFlightGate.Release();
                     continue;
                 }
 
@@ -361,6 +498,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
 
                 if (token.IsCancellationRequested)
                 {
+                    inFlightGate.Release();
                     var disposedError = new ObjectDisposedException(nameof(HttpRemoteContinuationBindings));
                     foreach (var entry in batch)
                     {
@@ -370,92 +508,125 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
                     continue;
                 }
 
-                try
-                {
-                    int itemCount = batch.Count;
-                    var wireItems = new BindingEvaluateItemV1[itemCount];
-                    for (int i = 0; i < itemCount; i++)
-                    {
-                        wireItems[i] = batch[i].Item with { ItemId = WireItemId(i) };
-                    }
-
-                    var request = new BindingEvaluateBatchRequestV1
-                    {
-                        ProtocolVersion = "1.0",
-                        DeploymentId = deploymentId,
-                        GraphDigest = graphDigest,
-                        Items = wireItems,
-                    };
-                    var response = await this.SendBatchAsync(tenant, request, token);
-                    var results = response.Results;
-                    bool positionalMatch = results.Count == itemCount;
-                    if (positionalMatch)
-                    {
-                        for (int i = 0; i < itemCount; i++)
-                        {
-                            if (!string.Equals(results[i].ItemId, wireItems[i].ItemId, StringComparison.Ordinal))
-                            {
-                                positionalMatch = false;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (positionalMatch)
-                    {
-                        for (int index = 0; index < itemCount; index++)
-                        {
-                            var entry = batch[index];
-                            entry.Completion.TrySetResult(results[index] with { ItemId = entry.Item.ItemId });
-                        }
-                    }
-                    else
-                    {
-                        var byId = new Dictionary<string, BindingEvaluateResultV1>(results.Count, StringComparer.Ordinal);
-                        foreach (var result in results)
-                        {
-                            byId.TryAdd(result.ItemId, result);
-                        }
-
-                        for (int index = 0; index < itemCount; index++)
-                        {
-                            var entry = batch[index];
-                            if (byId.TryGetValue(wireItems[index].ItemId, out var matched))
-                            {
-                                entry.Completion.TrySetResult(matched with { ItemId = entry.Item.ItemId });
-                            }
-                            else
-                            {
-                                entry.Completion.TrySetException(
-                                    new InvalidOperationException($"Handler omitted bindings:evaluate result for item '{entry.Item.ItemId}'."));
-                            }
-                        }
-                    }
-                }
-                catch (OperationCanceledException) when (token.IsCancellationRequested)
-                {
-                    var disposedError = new ObjectDisposedException(nameof(HttpRemoteContinuationBindings));
-                    foreach (var entry in batch)
-                    {
-                        entry.Completion.TrySetException(disposedError);
-                    }
-                }
-                catch (Exception error)
-                {
-                    foreach (var entry in batch)
-                    {
-                        entry.Completion.TrySetException(error);
-                    }
-                }
+                var snapshot = batch.ToArray();
+                _ = this.DispatchBindingBatchAsync(tenant, deploymentId, graphDigest, snapshot, inFlightGate, token);
             }
         }
         finally
         {
+            for (int i = 0; i < MaxConcurrentInFlightBatchesPerLane; i++)
+            {
+                await inFlightGate.WaitAsync(CancellationToken.None);
+            }
+
+            inFlightGate.Dispose();
             var disposedError = new ObjectDisposedException(nameof(HttpRemoteContinuationBindings));
             while (reader.TryRead(out var leftover))
             {
                 leftover.Completion.TrySetException(disposedError);
             }
+        }
+    }
+
+    private async Task DispatchBindingBatchAsync(
+        string tenant,
+        string deploymentId,
+        string graphDigest,
+        PendingItem[] snapshot,
+        SemaphoreSlim inFlightGate,
+        CancellationToken token)
+    {
+        try
+        {
+            int itemCount = snapshot.Length;
+            var wireItems = new BindingEvaluateItemV1[itemCount];
+            for (int i = 0; i < itemCount; i++)
+            {
+                string wireId = WireItemId(i);
+                var src = snapshot[i].Item;
+                wireItems[i] = string.Equals(src.ItemId, wireId, StringComparison.Ordinal)
+                    ? src
+                    : src with { ItemId = wireId };
+            }
+
+            var request = new BindingEvaluateBatchRequestV1
+            {
+                ProtocolVersion = "1.0",
+                DeploymentId = deploymentId,
+                GraphDigest = graphDigest,
+                Items = wireItems,
+            };
+            var response = await this.SendBatchAsync(tenant, request, token);
+            var results = response.Results;
+            bool positionalMatch = results.Count == itemCount;
+            if (positionalMatch)
+            {
+                for (int i = 0; i < itemCount; i++)
+                {
+                    if (!string.Equals(results[i].ItemId, wireItems[i].ItemId, StringComparison.Ordinal))
+                    {
+                        positionalMatch = false;
+                        break;
+                    }
+                }
+            }
+
+            if (positionalMatch)
+            {
+                for (int index = 0; index < itemCount; index++)
+                {
+                    var entry = snapshot[index];
+                    var res = results[index];
+                    entry.Completion.TrySetResult(
+                        string.Equals(res.ItemId, entry.Item.ItemId, StringComparison.Ordinal)
+                            ? res
+                            : res with { ItemId = entry.Item.ItemId });
+                }
+            }
+            else
+            {
+                var byId = new Dictionary<string, BindingEvaluateResultV1>(results.Count, StringComparer.Ordinal);
+                foreach (var result in results)
+                {
+                    byId.TryAdd(result.ItemId, result);
+                }
+
+                for (int index = 0; index < itemCount; index++)
+                {
+                    var entry = snapshot[index];
+                    if (byId.TryGetValue(wireItems[index].ItemId, out var matched))
+                    {
+                        entry.Completion.TrySetResult(
+                            string.Equals(matched.ItemId, entry.Item.ItemId, StringComparison.Ordinal)
+                                ? matched
+                                : matched with { ItemId = entry.Item.ItemId });
+                    }
+                    else
+                    {
+                        entry.Completion.TrySetException(
+                            new InvalidOperationException($"Handler omitted bindings:evaluate result for item '{entry.Item.ItemId}'."));
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            var disposedError = new ObjectDisposedException(nameof(HttpRemoteContinuationBindings));
+            foreach (var entry in snapshot)
+            {
+                entry.Completion.TrySetException(disposedError);
+            }
+        }
+        catch (Exception error)
+        {
+            foreach (var entry in snapshot)
+            {
+                entry.Completion.TrySetException(error);
+            }
+        }
+        finally
+        {
+            inFlightGate.Release();
         }
     }
 
@@ -480,6 +651,10 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
 
         return ids;
     }
+
+    private sealed record CachedWorkflowStartDescriptor(
+        HandlerWorkflowStartDescriptorV1 Descriptor,
+        JsonElement? PreSerializedConstantInput);
 
     private sealed record PendingItem(
         BindingEvaluateItemV1 Item,

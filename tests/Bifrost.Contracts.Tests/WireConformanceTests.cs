@@ -68,6 +68,7 @@ public sealed class WireConformanceTests
                     nameof(JobRequestV1) => RoundTrip<JobRequestV1>(bytes),
                     nameof(JobResultV1) => RoundTrip<JobResultV1>(bytes),
                     nameof(JobTenantCountsV1) => RoundTrip<JobTenantCountsV1>(bytes),
+                    nameof(BatchItemStatusV1) => RoundTrip<BatchItemStatusV1>(bytes),
                     nameof(JobStatusV1) => RoundTrip<JobStatusV1>(bytes),
                     nameof(OutcomeKindV1) => RoundTrip<OutcomeKindV1>(bytes),
                     nameof(ReceiptV1) => RoundTrip<ReceiptV1>(bytes),

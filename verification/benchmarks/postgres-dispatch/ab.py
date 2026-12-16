@@ -18,7 +18,21 @@ Cells:
     srv:N          server HTTP/2 3-step workflows (BifrostServerBench <conn> workflow N)
     srvinproc:N    server kernel, in-process steps, no HTTP (BifrostServerBench <conn> workflow-inproc N)
     srvdrain:N     server HTTP/2 drain          (BifrostServerBench <conn> drain N)
+    srvkeyed:N     server HTTP/2 keyed drain    (BifrostServerBench <conn> keyed N)
     drain:MODE:POLICY:N  embedded dispatch drain (BifrostBench <conn> MODE POLICY N)
+
+Named low-depth, keyed-guard, and certification cells:
+    emb:64, emb:2048, emb:20000
+    srv:64, srv:2048, srv:20000
+    srvdrain:64, srvdrain:20000
+    drain:hosted:Fifo:20000, drain:hosted:Relaxed:20000
+    drain:hosted:KeyedRelaxed:64, drain:hosted:KeyedRelaxed:20000
+
+Cell presets (--cells):
+    low-depth    emb:64,srv:64,srvdrain:64,drain:hosted:KeyedRelaxed:64
+    keyed-guard  drain:hosted:KeyedRelaxed:64,drain:hosted:KeyedRelaxed:20000
+    gate         emb:2048,srv:2048,emb:20000,srv:20000,drain:hosted:Fifo:20000,drain:hosted:Relaxed:20000,drain:hosted:KeyedRelaxed:20000,srvdrain:20000
+    post-t2      emb:64,emb:2048,emb:20000,srv:64,srv:2048,srv:20000,srvdrain:64,srvdrain:20000,drain:hosted:Fifo:20000,drain:hosted:Relaxed:20000,drain:hosted:KeyedRelaxed:64,drain:hosted:KeyedRelaxed:20000
 """
 
 from __future__ import annotations
@@ -44,6 +58,77 @@ NOISE_MULTIPLE = 2.0
 GUARD_REGRESSION = 0.03
 
 
+DRAIN_MODES = (
+    "default",
+    "cold",
+    "hosted",
+    "hostedDI",
+    "hosted2x31",
+    "hosted4x15",
+    "hosted2x63",
+    "hosted128",
+    "sweep128",
+    "sweep192",
+    "sweep256",
+    "strict4",
+    "window20",
+    "window32",
+    "window64",
+    "asyncgrant",
+)
+DRAIN_POLICIES = (
+    "Fifo",
+    "Exact",
+    "Relaxed",
+    "Keyed",
+    "KeyedExact",
+    "KeyedRelaxed",
+)
+DRAIN_MODES_BY_LOWER = {mode.lower(): mode for mode in DRAIN_MODES}
+DRAIN_POLICIES_BY_LOWER = {policy.lower(): policy for policy in DRAIN_POLICIES}
+
+LOW_DEPTH_CELLS = (
+    "emb:64",
+    "srv:64",
+    "srvdrain:64",
+    "drain:hosted:KeyedRelaxed:64",
+)
+KEYED_GUARD_CELLS = (
+    "drain:hosted:KeyedRelaxed:64",
+    "drain:hosted:KeyedRelaxed:20000",
+)
+GATE_CELLS = (
+    "emb:2048",
+    "srv:2048",
+    "emb:20000",
+    "srv:20000",
+    "drain:hosted:Fifo:20000",
+    "drain:hosted:Relaxed:20000",
+    "drain:hosted:KeyedRelaxed:20000",
+    "srvdrain:20000",
+)
+POST_T2_CELLS = (
+    "emb:64",
+    "emb:2048",
+    "emb:20000",
+    "srv:64",
+    "srv:2048",
+    "srv:20000",
+    "srvdrain:64",
+    "srvdrain:20000",
+    "drain:hosted:Fifo:20000",
+    "drain:hosted:Relaxed:20000",
+    "drain:hosted:KeyedRelaxed:64",
+    "drain:hosted:KeyedRelaxed:20000",
+)
+CELL_PRESETS: dict[str, tuple[str, ...]] = {
+    "low-depth": LOW_DEPTH_CELLS,
+    "keyed-guard": KEYED_GUARD_CELLS,
+    "gate": GATE_CELLS,
+    "post-t2": POST_T2_CELLS,
+}
+
+
 @dataclass
 class Arm:
     name: str
@@ -58,6 +143,26 @@ class Cell:
     args: list[str]
     higher_is_better: bool = True
     metric: str = "drain_per_s"
+
+
+NAMED_CELLS: dict[str, Cell] = {
+    "emb:64": Cell("emb:64", "BifrostWorkflowBench.dll", ["64"]),
+    "emb:2048": Cell("emb:2048", "BifrostWorkflowBench.dll", ["2048"]),
+    "emb:20000": Cell("emb:20000", "BifrostWorkflowBench.dll", ["20000"]),
+    "srv:64": Cell("srv:64", "BifrostServerBench.dll", ["workflow", "64"]),
+    "srv:2048": Cell("srv:2048", "BifrostServerBench.dll", ["workflow", "2048"]),
+    "srv:20000": Cell("srv:20000", "BifrostServerBench.dll", ["workflow", "20000"]),
+    "srvinproc:64": Cell("srvinproc:64", "BifrostServerBench.dll", ["workflow-inproc", "64"]),
+    "srvinproc:2048": Cell("srvinproc:2048", "BifrostServerBench.dll", ["workflow-inproc", "2048"]),
+    "srvinproc:20000": Cell("srvinproc:20000", "BifrostServerBench.dll", ["workflow-inproc", "20000"]),
+    "srvdrain:64": Cell("srvdrain:64", "BifrostServerBench.dll", ["drain", "64"]),
+    "srvdrain:2048": Cell("srvdrain:2048", "BifrostServerBench.dll", ["drain", "2048"]),
+    "srvdrain:20000": Cell("srvdrain:20000", "BifrostServerBench.dll", ["drain", "20000"]),
+    "drain:hosted:Fifo:20000": Cell("drain:hosted:Fifo:20000", "BifrostBench.dll", ["hosted", "Fifo", "20000"]),
+    "drain:hosted:Relaxed:20000": Cell("drain:hosted:Relaxed:20000", "BifrostBench.dll", ["hosted", "Relaxed", "20000"]),
+    "drain:hosted:KeyedRelaxed:64": Cell("drain:hosted:KeyedRelaxed:64", "BifrostBench.dll", ["hosted", "KeyedRelaxed", "64"]),
+    "drain:hosted:KeyedRelaxed:20000": Cell("drain:hosted:KeyedRelaxed:20000", "BifrostBench.dll", ["hosted", "KeyedRelaxed", "20000"]),
+}
 
 
 def parse_arm(text: str) -> Arm:
@@ -75,20 +180,66 @@ def parse_arm(text: str) -> Arm:
     return Arm(name, path, env)
 
 
+def parse_depth(raw: str, selector: str) -> str:
+    try:
+        depth = int(raw, 10)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"cell {selector!r}: depth {raw!r} must be a positive integer") from exc
+    if depth <= 0:
+        raise argparse.ArgumentTypeError(f"cell {selector!r}: depth {depth} must be positive")
+    return str(depth)
+
+
 def parse_cell(text: str) -> Cell:
-    parts = text.split(":")
+    token = text.strip()
+    if token in NAMED_CELLS:
+        named = NAMED_CELLS[token]
+        return Cell(named.label, named.dll, list(named.args), named.higher_is_better, named.metric)
+    parts = token.split(":")
     kind = parts[0]
     if kind == "emb" and len(parts) == 2:
-        return Cell(text, "BifrostWorkflowBench.dll", [parts[1]])
+        depth = parse_depth(parts[1], token)
+        return Cell(f"emb:{depth}", "BifrostWorkflowBench.dll", [depth])
     if kind == "srv" and len(parts) == 2:
-        return Cell(text, "BifrostServerBench.dll", ["workflow", parts[1]])
+        depth = parse_depth(parts[1], token)
+        return Cell(f"srv:{depth}", "BifrostServerBench.dll", ["workflow", depth])
     if kind == "srvinproc" and len(parts) == 2:
-        return Cell(text, "BifrostServerBench.dll", ["workflow-inproc", parts[1]])
+        depth = parse_depth(parts[1], token)
+        return Cell(f"srvinproc:{depth}", "BifrostServerBench.dll", ["workflow-inproc", depth])
     if kind == "srvdrain" and len(parts) == 2:
-        return Cell(text, "BifrostServerBench.dll", ["drain", parts[1]])
+        depth = parse_depth(parts[1], token)
+        return Cell(f"srvdrain:{depth}", "BifrostServerBench.dll", ["drain", depth])
+    if kind == "srvkeyed" and len(parts) == 2:
+        depth = parse_depth(parts[1], token)
+        return Cell(f"srvkeyed:{depth}", "BifrostServerBench.dll", ["keyed", depth])
     if kind == "drain" and len(parts) == 4:
-        return Cell(text, "BifrostBench.dll", [parts[1], parts[2], parts[3]])
+        mode = DRAIN_MODES_BY_LOWER.get(parts[1].lower())
+        if mode is None:
+            raise argparse.ArgumentTypeError(f"cell {token!r}: unknown drain mode {parts[1]!r}")
+        policy = DRAIN_POLICIES_BY_LOWER.get(parts[2].lower())
+        if policy is None:
+            raise argparse.ArgumentTypeError(f"cell {token!r}: unknown drain policy {parts[2]!r}")
+        depth = parse_depth(parts[3], token)
+        return Cell(f"drain:{mode}:{policy}:{depth}", "BifrostBench.dll", [mode, policy, depth])
     raise argparse.ArgumentTypeError(f"unknown cell {text!r}")
+
+
+def parse_cells(text: str) -> list[Cell]:
+    cells: list[Cell] = []
+    seen: set[str] = set()
+    for raw in text.split(","):
+        token = raw.strip()
+        if not token:
+            continue
+        expanded = CELL_PRESETS.get(token.lower(), (token,))
+        for selector in expanded:
+            cell = parse_cell(selector)
+            if cell.label not in seen:
+                seen.add(cell.label)
+                cells.append(cell)
+    if not cells:
+        raise argparse.ArgumentTypeError("--cells requires at least one cell selector or preset")
+    return cells
 
 
 def fdatasync_usecs(pg: compare.Postgres) -> float | None:
@@ -167,6 +318,8 @@ def summarize(records: list[dict[str, object]], arms: list[Arm], cells: list[Cel
     lines: list[str] = []
     summary: list[dict[str, object]] = []
     base = arms[0].name
+    cell_width = max((len(c.label) for c in cells), default=22)
+    cell_width = max(22, cell_width)
     for cell in cells:
         per_arm: dict[str, list[float]] = {}
         for arm in arms:
@@ -183,7 +336,7 @@ def summarize(records: list[dict[str, object]], arms: list[Arm], cells: list[Cel
         for arm in arms:
             values = per_arm[arm.name]
             if not values:
-                lines.append(f"{cell.label:22} {arm.name:14} no successful rounds")
+                lines.append(f"{cell.label:{cell_width}} {arm.name:14} no successful rounds")
                 continue
             median = statistics.median(values)
             ratio = median / base_median if base_median else float("nan")
@@ -218,7 +371,7 @@ def summarize(records: list[dict[str, object]], arms: list[Arm], cells: list[Cel
             row.update(extra)
             summary.append(row)
             lines.append(
-                f"{cell.label:22} {arm.name:14} median {median:10.1f}  [{min(values):.1f}..{max(values):.1f}]  "
+                f"{cell.label:{cell_width}} {arm.name:14} median {median:10.1f}  [{min(values):.1f}..{max(values):.1f}]  "
                 f"x{ratio:.3f}  cv {noise:.3f}  {decision:9}  "
                 + "  ".join(f"{k.replace('_per_job', '')}={v}" for k, v in extra.items())
             )
@@ -228,7 +381,11 @@ def summarize(records: list[dict[str, object]], arms: list[Arm], cells: list[Cel
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arm", action="append", type=parse_arm, required=True, help="NAME=DIR[:KEY=VAL,...]; the first arm is the baseline.")
-    parser.add_argument("--cells", required=True, help="Comma-separated cells, e.g. emb:2048,srv:2048.")
+    parser.add_argument(
+        "--cells",
+        required=True,
+        help="Comma-separated cell selectors or presets (low-depth, keyed-guard, gate, post-t2), e.g. emb:64,emb:2048,srv:64,srv:2048.",
+    )
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--out", required=True)
     parser.add_argument("--engine", default="podman")
@@ -249,7 +406,10 @@ def main() -> int:
     names = [a.name for a in args.arm]
     if len(set(names)) != len(names):
         parser.error("arm names must be unique")
-    cells = [parse_cell(c) for c in args.cells.split(",") if c]
+    try:
+        cells = parse_cells(args.cells)
+    except argparse.ArgumentTypeError as exc:
+        parser.error(str(exc))
 
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -268,6 +428,7 @@ def main() -> int:
         "lscpu_model": next((l.split(":", 1)[1].strip() for l in compare.capture(["lscpu"]).splitlines() if l.startswith("Model name")), ""),
         "postgres_settings": compare.POSTGRES_SETTINGS,
     }
+    progress_width = max(18, *(len(c.label) for c in cells))
     records: list[dict[str, object]] = []
     pg = compare.Postgres(args.engine, args.store_cpus, out)
     try:
@@ -281,7 +442,7 @@ def main() -> int:
                     record = run_cell(arm, cell, pg, out, rnd, args.worker_cpus, args.timeout, args.warmup)
                     records.append(record)
                     print(
-                        f"r{rnd} {cell.label:18} {arm.name:14} exit={record['exit']} "
+                        f"r{rnd} {cell.label:{progress_width}} {arm.name:14} exit={record['exit']} "
                         f"{cell.metric}={record.get(cell.metric, '-')} worker={record.get('worker_cpu_ms_per_job', '-')} "
                         f"store={record.get('store_cpu_ms_per_job', '-')} wal={record.get('wal_b_per_job', '-')}",
                         flush=True,

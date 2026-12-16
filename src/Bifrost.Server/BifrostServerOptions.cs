@@ -66,6 +66,13 @@ public sealed class BifrostServerOptions
     /// </summary>
     public bool AllowEphemeralSigningKey { get; set; }
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the background recovery sweeper runs on this host.
+    /// Defaults to <see langword="true"/>; recovery rehearsals can set this to <see langword="false"/> on the primary host
+    /// to prevent the live sweeper from finishing a parked run before a restored or promoted host claims it.
+    /// </summary>
+    internal bool EnableBackgroundRecovery { get; set; } = true;
+
     /// <summary>Gets or sets the per-request deadline applied to unary HTTP/2 calls (<c>/discovery</c> and <c>/bindings:evaluate</c>).</summary>
     public TimeSpan HandlerUnaryTimeout
     {
@@ -285,6 +292,8 @@ internal interface IAsyncServerHandlerEndpointResolver : IServerHandlerEndpointR
 public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolver, IAsyncServerHandlerEndpointResolver
 {
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId), Uri> byDeployment = new();
+    private readonly ConcurrentDictionary<(string Tenant, string DeploymentId), bool> fusedSessionDeployments = new();
+    private readonly ConcurrentDictionary<(string Tenant, string DeploymentId), bool> reusableSessionDeployments = new();
     private readonly ConcurrentDictionary<(string Tenant, string JobKey), Uri> byJob = new();
     private Uri? defaultUri;
     private Func<string, CancellationToken, Task>? tenantSyncCallback;
@@ -364,6 +373,30 @@ public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolv
         Volatile.Write(ref this.tenantSyncCallback, callback);
     }
 
+    internal void SetDeploymentFusedStepSession(string tenant, string deploymentId, bool supported)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
+        this.fusedSessionDeployments[(tenant, deploymentId)] = supported;
+    }
+
+    internal bool SupportsFusedStepSession(string tenant, string? deploymentId) =>
+        !string.IsNullOrWhiteSpace(deploymentId) &&
+        this.fusedSessionDeployments.TryGetValue((tenant, deploymentId), out bool supported) &&
+        supported;
+
+    internal void SetDeploymentReusableStepSession(string tenant, string deploymentId, bool supported)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
+        this.reusableSessionDeployments[(tenant, deploymentId)] = supported;
+    }
+
+    internal bool SupportsReusableStepSession(string tenant, string? deploymentId) =>
+        !string.IsNullOrWhiteSpace(deploymentId) &&
+        this.reusableSessionDeployments.TryGetValue((tenant, deploymentId), out bool supported) &&
+        supported;
+
     internal ValueTask<Uri> ResolveEndpointAsync(
         string tenant,
         string? deploymentId,
@@ -419,6 +452,11 @@ public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolv
 /// <summary>Immutable claims bound inside a signed scoped step lease token.</summary>
 public sealed record ScopedLeaseTokenClaims
 {
+    [JsonInclude]
+    [JsonPropertyName("op")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal Guid? MeteredLaunch { get; init; }
+
     /// <summary>Gets the owning tenant identifier.</summary>
     [JsonPropertyName("t")]
     public required string Tenant { get; init; }
@@ -484,7 +522,7 @@ public sealed class ServerLeaseTokenCodec
             claims.WorkId,
             claims.LeaseId,
             claims.Generation,
-            claims.ExpiresAtUtc);
+            claims.ExpiresAtUtc, claims.MeteredLaunch);
     }
 
     internal string Mint(
@@ -495,7 +533,7 @@ public sealed class ServerLeaseTokenCodec
         Guid workId,
         Guid leaseId,
         long generation,
-        DateTimeOffset expiresAtUtc)
+        DateTimeOffset expiresAtUtc, Guid? meteredLaunch = null)
     {
         using var buffer = new HttpStepExecutor.PooledUtf8BufferWriter(512);
         HttpStepExecutor.WriteLeaseTokenClaimsToBuffer(
@@ -507,7 +545,7 @@ public sealed class ServerLeaseTokenCodec
             workId,
             leaseId,
             generation,
-            expiresAtUtc);
+            expiresAtUtc, meteredLaunch);
         ReadOnlySpan<byte> payloadBytes = buffer.WrittenSpan;
 
         Span<byte> mac = stackalloc byte[HMACSHA256.HashSizeInBytes];

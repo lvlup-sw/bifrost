@@ -108,7 +108,7 @@ public sealed partial class PostgresAllocator
             external_recheck_at = NULL,
             lease_id = u.lid,
             lease_expires_at = u.exp,
-            receipt_replay_until = CASE WHEN $7::interval > interval '0' THEN u.adm + $7::interval END
+            receipt_replay_until = CASE WHEN $7::interval > interval '0' THEN u.adm + $7::interval ELSE i.receipt_replay_until END
         FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::uuid[], $5::timestamptz[], $6::timestamptz[])
             AS u(tn, inv, wid, lid, adm, exp)
         WHERE i.tenant = u.tn AND i.invocation_id = u.inv AND i.work_id IS NULL
@@ -119,9 +119,12 @@ public sealed partial class PostgresAllocator
         FROM bifrost_allocation.complete_workflow_batch($1, $2, $3, $4, $5, $6)
         """;
 
-    internal const string CompleteInlineClaimSql = """
+    internal const string HasPermitFenceProbeSql =
+        "SELECT pg_catalog.to_regprocedure('bifrost_allocation.find_unconfirmed_effect_permits(text[],uuid[],uuid[])') IS NOT NULL";
+
+    internal const string CompleteInlineClaimPre0044Sql = """
         /* complete_workflow_batch */
-        WITH timing AS (SELECT clock_timestamp() AS now),
+        WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
         upd AS MATERIALIZED (
             UPDATE bifrost_allocation.intent AS i
             SET external_recheck_at = NULL,
@@ -132,14 +135,21 @@ public sealed partial class PostgresAllocator
                 completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN timing.now ELSE i.completed_at END,
                 result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULLIF(u.res, '') ELSE i.result_reference END,
                 outcome_reason = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULLIF(u.rsn, '') ELSE i.outcome_reason END
-            FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::smallint[], $5::text[], $6::text[])
-                AS u(tn, wid, lid, kd, res, rsn),
-            timing
+            FROM (
+                SELECT DISTINCT ON (a.tn, a.wid)
+                    a.tn, a.wid, a.lid, a.kd, a.res, a.rsn
+                FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::smallint[], $5::text[], $6::text[])
+                    WITH ORDINALITY AS a(tn, wid, lid, kd, res, rsn, ord)
+                WHERE a.lid <> '00000000-0000-0000-0000-000000000000'::uuid
+                  AND a.kd IN (1, 2, 4)
+                  AND (a.kd = 1) = (NULLIF(a.res, '') IS NOT NULL)
+                ORDER BY a.tn, a.wid, a.ord
+            ) AS u, timing
             WHERE i.tenant = u.tn
               AND i.work_id = u.wid
               AND i.lease_id = u.lid
               AND i.outcome_kind IS NULL
-              AND i.lease_expires_at > clock_timestamp()
+              AND i.lease_expires_at > timing.now
               AND EXISTS (
                   SELECT 1
                   FROM bifrost_allocation.generation AS g
@@ -147,6 +157,94 @@ public sealed partial class PostgresAllocator
                     AND g.scope = i.scope
                     AND g.generation = i.generation)
             RETURNING i.tenant, i.work_id, i.revision, u.kd, NULLIF(u.res, '') AS res, NULLIF(u.rsn, '') AS rsn, u.lid, timing.now, i.fast_claim, i.fast_lease_id
+        ),
+        written AS (
+            INSERT INTO bifrost_allocation.outcome
+                (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
+            SELECT tenant, work_id, revision, kd, res, rsn, lid, now
+            FROM upd
+            WHERE NOT (fast_claim AND fast_lease_id IS NOT NULL AND revision = 1)
+        )
+        SELECT tenant, work_id, revision, now AS recorded_at
+        FROM upd
+        """;
+
+    internal const string CompleteInlineClaimSql = """
+        /* complete_workflow_batch */
+        WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
+        candidates AS MATERIALIZED (
+            SELECT i.tenant,
+                   i.invocation_id,
+                   i.work_id,
+                   u.lid,
+                   u.kd,
+                   u.res,
+                   u.rsn
+            FROM (
+                SELECT DISTINCT ON (a.tn, a.wid)
+                    a.tn, a.wid, a.lid, a.kd, a.res, a.rsn
+                FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::smallint[], $5::text[], $6::text[])
+                    WITH ORDINALITY AS a(tn, wid, lid, kd, res, rsn, ord)
+                WHERE a.lid <> '00000000-0000-0000-0000-000000000000'::uuid
+                  AND a.kd IN (1, 2, 4)
+                  AND (a.kd = 1) = (NULLIF(a.res, '') IS NOT NULL)
+                ORDER BY a.tn, a.wid, a.ord
+            ) AS u
+            JOIN bifrost_allocation.intent AS i
+              ON i.tenant = u.tn
+             AND i.work_id = u.wid
+            CROSS JOIN timing
+            WHERE i.lease_id = u.lid
+              AND i.outcome_kind IS NULL
+              AND i.lease_expires_at > timing.now
+              AND EXISTS (
+                  SELECT 1
+                  FROM bifrost_allocation.generation AS g
+                  WHERE g.tenant = i.tenant
+                    AND g.scope = i.scope
+                    AND g.generation = i.generation)
+            ORDER BY i.tenant, i.work_id
+            FOR NO KEY UPDATE OF i
+        ),
+        unconfirmed AS MATERIALIZED (
+            SELECT fp.tenant, fp.work_id
+            FROM (
+                SELECT coalesce(array_agg(c.tenant), '{}'::text[]) AS tns,
+                       coalesce(array_agg(c.invocation_id), '{}'::uuid[]) AS invs,
+                       coalesce(array_agg(c.work_id), '{}'::uuid[]) AS wids
+                FROM candidates AS c
+                WHERE c.kd = 1
+            ) AS batch
+            CROSS JOIN LATERAL bifrost_allocation.find_unconfirmed_effect_permits(batch.tns, batch.invs, batch.wids) AS fp
+        ),
+        fenced AS (
+            SELECT c.tenant,
+                   c.work_id,
+                   c.lid,
+                   CASE WHEN uc.work_id IS NOT NULL THEN 4::smallint ELSE c.kd END AS kd,
+                   CASE WHEN uc.work_id IS NOT NULL THEN NULL::text ELSE NULLIF(NULLIF(c.res, ''), '{}') END AS res,
+                   CASE WHEN uc.work_id IS NOT NULL THEN 'UnconfirmedExternalEffectPermit'::text ELSE NULLIF(c.rsn, '') END AS rsn
+            FROM candidates AS c
+            LEFT JOIN unconfirmed AS uc
+              ON uc.tenant = c.tenant AND uc.work_id = c.work_id
+        ),
+        upd AS MATERIALIZED (
+            UPDATE bifrost_allocation.intent AS i
+            SET external_recheck_at = NULL,
+                outcome_kind = f.kd,
+                revision = i.revision + 1,
+                lease_id = NULL,
+                lease_expires_at = NULL,
+                completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN timing.now ELSE i.completed_at END,
+                result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN f.res ELSE i.result_reference END,
+                outcome_reason = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN f.rsn ELSE i.outcome_reason END
+            FROM fenced AS f, timing
+            WHERE i.tenant = f.tenant
+              AND i.work_id = f.work_id
+              AND i.lease_id = f.lid
+              AND i.outcome_kind IS NULL
+              AND i.lease_expires_at > timing.now
+            RETURNING i.tenant, i.work_id, i.revision, f.kd, f.res, f.rsn, f.lid, timing.now, i.fast_claim, i.fast_lease_id
         ),
         written AS (
             INSERT INTO bifrost_allocation.outcome
@@ -219,6 +317,22 @@ public sealed partial class PostgresAllocator
         SELECT finished, tenant, invocation_id, work_id, revision, timestamp_utc, lease_id, payload, lease_expires_at, dispatch_rank, assigned_shard
         FROM bifrost_allocation.handoff_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         """;
+
+    /// <summary>Computes one shard's share of pool-wide fairness key concurrency when expanded across <paramref name="shardCount"/> shards.</summary>
+    internal static int GetRelaxedShardKeyCapacity(int poolKeyCapacity, int shardIndex, int shardCount)
+    {
+        if (poolKeyCapacity <= 0)
+        {
+            return 0;
+        }
+
+        if (shardCount <= 1)
+        {
+            return poolKeyCapacity;
+        }
+
+        return Math.Max(1, (poolKeyCapacity / shardCount) + (shardIndex < (poolKeyCapacity % shardCount) ? 1 : 0));
+    }
 
     /// <summary>Grants up to <paramref name="maxCount"/> eligible workflow reservations in policy order.</summary>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
@@ -497,6 +611,9 @@ public sealed partial class PostgresAllocator
         CancellationToken cancellationToken)
     {
         ValidateBatchGrantInputs(pool, maxCount, limits, leaseDuration, out var topology);
+        if (limits.Capacity is not null)
+            return (await CapacityHandoffAsync(connection, transaction, [], pool, maxCount, limits, leaseDuration, false, cancellationToken)).Granted;
+
         await using var command = new NpgsqlCommand(GrantBatchSql, connection, transaction);
         AddGrantParameters(command, pool, maxCount, limits, topology, leaseDuration);
         try
@@ -592,6 +709,9 @@ public sealed partial class PostgresAllocator
         {
             return new AllocationHandoffResult([], []);
         }
+
+        if (limits.Capacity is not null)
+            return await CapacityHandoffAsync(connection, transaction, completions, pool, maxGrants, limits, leaseDuration, replaceAcceptedOnly, cancellationToken);
 
         var topology = limits.RelaxedPriority?.Bind();
         string[] tenants = ArrayPool<string>.Shared.Rent(count);

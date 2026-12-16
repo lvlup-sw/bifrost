@@ -1,0 +1,75 @@
+using System.Text.Json;
+using System.Threading.Channels;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+
+namespace Bifrost.Execution;
+
+public sealed partial class LocalWorkflowRunner
+{
+    private async Task<JsonElement> ExecuteFirstChildrenAsync(
+        SubworkflowDefinition link, WorkflowTransitionTable table, int limit, string tenant, string scope, long generation,
+        string node, long visit, JsonElement state, PoolWorkClass workClass, bool isChild, CancellationToken token)
+    {
+        var owner = ChildSelectionRules.Id(Guid.Empty,
+            FormattableString.Invariant($"{tenant.Length}:{tenant}:{scope.Length}:{scope}:{generation}:{node}:{visit}"));
+        var active = new Dictionary<string, Task<ChildCompletion<JsonElement>>>(StringComparer.Ordinal);
+        var ready = new List<string>();
+        var queue = Channel.CreateBounded<string>(limit);
+        using var children = CancellationTokenSource.CreateLinkedTokenSource(token);
+        long occurrence = 0;
+        try
+        {
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                var selection = ChildSelectionRules.Read(this.bindings.Invoke(link.Input, [state]), active.Keys, limit);
+                if (selection.Complete) return state;
+                var wait = ChildSelectionRules.Id(owner, (++occurrence).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                foreach (var start in selection.Starts)
+                {
+                    var call = ChildSelectionRules.Id(wait, start.Key);
+                    active.Add(start.Key, ExecuteAsync(start, call));
+                }
+
+                var eligible = selection.Eligible.ToHashSet(StringComparer.Ordinal);
+                int index;
+                while ((index = ready.FindIndex(eligible.Contains)) < 0)
+                {
+                    ready.Add(await queue.Reader.ReadAsync(token));
+                }
+
+                string key = ready[index];
+                ready.RemoveAt(index);
+                var winner = active[key];
+                active.Remove(key);
+                state = ChildSelectionRules.Fold(this.bindings, link, state, await winner);
+                if (!isChild && this.Lifetime is { } lifetime) lifetime.Position = state;
+            }
+        }
+        finally
+        {
+            if (active.Count != 0)
+            {
+                await children.CancelAsync();
+                Task drain = Task.WhenAll(active.Values);
+                await drain.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
+
+        async Task<ChildCompletion<JsonElement>> ExecuteAsync(ChildStart<JsonElement> start, Guid call)
+        {
+            try
+            {
+                var result = await this.ExecuteTableAsync(table, tenant, $"bifrost-child:{call:N}", 1,
+                    start.Input, new VisitTracker(workClass), isChild: true, children.Token);
+                return new(start.Key, call, result.Outcome, result.State);
+            }
+            finally
+            {
+                queue.Writer.TryWrite(start.Key);
+            }
+        }
+    }
+}

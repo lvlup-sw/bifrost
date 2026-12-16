@@ -32,7 +32,7 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
-    [NotInParallel("ActivationStoreCounters")]
+    [NotInParallel]
     public async Task QualifyingThreeStepWorkflowOnKernelWritesNoMartenDocumentsOrIntentsAndReadsNoStateBetweenSteps()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));

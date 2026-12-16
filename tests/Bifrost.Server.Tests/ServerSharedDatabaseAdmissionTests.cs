@@ -340,6 +340,172 @@ public sealed class ServerSharedDatabaseAdmissionTests
     }
 
     /// <summary>
+    /// Verifies that concurrent <c>admit_remote_v1</c> transactions against a pool with <c>workflow_capacity = 1</c>
+    /// serialize on the pool advisory lock so the second transaction blocks until the first commits and then returns
+    /// <see cref="IntentStatus.PendingOverloaded"/> instead of oversubscribing <c>workflow_pending</c>.
+    /// </summary>
+    [Test]
+    public async Task ConcurrentRemoteAdmissionsSerializeCapacityCheckAndRespectPendingCap()
+    {
+        if (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is not { Length: > 0 } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var dataSource = NpgsqlDataSource.Create(db.ConnectionString);
+        await ServerWorkflowRuntime.InitializeStorageAsync(
+            dataSource,
+            CancellationToken.None,
+            defaultPool: "cap-one-pool",
+            pendingCapacity: 1,
+            tenantPendingCapacity: 1);
+
+        var admission = new BifrostServerSharedDatabaseAdmission(defaultPool: "cap-one-pool");
+        await using var conn1 = await dataSource.OpenConnectionAsync();
+        await using var conn2 = await dataSource.OpenConnectionAsync();
+
+        await using var tx1 = await conn1.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        var first = await admission.AdmitJobAsync(
+            tx1,
+            "tenant-cap",
+            new ServerJobStartRequest
+            {
+                JobName = "cap-job",
+                JobVersion = 1,
+                OperationKey = "op-cap-1",
+                Input = new { seq = 1 },
+            });
+        await Assert.That(first.Status).IsEqualTo(IntentStatus.Recorded);
+
+        await using var tx2 = await conn2.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        Task<RemoteAdmissionReceipt> secondTask = admission.AdmitJobAsync(
+            tx2,
+            "tenant-cap",
+            new ServerJobStartRequest
+            {
+                JobName = "cap-job",
+                JobVersion = 1,
+                OperationKey = "op-cap-2",
+                Input = new { seq = 2 },
+            }).AsTask();
+
+        try
+        {
+            await WaitForBlockedBackendAsync(dataSource, conn2.ProcessID);
+            await Assert.That(secondTask.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            await tx1.CommitAsync();
+        }
+
+        RemoteAdmissionReceipt second = await secondTask.WaitAsync(TimeSpan.FromSeconds(10));
+        await tx2.CommitAsync();
+
+        await Assert.That(second.Status).IsEqualTo(IntentStatus.PendingOverloaded);
+
+        await using var checkCmd = dataSource.CreateCommand(
+            "SELECT count(*)::integer FROM bifrost_allocation.workflow_pending WHERE pool = 'cap-one-pool'");
+        int pendingCount = Convert.ToInt32(await checkCmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
+        await Assert.That(pendingCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task ConcurrentRepeatableReadRemoteAdmissionsCannotExceedPendingCap()
+    {
+        if (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is not { Length: > 0 } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var dataSource = NpgsqlDataSource.Create(db.ConnectionString);
+        await ServerWorkflowRuntime.InitializeStorageAsync(
+            dataSource,
+            CancellationToken.None,
+            defaultPool: "cap-rr-pool",
+            pendingCapacity: 1,
+            tenantPendingCapacity: 1);
+
+        var admission = new BifrostServerSharedDatabaseAdmission(defaultPool: "cap-rr-pool");
+        await using var conn1 = await dataSource.OpenConnectionAsync();
+        await using var conn2 = await dataSource.OpenConnectionAsync();
+
+        await using var tx1 = await conn1.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+        var first = await admission.AdmitJobAsync(
+            tx1,
+            "tenant-cap-rr",
+            new ServerJobStartRequest
+            {
+                JobName = "cap-job",
+                JobVersion = 1,
+                OperationKey = "op-cap-rr-1",
+                Input = new { seq = 1 },
+            });
+        await Assert.That(first.Status).IsEqualTo(IntentStatus.Recorded);
+
+        await using var tx2 = await conn2.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+        Task<RemoteAdmissionReceipt> secondTask = admission.AdmitJobAsync(
+            tx2,
+            "tenant-cap-rr",
+            new ServerJobStartRequest
+            {
+                JobName = "cap-job",
+                JobVersion = 1,
+                OperationKey = "op-cap-rr-2",
+                Input = new { seq = 2 },
+            }).AsTask();
+
+        try
+        {
+            await WaitForBlockedBackendAsync(dataSource, conn2.ProcessID);
+            await Assert.That(secondTask.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            await tx1.CommitAsync();
+        }
+
+        PostgresException? serializationError = null;
+        try
+        {
+            _ = await secondTask.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.SerializationFailure)
+        {
+            serializationError = ex;
+        }
+
+        await Assert.That(serializationError).IsNotNull();
+        await tx2.RollbackAsync();
+
+        await using var checkCmd = dataSource.CreateCommand(
+            "SELECT count(*)::integer FROM bifrost_allocation.workflow_pending WHERE pool = 'cap-rr-pool'");
+        int pendingCount = Convert.ToInt32(await checkCmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
+        await Assert.That(pendingCount).IsEqualTo(1);
+    }
+
+    private static async Task WaitForBlockedBackendAsync(NpgsqlDataSource dataSource, int pid)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!deadline.IsCancellationRequested)
+        {
+            await using var cmd = dataSource.CreateCommand(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)");
+            cmd.Parameters.AddWithValue(pid);
+            if (await cmd.ExecuteScalarAsync(deadline.Token) is true)
+            {
+                return;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(10), deadline.Token);
+        }
+
+        throw new TimeoutException($"Backend {pid} did not block on a PostgreSQL lock within the timeout.");
+    }
+
+    /// <summary>
     /// Simulates an installed admission contract of another version inside <paramref name="transaction"/>.
     /// The function replacement is transactional, so a rollback restores the installed 1.0 contract.
     /// </summary>

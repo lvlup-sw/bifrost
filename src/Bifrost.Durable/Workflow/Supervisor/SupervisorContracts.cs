@@ -14,6 +14,7 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 public sealed record SupervisorLimits
 {
     private static readonly TimeSpan Tick = TimeSpan.FromMicroseconds(1);
+    private static readonly TimeSpan MaxTimerTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
     private static readonly TimeSpan DefaultLauncherCallTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>Enroll runners that accept dispatcher-recorded progress in their strict launch payload.</summary>
@@ -75,7 +76,17 @@ public sealed record SupervisorLimits
     /// </remarks>
     public TimeSpan? LauncherCallTimeout { get; init => field = value is { } timeout ? AtLeastTick(timeout) : null; }
 
+    /// <summary>The longest the supervisor waits for artifact verification before treating the check as transient.</summary>
+    /// <remarks>
+    /// When unset, the supervisor uses <see cref="EffectiveLauncherCallTimeout"/>. An explicit value must be less than half
+    /// of <see cref="HeartbeatLease"/>. A verifier can override this bound with <see cref="IWorkerArtifactVerifier.VerificationTimeout"/>,
+    /// under the same ceiling. The value is a per-host setting and is not part of the shared budget limits.
+    /// </remarks>
+    public TimeSpan? VerificationTimeout { get; init => field = value is { } timeout ? AtLeastTick(timeout) : null; }
+
     internal TimeSpan EffectiveLauncherCallTimeout => LauncherCallTimeout ?? TimeSpan.FromTicks(Math.Min(DefaultLauncherCallTimeout.Ticks, HeartbeatLease.Ticks / 3));
+
+    internal TimeSpan EffectiveVerificationTimeout => VerificationTimeout ?? EffectiveLauncherCallTimeout;
 
     internal SupervisorLimits Validated()
     {
@@ -84,17 +95,29 @@ public sealed record SupervisorLimits
             throw new ArgumentOutOfRangeException(nameof(LaunchSpend), LaunchSpend, "LaunchSpend cannot exceed SpendLimit.");
         }
 
-        if (LauncherCallTimeout is { } timeout && timeout >= HeartbeatLease / 2)
+        if (LauncherCallTimeout is { } timeout && (timeout >= HeartbeatLease / 2 || timeout > MaxTimerTimeout))
         {
             throw new ArgumentOutOfRangeException(nameof(LauncherCallTimeout), timeout,
-                $"LauncherCallTimeout ({timeout}) must be less than half of HeartbeatLease ({HeartbeatLease}).");
+                $"LauncherCallTimeout ({timeout}) must be less than half of HeartbeatLease ({HeartbeatLease}) and at most {MaxTimerTimeout}.");
+        }
+
+        if (VerificationTimeout is { } verificationTimeout && (verificationTimeout >= HeartbeatLease / 2 || verificationTimeout > MaxTimerTimeout))
+        {
+            throw new ArgumentOutOfRangeException(nameof(VerificationTimeout), verificationTimeout,
+                $"VerificationTimeout ({verificationTimeout}) must be less than half of HeartbeatLease ({HeartbeatLease}) and at most {MaxTimerTimeout}.");
+        }
+
+        if (EffectiveVerificationTimeout > MaxTimerTimeout)
+        {
+            throw new ArgumentOutOfRangeException(nameof(VerificationTimeout), EffectiveVerificationTimeout,
+                $"Effective VerificationTimeout ({EffectiveVerificationTimeout}) must be at most {MaxTimerTimeout}.");
         }
 
         return this;
     }
 
     // The settings that hosts sharing one budget document must agree on.
-    internal SupervisorLimits Pinned => this with { IncludeHandlerProgress = false, LauncherCallTimeout = null };
+    internal SupervisorLimits Pinned => this with { IncludeHandlerProgress = false, LauncherCallTimeout = null, VerificationTimeout = null };
 
     private static int Positive(int value, [System.Runtime.CompilerServices.CallerMemberName] string name = "")
     {
@@ -127,6 +150,10 @@ public sealed record IsolatedWorkerRequest(
     ActivatedJobExecutable Executable, string InputSchema, string ResultSchema, JsonElement Input,
     DateTimeOffset ExecutionDeadline, long SpendLimit)
 {
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool IsBatch { get; init; }
+
     /// <summary>Original submission metadata for a standalone invocation with a dispatcher-bound submission policy.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DurableSubmittedWork? SubmittedWork { get; init; }
@@ -307,6 +334,17 @@ public interface IIsolatedWorkerLauncher
     /// </remarks>
     TimeSpan? CallTimeout => null;
 
+    /// <summary>
+    /// Optional fallback recheck interval when a lookup of a launch with a recorded <see cref="IsolatedWorkerLaunch.ExternalReference"/>
+    /// returns <see cref="IsolatedWorkerState.Unknown"/> without an explicit <see cref="IsolatedWorkerObservation.RecheckAt"/>,
+    /// including after a lookup timeout or fault.
+    /// </summary>
+    /// <remarks>
+    /// Leave null to use the default 1s–60s unknown-state backoff. Launches without a recorded provider identity always use
+    /// the default backoff. The supervisor still clamps the resulting recheck to the execution and external deadlines.
+    /// </remarks>
+    TimeSpan? KnownJobUnknownRecheckInterval => null;
+
     /// <summary>Reads the existing launch. An ambiguous lookup returns Unknown.</summary>
     /// <remarks>
     /// Return <see cref="IsolatedWorkerObservation.Deferred"/> when a start that runs in the background was refused for now and
@@ -358,6 +396,10 @@ public sealed class WorkerLaunchUncertainException(string message, Exception? in
 /// <summary>Verifies the exact stored object version, digest, provenance, and typed JSON of a worker result.</summary>
 public interface IWorkerArtifactVerifier
 {
+    /// <summary>The longest the supervisor waits for one verification call, or null to use the host's bound.</summary>
+    /// <remarks>The value must be less than half of <see cref="SupervisorLimits.HeartbeatLease"/>.</remarks>
+    TimeSpan? VerificationTimeout => null;
+
     /// <summary>Returns true only when the versioned artifact bytes match the pinned launch and result.</summary>
     ValueTask<bool> VerifyAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact,
         JsonElement result, CancellationToken cancellationToken);

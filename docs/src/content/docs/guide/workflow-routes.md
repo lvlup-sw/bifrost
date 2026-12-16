@@ -273,3 +273,34 @@ dotnet run -c Release --project samples/Bifrost.PrAssurance -- --check-definitio
 With `BIFROST_ALLOCATION_TEST_CONN` set to a disposable PostgreSQL server, run the same command with `--verify` to exercise both repair gates and the bound worker.
 
 See the [route syntax reference](../../reference/workflow-routes/) for the complete supported grammar and the [two-workflow regression fixture](https://github.com/lvlup-sw/bifrost/tree/main/tests/Bifrost.Generators.Tests/Services/RouteFixtures) for the equivalent review and repair definitions.
+
+## Refill a bounded set of children
+
+In a dependency graph with two slots, A and B start together. C depends only on B. To start C as soon as B finishes, use an `AwaitFirstChild` node on the parent. Include the parent and child workflow classes in the same service. Each node declares one child workflow type and state schema. The application can vary the keys and inputs at each visit.
+
+```csharp
+[Node("ready")]
+public AwaitFirstChild<GraphState, string, DependencyTask> Ready { get; } = new()
+{
+    MaxOutstanding = 2,
+    Select = Select,
+    OnFirst = Reduce,
+};
+
+public override void Define(WorkflowRoute<GraphState> flow) =>
+    flow.StartWith(Ready).Complete();
+```
+
+The [compiled example](https://github.com/lvlup-sw/bifrost/blob/main/tests/Bifrost.Scenarios/FirstChildConsumerTests.cs) checks the graph for missing dependencies and cycles before starting. Run it with `dotnet test --project tests/Bifrost.Scenarios --treenode-filter '/*/*/FirstChildConsumerTests/*'`.
+
+1. Return a `ChildSelection<string>` from the pure selector. Start A and B and include both keys in the eligible set. Use distinct, nonempty keys up to 128 characters. The limit of 1 through 128 counts every unconsumed child, including a terminal child outside the eligible set.
+2. The reducer receives one `ChildCompletion<string>` with the key, call ID, final state and outcome. Handle success, failure and cancellation explicitly. Keep review cases open until reconciled. Update immutable state to remove the winner. A sibling keeps running.
+3. On the next selection, start C and include A and C. When all children have been consumed, return `new([], [], Complete: true)`. An empty nonterminal selection is invalid. Give the generated bindings JSON metadata for both envelopes as well as the application state.
+
+### Recover a waiting parent
+
+Local execution uses the order observed by the runner. PostgreSQL orders terminal receipts under a lock scoped to one parent. The earliest eligible unconsumed receipt wins even if a later child's notification arrives first. Each reduction commits with its consumption marker, new wait or successor and outgoing messages. A repeated wake cannot consume the same call twice. A child already terminal when its key becomes eligible prompts a new wake.
+
+Keep the coordinator with `first-child.v1`, the original activation and all child workers available until the unfinished run census reaches zero. Install the additive workflow document mappings before enabling the new route. Use `WorkflowHistoryReader.ReadChildSelectionAsync` with the authorized, pinned parent identity and an optional past wait ID to inspect eligibility, terminal order, winner and successor. Inspect `ChildStarted`, `ChildWaitOpened` and `ChildSelected` in workflow history when enabled. A trusted coordinator can replay a missing wake with `ResumeChildAsync` using the recorded parent and call ID. A wake supplies no result. The coordinator checks ownership and reads the committed receipt.
+
+Durable parent cancellation stops refills and drains the current children before compensating the parent. A child waiting for external review still needs a decision. For rollback, stop new starts, keep the pinned deployment running and confirm there are no unfinished parents or children before removing it.

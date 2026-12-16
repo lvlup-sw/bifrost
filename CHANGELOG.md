@@ -9,6 +9,33 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-15
+
+This is the first stable 4.1 release. The changes below cover the upgrade from 4.1.0-rc.8.
+
+### Server performance and recovery
+
+- Server workers reuse duplex step sessions and support keyed job execution with `KeyedRelaxed`.
+- Apply workflow migration `0003` before starting upgraded hosts. It uses primary key probes for workflow runs and matches expired leases by workflow key during recovery.
+- The [T2 results](docs/architecture/benchmarks/2026-12-15-server-t2-qualification.md) show a 4.6% drop in hosted Relaxed throughput at 20,000 jobs, beyond the 3% guard.
+
+### Durable workload controls
+
+- Meter individual supplier calls with the [operation overload of `RunAsync`](docs/src/content/docs/guide/dispatch-policy.md#limit-each-supplier-request). Completed steps replay from their memo. An uncertain send holds its permit for review.
+- [Batch standalone jobs by key](docs/src/content/docs/guide/dispatch-policy.md#batch-independent-submissions-by-key) with count, age and byte limits. Producers keep individual receipts and can inspect or cancel their own items. Durable batch handlers run in supervised in-process workers.
+- Set [protected or elastic tenant floors](docs/src/content/docs/guide/dispatch-policy.md#reserve-capacity-for-returning-tenants). Elastic borrowers finish their current work and returning owners get priority at the next release.
+- Use [`AwaitFirstChild`](docs/src/content/docs/guide/workflow-routes.md#refill-a-bounded-set-of-children) to start ready successors while siblings continue. Durable parents select by terminal receipt order and drain outstanding children on cancellation.
+- The managed PostgreSQL commit check compares cluster identifiers when readable. Restricted roles retain the existing address, port and timeline checks.
+
+### Operator client targets (#521)
+
+- **Breaking: operator client methods take `WorkDecisionTarget`.** `BifrostWorkActionAuditClient.GetActionAuditAsync`, `BifrostWorkReviewClient.ResolveReviewAsync`, and `BifrostWorkStopClient.RequestStopAsync` now take a single target with three required fields (`Job`, `WorkId`, and `DecisionId`). The JSON wire format does not change.
+
+### Workflow defaults
+
+- Embedded `AddAllRoles` hosts use the shared kernel for eligible typed runs. Migrate the workflow store first and keep the kernel disabled during mixed-version upgrades. See [configuration and connection budgets](docs/src/content/docs/reference/configuration.md).
+- Embedded and server hosts size Bifrost-owned connection pools from worker capacity. Explicit limits and caller-owned data sources still take precedence.
+
 ## [4.1.0-rc.8] - 2026-12-14
 
 ### Workflow consumption (#545)
@@ -1980,7 +2007,8 @@ First stable release of the Bifrost library for building production-grade agenti
 - Transactional outbox pattern
 - Time-travel debugging via event replay
 
-[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.1.0-rc.8...HEAD
+[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.1.0...HEAD
+[4.1.0]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0
 [4.1.0-rc.8]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.8
 [4.1.0-rc.7]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.7
 [4.1.0-rc.6]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.6

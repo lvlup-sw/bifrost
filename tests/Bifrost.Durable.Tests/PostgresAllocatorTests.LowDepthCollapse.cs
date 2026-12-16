@@ -229,8 +229,9 @@ public sealed partial class PostgresAllocatorTests
 
     [Test]
     [Arguments(12, 0)]
-    [Arguments(16, 1)]
-    public async Task RunUntilCompletedAsync_ExpandsOnlyAtShardCapacity(int jobs, int expansions)
+    [Arguments(16, 0)]
+    [Arguments(17, 1)]
+    public async Task RunUntilCompletedAsync_ExpandsOnlyWithPendingWorkAtShardCapacity(int jobs, int expansions)
     {
         await using var dataSource = await this.StartAsync();
         await using var connection = await dataSource.OpenConnectionAsync();
@@ -409,13 +410,16 @@ public sealed partial class PostgresAllocatorTests
     }
 
     /// <remarks>
-    /// The shards split the tenant and key capacities, so a collapsed pump on such a pool would stay below the configured
-    /// concurrency. Only a live run on an unkeyed pool whose tenant limit covers the pool limit collapses.
+    /// The shards split tenant capacity, so a pool whose tenant limit is below the pool limit stays expanded. Keyed pools
+    /// with pool-covering tenant capacity collapse to shard 0 with full key concurrency and restore per-shard key shares
+    /// on expansion.
     /// </remarks>
     [Test]
     [Arguments(32, false, false, 2, 128, true)]
     [Arguments(31, false, false, 2, 128, false)]
-    [Arguments(32, true, false, 2, 128, false)]
+    [Arguments(32, true, false, 2, 128, true)]
+    [Arguments(31, true, false, 2, 128, false)]
+    [Arguments(32, true, true, 2, 128, false)]
     [Arguments(32, false, true, 2, 128, false)]
     [Arguments(32, false, false, 1, 128, false)]
     [Arguments(32, false, false, 2, 1, false)]
@@ -437,6 +441,338 @@ public sealed partial class PostgresAllocatorTests
             new PostgresWorkDispatcherOptions { WorkerCount = 4, PrefetchPerWorker = 7, MaxShardSessions = 2, MaxGrantBatchSize = maxGrantBatch });
 
         await Assert.That(dispatcher.CanCollapseLowDepth(drain, shards)).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task GrantAndHandoffRelaxedShardBatch_CollapsedKeyedPool_BoundsPoolWideKeyConcurrencyOnExpand()
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var conn0 = await dataSource.OpenConnectionAsync();
+        await using var conn1 = await dataSource.OpenConnectionAsync();
+
+        string pool = $"collapse-keyed-sql-{Guid.NewGuid():N}";
+        string scope = $"scope-{pool}";
+        var limits = new AllocationLimits
+        {
+            Pool = 128,
+            PerTenant = 128,
+            FairnessKey = new() { Pending = 512, Concurrency = 32 },
+            RelaxedPriority = new(4, 16),
+        };
+
+        await InTransactionAsync(conn0, async tx =>
+        {
+            await this.allocator.SetGenerationAsync(tx, "tenant-sole", scope, 1);
+            return true;
+        });
+
+        await this.RecordKeyedCollapseJobsAsync(conn0, pool, scope, limits, first: 0, count: 48, singleKey: "k0");
+        await using (var warm = new PostgresWorkDispatcher(
+            dataSource,
+            pool,
+            limits,
+            (_, _) => ValueTask.FromResult(Success),
+            new PostgresWorkDispatcherOptions { WorkerCount = 8, PrefetchPerWorker = 15, MaxShardSessions = 2 }))
+        {
+            await warm.WarmAsync();
+        }
+
+        await SkewPendingAcrossOuterStripesAsync(conn0, pool);
+
+        await SetCollapseAsync(conn0, pool, collapsed: true);
+        var collapsedK0Leases = await GrantKeyedShardAsync(conn0, pool, shard: 0, wanted: 64, keyCap: 32);
+        await Assert.That(collapsedK0Leases.Count).IsEqualTo(32);
+
+        await this.RecordKeyedCollapseJobsAsync(conn0, pool, scope, limits, first: 48, count: 160, singleKey: null);
+        await SkewPendingAcrossOuterStripesAsync(conn0, pool);
+        await SetCollapseAsync(conn0, pool, collapsed: false);
+
+        var shard1Expanded = await GrantKeyedShardAsync(conn1, pool, shard: 1, wanted: 32, keyCap: 16);
+        await Assert.That(shard1Expanded.Count).IsEqualTo(32);
+        await Assert.That(await ReadPoolKeyActiveAsync(conn0, pool, "k0")).IsEqualTo(32L);
+
+        var releasedEight = collapsedK0Leases.GetRange(0, 8);
+        await using (var completeEight = new NpgsqlCommand(
+            """
+            SELECT count(*)::integer
+            FROM bifrost_allocation.complete_relaxed_shard_batch(
+                $1, $2, $3,
+                array_fill(1::smallint, ARRAY[cardinality($1)]),
+                array_fill('res'::text, ARRAY[cardinality($1)]),
+                array_fill(''::text, ARRAY[cardinality($1)]),
+                $4)
+            """,
+            conn0))
+        {
+            completeEight.Parameters.AddWithValue(releasedEight.Select(static x => x.Tenant).ToArray());
+            completeEight.Parameters.AddWithValue(releasedEight.Select(static x => x.WorkId).ToArray());
+            completeEight.Parameters.AddWithValue(releasedEight.Select(static x => x.LeaseId).ToArray());
+            completeEight.Parameters.AddWithValue(pool);
+            int completed = (int)(await completeEight.ExecuteScalarAsync())!;
+            await Assert.That(completed).IsEqualTo(8);
+        }
+
+        await Assert.That(await ReadPoolKeyActiveAsync(conn0, pool, "k0")).IsEqualTo(24L);
+
+        _ = await GrantKeyedShardAsync(conn0, pool, shard: 0, wanted: 16, keyCap: 16);
+        await Assert.That(await ReadPoolKeyActiveAsync(conn0, pool, "k0")).IsEqualTo(24L);
+
+        await using (var shard1Handoff = new NpgsqlCommand(
+            """
+            SELECT count(*) FILTER (WHERE NOT h.finished)::integer
+            FROM bifrost_allocation.handoff_relaxed_shard_batch(
+                $1, $2, $3,
+                array_fill(1::smallint, ARRAY[cardinality($1)]),
+                array_fill('res'::text, ARRAY[cardinality($1)]),
+                array_fill(''::text, ARRAY[cardinality($1)]),
+                $4, 1, 64, false, 16, interval '0', NULL::interval, true, interval '5 minutes') AS h
+            """,
+            conn1))
+        {
+            shard1Handoff.Parameters.AddWithValue(shard1Expanded.Select(static x => x.Tenant).ToArray());
+            shard1Handoff.Parameters.AddWithValue(shard1Expanded.Select(static x => x.WorkId).ToArray());
+            shard1Handoff.Parameters.AddWithValue(shard1Expanded.Select(static x => x.LeaseId).ToArray());
+            shard1Handoff.Parameters.AddWithValue(pool);
+            int handoffGranted = (int)(await shard1Handoff.ExecuteScalarAsync())!;
+            await Assert.That(handoffGranted).IsGreaterThanOrEqualTo(8);
+        }
+
+        await Assert.That(await ReadPoolKeyActiveAsync(conn0, pool, "k0")).IsEqualTo(32L);
+    }
+
+    [Test]
+    public async Task RunUntilCompletedAsync_KeyedRelaxedLowDepthThenBurst_EnforcesKeyConcurrencyAndDrains()
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var connection = await dataSource.OpenConnectionAsync();
+
+        string pool = $"collapse-keyed-live-{Guid.NewGuid():N}";
+        string scope = $"scope-{pool}";
+        var limits = new AllocationLimits
+        {
+            Pool = 128,
+            PerTenant = 128,
+            FairnessKey = new() { Pending = 512, Concurrency = 32 },
+            RelaxedPriority = new(4, 16),
+        };
+
+        await InTransactionAsync(connection, async tx =>
+        {
+            await this.allocator.SetGenerationAsync(tx, "tenant-sole", scope, 1);
+            return true;
+        });
+
+        const int trickle = 16;
+        const int collapsedK0Wave = 32;
+        const int burst = 200;
+        const int totalExpected = trickle + collapsedK0Wave + burst;
+
+        var keyByInvocation = new System.Collections.Concurrent.ConcurrentDictionary<Guid, string>();
+        var handled = new System.Collections.Concurrent.ConcurrentDictionary<Guid, int>();
+        var activeByKey = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        var maxActiveByKey = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        using var k0AtFullConcurrency = new SemaphoreSlim(0, 1);
+        using var releaseHeldK0 = new SemaphoreSlim(0, collapsedK0Wave);
+        int signaledFullK0 = 0;
+
+        await using var dispatcher = new PostgresWorkDispatcher(
+            dataSource,
+            pool,
+            limits,
+            async (grant, ct) =>
+            {
+                string key = keyByInvocation[grant.InvocationId];
+                int nowActive = activeByKey.AddOrUpdate(key, 1, static (_, c) => c + 1);
+                maxActiveByKey.AddOrUpdate(key, nowActive, (_, prev) => Math.Max(prev, nowActive));
+                try
+                {
+                    if (grant.Lease!.Payload.Contains("\"hold\":true", StringComparison.Ordinal))
+                    {
+                        if (nowActive == 32 && Interlocked.Exchange(ref signaledFullK0, 1) == 0)
+                        {
+                            k0AtFullConcurrency.Release();
+                        }
+
+                        await releaseHeldK0.WaitAsync(ct);
+                    }
+
+                    handled.AddOrUpdate(grant.InvocationId, 1, static (_, n) => n + 1);
+                    return Success;
+                }
+                finally
+                {
+                    activeByKey.AddOrUpdate(key, 0, static (_, c) => c - 1);
+                }
+            },
+            new PostgresWorkDispatcherOptions
+            {
+                WorkerCount = 64,
+                PrefetchPerWorker = 1,
+                MaxShardSessions = 2,
+                PollDelay = TimeSpan.FromMilliseconds(50),
+            });
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        Task<long> run = dispatcher.RunUntilCompletedAsync(totalExpected, timeout.Token);
+
+        for (int i = 0; i < trickle; i += 2)
+        {
+            await this.RecordKeyedCollapseJobsAsync(
+                connection, pool, scope, limits, first: i, count: 2, singleKey: null, holdPayload: false, keyByInvocation);
+            await dispatcher.WaitForCompletedCountAsync(i + 2, timeout.Token);
+        }
+
+        await Assert.That(dispatcher.LowDepthExpansions).IsEqualTo(0L);
+
+        await this.RecordKeyedCollapseJobsAsync(
+            connection, pool, scope, limits, first: trickle, count: collapsedK0Wave, singleKey: "k0", holdPayload: true, keyByInvocation);
+        await k0AtFullConcurrency.WaitAsync(timeout.Token);
+        await Assert.That(dispatcher.LowDepthExpansions).IsEqualTo(0L);
+
+        await this.RecordKeyedCollapseJobsAsync(
+            connection, pool, scope, limits, first: trickle + collapsedK0Wave, count: burst, singleKey: null, holdPayload: false, keyByInvocation);
+        await dispatcher.WaitForCompletedCountAsync(trickle + 64, timeout.Token);
+        await Assert.That(dispatcher.LowDepthExpansions).IsGreaterThanOrEqualTo(1L);
+
+        releaseHeldK0.Release(collapsedK0Wave);
+        long completed = await run;
+
+        await Assert.That(completed).IsEqualTo((long)totalExpected);
+        await Assert.That(handled.Count).IsEqualTo(totalExpected);
+        await Assert.That(handled.Values.All(static n => n == 1)).IsTrue();
+        await Assert.That(maxActiveByKey["k0"]).IsEqualTo(32);
+        foreach (var pair in maxActiveByKey)
+        {
+            await Assert.That(pair.Value).IsLessThanOrEqualTo(32);
+        }
+
+        await using var census = new NpgsqlCommand(
+            """
+            SELECT
+                (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.open_work WHERE pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.work_history AS h
+                 JOIN bifrost_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.shard_held_work WHERE pool = $1),
+                (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_shard WHERE pool = $1),
+                (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_shard_key WHERE pool = $1)
+            """,
+            connection);
+        census.Parameters.AddWithValue(pool);
+        await using var reader = await census.ExecuteReaderAsync();
+        await reader.ReadAsync();
+        await Assert.That(reader.GetInt64(0)).IsEqualTo(0L);
+        await Assert.That(reader.GetInt64(1)).IsEqualTo(0L);
+        await Assert.That(reader.GetInt64(2)).IsEqualTo(0L);
+        await Assert.That(reader.GetInt64(3)).IsEqualTo(0L);
+        await Assert.That(reader.GetInt64(4)).IsEqualTo(0L);
+        await Assert.That(reader.GetInt64(5)).IsEqualTo(0L);
+    }
+
+    private static async Task SkewPendingAcrossOuterStripesAsync(NpgsqlConnection connection, string pool)
+    {
+        await using var skew = new NpgsqlCommand(
+            """
+            WITH numbered AS (
+                SELECT p.tenant,
+                       p.invocation_id,
+                       row_number() OVER (PARTITION BY p.dispatch_key ORDER BY p.position) AS rn
+                FROM bifrost_allocation.workflow_pending AS p
+                WHERE p.pool = $1
+            ), bounds AS (
+                SELECT min(stripe_start) AS lo, max(stripe_end) AS hi
+                FROM bifrost_allocation.pool_shard
+                WHERE pool = $1
+            )
+            UPDATE bifrost_allocation.workflow_pending AS p
+            SET dispatch_stripe = CASE WHEN n.rn % 2 = 0 THEN b.lo ELSE b.hi END
+            FROM numbered AS n
+            CROSS JOIN bounds AS b
+            WHERE p.tenant = n.tenant AND p.invocation_id = n.invocation_id
+            """,
+            connection);
+        skew.Parameters.AddWithValue(pool);
+        await skew.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<List<(string Tenant, Guid WorkId, Guid LeaseId)>> GrantKeyedShardAsync(
+        NpgsqlConnection connection,
+        string pool,
+        int shard,
+        int wanted,
+        int keyCap)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT tenant, work_id, lease_id
+            FROM bifrost_allocation.grant_relaxed_shard_batch(
+                $1, $2, $3, $4, interval '0', NULL::interval, true, interval '5 minutes')
+            """,
+            connection);
+        command.Parameters.AddWithValue(pool);
+        command.Parameters.AddWithValue(shard);
+        command.Parameters.AddWithValue(wanted);
+        command.Parameters.AddWithValue(keyCap);
+        var granted = new List<(string, Guid, Guid)>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            granted.Add((reader.GetString(0), reader.GetGuid(1), reader.GetGuid(2)));
+        }
+
+        return granted;
+    }
+
+    private static async Task<long> ReadPoolKeyActiveAsync(NpgsqlConnection connection, string pool, string key)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT coalesce(sum(active_count), 0)::bigint FROM bifrost_allocation.pool_shard_key WHERE pool = $1 AND key = $2",
+            connection);
+        cmd.Parameters.AddWithValue(pool);
+        cmd.Parameters.AddWithValue(key);
+        return (long)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    private async Task RecordKeyedCollapseJobsAsync(
+        NpgsqlConnection connection,
+        string pool,
+        string scope,
+        AllocationLimits limits,
+        int first,
+        int count,
+        string? singleKey,
+        bool holdPayload = false,
+        System.Collections.Concurrent.ConcurrentDictionary<Guid, string>? keyMap = null)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+        string payload = holdPayload ? "{\"hold\":true}" : "{}";
+        await InTransactionAsync(connection, async tx =>
+        {
+            for (int i = first; i < first + count; i++)
+            {
+                string key = singleKey ?? string.Create(CultureInfo.InvariantCulture, $"k{i % 8}");
+                Guid invocationId = Guid.NewGuid();
+                keyMap?.TryAdd(invocationId, key);
+                var request = new AllocationRequest(
+                    "tenant-sole",
+                    scope,
+                    1,
+                    invocationId,
+                    pool,
+                    string.Create(CultureInfo.InvariantCulture, $"op-{pool}-{i}"),
+                    payload,
+                    deadline)
+                {
+                    FairnessKey = key,
+                };
+                var recorded = await this.allocator.RecordWorkflowIntentAsync(
+                    tx, request, new() { Pool = 1024, PerTenant = 1024 }, i % 4, limits, default);
+                await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
+            }
+
+            await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool, CancellationToken.None);
+            return true;
+        });
     }
 
     private static async Task SetCollapseAsync(NpgsqlConnection connection, string pool, bool collapsed)

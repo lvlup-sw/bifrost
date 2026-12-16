@@ -27,6 +27,8 @@ export const StepExecuteRequestV1Schema = z.looseObject({
     "input": z.unknown(),
     "memoSnapshot": z.array(HandlerMemoEntryV1Schema).optional(),
     "continuationContext": StepContinuationContextV1Schema.optional(),
+    "operationPolicy": z.string().min(1).optional(),
+    "operationActivationId": z.string().min(1).optional(),
   });
 
 export type StepExecuteRequestV1 = z.infer<typeof StepExecuteRequestV1Schema>;

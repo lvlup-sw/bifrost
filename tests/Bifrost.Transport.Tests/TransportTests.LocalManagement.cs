@@ -61,7 +61,7 @@ public sealed partial class TransportTests
         using var viewer = Http(app, "lookup-only");
         var jobKey = new JobKeyV1("local-proof", "export", 1);
         var client = new BifrostClient(http);
-        var deniedStop = await new BifrostClient(viewer).Operations.Stops.RequestStopAsync(jobKey, first.WorkId, Guid.NewGuid(), "ungranted");
+        var deniedStop = await new BifrostClient(viewer).Operations.Stops.RequestStopAsync(new WorkDecisionTarget { Job = jobKey, WorkId = first.WorkId, DecisionId = Guid.NewGuid() }, "ungranted");
         await Assert.That(deniedStop.Status).IsEqualTo(RemoteJobWorkStopStatus.NotFound);
         var initial = (await client.FindStatusByWorkIdAsync(jobKey, first.WorkId))!;
         await Assert.That(initial.Receipt.InvocationId).IsEqualTo(first.InvocationId.ToString("N"));
@@ -79,7 +79,7 @@ public sealed partial class TransportTests
         await Assert.That(scoped!.Items.Length).IsEqualTo(2);
         var decision = Guid.NewGuid();
         await BifrostOperatorParity.CheckAsync(http, viewer, jobKey, "tenant-a", "shared", start, first.WorkId, last.WorkId, decision, 2);
-        await Assert.That(await new BifrostClient(viewer).Inspection.ActionAudit.GetActionAuditAsync(jobKey, first.WorkId, decision)).IsNull();
+        await Assert.That(await new BifrostClient(viewer).Inspection.ActionAudit.GetActionAuditAsync(new WorkDecisionTarget { Job = jobKey, WorkId = first.WorkId, DecisionId = decision })).IsNull();
         var issue = client.Operations.Reruns;
         var childId = await BifrostOperatorParity.ReplaceUnstartedAsync(http, jobKey, first.WorkId);
         await Assert.That(local.FindWork("shared", "tenant-a", childId)!.EffectId).IsEqualTo(first.InvocationId);
@@ -110,7 +110,7 @@ public sealed partial class TransportTests
         foreach (var invalid in new[] { maximum + "a", "embedded\0nul" })
         {
             Assert.Throws<ArgumentException>(() => local.StopQueuedWork("shared", "tenant-a", bounded.WorkId, new(cancelId, 1, "producer", invalid)));
-            await Assert.ThrowsAsync<ArgumentException>(() => stop.RequestStopAsync(jobKey, bounded.WorkId, cancelId, invalid));
+            await Assert.ThrowsAsync<ArgumentException>(() => stop.RequestStopAsync(new WorkDecisionTarget { Job = jobKey, WorkId = bounded.WorkId, DecisionId = cancelId }, invalid));
         }
 
         foreach (var actor in new[] { new string('é', 257), "actor\0name" })
@@ -120,7 +120,7 @@ public sealed partial class TransportTests
 
         await Assert.That(local.StopQueuedWork("shared", "tenant-a", bounded.WorkId, new(cancelId, 1, "producer", maximum))!.Decision!.ActionId)
             .IsEqualTo(cancelId);
-        await Assert.That((await stop.RequestStopAsync(jobKey, bounded.WorkId, cancelId, maximum)).Audit!.DecisionReason).IsEqualTo(maximum);
+        await Assert.That((await stop.RequestStopAsync(new WorkDecisionTarget { Job = jobKey, WorkId = bounded.WorkId, DecisionId = cancelId }, maximum)).Audit!.DecisionReason).IsEqualTo(maximum);
         var rerunId = Guid.NewGuid();
         Assert.Throws<ArgumentException>(() => local.TryRerunStoppedWork("shared", "tenant-a", bounded.WorkId, new(rerunId, 2, "producer", maximum + "a")));
         await Assert.That((await issue.IssueAsync(new EffectFreeRerunTarget { Job = jobKey, WorkId = bounded.WorkId, DecisionId = rerunId }, new(1, maximum))).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);

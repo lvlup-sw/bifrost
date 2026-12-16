@@ -17,6 +17,7 @@
     <PackageReference Include="TUnit" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <ProjectReference Include="../../src/Bifrost.Server/Bifrost.Server.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Durable\Bifrost.Durable.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Agents\Bifrost.Agents.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Testing\Bifrost.Testing.csproj" />

@@ -55,10 +55,22 @@ public sealed partial class ServerWorkflowRuntime
         new(payload.WorkflowName!, payload.EffectiveWorkflowVersion, payload.WorkflowScope!,
             payload.DeploymentId ?? "default", payload.EffectiveGraphDigest, payload.EffectiveGeneration);
 
+    internal static int ServerLowDepthBypassThreshold { get; set; } = 4;
+
+    internal static int ServerRoundCouplingMinimumStarts { get; set; } = 32;
+
     /// <summary>Keep wire formats, resident payloads and notifications on the server side of the store.</summary>
     private sealed class ServerKernel(ServerWorkflowRuntime runtime) : WorkflowKernel<DispatchedGrantPayload, ServerWorkflowSnapshot>
     {
         private readonly DispatcherKernelWorkerPool workerPool = new(runtime.dispatcher);
+
+        protected override int EffectiveLowDepthBypassThreshold =>
+            LaneRoundMinimumStarts == 4 ? ServerLowDepthBypassThreshold : LaneRoundMinimumStarts;
+
+        protected override int EffectiveRoundCouplingMinimumStarts =>
+            LaneRoundMinimumStarts == 4 ? ServerRoundCouplingMinimumStarts : LaneRoundMinimumStarts;
+
+        protected override int InProcessStartTargetWaitMicroseconds => 400;
 
         protected override NpgsqlDataSource DataSource => runtime.dataSource;
 

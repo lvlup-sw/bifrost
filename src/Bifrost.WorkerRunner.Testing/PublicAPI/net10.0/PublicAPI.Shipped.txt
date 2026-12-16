@@ -22,3 +22,5 @@ static Bifrost.WorkerRunner.Testing.WorkerIsolationConformance.Find(string! name
 virtual Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceTarget.PollInterval.get -> System.TimeSpan
 virtual Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceTarget.Timeout.get -> System.TimeSpan
 virtual Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceTarget.TimeProvider.get -> System.TimeProvider!
+Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior.Defer = 3 -> Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior
+Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior.FinalFailure = 4 -> Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior

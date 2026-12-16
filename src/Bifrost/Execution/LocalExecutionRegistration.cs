@@ -90,7 +90,8 @@ public static partial class LocalExecutionRegistration
         var schemas = compiled.Dispatcher.Jobs.Select(job => job.InputSchema)
             .Concat(projections.SelectMany(projection => projection.InputSchemas.Append(projection.OutputSchema)))
             .Distinct(StringComparer.Ordinal);
-        var dependencies = configuredLimits.Values.SelectMany(pool => pool.DependencyLimits?.Keys ?? Enumerable.Empty<string>())
+        var dependencies = configuredLimits.Values.SelectMany(pool => (pool.DependencyLimits?.Keys ?? [])
+            .Concat(pool.OperationQuotas?.Keys ?? []))
             .Distinct(StringComparer.Ordinal).Select(dependency => new LogicalResource(LogicalResourceKind.Dependency, dependency));
         var resources = configuredLimits.Keys.Select(pool => new LogicalResource(LogicalResourceKind.Pool, pool))
             .Concat(dependencies).Concat(schedules?.Resources ?? []);

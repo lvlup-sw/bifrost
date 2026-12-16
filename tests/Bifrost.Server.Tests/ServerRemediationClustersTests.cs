@@ -16,6 +16,7 @@ using System.Text.Json.Serialization.Metadata;
 using Bifrost.Client;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Durable.Allocation;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -640,6 +641,311 @@ public sealed class ServerRemediationClustersTests
         await Assert.That(observedReopened.Status).IsEqualTo(LeaseFenceStatus.Applied);
         await Assert.That(observedReopened.Response!.Acknowledged).IsTrue();
         await Assert.That(await stepStore.HasUnconfirmedExternalEffectsAsync("tenant-fence", invB, workB)).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task StandaloneBatchedCompletionsFenceUnconfirmedExternalEffectPermitsToReviewRequiredAcrossFifoAndRelaxedPools(bool keyedRelaxedPool)
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await CreatePrivateDatabaseAsync(baseConn);
+        Uri? callbackBaseUri = null;
+        using var callbackClient = new HttpClient(new SocketsHttpHandler { EnableMultipleHttp2Connections = true }, disposeHandler: true)
+        {
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+
+        var workerBuilder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        workerBuilder.Logging.ClearProviders();
+        workerBuilder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0, l => l.Protocols = HttpProtocols.Http2));
+        await using var workerApp = workerBuilder.Build();
+        workerApp.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
+        {
+            var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+            JsonElement input = ToElement(req.Input);
+            string mode = input.GetProperty("mode").GetString()!;
+            Uri serverUri = Volatile.Read(ref callbackBaseUri)!;
+
+            if (!string.Equals(mode, "none", StringComparison.Ordinal))
+            {
+                string digest = ServerStepStore.ComputePrefixedSha256(MakePayload(new { op = req.OperationKey }));
+                using var authResp = await callbackClient.PostAsync(
+                    new Uri(serverUri, "/bifrost/v1/effects:authorize"),
+                    JsonContent(new EffectAuthorizeRequestV1
+                    {
+                        ProtocolVersion = "1.0",
+                        Tenant = req.Tenant,
+                        InvocationId = req.InvocationId,
+                        WorkId = req.WorkId,
+                        EffectScope = req.EffectScope,
+                        LeaseToken = req.LeaseToken,
+                        EffectKey = "stripe:charge:" + req.OperationKey,
+                        Resource = "stripe.charges",
+                        PayloadDigest = digest,
+                    }),
+                    http.RequestAborted);
+                authResp.EnsureSuccessStatusCode();
+                var authBody = (await JsonSerializer.DeserializeAsync<EffectAuthorizeResponseV1>(
+                    await authResp.Content.ReadAsStreamAsync(http.RequestAborted),
+                    WireOptions,
+                    http.RequestAborted))!;
+
+                if (string.Equals(mode, "confirmed", StringComparison.Ordinal))
+                {
+                    using var obsResp = await callbackClient.PostAsync(
+                        new Uri(serverUri, "/bifrost/v1/effects:observe"),
+                        JsonContent(new EffectObserveRequestV1
+                        {
+                            ProtocolVersion = "1.0",
+                            Tenant = req.Tenant,
+                            InvocationId = req.InvocationId,
+                            WorkId = req.WorkId,
+                            EffectScope = req.EffectScope,
+                            LeaseToken = req.LeaseToken,
+                            PermitId = authBody.PermitId,
+                            EffectKey = "stripe:charge:" + req.OperationKey,
+                            Outcome = EffectObservationDispositionV1.Applied,
+                            Observation = new { chargeId = "ch_" + req.OperationKey },
+                        }),
+                        http.RequestAborted);
+                    obsResp.EnsureSuccessStatusCode();
+                }
+            }
+
+            http.Response.StatusCode = StatusCodes.Status200OK;
+            http.Response.ContentType = "application/x-ndjson";
+            JsonElement resultPayload = string.Equals(mode, "none", StringComparison.Ordinal)
+                ? MakePayload(new { })
+                : MakePayload(new { settledMode = mode });
+            string line = JsonSerializer.Serialize<StepStreamFrameV1>(
+                new StepCompletedFrameV1
+                {
+                    Outcome = StepAttemptOutcomeKindV1.Succeeded,
+                    Result = resultPayload,
+                    ResultSchemaId = "jobs.effect.test",
+                    ResultDigest = ServerStepStore.ComputePrefixedSha256(resultPayload),
+                },
+                WireOptions) + "\n";
+            await http.Response.WriteAsync(line, http.RequestAborted);
+            await http.Response.Body.FlushAsync(http.RequestAborted);
+        });
+        await workerApp.StartAsync();
+        Uri workerUri = new(workerApp.Urls.First());
+
+        var srvBuilder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        srvBuilder.Logging.ClearProviders();
+        srvBuilder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0, l => l.Protocols = HttpProtocols.Http2));
+        srvBuilder.Services.AddBifrostServer(db.ConnectionString, opts =>
+        {
+            opts.UseInsecureDevelopmentDefaults();
+            opts.DefaultHandlerBaseUri = workerUri;
+            opts.DefaultPoolCapacity = 16;
+            opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
+        });
+
+        if (keyedRelaxedPool)
+        {
+            await using (var initConn = new NpgsqlConnection(db.ConnectionString))
+            {
+                await initConn.OpenAsync();
+                await using var initTx = await initConn.BeginTransactionAsync();
+                await new PostgresAllocator().InitializeAsync(initTx);
+                await using var seedPool = new NpgsqlCommand(
+                    """
+                    INSERT INTO bifrost_allocation.pool
+                        (pool, workflow_capacity, workflow_tenant_capacity, fairness_pending, fairness_concurrency, relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes)
+                    VALUES ('default', 131072, 131072, 131072, 4, 1, 4, true, 16)
+                    """,
+                    initConn,
+                    initTx);
+                await seedPool.ExecuteNonQueryAsync();
+                await initTx.CommitAsync();
+            }
+
+            var limits = new AllocationLimits
+            {
+                Pool = 8,
+                PerTenant = 8,
+                FairnessKey = new() { Pending = 131072, Concurrency = 4 },
+                RelaxedPriority = new(4, 16),
+            };
+            var existing = srvBuilder.Services.Single(d => d.ServiceType == typeof(PostgresWorkDispatcher) && Equals(d.ServiceKey, "default"));
+            srvBuilder.Services.Remove(existing);
+            srvBuilder.Services.AddKeyedSingleton("default", (provider, _) =>
+            {
+                var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
+                return ServerWorkflowRuntime.CreateCommittedPoolDispatcher(
+                    provider.GetRequiredService<NpgsqlDataSource>(),
+                    "default",
+                    limits,
+                    async (grant, ct) =>
+                    {
+                        await using var scope = scopeFactory.CreateAsyncScope();
+                        return await scope.ServiceProvider.GetRequiredService<ServerWorkflowRuntime>().ExecuteDispatchedGrantAsync(grant, ct);
+                    },
+                    new PostgresWorkDispatcherOptions
+                    {
+                        WorkerCount = 8,
+                        PrefetchPerWorker = 1,
+                        MaxShardSessions = 2,
+                        CompletionBatchSize = 8,
+                        LeaseDuration = TimeSpan.FromSeconds(30),
+                        WakeNotifier = provider.GetRequiredService<IPoolWakeNotifier>(),
+                    });
+            });
+        }
+
+        await using var serverApp = srvBuilder.Build();
+        serverApp.MapBifrostServer();
+        await serverApp.StartAsync();
+        try
+        {
+            Uri srvUri = new(serverApp.Urls.First());
+            Volatile.Write(ref callbackBaseUri, srvUri);
+            var dispatcher = serverApp.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
+            using var http = CreateHttp2Client(srvUri, "tenant-permit-batch");
+
+            Guid singleUnconfirmedId;
+            using (var singleResp = await http.PostAsync(
+                "/bifrost/v1/jobs:start",
+                JsonContent(new ServerJobStartRequest
+                {
+                    JobName = "permit-job",
+                    JobVersion = 1,
+                    OperationKey = "single-unconfirmed",
+                    FairnessKey = keyedRelaxedPool ? "k0" : null,
+                    Input = new { mode = "unconfirmed" },
+                })))
+            {
+                await Assert.That(singleResp.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
+                var receipt = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
+                    await singleResp.Content.ReadAsStreamAsync(),
+                    WireOptions))!;
+                singleUnconfirmedId = receipt.InvocationId;
+            }
+
+            await WaitForDispatcherCompletedCountAsync(dispatcher, 1, TimeSpan.FromSeconds(15));
+
+            using (var singleStatusResp = await http.GetAsync($"/bifrost/v1/jobs/{singleUnconfirmedId:D}"))
+            {
+                await Assert.That(singleStatusResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+                var status = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
+                    await singleStatusResp.Content.ReadAsStreamAsync(),
+                    WireOptions))!;
+                await Assert.That(status.Status).IsEqualTo("ReviewRequired");
+                await Assert.That(status.Reason).IsEqualTo("UnconfirmedExternalEffectPermit");
+                await Assert.That(status.Result).IsNull();
+            }
+
+            const int batchCount = 36;
+            var batchRequests = new ServerJobStartRequest[batchCount];
+            for (int i = 0; i < batchCount; i++)
+            {
+                string mode = (i % 3) switch
+                {
+                    0 => "none",
+                    1 => "confirmed",
+                    _ => "unconfirmed",
+                };
+                batchRequests[i] = new ServerJobStartRequest
+                {
+                    JobName = "permit-job",
+                    JobVersion = 1,
+                    OperationKey = $"batch-permit-{i}",
+                    FairnessKey = keyedRelaxedPool ? $"k{i % 4}" : null,
+                    Input = new { mode },
+                };
+            }
+
+            Guid[] batchIds;
+            using (var batchResp = await http.PostAsync("/bifrost/v1/jobs:start-batch", JsonContent(batchRequests)))
+            {
+                await Assert.That(batchResp.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
+                using var batchDoc = await JsonDocument.ParseAsync(await batchResp.Content.ReadAsStreamAsync());
+                batchIds = batchDoc.RootElement.GetProperty("workIds").EnumerateArray().Select(e => e.GetGuid()).ToArray();
+                await Assert.That(batchIds.Length).IsEqualTo(batchCount);
+            }
+
+            await WaitForDispatcherCompletedCountAsync(dispatcher, 1 + batchCount, TimeSpan.FromSeconds(30));
+
+            for (int i = 0; i < batchCount; i++)
+            {
+                using var stResp = await http.GetAsync($"/bifrost/v1/jobs/{batchIds[i]:D}");
+                await Assert.That(stResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+                var st = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
+                    await stResp.Content.ReadAsStreamAsync(),
+                    WireOptions))!;
+                int kindMod = i % 3;
+                if (kindMod == 2)
+                {
+                    await Assert.That(st.Status).IsEqualTo("ReviewRequired");
+                    await Assert.That(st.Reason).IsEqualTo("UnconfirmedExternalEffectPermit");
+                    await Assert.That(st.Result).IsNull();
+                }
+                else if (kindMod == 0)
+                {
+                    await Assert.That(st.Status).IsEqualTo("Succeeded");
+                    await Assert.That(st.Reason).IsNull();
+                    await Assert.That(st.Result is JsonElement { ValueKind: JsonValueKind.Object } noneEl && !noneEl.EnumerateObject().MoveNext()).IsTrue();
+                }
+                else
+                {
+                    await Assert.That(st.Status).IsEqualTo("Succeeded");
+                    await Assert.That(st.Reason).IsNull();
+                    await Assert.That(st.Result is JsonElement { ValueKind: JsonValueKind.Object } confEl &&
+                        confEl.TryGetProperty("settledMode", out var sm) &&
+                        string.Equals(sm.GetString(), "confirmed", StringComparison.Ordinal)).IsTrue();
+                }
+            }
+
+            await using var verifyConn = new NpgsqlConnection(db.ConnectionString);
+            await verifyConn.OpenAsync();
+            await using var verifyCmd = new NpgsqlCommand(
+                """
+                SELECT (SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = 'tenant-permit-batch' AND outcome_kind = 4 AND result_reference IS NULL AND outcome_reason = 'UnconfirmedExternalEffectPermit'),
+                       (SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = 'tenant-permit-batch' AND outcome_kind = 1),
+                       coalesce((SELECT sum(active_count)::int FROM bifrost_allocation.pool WHERE pool = 'default'), 0),
+                       coalesce((SELECT sum(active_count)::int FROM bifrost_allocation.pool_tenant_active WHERE pool = 'default'), 0),
+                       coalesce((SELECT sum(active_count)::int FROM bifrost_allocation.pool_shard WHERE pool = 'default'), 0),
+                       coalesce((SELECT sum(active_count)::int FROM bifrost_allocation.pool_shard_key WHERE pool = 'default'), 0),
+                       (SELECT count(*)::int FROM bifrost_allocation.shard_held_work WHERE pool = 'default'),
+                       (SELECT count(*)::int FROM bifrost_allocation.pool_shard WHERE pool = 'default'),
+                       (SELECT count(*)::int FROM bifrost_allocation.pool_shard_key WHERE pool = 'default'),
+                       (SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = 'tenant-permit-batch' AND outcome_kind = 1 AND result_reference IS NULL),
+                       (SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = 'tenant-permit-batch' AND outcome_kind = 1 AND result_reference IS NOT NULL)
+                """,
+                verifyConn);
+            await using var vr = await verifyCmd.ExecuteReaderAsync();
+            await Assert.That(await vr.ReadAsync()).IsTrue();
+            await Assert.That(vr.GetInt32(0)).IsEqualTo(13);
+            await Assert.That(vr.GetInt32(1)).IsEqualTo(24);
+            await Assert.That(vr.GetInt32(2)).IsEqualTo(0);
+            await Assert.That(vr.GetInt32(3)).IsEqualTo(0);
+            await Assert.That(vr.GetInt32(4)).IsEqualTo(0);
+            await Assert.That(vr.GetInt32(5)).IsEqualTo(0);
+            await Assert.That(vr.GetInt32(6)).IsEqualTo(0);
+            await Assert.That(vr.GetInt32(7)).IsEqualTo(keyedRelaxedPool ? 2 : 0);
+            await Assert.That(vr.GetInt32(8)).IsEqualTo(keyedRelaxedPool ? 8 : 0);
+            await Assert.That(vr.GetInt32(9)).IsEqualTo(12);
+            await Assert.That(vr.GetInt32(10)).IsEqualTo(12);
+        }
+        finally
+        {
+            await serverApp.StopAsync();
+            await workerApp.StopAsync();
+        }
+    }
+
+    private static async Task WaitForDispatcherCompletedCountAsync(PostgresWorkDispatcher dispatcher, long targetCount, TimeSpan timeout)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        _ = await ServerWorkflowRuntime.WaitForDispatcherCompletedCountAsync(dispatcher, targetCount, cts.Token);
     }
 
     private static string? GetBaseConnectionString() =>

@@ -41,6 +41,12 @@ public sealed record WorkflowDeliveryDocument(Guid Id, WorkflowRunIdentity Run, 
 /// <summary>Immutable producer identity recorded beside the first transition.</summary>
 public sealed record WorkflowProducerOrigin(string DeliveryKey, string StateSchema);
 
+/// <summary>The immutable receipt and initial state of a previously committed producer delivery.</summary>
+/// <typeparam name="TState">The workflow state type.</typeparam>
+/// <param name="Receipt">The original admission receipt.</param>
+/// <param name="InitialState">The initial workflow state captured when the delivery was admitted.</param>
+public sealed record DurableWorkflowDeliveryRecord<TState>(WorkflowStartReceipt Receipt, TState InitialState);
+
 /// <summary>Binds typed workflow starts to a trusted application identity and its JSON metadata.</summary>
 public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurableWorkflowStartPolicy policy,
     RemoteJobPrincipal principal, JsonSerializerOptions serializers) : IWorkflowClient
@@ -167,6 +173,87 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
         return await coordinator.StartProducerInCallerTransactionAsync(
             transaction, principal, job, key, workflow.StateSchema, state, deliveryKey, grant, cancellationToken);
     }
+
+    /// <summary>
+    /// Reads the immutable receipt and initial state of a previously committed producer delivery for the authenticated tenant,
+    /// covering delivery-backed, run-inline, separate-seed and kernel-backed storage without direct document access.
+    /// </summary>
+    public async ValueTask<DurableWorkflowDeliveryRecord<TState>?> ReadDeliveryAsync<TState>(
+        WorkflowHandle<TState> workflow,
+        string deliveryKey,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(workflow);
+        if (string.IsNullOrWhiteSpace(principal.TenantId) || string.IsNullOrWhiteSpace(principal.ActorId))
+        {
+            return null;
+        }
+
+        var job = new JobKeyV1(workflow.Service, workflow.Workflow, workflow.Version);
+        if (!IsValidJobStartKey(job, deliveryKey))
+        {
+            return null;
+        }
+
+        var reader = DurableSerializerContracts.Reader<TState>(serializers);
+        var key = new VersionedKey(workflow.Workflow, workflow.Version);
+        var found = await coordinator.ReadDeliveryInitialStateAsync(
+            principal, job, key, workflow.StateSchema, deliveryKey, transaction: null, cancellationToken);
+        if (found is not var (receipt, initialJson))
+        {
+            return null;
+        }
+
+        var state = DeserializeDeliveryState(initialJson, reader);
+        return new DurableWorkflowDeliveryRecord<TState>(receipt, state);
+    }
+
+    /// <summary>
+    /// Reads the immutable receipt and initial state of a previously committed producer delivery inside the caller's open
+    /// PostgreSQL <see cref="NpgsqlTransaction"/> without committing or disposing that transaction.
+    /// </summary>
+    public async ValueTask<DurableWorkflowDeliveryRecord<TState>?> ReadDeliveryAsync<TState>(
+        WorkflowHandle<TState> workflow,
+        string deliveryKey,
+        NpgsqlTransaction transaction,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(workflow);
+        ArgumentNullException.ThrowIfNull(transaction);
+        if (string.IsNullOrWhiteSpace(principal.TenantId) || string.IsNullOrWhiteSpace(principal.ActorId))
+        {
+            return null;
+        }
+
+        var job = new JobKeyV1(workflow.Service, workflow.Workflow, workflow.Version);
+        if (!IsValidJobStartKey(job, deliveryKey))
+        {
+            return null;
+        }
+
+        coordinator.ValidateStartTransaction(transaction);
+        var reader = DurableSerializerContracts.Reader<TState>(serializers);
+        var key = new VersionedKey(workflow.Workflow, workflow.Version);
+        var found = await coordinator.ReadDeliveryInitialStateAsync(
+            principal, job, key, workflow.StateSchema, deliveryKey, transaction, cancellationToken);
+        if (found is not var (receipt, initialJson))
+        {
+            return null;
+        }
+
+        var state = DeserializeDeliveryState(initialJson, reader);
+        return new DurableWorkflowDeliveryRecord<TState>(receipt, state);
+    }
+
+    /// <summary>
+    /// Deserializes the stored initial state previously serialized by <c>StartWorkflowAsync</c> with the same
+    /// <see cref="System.Text.Json.Serialization.Metadata.JsonTypeInfo{T}"/>; nullable <typeparamref name="TState"/> values
+    /// round-trip as null while non-nullable values are guaranteed non-null by the admission serializer contract.
+    /// </summary>
+    private static TState DeserializeDeliveryState<TState>(
+        JsonElement initialJson,
+        System.Text.Json.Serialization.Metadata.JsonTypeInfo<TState> reader) =>
+        initialJson.Deserialize(reader)!;
 
     /// <summary>Serializes and delivers an authenticated typed external signal to a target workflow run within the caller's tenant.</summary>
     public async ValueTask<DurableSignalDeliveryResult> SendSignalAsync<TPayload>(

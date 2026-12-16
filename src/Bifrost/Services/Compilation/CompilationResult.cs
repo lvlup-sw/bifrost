@@ -87,6 +87,14 @@ public sealed record DispatchJobContract(
     string? Dependency,
     TimeSpan? ReceiptRetention)
 {
+    /// <summary>Gets the optional policy for grouping independent submissions into one handler call.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BatchPolicy? Batch { get; init; }
+
+    /// <summary>Logical resources charged per explicit metered operation, independently of launch.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<string> OperationDependencies { get; init; }
+
     /// <summary>The authored retry policy for durable standalone invocations, when supplied.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RetryPolicy? StandaloneRetry { get; init; }
@@ -98,4 +106,13 @@ public sealed record WorkerManifest(
     ImmutableArray<WorkerJobContract> Jobs);
 
 /// <summary>The complete schema contract and named handler for one job version.</summary>
-public sealed record WorkerJobContract(VersionedKey Key, string InputSchema, string ResultSchema, BindingReference Handler);
+public sealed record WorkerJobContract(VersionedKey Key, string InputSchema, string ResultSchema, BindingReference Handler)
+{
+    /// <summary>Gets the optional policy for grouping independent submissions into one handler call.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BatchPolicy? Batch { get; init; }
+
+    /// <summary>Logical resources charged per explicit metered operation, independently of launch.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<string> OperationDependencies { get; init; }
+}

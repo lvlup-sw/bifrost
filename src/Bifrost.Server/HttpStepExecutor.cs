@@ -33,26 +33,43 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     internal static readonly IReadOnlyDictionary<string, int> SharedEmptyLoops =
         new Dictionary<string, int>(0, StringComparer.Ordinal).AsReadOnly();
 
-    private static readonly MediaTypeWithQualityHeaderValue NdjsonAcceptHeader = new("application/x-ndjson");
     private static readonly MediaTypeHeaderValue JsonContentTypeHeader = new("application/json");
 
     [ThreadStatic]
     private static Utf8JsonWriter? reusableJsonWriter;
 
+    [ThreadStatic]
+    private static PooledUtf8BufferWriter? reusableStringBufferWriter;
+
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
     private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];
 
-    private readonly HttpClient httpClient;
+    private const int MaxPooledSessionsPerEndpoint = 128;
+
+    private readonly HttpClient[] httpClients;
     private readonly bool ownsHttpClient;
+    private readonly bool allowDuplexSessions;
     private readonly IServerHandlerEndpointResolver endpointResolver;
     private readonly ServerStepStore stepStore;
     private readonly ServerLeaseTokenCodec tokenCodec;
     private readonly ConcurrentDictionary<Uri, Uri> executeUris = new();
+    private readonly ConcurrentDictionary<Uri, Uri> sessionUris = new();
+    private readonly ConcurrentDictionary<Uri, EndpointSessionPool> sessionPools = new();
     private readonly ConcurrentDictionary<(string Name, int Version), string> jobKeys = new();
     private readonly Lock heartbeatGate = new();
-    private readonly Dictionary<Guid, Dictionary<CancellationTokenSource, DateTimeOffset>> latestHeartbeats = new();
-    private readonly ConcurrentDictionary<CancellationTokenSource, ActiveStreamEntry> activeStreams = new(concurrencyLevel: 64, capacity: 256);
+    private readonly Dictionary<Guid, Dictionary<ActiveStreamHandle, DateTimeOffset>> latestHeartbeats = new();
+    private readonly ConcurrentDictionary<ActiveStreamHandle, byte> activeStreams = new(concurrencyLevel: 64, capacity: 256);
+    private readonly ConcurrentQueue<ActiveStreamHandle> streamHandlePool = new();
+    private readonly ConcurrentQueue<Pipe> requestPipePool = new();
+    private int streamHandlePoolCount;
+    private int requestPipePoolCount;
+    private int clientStripeCursor;
+    private int executorDisposed;
+    private long abortedSessionCount;
+    private long openedSessionCount;
+    private long continuedSessionStepCount;
+    private long reusedSessionExecutionCount;
 
     /// <summary>Initializes a new instance of the <see cref="HttpStepExecutor"/> class.</summary>
     /// <param name="httpClient">The HTTP/2 client used to invoke Handler SDK endpoints.</param>
@@ -73,18 +90,70 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         bool ownsHttpClient,
         IServerHandlerEndpointResolver endpointResolver,
         ServerStepStore stepStore,
-        ServerLeaseTokenCodec tokenCodec)
+        ServerLeaseTokenCodec tokenCodec,
+        bool allowDuplexSessions = true)
+        : this([httpClient ?? throw new ArgumentNullException(nameof(httpClient))], ownsHttpClient, endpointResolver, stepStore, tokenCodec, allowDuplexSessions)
     {
-        ArgumentNullException.ThrowIfNull(httpClient);
+    }
+
+    internal HttpStepExecutor(
+        HttpClient[] httpClients,
+        bool ownsHttpClient,
+        IServerHandlerEndpointResolver endpointResolver,
+        ServerStepStore stepStore,
+        ServerLeaseTokenCodec tokenCodec,
+        bool allowDuplexSessions = true)
+    {
+        ArgumentNullException.ThrowIfNull(httpClients);
+        ArgumentOutOfRangeException.ThrowIfZero(httpClients.Length);
+        for (int i = 0; i < httpClients.Length; i++)
+        {
+            ArgumentNullException.ThrowIfNull(httpClients[i]);
+        }
+
         ArgumentNullException.ThrowIfNull(endpointResolver);
         ArgumentNullException.ThrowIfNull(stepStore);
         ArgumentNullException.ThrowIfNull(tokenCodec);
-        this.httpClient = httpClient;
+        this.httpClients = httpClients;
         this.ownsHttpClient = ownsHttpClient;
+        this.allowDuplexSessions = allowDuplexSessions;
         this.endpointResolver = endpointResolver;
         this.stepStore = stepStore;
         this.tokenCodec = tokenCodec;
     }
+
+    internal long AbortedSessionCount => Interlocked.Read(ref this.abortedSessionCount);
+
+    internal long OpenedSessionCount => Interlocked.Read(ref this.openedSessionCount);
+
+    internal long ContinuedSessionStepCount => Interlocked.Read(ref this.continuedSessionStepCount);
+
+    internal long ReusedSessionExecutionCount => Interlocked.Read(ref this.reusedSessionExecutionCount);
+
+    internal bool CanUseReusableStepSession(
+        string tenant,
+        string? deploymentId) =>
+        this.InProcessHandler is null &&
+        this.allowDuplexSessions &&
+        Volatile.Read(ref this.executorDisposed) == 0 &&
+        this.endpointResolver is ServerHandlerEndpointRegistry registry &&
+        registry.SupportsReusableStepSession(tenant, deploymentId);
+
+    internal bool CanUseFusedStepSession(
+        string tenant,
+        string? deploymentId,
+        StepContinuationContextV1? continuationContext) =>
+        this.InProcessHandler is null &&
+        this.allowDuplexSessions &&
+        Volatile.Read(ref this.executorDisposed) == 0 &&
+        continuationContext is not null &&
+        this.endpointResolver is ServerHandlerEndpointRegistry registry &&
+        registry.SupportsFusedStepSession(tenant, deploymentId);
+
+    private HttpClient SelectHttpClient() =>
+        this.httpClients.Length == 1
+            ? this.httpClients[0]
+            : this.httpClients[(uint)Interlocked.Increment(ref this.clientStripeCursor) % (uint)this.httpClients.Length];
 
     internal ServerStepStore StepStore => this.stepStore;
 
@@ -149,19 +218,10 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         int cancelled = 0;
         foreach (var pair in this.activeStreams)
         {
-            var entry = pair.Value;
-            if (string.Equals(entry.Tenant, tenant, StringComparison.Ordinal) &&
-                string.Equals(entry.Scope, scope, StringComparison.Ordinal) &&
-                entry.Generation <= maxSupersededGeneration)
+            var handle = pair.Key;
+            if (handle.TryCancel(tenant, scope, maxSupersededGeneration))
             {
-                try
-                {
-                    pair.Key.Cancel();
-                    cancelled++;
-                }
-                catch (ObjectDisposedException)
-                {
-                }
+                cancelled++;
             }
         }
 
@@ -206,7 +266,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             deploymentId,
             continuationContext,
             preParsedInput: null,
-            checkSuccessInWorkflowLane: false,
+            checkSuccessInBatch: false,
             attempt: null,
             cancellationToken,
             hydratePriorMemos);
@@ -214,7 +274,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     /// <summary>
     /// Only the workflow runtime may defer a successful completion's permit check. It checks inside
-    /// the fenced lane transition or before applying a fallback. Every other outcome is checked here.
+    /// the fenced kernel lane transition, inside the batched dispatcher completion, or before applying
+    /// a fallback. Every other outcome is checked here.
     /// </summary>
     internal async ValueTask<StepExecutionOutcome> ExecuteCoreInternalAsync(
         StepExecutionRequest request,
@@ -222,16 +283,16 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         string? deploymentId,
         StepContinuationContextV1? continuationContext,
         JsonElement? preParsedInput,
-        bool checkSuccessInWorkflowLane,
+        bool checkSuccessInBatch,
         AttemptArtifacts? attempt,
         CancellationToken cancellationToken = default,
         bool hydratePriorMemos = false,
-        string? preFormattedEffectScope = null)
+        string? preFormattedEffectScope = null, string? operationPolicy = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentOutOfRangeException.ThrowIfLessThan(attemptNumber, 1);
 
-        if (this.InProcessHandler is { } inProcess)
+        if (operationPolicy is null && this.InProcessHandler is { } inProcess)
         {
             var (inProcessResult, inProcessContinuation) = inProcess(request, continuationContext, preParsedInput);
             if (attempt is not null)
@@ -252,7 +313,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         Uri baseUri = this.endpointResolver is IAsyncServerHandlerEndpointResolver asyncResolver
             ? await asyncResolver.ResolveEndpointAsync(request.Address.Tenant, deploymentId, jobKey, cancellationToken)
             : this.endpointResolver.ResolveEndpoint(request.Address.Tenant, deploymentId, jobKey);
-        Uri executeUri = this.executeUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/steps:execute"));
+        Uri executeUri = operationPolicy is null
+            ? this.executeUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/steps:execute"))
+            : new Uri(baseUri, "/bifrost/v1/steps:executeMetered");
 
         string effectScope = preFormattedEffectScope ?? request.EffectId.ToString("N");
         IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot = null;
@@ -273,7 +336,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             request.WorkId,
             request.LeaseId,
             request.Address.Generation,
-            request.ExecutionDeadline);
+            request.ExecutionDeadline, operationPolicy is null ? null : request.AttemptId);
 
         using var activity = BifrostServerTelemetry.StartOutboundActivity("bifrost.server.step.execute");
         activity?.SetTag("bifrost.invocation.id", request.Address.InvocationId);
@@ -286,11 +349,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             Version = HttpVersion.Version20,
             VersionPolicy = HttpVersionPolicy.RequestVersionExact,
         };
-        httpRequest.Headers.Accept.Add(NdjsonAcceptHeader);
+        _ = httpRequest.Headers.TryAddWithoutValidation("Accept", "application/x-ndjson");
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out string? traceparent, out string? tracestate);
 
-        using var pooledBody = new PooledUtf8BufferWriter(4096, returnToPoolOnDispose: false);
-        if (!TryWriteFastStepExecuteRequest(
+        using var pooledBody = PooledUtf8BufferWriter.Rent(4096, returnToPoolOnDispose: false);
+        if (operationPolicy is not null || !TryWriteFastStepExecuteRequest(
             pooledBody,
             request,
             effectScope,
@@ -316,6 +379,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             var payload = new StepExecuteRequestV1
             {
                 ProtocolVersion = "1.0",
+                OperationPolicy = operationPolicy,
+                OperationActivationId = operationPolicy is null ? null : request.ActivationId,
                 Tenant = request.Address.Tenant,
                 InvocationId = request.Address.InvocationId.ToString("N"),
                 WorkId = request.WorkId.ToString("D"),
@@ -339,19 +404,20 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
         httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
 
-        using var streamCts = cancellationToken.CanBeCanceled
-            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
-            : new CancellationTokenSource();
-        var streamToken = streamCts.Token;
-        bool hasHeartbeat = false;
-        this.activeStreams[streamCts] = new ActiveStreamEntry(
+        var streamHandle = this.RentStreamHandle(
             request.Address.Tenant,
             request.Address.Scope,
             request.Address.Generation);
+        using var outerCancelReg = cancellationToken.CanBeCanceled
+            ? cancellationToken.UnsafeRegister(static s => ((ActiveStreamHandle)s!).CancelFromCaller(), streamHandle)
+            : default;
+        var streamToken = streamHandle.Cts.Token;
+        bool hasHeartbeat = false;
+        this.activeStreams[streamHandle] = 0;
 
         try
         {
-            using var response = await this.httpClient.SendAsync(
+            using var response = await this.SelectHttpClient().SendAsync(
                 httpRequest,
                 HttpCompletionOption.ResponseHeadersRead,
                 streamToken);
@@ -510,7 +576,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                                         this.latestHeartbeats.Add(request.WorkId, streams);
                                     }
 
-                                    streams[streamCts] = hbTime;
+                                    streams[streamHandle] = hbTime;
                                     hasHeartbeat = true;
                                 }
                             }
@@ -562,7 +628,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                             };
 
                         case StepCompletedFrameV1 completed:
-                            if ((!checkSuccessInWorkflowLane || completed.Outcome != StepAttemptOutcomeKindV1.Succeeded) &&
+                            if ((!checkSuccessInBatch || completed.Outcome != StepAttemptOutcomeKindV1.Succeeded) &&
                                 await this.stepStore.HasUnconfirmedExternalEffectsAsync(
                                     request.Address.Tenant,
                                     request.Address.InvocationId,
@@ -649,34 +715,1531 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         }
         finally
         {
-            this.activeStreams.TryRemove(streamCts, out _);
+            this.activeStreams.TryRemove(streamHandle, out _);
             if (hasHeartbeat)
             {
                 lock (this.heartbeatGate)
                 {
                     var streams = this.latestHeartbeats[request.WorkId];
-                    streams.Remove(streamCts);
+                    streams.Remove(streamHandle);
                     if (streams.Count == 0)
                     {
                         this.latestHeartbeats.Remove(request.WorkId);
                     }
                 }
             }
+
+            await outerCancelReg.DisposeAsync();
+            this.ReturnStreamHandle(streamHandle);
         }
     }
 
+    internal async ValueTask<(StepExecutionOutcome Outcome, StepSession? Session)> ExecuteOrOpenSessionAsync(
+        StepExecutionRequest request,
+        int attemptNumber,
+        string? deploymentId,
+        StepContinuationContextV1? continuationContext,
+        JsonElement? preParsedInput,
+        bool checkSuccessInBatch,
+        AttemptArtifacts? attempt,
+        CancellationToken cancellationToken = default,
+        bool hydratePriorMemos = false,
+        string? preFormattedEffectScope = null,
+        bool reusableSession = false)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!reusableSession)
+        {
+            ArgumentNullException.ThrowIfNull(continuationContext);
+        }
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(attemptNumber, 1);
+
+        string jobKey = this.jobKeys.GetOrAdd(
+            (request.Executable.Job.Name, request.Executable.Job.Version),
+            static k => string.Create(CultureInfo.InvariantCulture, $"{k.Name}@{k.Version}"));
+        Uri baseUri = this.endpointResolver is IAsyncServerHandlerEndpointResolver asyncResolver
+            ? await asyncResolver.ResolveEndpointAsync(request.Address.Tenant, deploymentId, jobKey, cancellationToken)
+            : this.endpointResolver.ResolveEndpoint(request.Address.Tenant, deploymentId, jobKey);
+
+        string effectScope = preFormattedEffectScope ?? request.EffectId.ToString("N");
+        IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot = null;
+        if (attemptNumber > 1 || hydratePriorMemos)
+        {
+            var loaded = await this.stepStore.LoadMemoSnapshotAsync(request.Address.Tenant, effectScope, cancellationToken);
+            if (loaded.Count > 0)
+            {
+                memoSnapshot = loaded;
+            }
+        }
+
+        string leaseToken = this.tokenCodec.Mint(
+            request.Address.Tenant,
+            request.Address.Scope,
+            effectScope,
+            request.Address.InvocationId,
+            request.WorkId,
+            request.LeaseId,
+            request.Address.Generation,
+            request.ExecutionDeadline);
+
+        using var activity = BifrostServerTelemetry.StartOutboundActivity("bifrost.server.step.session");
+        activity?.SetTag("bifrost.invocation.id", request.Address.InvocationId);
+        activity?.SetTag("bifrost.work.id", request.WorkId);
+        activity?.SetTag("bifrost.job", jobKey);
+        activity?.SetTag("bifrost.attempt", attemptNumber);
+
+        EndpointSessionPool? pool = reusableSession
+            ? this.sessionPools.GetOrAdd(baseUri, static _ => new EndpointSessionPool())
+            : null;
+        if (pool is not null && pool.TryRent(out var pooledSession))
+        {
+            BifrostServerTelemetry.ExtractOutboundTraceContext(activity, out string? pooledTraceparent, out string? pooledTracestate);
+            (bool StaleIdleStream, StepExecutionOutcome Outcome, bool KeepOpen) reused;
+            try
+            {
+                reused = await pooledSession!.ExecuteReusedInvocationAsync(
+                    request,
+                    attemptNumber,
+                    deploymentId,
+                    effectScope,
+                    leaseToken,
+                    pooledTraceparent,
+                    pooledTracestate,
+                    continuationContext,
+                    preParsedInput,
+                    memoSnapshot,
+                    checkSuccessInBatch,
+                    attempt,
+                    cancellationToken);
+            }
+            catch
+            {
+                await pooledSession!.DisposeAsync();
+                throw;
+            }
+
+            if (!reused.StaleIdleStream)
+            {
+                Interlocked.Increment(ref this.reusedSessionExecutionCount);
+                if (reused.KeepOpen)
+                {
+                    return (reused.Outcome, pooledSession);
+                }
+
+                await pooledSession.ReleaseToPoolOrDisposeAsync();
+                return (reused.Outcome, null);
+            }
+
+            await pooledSession.DisposeAsync();
+        }
+
+        Uri sessionUri = this.sessionUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/steps:session"));
+        var requestPipe = this.RentRequestPipe();
+        var duplexContent = new DuplexPipeHttpContent(requestPipe.Reader);
+        duplexContent.Headers.ContentType = JsonContentTypeHeader;
+
+        var httpRequest = new HttpRequestMessage(HttpMethod.Post, sessionUri)
+        {
+            Version = HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            Content = duplexContent,
+        };
+        _ = httpRequest.Headers.TryAddWithoutValidation("Accept", "application/x-ndjson");
+        BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out string? traceparent, out string? tracestate);
+
+        WriteStepExecuteLineToWriter(
+            requestPipe.Writer,
+            request,
+            effectScope,
+            leaseToken,
+            attemptNumber,
+            traceparent,
+            tracestate,
+            preParsedInput,
+            memoSnapshot,
+            continuationContext);
+
+        var streamHandle = this.RentStreamHandle(
+            request.Address.Tenant,
+            request.Address.Scope,
+            request.Address.Generation);
+        var streamToken = streamHandle.Cts.Token;
+        this.activeStreams[streamHandle] = 0;
+
+        HttpResponseMessage? response = null;
+        Stream? responseStream = null;
+        StepSession? session = null;
+        try
+        {
+            using (cancellationToken.CanBeCanceled
+                ? cancellationToken.UnsafeRegister(static s => ((ActiveStreamHandle)s!).CancelFromCaller(), streamHandle)
+                : default)
+            {
+                var send = this.SelectHttpClient().SendAsync(
+                    httpRequest,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    streamToken);
+                var flush = requestPipe.Writer.FlushAsync(streamToken);
+                try
+                {
+                    response = await send;
+                }
+                catch
+                {
+                    requestPipe.Writer.CancelPendingFlush();
+                    _ = await flush;
+                    throw;
+                }
+
+                _ = await flush;
+                if (!response.IsSuccessStatusCode)
+                {
+                    int statusCode = (int)response.StatusCode;
+                    bool retryableStatus = statusCode is 408 or 429 or >= 500;
+                    var failedOutcome = await this.QuarantineOrFailAsync(
+                        request,
+                        $"HandlerHttpStatus{statusCode}",
+                        streamToken,
+                        attempt,
+                        retryableStatus);
+                    await this.CleanupFailedSessionStartAsync(requestPipe, responseStream, response, httpRequest, streamHandle);
+                    return (failedOutcome, null);
+                }
+
+                responseStream = await response.Content.ReadAsStreamAsync(streamToken);
+            }
+
+            Interlocked.Increment(ref this.openedSessionCount);
+            session = new StepSession(
+                this,
+                pool,
+                deploymentId,
+                httpRequest,
+                duplexContent,
+                response,
+                responseStream,
+                requestPipe,
+                streamHandle,
+                request.WorkId);
+
+            var (_, outcome, keepOpen) = await session.ReadCurrentStepFramesAsync(
+                request,
+                effectScope,
+                leaseToken,
+                checkSuccessInBatch,
+                allowContinuation: continuationContext is not null,
+                attempt,
+                cancellationToken);
+            if (keepOpen)
+            {
+                return (outcome, session);
+            }
+
+            await session.ReleaseToPoolOrDisposeAsync();
+            return (outcome, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            if (session is not null)
+            {
+                await session.DisposeAsync();
+            }
+            else
+            {
+                await this.CleanupFailedSessionStartAsync(requestPipe, responseStream, response, httpRequest, streamHandle);
+            }
+
+            throw;
+        }
+        catch (OperationCanceledException) when (streamToken.IsCancellationRequested)
+        {
+            if (session is not null)
+            {
+                await session.DisposeAsync();
+            }
+            else
+            {
+                await this.CleanupFailedSessionStartAsync(requestPipe, responseStream, response, httpRequest, streamHandle);
+            }
+
+            return (
+                new StepExecutionOutcome
+                {
+                    Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+                },
+                null);
+        }
+        catch (Exception error)
+        {
+            if (session is not null)
+            {
+                await session.DisposeAsync();
+            }
+            else
+            {
+                await this.CleanupFailedSessionStartAsync(requestPipe, responseStream, response, httpRequest, streamHandle);
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(error.Message, error, cancellationToken);
+            }
+
+            if (streamToken.IsCancellationRequested)
+            {
+                return (
+                    new StepExecutionOutcome
+                    {
+                        Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+                    },
+                    null);
+            }
+
+            activity?.SetStatus(ActivityStatusCode.Error, error.Message);
+            var failed = await this.QuarantineOrFailAsync(request, error.GetType().Name, CancellationToken.None, attempt);
+            return (failed, null);
+        }
+    }
+
+    private async ValueTask CleanupFailedSessionStartAsync(
+        Pipe requestPipe,
+        Stream? responseStream,
+        HttpResponseMessage? response,
+        HttpRequestMessage httpRequest,
+        ActiveStreamHandle streamHandle)
+    {
+        this.activeStreams.TryRemove(streamHandle, out _);
+        requestPipe.Writer.CancelPendingFlush();
+        await requestPipe.Writer.CompleteAsync();
+        requestPipe.Reader.CancelPendingRead();
+        if (responseStream is not null)
+        {
+            await responseStream.DisposeAsync();
+        }
+
+        response?.Dispose();
+        httpRequest.Dispose();
+        this.ReturnStreamHandle(streamHandle);
+    }
+
+    private static void WriteStepExecuteLineToWriter(
+        IBufferWriter<byte> bufferWriter,
+        StepExecutionRequest request,
+        string effectScope,
+        string leaseToken,
+        int attemptNumber,
+        string? traceparent,
+        string? tracestate,
+        JsonElement? preParsedInput,
+        IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot,
+        StepContinuationContextV1? continuationContext)
+    {
+        if (!TryWriteFastStepExecuteRequest(
+            bufferWriter,
+            request,
+            effectScope,
+            leaseToken,
+            attemptNumber,
+            traceparent,
+            tracestate,
+            preParsedInput,
+            memoSnapshot,
+            continuationContext))
+        {
+            JsonElement inputJson;
+            if (preParsedInput is { ValueKind: not JsonValueKind.Undefined } existingInput)
+            {
+                inputJson = existingInput;
+            }
+            else if (!request.InputUtf8.IsEmpty)
+            {
+                using var doc = JsonDocument.Parse(request.InputUtf8);
+                inputJson = doc.RootElement.Clone();
+            }
+            else
+            {
+                inputJson = default;
+            }
+
+            var payload = new StepExecuteRequestV1
+            {
+                ProtocolVersion = "1.0",
+                Tenant = request.Address.Tenant,
+                InvocationId = request.Address.InvocationId.ToString("N"),
+                WorkId = request.WorkId.ToString("D"),
+                EffectScope = effectScope,
+                LeaseToken = leaseToken,
+                Generation = (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue),
+                Attempt = attemptNumber,
+                JobName = request.Executable.Job.Name,
+                JobVersion = request.Executable.Job.Version,
+                OperationKey = request.OperationKey,
+                DeadlineUtc = request.ExecutionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                Traceparent = traceparent,
+                Tracestate = tracestate,
+                Input = inputJson.ValueKind == JsonValueKind.Undefined ? null : inputJson,
+                MemoSnapshot = memoSnapshot,
+                ContinuationContext = continuationContext,
+            };
+            SerializeToBuffer(bufferWriter, payload, ServerWireJson.StepExecuteRequestV1);
+        }
+
+        Span<byte> nl = bufferWriter.GetSpan(1);
+        nl[0] = (byte)'\n';
+        bufferWriter.Advance(1);
+    }
+
+    private static void WriteSessionContinueLineToWriter(
+        IBufferWriter<byte> bufferWriter,
+        StepExecutionRequest request,
+        string effectScope,
+        string leaseToken,
+        int attemptNumber,
+        StepContinuationContextV1 continuationContext,
+        JsonElement? preParsedInput,
+        IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot,
+        bool omitSpeculativeEcho)
+    {
+        if (omitSpeculativeEcho &&
+            memoSnapshot is null &&
+            TryWriteFastSessionContinue(
+                bufferWriter,
+                request,
+                effectScope,
+                leaseToken,
+                attemptNumber,
+                continuationContext.CurrentNode,
+                continuationContext.ExpectedRunRevision))
+        {
+            Span<byte> fastNl = bufferWriter.GetSpan(1);
+            fastNl[0] = (byte)'\n';
+            bufferWriter.Advance(1);
+            return;
+        }
+
+        object? wireInput = null;
+        if (!omitSpeculativeEcho)
+        {
+            if (preParsedInput is { } existingInput)
+            {
+                wireInput = existingInput;
+            }
+            else
+            {
+                using var doc = JsonDocument.Parse(request.InputUtf8);
+                wireInput = doc.RootElement.Clone();
+            }
+        }
+
+        var command = new StepSessionContinueV1
+        {
+            ProtocolVersion = "1.0",
+            Kind = "continue",
+            InvocationId = request.Address.InvocationId.ToString("N"),
+            WorkId = request.WorkId.ToString("D"),
+            EffectScope = effectScope,
+            LeaseToken = leaseToken,
+            Generation = (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue),
+            Attempt = attemptNumber,
+            JobName = request.Executable.Job.Name,
+            JobVersion = request.Executable.Job.Version,
+            OperationKey = request.OperationKey,
+            DeadlineUtc = request.ExecutionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+            CurrentNode = continuationContext.CurrentNode,
+            ExpectedRunRevision = continuationContext.ExpectedRunRevision,
+            Input = wireInput,
+            CurrentState = omitSpeculativeEcho ? null : continuationContext.CurrentState,
+            LoopIterations = omitSpeculativeEcho ? null : continuationContext.LoopIterations,
+            MemoSnapshot = memoSnapshot,
+        };
+        SerializeToBuffer(bufferWriter, command, ServerWireJson.StepSessionContinueV1);
+        Span<byte> nl = bufferWriter.GetSpan(1);
+        nl[0] = (byte)'\n';
+        bufferWriter.Advance(1);
+    }
+
+    private static bool TryWriteFastSessionContinue(
+        IBufferWriter<byte> bufferWriter,
+        StepExecutionRequest request,
+        string effectScope,
+        string leaseToken,
+        int attemptNumber,
+        string currentNode,
+        int expectedRunRevision)
+    {
+        if (string.IsNullOrWhiteSpace(effectScope) ||
+            string.IsNullOrWhiteSpace(leaseToken) ||
+            string.IsNullOrWhiteSpace(request.Executable.Job.Name) ||
+            string.IsNullOrWhiteSpace(request.OperationKey) ||
+            string.IsNullOrWhiteSpace(currentNode))
+        {
+            return false;
+        }
+
+        Utf8JsonWriter? writer = reusableJsonWriter;
+        reusableJsonWriter = null;
+        if (writer is null)
+        {
+            writer = new Utf8JsonWriter(bufferWriter);
+        }
+        else
+        {
+            writer.Reset(bufferWriter);
+        }
+
+        try
+        {
+            Span<byte> invBytes = stackalloc byte[32];
+            _ = Utf8Formatter.TryFormat(request.Address.InvocationId, invBytes, out _, 'N');
+            Span<byte> workBytes = stackalloc byte[36];
+            _ = Utf8Formatter.TryFormat(request.WorkId, workBytes, out _, 'D');
+
+            writer.WriteStartObject();
+            writer.WriteString("protocolVersion"u8, "1.0"u8);
+            writer.WriteString("kind"u8, "continue"u8);
+            writer.WriteString("invocationId"u8, invBytes);
+            writer.WriteString("workId"u8, workBytes);
+            writer.WriteString("effectScope"u8, effectScope);
+            writer.WriteString("leaseToken"u8, leaseToken);
+            writer.WriteNumber("generation"u8, (int)Math.Clamp(request.Address.Generation, 1, int.MaxValue));
+            writer.WriteNumber("attempt"u8, attemptNumber);
+            writer.WriteString("jobName"u8, request.Executable.Job.Name);
+            writer.WriteNumber("jobVersion"u8, request.Executable.Job.Version);
+            writer.WriteString("operationKey"u8, request.OperationKey);
+            writer.WriteString("deadlineUtc"u8, request.ExecutionDeadline.UtcDateTime);
+            writer.WriteString("currentNode"u8, currentNode);
+            writer.WriteNumber("expectedRunRevision"u8, expectedRunRevision);
+            writer.WriteEndObject();
+            writer.Flush();
+            return true;
+        }
+        finally
+        {
+            writer.Reset();
+            reusableJsonWriter = writer;
+        }
+    }
+
+    internal sealed class EndpointSessionPool
+    {
+        private readonly ConcurrentStack<StepSession> idle = new();
+        private int count;
+
+        public bool TryRent(out StepSession? session)
+        {
+            while (this.idle.TryPop(out var candidate))
+            {
+                Interlocked.Decrement(ref this.count);
+                if (candidate.IsHealthyForCheckout)
+                {
+                    session = candidate;
+                    return true;
+                }
+
+                _ = candidate.DisposeAsync().AsTask();
+            }
+
+            session = null;
+            return false;
+        }
+
+        public bool TryReturn(StepSession session, int maxCapacity)
+        {
+            int next = Interlocked.Increment(ref this.count);
+            if (next > maxCapacity)
+            {
+                Interlocked.Decrement(ref this.count);
+                return false;
+            }
+
+            this.idle.Push(session);
+            return true;
+        }
+
+        public void DrainAndDisposeAll()
+        {
+            while (this.idle.TryPop(out var candidate))
+            {
+                Interlocked.Decrement(ref this.count);
+                candidate.AbortFromStreamCancel();
+                _ = candidate.DisposeAsync().AsTask();
+            }
+        }
+    }
+
+    internal sealed class StepSession : IAsyncDisposable
+    {
+        private readonly HttpStepExecutor owner;
+        private readonly EndpointSessionPool? pool;
+        private readonly HttpRequestMessage httpRequest;
+        private readonly DuplexPipeHttpContent duplexContent;
+        private readonly HttpResponseMessage response;
+        private readonly Stream responseStream;
+        private readonly Pipe requestPipe;
+        private readonly ActiveStreamHandle streamHandle;
+        private readonly CancellationTokenRegistration streamAbortReg;
+        private string? deploymentId;
+        private byte[]? readBuffer;
+        private int bufStart;
+        private int bufLen;
+        private bool bomChecked;
+        private bool eof;
+        private bool atCleanCommandBoundary;
+        private int aborted;
+        private Guid currentWorkId;
+        private bool hasHeartbeat;
+        private int disposed;
+
+        public StepSession(
+            HttpStepExecutor owner,
+            EndpointSessionPool? pool,
+            string? deploymentId,
+            HttpRequestMessage httpRequest,
+            DuplexPipeHttpContent duplexContent,
+            HttpResponseMessage response,
+            Stream responseStream,
+            Pipe requestPipe,
+            ActiveStreamHandle streamHandle,
+            Guid initialWorkId)
+        {
+            this.owner = owner;
+            this.pool = pool;
+            this.deploymentId = deploymentId;
+            this.httpRequest = httpRequest;
+            this.duplexContent = duplexContent;
+            this.response = response;
+            this.responseStream = responseStream;
+            this.requestPipe = requestPipe;
+            this.streamHandle = streamHandle;
+            this.currentWorkId = initialWorkId;
+            this.readBuffer = ArrayPool<byte>.Shared.Rent(4096);
+            this.streamAbortReg = streamHandle.Cts.Token.Register(
+                static s => ((StepSession)s!).AbortFromStreamCancel(),
+                this);
+        }
+
+        public string? DeploymentId => this.deploymentId;
+
+        public bool IsHealthyForCheckout =>
+            Volatile.Read(ref this.disposed) == 0 &&
+            Volatile.Read(ref this.aborted) == 0 &&
+            !this.eof &&
+            this.atCleanCommandBoundary &&
+            this.bufLen == 0 &&
+            !this.streamHandle.Cts.IsCancellationRequested;
+
+        public async ValueTask<(bool StaleIdleStream, StepExecutionOutcome Outcome, bool KeepOpen)> ExecuteReusedInvocationAsync(
+            StepExecutionRequest request,
+            int attemptNumber,
+            string? targetDeploymentId,
+            string effectScope,
+            string leaseToken,
+            string? traceparent,
+            string? tracestate,
+            StepContinuationContextV1? continuationContext,
+            JsonElement? preParsedInput,
+            IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot,
+            bool checkSuccessInBatch,
+            AttemptArtifacts? attempt,
+            CancellationToken cancellationToken)
+        {
+            this.ClearCurrentHeartbeat();
+            this.deploymentId = targetDeploymentId;
+            this.currentWorkId = request.WorkId;
+            this.atCleanCommandBoundary = false;
+
+            this.streamHandle.Activate(
+                request.Address.Tenant,
+                request.Address.Scope,
+                request.Address.Generation);
+            var streamToken = this.streamHandle.Cts.Token;
+            if (streamToken.IsCancellationRequested || Volatile.Read(ref this.aborted) != 0)
+            {
+                return (true, default!, false);
+            }
+
+            this.owner.activeStreams[this.streamHandle] = 0;
+            try
+            {
+                using var outerCancelReg = cancellationToken.CanBeCanceled
+                    ? cancellationToken.UnsafeRegister(static s => ((ActiveStreamHandle)s!).CancelFromCaller(), this.streamHandle)
+                    : default;
+
+                WriteStepExecuteLineToWriter(
+                    this.requestPipe.Writer,
+                    request,
+                    effectScope,
+                    leaseToken,
+                    attemptNumber,
+                    traceparent,
+                    tracestate,
+                    preParsedInput,
+                    memoSnapshot,
+                    continuationContext);
+                FlushResult flush = await this.requestPipe.Writer.FlushAsync(streamToken);
+                if (flush.IsCanceled || flush.IsCompleted)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        throw new OperationCanceledException(cancellationToken);
+                    }
+
+                    if (streamToken.IsCancellationRequested)
+                    {
+                        return (
+                            false,
+                            new StepExecutionOutcome
+                            {
+                                Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+                            },
+                            false);
+                    }
+
+                    var closed = await this.owner.QuarantineOrFailAsync(request, "TruncatedHandlerStream", cancellationToken, attempt);
+                    return (false, closed, false);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException) when (streamToken.IsCancellationRequested)
+            {
+                return (
+                    false,
+                    new StepExecutionOutcome
+                    {
+                        Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+                    },
+                    false);
+            }
+            catch (Exception error)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(error.Message, error, cancellationToken);
+                }
+
+                if (streamToken.IsCancellationRequested)
+                {
+                    return (
+                        false,
+                        new StepExecutionOutcome
+                        {
+                            Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+                        },
+                        false);
+                }
+
+                var failed = await this.owner.QuarantineOrFailAsync(request, error.GetType().Name, CancellationToken.None, attempt);
+                return (false, failed, false);
+            }
+
+            return await this.ReadCurrentStepFramesAsync(
+                request,
+                effectScope,
+                leaseToken,
+                checkSuccessInBatch,
+                allowContinuation: continuationContext is not null,
+                attempt,
+                cancellationToken);
+        }
+
+        public async ValueTask<(StepExecutionOutcome Outcome, bool KeepOpen)> ContinueAsync(
+            StepExecutionRequest request,
+            int attemptNumber,
+            StepContinuationContextV1 continuationContext,
+            JsonElement? preParsedInput,
+            bool checkSuccessInBatch,
+            AttemptArtifacts? attempt,
+            CancellationToken cancellationToken,
+            bool hydratePriorMemos,
+            string? preFormattedEffectScope,
+            bool omitSpeculativeEcho)
+        {
+            this.ClearCurrentHeartbeat();
+            this.currentWorkId = request.WorkId;
+            this.atCleanCommandBoundary = false;
+            this.streamHandle.Activate(
+                request.Address.Tenant,
+                request.Address.Scope,
+                request.Address.Generation);
+
+            var streamToken = this.streamHandle.Cts.Token;
+            if (streamToken.IsCancellationRequested)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(cancellationToken);
+                }
+
+                return (
+                    new StepExecutionOutcome
+                    {
+                        Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+                    },
+                    false);
+            }
+
+            string effectScope = preFormattedEffectScope ?? request.EffectId.ToString("N");
+            IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot = null;
+            if (attemptNumber > 1 || hydratePriorMemos)
+            {
+                var loaded = await this.owner.stepStore.LoadMemoSnapshotAsync(request.Address.Tenant, effectScope, cancellationToken);
+                if (loaded.Count > 0)
+                {
+                    memoSnapshot = loaded;
+                }
+            }
+
+            string leaseToken = this.owner.tokenCodec.Mint(
+                request.Address.Tenant,
+                request.Address.Scope,
+                effectScope,
+                request.Address.InvocationId,
+                request.WorkId,
+                request.LeaseId,
+                request.Address.Generation,
+                request.ExecutionDeadline);
+
+            try
+            {
+                using var outerCancelReg = cancellationToken.CanBeCanceled
+                    ? cancellationToken.UnsafeRegister(static s => ((ActiveStreamHandle)s!).CancelFromCaller(), this.streamHandle)
+                    : default;
+
+                WriteSessionContinueLineToWriter(
+                    this.requestPipe.Writer,
+                    request,
+                    effectScope,
+                    leaseToken,
+                    attemptNumber,
+                    continuationContext,
+                    preParsedInput,
+                    memoSnapshot,
+                    omitSpeculativeEcho);
+                FlushResult flush = await this.requestPipe.Writer.FlushAsync(streamToken);
+                if (flush.IsCanceled || flush.IsCompleted)
+                {
+                    if (streamToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                    {
+                        return (
+                            new StepExecutionOutcome
+                            {
+                                Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+                            },
+                            false);
+                    }
+
+                    var closedFail = await this.owner.QuarantineOrFailAsync(request, "TruncatedHandlerStream", cancellationToken, attempt);
+                    return (closedFail, false);
+                }
+
+                Interlocked.Increment(ref this.owner.continuedSessionStepCount);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException) when (streamToken.IsCancellationRequested)
+            {
+                return (
+                    new StepExecutionOutcome
+                    {
+                        Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+                    },
+                    false);
+            }
+            catch (Exception error)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(error.Message, error, cancellationToken);
+                }
+
+                if (streamToken.IsCancellationRequested)
+                {
+                    return (
+                        new StepExecutionOutcome
+                        {
+                            Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+                        },
+                        false);
+                }
+
+                var writeFail = await this.owner.QuarantineOrFailAsync(request, error.GetType().Name, CancellationToken.None, attempt);
+                return (writeFail, false);
+            }
+
+            var (_, outcome, keepOpen) = await this.ReadCurrentStepFramesAsync(
+                request,
+                effectScope,
+                leaseToken,
+                checkSuccessInBatch,
+                allowContinuation: true,
+                attempt,
+                cancellationToken);
+            return (outcome, keepOpen);
+        }
+
+        public async ValueTask<(bool StaleIdleStream, StepExecutionOutcome Outcome, bool KeepOpen)> ReadCurrentStepFramesAsync(
+            StepExecutionRequest request,
+            string effectScope,
+            string leaseToken,
+            bool checkSuccessInBatch,
+            bool allowContinuation,
+            AttemptArtifacts? attempt,
+            CancellationToken cancellationToken)
+        {
+            this.atCleanCommandBoundary = false;
+            var streamToken = this.streamHandle.Cts.Token;
+            using var outerCancelReg = cancellationToken.CanBeCanceled
+                ? cancellationToken.UnsafeRegister(static s => ((ActiveStreamHandle)s!).CancelFromCaller(), this.streamHandle)
+                : default;
+
+            try
+            {
+                byte[] buffer = this.readBuffer!;
+                while (true)
+                {
+                    if (!this.bomChecked && this.bufLen > 0)
+                    {
+                        if (this.bufLen >= 3)
+                        {
+                            this.bomChecked = true;
+                            if (buffer.AsSpan(this.bufStart, 3).SequenceEqual(Utf8Bom))
+                            {
+                                this.bufStart += 3;
+                                this.bufLen -= 3;
+                                if (this.bufLen == 0)
+                                {
+                                    this.bufStart = 0;
+                                }
+                            }
+                        }
+                        else if (this.eof || !Utf8Bom[..this.bufLen].SequenceEqual(buffer.AsSpan(this.bufStart, this.bufLen)))
+                        {
+                            this.bomChecked = true;
+                        }
+                    }
+
+                    StepStreamFrameV1? frame = null;
+                    bool haveLine = false;
+                    if (this.bomChecked && this.bufLen > 0)
+                    {
+                        int nlRel = buffer.AsSpan(this.bufStart, this.bufLen).IndexOf((byte)'\n');
+                        if (nlRel >= 0)
+                        {
+                            ReadOnlySpan<byte> lineSpan = buffer.AsSpan(this.bufStart, nlRel);
+                            this.bufStart += nlRel + 1;
+                            this.bufLen -= nlRel + 1;
+                            if (this.bufLen == 0)
+                            {
+                                this.bufStart = 0;
+                            }
+
+                            if (!lineSpan.IsEmpty && lineSpan[^1] == (byte)'\r')
+                            {
+                                lineSpan = lineSpan[..^1];
+                            }
+
+                            if (!IsAsciiWhitespace(lineSpan))
+                            {
+                                frame = DeserializeStepStreamFrame(lineSpan);
+                                haveLine = true;
+                            }
+                            else
+                            {
+                                continue;
+                            }
+                        }
+                        else if (this.eof)
+                        {
+                            ReadOnlySpan<byte> tailSpan = buffer.AsSpan(this.bufStart, this.bufLen);
+                            this.bufStart = 0;
+                            this.bufLen = 0;
+                            if (!tailSpan.IsEmpty && tailSpan[^1] == (byte)'\r')
+                            {
+                                tailSpan = tailSpan[..^1];
+                            }
+
+                            if (!IsAsciiWhitespace(tailSpan))
+                            {
+                                frame = DeserializeStepStreamFrame(tailSpan);
+                                haveLine = true;
+                            }
+                            else
+                            {
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!haveLine)
+                    {
+                        if (this.eof)
+                        {
+                            break;
+                        }
+
+                        if (this.bufStart > 0)
+                        {
+                            if (this.bufLen == 0)
+                            {
+                                this.bufStart = 0;
+                            }
+                            else if (buffer.Length - (this.bufStart + this.bufLen) < 1024)
+                            {
+                                buffer.AsSpan(this.bufStart, this.bufLen).CopyTo(buffer);
+                                this.bufStart = 0;
+                            }
+                        }
+
+                        if (this.bufLen == buffer.Length)
+                        {
+                            byte[] grown = ArrayPool<byte>.Shared.Rent(buffer.Length * 2);
+                            buffer.AsSpan(0, this.bufLen).CopyTo(grown);
+                            ArrayPool<byte>.Shared.Return(buffer);
+                            buffer = grown;
+                            this.readBuffer = grown;
+                        }
+
+                        int bytesRead = await this.responseStream.ReadAsync(
+                            buffer.AsMemory(this.bufStart + this.bufLen, buffer.Length - (this.bufStart + this.bufLen)),
+                            streamToken);
+                        if (bytesRead == 0)
+                        {
+                            this.eof = true;
+                        }
+                        else
+                        {
+                            this.bufLen += bytesRead;
+                        }
+
+                        continue;
+                    }
+
+                    switch (frame)
+                    {
+                        case StepHeartbeatFrameV1 heartbeat:
+                            if (DateTimeOffset.TryParse(heartbeat.ObservedAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var hbTime))
+                            {
+                                lock (this.owner.heartbeatGate)
+                                {
+                                    if (!this.owner.latestHeartbeats.TryGetValue(this.currentWorkId, out var streams))
+                                    {
+                                        streams = new();
+                                        this.owner.latestHeartbeats.Add(this.currentWorkId, streams);
+                                    }
+
+                                    streams[this.streamHandle] = hbTime;
+                                    this.hasHeartbeat = true;
+                                }
+                            }
+
+                            break;
+
+                        case StepMemoFrameV1 memo:
+                            JsonElement memoElement = ToJsonElement(memo.Value);
+                            var (fenceStatus, _, _) = await this.owner.stepStore.WriteFencedMemoAsync(
+                                new ServerMemoWriteRequest
+                                {
+                                    LeaseToken = leaseToken,
+                                    Tenant = request.Address.Tenant,
+                                    EffectScope = effectScope,
+                                    StepKey = memo.StepKey,
+                                    SchemaId = memo.SchemaId,
+                                    Value = memoElement,
+                                },
+                                cancellationToken);
+                            if (fenceStatus != LeaseFenceStatus.Applied)
+                            {
+                                return (
+                                    false,
+                                    new StepExecutionOutcome
+                                    {
+                                        Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "LeaseLostDuringMemo"),
+                                    },
+                                    false);
+                            }
+
+                            break;
+
+                        case StepYieldFrameV1 yielded:
+                            if (await this.owner.stepStore.HasUnconfirmedExternalEffectsAsync(
+                                request.Address.Tenant,
+                                request.Address.InvocationId,
+                                request.WorkId,
+                                cancellationToken))
+                            {
+                                return (
+                                    false,
+                                    new StepExecutionOutcome
+                                    {
+                                        Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
+                                    },
+                                    false);
+                            }
+
+                            var recheckAt = DateTimeOffset.Parse(yielded.RecheckAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+                            return (
+                                false,
+                                new StepExecutionOutcome
+                                {
+                                    Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: yielded.Reason ?? "HandlerYielded"),
+                                    YieldRecheckAt = recheckAt,
+                                    YieldReason = yielded.Reason,
+                                },
+                                false);
+
+                        case StepCompletedFrameV1 completed:
+                            if ((!checkSuccessInBatch || completed.Outcome != StepAttemptOutcomeKindV1.Succeeded) &&
+                                await this.owner.stepStore.HasUnconfirmedExternalEffectsAsync(
+                                    request.Address.Tenant,
+                                    request.Address.InvocationId,
+                                    request.WorkId,
+                                    cancellationToken))
+                            {
+                                return (
+                                    false,
+                                    new StepExecutionOutcome
+                                    {
+                                        Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
+                                    },
+                                    false);
+                            }
+
+                            if (attempt is not null)
+                            {
+                                attempt.Continuation = completed.SpeculativeContinuation;
+                                attempt.Evidence = completed.InferenceEvidence;
+                                attempt.Retryable = completed.Outcome != StepAttemptOutcomeKindV1.Succeeded && completed.Retryable == true;
+                            }
+
+                            if (completed.Outcome == StepAttemptOutcomeKindV1.Succeeded)
+                            {
+                                JsonElement resultJson = completed.Result is JsonElement existingResult
+                                    ? existingResult
+                                    : ToJsonElement(completed.Result);
+                                this.atCleanCommandBoundary = !this.eof && this.bufLen == 0;
+                                bool keepOpen = allowContinuation &&
+                                    !this.eof &&
+                                    completed.SpeculativeContinuation is { NextNode: { Length: > 0 }, NextDispatch: not null };
+                                return (
+                                    false,
+                                    new StepExecutionOutcome
+                                    {
+                                        Outcome = new AllocationOutcome(AllocationOutcomeKind.Succeeded),
+                                        Result = new DurableTypedResult(completed.ResultSchemaId ?? request.ResultSchema, resultJson),
+                                    },
+                                    keepOpen);
+                            }
+
+                            return (
+                                false,
+                                new StepExecutionOutcome
+                                {
+                                    Outcome = new AllocationOutcome(
+                                        AllocationOutcomeKind.Failed,
+                                        Reason: completed.FailureCode ?? completed.FailureMessage ?? "RemoteHandlerFailed"),
+                                },
+                                false);
+                    }
+                }
+
+                if (streamToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    return (
+                        false,
+                        new StepExecutionOutcome
+                        {
+                            Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+                        },
+                        false);
+                }
+
+                var truncated = await this.owner.QuarantineOrFailAsync(request, "TruncatedHandlerStream", cancellationToken, attempt);
+                return (false, truncated, false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException) when (streamToken.IsCancellationRequested)
+            {
+                return (
+                    false,
+                    new StepExecutionOutcome
+                    {
+                        Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+                    },
+                    false);
+            }
+            catch (Exception error)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(error.Message, error, cancellationToken);
+                }
+
+                if (streamToken.IsCancellationRequested)
+                {
+                    return (
+                        false,
+                        new StepExecutionOutcome
+                        {
+                            Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+                        },
+                        false);
+                }
+
+                var failed = await this.owner.QuarantineOrFailAsync(request, error.GetType().Name, CancellationToken.None, attempt);
+                return (false, failed, false);
+            }
+        }
+
+        public async ValueTask ReleaseToPoolOrDisposeAsync()
+        {
+            if (this.pool is null ||
+                Volatile.Read(ref this.owner.executorDisposed) != 0 ||
+                !this.IsHealthyForCheckout)
+            {
+                await this.DisposeAsync();
+                return;
+            }
+
+            this.ClearCurrentHeartbeat();
+            this.owner.activeStreams.TryRemove(this.streamHandle, out _);
+            this.streamHandle.Deactivate();
+            if (this.streamHandle.Cts.IsCancellationRequested || Volatile.Read(ref this.aborted) != 0)
+            {
+                await this.DisposeAsync();
+                return;
+            }
+
+            if (!this.pool.TryReturn(this, MaxPooledSessionsPerEndpoint))
+            {
+                await this.DisposeAsync();
+                return;
+            }
+
+            if (Volatile.Read(ref this.owner.executorDisposed) != 0)
+            {
+                this.pool.DrainAndDisposeAll();
+            }
+        }
+
+        private static readonly byte[] DrainScratchBuffer = new byte[128];
+
+        public void AbortFromStreamCancel()
+        {
+            Volatile.Write(ref this.aborted, 1);
+            this.requestPipe.Writer.CancelPendingFlush();
+            this.requestPipe.Reader.CancelPendingRead();
+            this.responseStream.Close();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref this.disposed, 1) != 0)
+            {
+                return;
+            }
+
+            this.owner.activeStreams.TryRemove(this.streamHandle, out _);
+            this.ClearCurrentHeartbeat();
+            await this.streamAbortReg.DisposeAsync();
+
+            if (this.readBuffer is { } rented)
+            {
+                this.readBuffer = null;
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+
+            bool wasAborted = Volatile.Read(ref this.aborted) != 0 || this.streamHandle.Cts.IsCancellationRequested;
+            this.owner.ReturnStreamHandle(this.streamHandle);
+
+            if (wasAborted)
+            {
+                Interlocked.Increment(ref this.owner.abortedSessionCount);
+                this.requestPipe.Writer.CancelPendingFlush();
+                await this.requestPipe.Writer.CompleteAsync();
+                await this.responseStream.DisposeAsync();
+                this.response.Dispose();
+                this.httpRequest.Dispose();
+                return;
+            }
+
+            await this.requestPipe.Writer.CompleteAsync();
+            _ = CompleteGracefulSessionCloseAsync(
+                this.owner,
+                this.requestPipe,
+                this.duplexContent,
+                this.responseStream,
+                this.response,
+                this.httpRequest,
+                this.eof);
+        }
+
+        private static async Task CompleteGracefulSessionCloseAsync(
+            HttpStepExecutor owner,
+            Pipe requestPipe,
+            DuplexPipeHttpContent duplexContent,
+            Stream responseStream,
+            HttpResponseMessage response,
+            HttpRequestMessage httpRequest,
+            bool alreadyAtEof)
+        {
+            try
+            {
+                if (!alreadyAtEof)
+                {
+                    while (await responseStream.ReadAsync(DrainScratchBuffer, CancellationToken.None) > 0)
+                    {
+                    }
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (HttpRequestException)
+            {
+            }
+            finally
+            {
+                await responseStream.DisposeAsync();
+                response.Dispose();
+                httpRequest.Dispose();
+                if (duplexContent.IsReaderCompleted)
+                {
+                    owner.ReturnRequestPipe(requestPipe);
+                }
+            }
+        }
+
+        private void ClearCurrentHeartbeat()
+        {
+            if (!this.hasHeartbeat)
+            {
+                return;
+            }
+
+            lock (this.owner.heartbeatGate)
+            {
+                if (this.owner.latestHeartbeats.TryGetValue(this.currentWorkId, out var streams))
+                {
+                    streams.Remove(this.streamHandle);
+                    if (streams.Count == 0)
+                    {
+                        this.owner.latestHeartbeats.Remove(this.currentWorkId);
+                    }
+                }
+            }
+
+            this.hasHeartbeat = false;
+        }
+    }
+
+    private Pipe RentRequestPipe()
+    {
+        if (this.requestPipePool.TryDequeue(out var pooled))
+        {
+            Interlocked.Decrement(ref this.requestPipePoolCount);
+            return pooled;
+        }
+
+        return new Pipe(new PipeOptions(
+            pauseWriterThreshold: 65536,
+            resumeWriterThreshold: 32768,
+            useSynchronizationContext: false));
+    }
+
+    private void ReturnRequestPipe(Pipe pipe)
+    {
+        if (Volatile.Read(ref this.requestPipePoolCount) >= 256)
+        {
+            return;
+        }
+
+        pipe.Reset();
+        Interlocked.Increment(ref this.requestPipePoolCount);
+        this.requestPipePool.Enqueue(pipe);
+    }
+
+    internal sealed class DuplexPipeHttpContent(PipeReader reader) : HttpContent
+    {
+        private int readerCompleted;
+
+        public bool IsReaderCompleted => Volatile.Read(ref this.readerCompleted) != 0;
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = -1;
+            return false;
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            this.SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(
+            Stream stream,
+            TransportContext? context,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                while (true)
+                {
+                    ReadResult read = await reader.ReadAsync(cancellationToken);
+                    ReadOnlySequence<byte> buffer = read.Buffer;
+                    if (!buffer.IsEmpty)
+                    {
+                        if (buffer.IsSingleSegment)
+                        {
+                            await stream.WriteAsync(buffer.First, cancellationToken);
+                        }
+                        else
+                        {
+                            foreach (ReadOnlyMemory<byte> segment in buffer)
+                            {
+                                await stream.WriteAsync(segment, cancellationToken);
+                            }
+                        }
+
+                        await stream.FlushAsync(cancellationToken);
+                    }
+
+                    reader.AdvanceTo(buffer.End);
+                    if (read.IsCompleted)
+                    {
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                await reader.CompleteAsync();
+                Volatile.Write(ref this.readerCompleted, 1);
+            }
+        }
+    }
+
+    private ActiveStreamHandle RentStreamHandle(string tenant, string scope, long generation)
+    {
+        if (this.streamHandlePool.TryDequeue(out var handle))
+        {
+            Interlocked.Decrement(ref this.streamHandlePoolCount);
+            handle.Activate(tenant, scope, generation);
+            return handle;
+        }
+
+        var created = new ActiveStreamHandle();
+        created.Activate(tenant, scope, generation);
+        return created;
+    }
+
+    private void ReturnStreamHandle(ActiveStreamHandle handle)
+    {
+        handle.Deactivate();
+        if (handle.Cts.TryReset() && Volatile.Read(ref this.streamHandlePoolCount) < 256)
+        {
+            Interlocked.Increment(ref this.streamHandlePoolCount);
+            this.streamHandlePool.Enqueue(handle);
+            return;
+        }
+
+        handle.Cts.Dispose();
+    }
+
     /// <summary>
-    /// A work ID can have overlapping leases during recovery. The linked cancellation source
-    /// identifies the actual HTTP stream, even when the caller reuses the request.
+    /// A work ID can have overlapping leases during recovery. The pooled handle and its resettable
+    /// cancellation source identify the active HTTP stream without per-step CTS allocations.
     /// </summary>
-    private readonly record struct ActiveStreamEntry(string Tenant, string Scope, long Generation);
+    internal sealed class ActiveStreamHandle
+    {
+        private readonly Lock gate = new();
+        private string tenant = string.Empty;
+        private string scope = string.Empty;
+        private long generation;
+        private bool active;
+
+        public CancellationTokenSource Cts { get; } = new();
+
+        public void Activate(string targetTenant, string targetScope, long targetGeneration)
+        {
+            lock (this.gate)
+            {
+                this.tenant = targetTenant;
+                this.scope = targetScope;
+                this.generation = targetGeneration;
+                this.active = true;
+            }
+        }
+
+        public void Deactivate()
+        {
+            lock (this.gate)
+            {
+                this.active = false;
+                this.tenant = string.Empty;
+                this.scope = string.Empty;
+                this.generation = 0;
+            }
+        }
+
+        public bool TryCancel(string targetTenant, string targetScope, long maxSupersededGeneration)
+        {
+            lock (this.gate)
+            {
+                if (!this.active || this.generation > maxSupersededGeneration ||
+                    !string.Equals(this.tenant, targetTenant, StringComparison.Ordinal) ||
+                    !string.Equals(this.scope, targetScope, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                this.Cts.Cancel();
+                return true;
+            }
+        }
+
+        public void CancelFromCaller()
+        {
+            lock (this.gate)
+            {
+                if (this.active)
+                {
+                    this.Cts.Cancel();
+                }
+            }
+        }
+    }
 
     /// <inheritdoc/>
     public void Dispose()
     {
+        Volatile.Write(ref this.executorDisposed, 1);
+        foreach (var pair in this.sessionPools)
+        {
+            pair.Value.DrainAndDisposeAll();
+        }
+
+        while (this.streamHandlePool.TryDequeue(out var pooled))
+        {
+            Interlocked.Decrement(ref this.streamHandlePoolCount);
+            pooled.Cts.Dispose();
+        }
+
         if (this.ownsHttpClient)
         {
-            this.httpClient.Dispose();
+            for (int i = 0; i < this.httpClients.Length; i++)
+            {
+                this.httpClients[i].Dispose();
+            }
         }
     }
 
@@ -732,9 +2295,33 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     internal static string SerializeToString<T>(T value, JsonTypeInfo<T> typeInfo)
     {
-        using var pooled = new PooledUtf8BufferWriter(512, returnToPoolOnDispose: true);
-        SerializeToBuffer(pooled, value, typeInfo);
-        return Encoding.UTF8.GetString(pooled.WrittenSpan);
+        PooledUtf8BufferWriter? pooled = reusableStringBufferWriter;
+        reusableStringBufferWriter = null;
+        if (pooled is null)
+        {
+            pooled = new PooledUtf8BufferWriter(512, returnToPoolOnDispose: true);
+        }
+        else
+        {
+            pooled.PrepareForReuse(512, returnToPoolOnDispose: true);
+        }
+
+        try
+        {
+            SerializeToBuffer(pooled, value, typeInfo);
+            return Encoding.UTF8.GetString(pooled.WrittenSpan);
+        }
+        finally
+        {
+            if (pooled.TryParkReusableBuffer(maxRetainedBytes: 16384))
+            {
+                reusableStringBufferWriter = pooled;
+            }
+            else
+            {
+                pooled.Dispose();
+            }
+        }
     }
 
     internal static void WriteLeaseTokenClaimsToBuffer(
@@ -746,7 +2333,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         Guid workId,
         Guid leaseId,
         long generation,
-        DateTimeOffset expiresAtUtc)
+        DateTimeOffset expiresAtUtc, Guid? meteredLaunch = null)
     {
         Utf8JsonWriter? writer = reusableJsonWriter;
         reusableJsonWriter = null;
@@ -770,6 +2357,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             writer.WriteString("l"u8, leaseId);
             writer.WriteNumber("g"u8, generation);
             writer.WriteString("e"u8, expiresAtUtc);
+            if (meteredLaunch is { } launch) writer.WriteString("op"u8, launch);
             writer.WriteEndObject();
             writer.Flush();
         }
@@ -1074,9 +2662,22 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 {
                     writer.WritePropertyName("loopIterations"u8);
                     writer.WriteStartObject();
-                    foreach (var kv in loops)
+                    if (loops.Count > 0)
                     {
-                        writer.WriteNumber(kv.Key, kv.Value);
+                        if (loops is Dictionary<string, int> concreteLoops)
+                        {
+                            foreach (var kv in concreteLoops)
+                            {
+                                writer.WriteNumber(kv.Key, kv.Value);
+                            }
+                        }
+                        else
+                        {
+                            foreach (var kv in loops)
+                            {
+                                writer.WriteNumber(kv.Key, kv.Value);
+                            }
+                        }
                     }
 
                     writer.WriteEndObject();
@@ -2010,14 +3611,17 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
 
             writer.WritePropertyName("input"u8);
-            if (preParsedInput is { } existingInput)
+            if (preParsedInput is { ValueKind: not JsonValueKind.Undefined } existingInput)
             {
                 existingInput.WriteTo(writer);
             }
+            else if (!request.InputUtf8.IsEmpty)
+            {
+                writer.WriteRawValue(request.InputUtf8.Span, skipInputValidation: false);
+            }
             else
             {
-                using var doc = JsonDocument.Parse(request.InputUtf8);
-                doc.RootElement.WriteTo(writer);
+                writer.WriteNullValue();
             }
 
             if (continuationContext is not null)
@@ -2046,9 +3650,22 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
                 writer.WritePropertyName("loopIterations"u8);
                 writer.WriteStartObject();
-                foreach (var kv in continuationContext.LoopIterations)
+                if (continuationContext.LoopIterations.Count > 0)
                 {
-                    writer.WriteNumber(kv.Key, kv.Value);
+                    if (continuationContext.LoopIterations is Dictionary<string, int> concreteLoops)
+                    {
+                        foreach (var kv in concreteLoops)
+                        {
+                            writer.WriteNumber(kv.Key, kv.Value);
+                        }
+                    }
+                    else
+                    {
+                        foreach (var kv in continuationContext.LoopIterations)
+                        {
+                            writer.WriteNumber(kv.Key, kv.Value);
+                        }
+                    }
                 }
 
                 writer.WriteEndObject();
@@ -2123,9 +3740,13 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     internal sealed class PooledUtf8BufferWriter : IBufferWriter<byte>, IDisposable
     {
+        [ThreadStatic]
+        private static PooledUtf8BufferWriter? threadCachedInstance;
+
         private byte[]? buffer;
         private int written;
         private bool returnToPoolOnDispose;
+        private bool cacheOnDispose;
 
         public PooledUtf8BufferWriter(int initialCapacity, bool returnToPoolOnDispose = true)
         {
@@ -2133,11 +3754,54 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             this.returnToPoolOnDispose = returnToPoolOnDispose;
         }
 
+        public static PooledUtf8BufferWriter Rent(int initialCapacity, bool returnToPoolOnDispose = true)
+        {
+            PooledUtf8BufferWriter? cached = threadCachedInstance;
+            if (cached is not null)
+            {
+                threadCachedInstance = null;
+                cached.PrepareForReuse(initialCapacity, returnToPoolOnDispose);
+                cached.cacheOnDispose = true;
+                return cached;
+            }
+
+            return new PooledUtf8BufferWriter(initialCapacity, returnToPoolOnDispose)
+            {
+                cacheOnDispose = true,
+            };
+        }
+
         public ReadOnlyMemory<byte> WrittenMemory => this.buffer.AsMemory(0, this.written);
 
         public ReadOnlySpan<byte> WrittenSpan => this.buffer.AsSpan(0, this.written);
 
         public void MarkConfirmedConsumed() => this.returnToPoolOnDispose = true;
+
+        public void PrepareForReuse(int initialCapacity, bool returnToPoolOnDispose)
+        {
+            this.written = 0;
+            this.returnToPoolOnDispose = returnToPoolOnDispose;
+            if (this.buffer is null)
+            {
+                this.buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
+            }
+            else if (this.buffer.Length < initialCapacity)
+            {
+                ArrayPool<byte>.Shared.Return(this.buffer);
+                this.buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
+            }
+        }
+
+        public bool TryParkReusableBuffer(int maxRetainedBytes)
+        {
+            if (this.buffer is { } current && current.Length <= maxRetainedBytes)
+            {
+                this.written = 0;
+                return true;
+            }
+
+            return false;
+        }
 
         public void Advance(int count) => this.written += count;
 
@@ -2155,13 +3819,31 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
         public void Dispose()
         {
+            this.written = 0;
             if (this.buffer is { } rented)
             {
-                this.buffer = null;
                 if (this.returnToPoolOnDispose)
                 {
+                    if (this.cacheOnDispose && rented.Length <= 16384 && threadCachedInstance is null)
+                    {
+                        this.cacheOnDispose = false;
+                        threadCachedInstance = this;
+                        return;
+                    }
+
+                    this.buffer = null;
                     ArrayPool<byte>.Shared.Return(rented);
                 }
+                else
+                {
+                    this.buffer = null;
+                }
+            }
+
+            if (this.cacheOnDispose && threadCachedInstance is null)
+            {
+                this.cacheOnDispose = false;
+                threadCachedInstance = this;
             }
         }
 
@@ -2196,11 +3878,20 @@ internal static class ServerWireJson
     internal static readonly JsonTypeInfo<ServerWorkflowStartRequest> ServerWorkflowStartRequest =
         (JsonTypeInfo<ServerWorkflowStartRequest>)Options.GetTypeInfo(typeof(ServerWorkflowStartRequest));
 
+    internal static readonly JsonTypeInfo<ServerWorkflowStartRequest[]> ServerWorkflowStartRequestArray =
+        (JsonTypeInfo<ServerWorkflowStartRequest[]>)Options.GetTypeInfo(typeof(ServerWorkflowStartRequest[]));
+
+    internal static readonly JsonTypeInfo<ServerJobStartRequest[]> ServerJobStartRequestArray =
+        (JsonTypeInfo<ServerJobStartRequest[]>)Options.GetTypeInfo(typeof(ServerJobStartRequest[]));
+
     internal static readonly JsonTypeInfo<ServerWorkflowSnapshot> ServerWorkflowSnapshot =
         (JsonTypeInfo<ServerWorkflowSnapshot>)Options.GetTypeInfo(typeof(ServerWorkflowSnapshot));
 
     internal static readonly JsonTypeInfo<StepExecuteRequestV1> StepExecuteRequestV1 =
         (JsonTypeInfo<StepExecuteRequestV1>)Options.GetTypeInfo(typeof(StepExecuteRequestV1));
+
+    internal static readonly JsonTypeInfo<StepSessionContinueV1> StepSessionContinueV1 =
+        (JsonTypeInfo<StepSessionContinueV1>)Options.GetTypeInfo(typeof(StepSessionContinueV1));
 
     internal static readonly JsonTypeInfo<StepStreamFrameV1> StepStreamFrameV1 =
         (JsonTypeInfo<StepStreamFrameV1>)Options.GetTypeInfo(typeof(StepStreamFrameV1));
@@ -2262,7 +3953,9 @@ internal sealed partial class ServerFastStorageJsonContext : JsonSerializerConte
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     RespectNullableAnnotations = true)]
 [JsonSerializable(typeof(ServerWorkflowStartRequest))]
+[JsonSerializable(typeof(ServerWorkflowStartRequest[]))]
 [JsonSerializable(typeof(ServerWorkflowSnapshot))]
+[JsonSerializable(typeof(IReadOnlyList<ServerWorkflowSnapshot>))]
 [JsonSerializable(typeof(ServerWorkflowSignalRequest))]
 [JsonSerializable(typeof(ServerWorkflowSignalWithStartRequest))]
 [JsonSerializable(typeof(ServerWorkflowPauseRequest))]
@@ -2286,6 +3979,7 @@ internal sealed partial class ServerFastStorageJsonContext : JsonSerializerConte
 [JsonSerializable(typeof(BindingEvaluateItemV1[]))]
 [JsonSerializable(typeof(BindingEvaluateResultV1))]
 [JsonSerializable(typeof(StepExecuteRequestV1))]
+[JsonSerializable(typeof(StepSessionContinueV1))]
 [JsonSerializable(typeof(StepStreamFrameV1))]
 [JsonSerializable(typeof(StepCompletedFrameV1))]
 [JsonSerializable(typeof(StepHeartbeatFrameV1))]
@@ -2297,11 +3991,14 @@ internal sealed partial class ServerFastStorageJsonContext : JsonSerializerConte
 [JsonSerializable(typeof(StepContinuationContextV1))]
 [JsonSerializable(typeof(HandlerMemoEntryV1))]
 [JsonSerializable(typeof(WorkflowInferenceEvidenceV1))]
+[JsonSerializable(typeof(OperationCallbackRequestV1))]
+[JsonSerializable(typeof(OperationCallbackResponseV1))]
 [JsonSerializable(typeof(EffectAuthorizeRequestV1))]
 [JsonSerializable(typeof(EffectAuthorizeResponseV1))]
 [JsonSerializable(typeof(EffectObserveRequestV1))]
 [JsonSerializable(typeof(EffectObserveResponseV1))]
 [JsonSerializable(typeof(HandlerDiscoveryManifestV1))]
+[JsonSerializable(typeof(HandlerWorkflowStartDescriptorV1))]
 [JsonSerializable(typeof(ServerWorkflowRuntime.DispatchedGrantPayload))]
 [JsonSerializable(typeof(CompactStoredStateEnvelope))]
 [JsonSerializable(typeof(CompactStoredStagedDispatch))]

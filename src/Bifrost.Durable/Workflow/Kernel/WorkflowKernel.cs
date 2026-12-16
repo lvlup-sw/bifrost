@@ -15,6 +15,40 @@ internal abstract partial class WorkflowKernel
 {
     private readonly ConcurrentDictionary<string, (WorkflowPendingLimits Pending, AllocationLimits Allocation)?> registeredPools =
         new(StringComparer.Ordinal);
+    private long nonFusedCheckpointWriteCount;
+    private long firstPureFusedStartUtcTicks;
+
+    internal long NonFusedCheckpointWriteCount => Volatile.Read(ref this.nonFusedCheckpointWriteCount);
+
+    internal void RecordNonFusedCheckpointWrite() => Interlocked.Increment(ref this.nonFusedCheckpointWriteCount);
+
+    internal void RecordPureFusedStartTimestamp(DateTimeOffset startedAtUtc)
+    {
+        if (Volatile.Read(ref this.firstPureFusedStartUtcTicks) != 0 ||
+            Volatile.Read(ref this.nonFusedCheckpointWriteCount) != 0)
+        {
+            return;
+        }
+
+        long ticks = startedAtUtc.UtcDateTime.Ticks;
+        if (ticks > 0)
+        {
+            _ = Interlocked.CompareExchange(ref this.firstPureFusedStartUtcTicks, ticks, 0);
+        }
+    }
+
+    internal bool TryGetFirstPureFusedStartUtc(out DateTimeOffset startedAtUtc)
+    {
+        long ticks = Volatile.Read(ref this.firstPureFusedStartUtcTicks);
+        if (ticks > 0)
+        {
+            startedAtUtc = new DateTimeOffset(ticks, TimeSpan.Zero);
+            return true;
+        }
+
+        startedAtUtc = default;
+        return false;
+    }
 
     protected abstract NpgsqlDataSource DataSource { get; }
 
@@ -29,6 +63,10 @@ internal abstract partial class WorkflowKernel
     protected virtual bool PrefixGenerationScope => true;
 
     protected virtual int InProcessStartTargetWaitMicroseconds => 0;
+
+    protected virtual int EffectiveLowDepthBypassThreshold => LaneRoundMinimumStarts;
+
+    protected virtual int EffectiveRoundCouplingMinimumStarts => LaneRoundMinimumStarts;
 
     protected abstract string SerializeCarrierStubPayload(string workflowName, int workflowVersion);
 

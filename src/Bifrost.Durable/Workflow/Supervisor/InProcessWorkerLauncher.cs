@@ -147,7 +147,7 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
         }
 
         lifetime.CancelAfter(remaining);
-        running.Run(this.handlers, this.RecordAsync, this.ReportFault, Activity.Current?.Context ?? default);
+        running.Run(this.handlers, this.scopes, authority, this.RecordAsync, this.ReportFault, Activity.Current?.Context ?? default);
         return Observe(running);
     }
 
@@ -393,7 +393,8 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
 
         public Execution.JobDeferredException? Deferral => Volatile.Read(ref this.deferral);
 
-        public void Run(DurableWorkerHandlers handlers, Func<IsolatedWorkerRequest, JsonElement, Task> record,
+        public void Run(DurableWorkerHandlers handlers, IServiceScopeFactory scopes, SupervisedClaim claim,
+            Func<IsolatedWorkerRequest, JsonElement, Task> record,
             Action<IsolatedWorkerRequest, Exception> fault, ActivityContext parent)
         {
             var token = this.Lifetime.Token;
@@ -402,7 +403,7 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
                 JsonElement output;
                 try
                 {
-                    output = (await handlers.InvokeAsync(this.Request, token)).Clone();
+                    output = (await handlers.InvokeAsync(this.Request, scopes, claim, token)).Clone();
                 }
                 catch (Execution.JobDeferredException deferred) when (!token.IsCancellationRequested)
                 {

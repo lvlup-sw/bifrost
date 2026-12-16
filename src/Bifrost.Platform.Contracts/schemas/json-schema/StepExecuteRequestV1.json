@@ -96,6 +96,16 @@
         "continuationContext": {
             "$ref": "StepContinuationContextV1.json",
             "description": "Optional workflow cursor context enabling `B1` speculative continuation evaluation."
+        },
+        "operationPolicy": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Required replay policy on the dedicated steps:executeMetered route. Absent on ordinary executions."
+        },
+        "operationActivationId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The exact deployed executable activation required for this metered invocation."
         }
     },
     "required": [

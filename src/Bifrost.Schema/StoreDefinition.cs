@@ -54,6 +54,9 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000039_NewShardRecoveryRows", "340099b85c1e1c85b4ec294c1de312e65b866f5509237cc660653e4fb359b38d"),
                 ("20261204000040_ReuseHandoffScopes", "07119617b6c4153e37676f8b1d5ed00952806054191b0cc196d48df9a08fc624"),
                 ("20261204000041_DispatchReviewHardening", "5c861344310cc51dd5e0e026fce48d5e1bb66ae3275d0366190496474bdb50bf"),
+                ("20261204000042_RemoteAdmissionCapacityLock", "ef3d4baf718e158fb624122f5a5fb8e57af74ca9d6d2dc48d523a971f4a1b7da"),
+                ("20261204000043_KeyedShardedFastTransitions", "666d40f6e871e2a94a385e16a70ea41ebbb2c77c5094be70d98eb324b5cff12b"),
+                ("20261204000044_BatchedStandalonePermitFenceAndCompactWal", "0ad2b107040f907704ced88020ef040f4d1ad159e09c59f8ff707f063e0066c4"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
@@ -108,6 +111,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
             [
                 ("20261204000001_WorkflowKernel", "ecf0d01d8a219ad7edf3eaf2ac89569091cad57fc78e629de30da640ec34fc4d"),
                 ("20261204000002_CompactKernelRows", "de231be3617e4f810c635ae93d3bb1c0da41a2e9cd50cc5738d4a9f6141291ec"),
+                ("20261204000003_IndexPinnedWorkflowRunPlans", "b9c10f7651afd831927691a9dc0ac4867ac45d8edb5d8c714d631f5b130fd7d4"),
             ]),
         _ => throw new ArgumentException("Unknown schema store.", nameof(store)),
     };

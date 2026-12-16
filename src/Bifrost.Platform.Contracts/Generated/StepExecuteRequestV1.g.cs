@@ -133,6 +133,18 @@ public sealed record StepExecuteRequestV1 : IJsonOnDeserialized, IJsonOnSerializ
     [JsonPropertyName("continuationContext")]
     public StepContinuationContextV1? ContinuationContext { get; init; }
 
+    /// <summary>
+    /// Required replay policy on the dedicated steps:executeMetered route. Absent on ordinary executions.
+    /// </summary>
+    [JsonPropertyName("operationPolicy")]
+    public string? OperationPolicy { get; init; }
+
+    /// <summary>
+    /// The exact deployed executable activation required for this metered invocation.
+    /// </summary>
+    [JsonPropertyName("operationActivationId")]
+    public string? OperationActivationId { get; init; }
+
     void IJsonOnDeserialized.OnDeserialized() =>
         ValidateRequiredReferences();
 
@@ -157,6 +169,14 @@ public sealed record StepExecuteRequestV1 : IJsonOnDeserialized, IJsonOnSerializ
         if (Traceparent is not null && Traceparent.Length < 1)
         {
             throw new global::System.Text.Json.JsonException("StepExecuteRequestV1.traceparent violates its declared constraint.");
+        }
+        if (OperationPolicy is not null && OperationPolicy.Length < 1)
+        {
+            throw new global::System.Text.Json.JsonException("StepExecuteRequestV1.operationPolicy violates its declared constraint.");
+        }
+        if (OperationActivationId is not null && OperationActivationId.Length < 1)
+        {
+            throw new global::System.Text.Json.JsonException("StepExecuteRequestV1.operationActivationId violates its declared constraint.");
         }
         global::Bifrost.Contracts.ContractJsonValidation.RequireNonWhitespace(Tenant, "StepExecuteRequestV1.tenant", required: true);
         global::Bifrost.Contracts.ContractJsonValidation.RequireNonWhitespace(InvocationId, "StepExecuteRequestV1.invocationId", required: true);

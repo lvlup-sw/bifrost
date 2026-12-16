@@ -240,6 +240,36 @@ public static class WorkerIsolationConformance
                     $"after a start past the deadline the lookup reported {after.State}");
             },
         },
+        new("deferred-worker-reports-deferred-without-external-reference", "A deferred worker reports Deferred with RetryAt and no ExternalReference.")
+        {
+            Body = async run =>
+            {
+                var backend = run.Backend();
+                var launch = run.Launch(WorkerConformanceBehavior.Defer);
+                var started = await backend.StartAsync(launch, AcceptanceProbe.AllowAll, run.Token);
+                var observed = started.State == IsolatedWorkerState.Deferred
+                    ? started
+                    : await run.WaitForAsync(backend, launch, IsolatedWorkerState.Deferred);
+                run.Expect(observed.State == IsolatedWorkerState.Deferred, $"deferred worker reported {observed.State}, not Deferred");
+                run.Expect(observed.RecheckAt is not null, "deferred worker reported no RecheckAt");
+                run.Expect(observed.ExternalReference is null, "deferred worker reported an ExternalReference, which blocks supervisor lookup deferral");
+            },
+        },
+        new("final-failure-worker-reports-final-failure", "A non-retryable worker failure reports Failed with IsFinalFailure set.")
+        {
+            Body = async run =>
+            {
+                var backend = run.Backend();
+                var launch = run.Launch(WorkerConformanceBehavior.FinalFailure);
+                var started = await backend.StartAsync(launch, AcceptanceProbe.AllowAll, run.Token);
+                var observed = started.State == IsolatedWorkerState.Failed
+                    ? started
+                    : await run.WaitForAsync(backend, launch, IsolatedWorkerState.Failed);
+                run.Expect(observed.State == IsolatedWorkerState.Failed, $"final-failure worker reported {observed.State}, not Failed");
+                run.Expect(observed.IsFinalFailure, "final-failure worker did not set IsFinalFailure");
+                run.Expect(!string.IsNullOrWhiteSpace(observed.FailureReason), "final-failure worker reported no FailureReason");
+            },
+        },
     ];
 
     /// <summary>Finds one case by its name.</summary>

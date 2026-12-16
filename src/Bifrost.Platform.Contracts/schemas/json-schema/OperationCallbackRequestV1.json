@@ -1,0 +1,72 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "OperationCallbackRequestV1.json",
+    "type": "object",
+    "properties": {
+        "protocolVersion": {
+            "type": "string",
+            "const": "1.0"
+        },
+        "transition": {
+            "type": "string",
+            "minLength": 1,
+            "description": "One of acquire, dispatch or complete. Each transition commits before the response."
+        },
+        "tenant": {
+            "type": "string",
+            "minLength": 1
+        },
+        "invocationId": {
+            "type": "string",
+            "minLength": 1
+        },
+        "workId": {
+            "type": "string",
+            "minLength": 1
+        },
+        "effectScope": {
+            "type": "string",
+            "minLength": 1
+        },
+        "leaseToken": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Signed lease with a metered launch identity."
+        },
+        "stepKey": {
+            "type": "string",
+            "minLength": 1
+        },
+        "dependency": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Logical dependency name selected at declaration."
+        },
+        "schemaId": {
+            "type": "string",
+            "minLength": 1
+        },
+        "grantId": {
+            "type": "string",
+            "description": "Mandatory after acquire."
+        },
+        "resultJson": {
+            "type": "string",
+            "description": "On completion, exactly one serialized JSON value including literal null."
+        }
+    },
+    "required": [
+        "protocolVersion",
+        "transition",
+        "tenant",
+        "invocationId",
+        "workId",
+        "effectScope",
+        "leaseToken",
+        "stepKey",
+        "dependency",
+        "schemaId"
+    ],
+    "description": "One authenticated operation-quota.v1 callback to POST /bifrost/v1/operations:advance.",
+    "additionalProperties": true
+}

@@ -15,6 +15,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Durable.Allocation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Npgsql;
@@ -153,6 +154,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
 {
     private const string TenantFingerprintSql =
         "SELECT (count(*)::bigint << 48) # COALESCE(bit_xor(hashtextextended(deployment_id, CASE WHEN draining THEN 1 ELSE 0 END)), 0) FROM bifrost_server.deployment WHERE tenant = $1";
+    private const string DeploymentWakePrefix = "deployment:";
+    private static readonly TimeSpan SmallPoolFallbackTtl = TimeSpan.FromMilliseconds(100);
 
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
@@ -163,6 +166,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private readonly bool ownsClient;
     private readonly TimeSpan unaryTimeout;
     private readonly bool canRetainSyncConnection;
+    private readonly PostgresWakeNotifier? wakeNotifier;
     private readonly object routingGate = new();
     private readonly Lock refreshGate = new();
     private readonly Dictionary<string, TenantRefreshState> tenantRefreshes = new(StringComparer.Ordinal);
@@ -172,13 +176,21 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private readonly Dictionary<(string Tenant, string WorkflowKey), List<string>> workflowDeployments = new();
     private readonly Dictionary<(string Tenant, string JobKey), List<string>> jobDeployments = new();
     private readonly Dictionary<string, long> tenantDbFingerprints = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> tenantLocalEpochs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TenantCleanSyncState> tenantCleanSync = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> tenantLastSyncedTicks = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim syncConnGate = new(1, 1);
+    private readonly Lock wakeScopeGate = new();
+    private PostgresWakeNotifier.ListenerScope wakeListenerScope;
+    private bool wakeScopeAcquired;
     private NpgsqlConnection? retainedSyncConn;
     private NpgsqlCommand? retainedFingerprintCmd;
     private NpgsqlParameter<string>? retainedTenantParam;
     private int disposed;
     private long endpointRebuildCount;
     private long databaseSyncQueryCount;
+
+    internal Func<long> TimestampProvider { get; set; } = Stopwatch.GetTimestamp;
 
     /// <summary>Initializes a new instance of the <see cref="ServerDeploymentRegistry"/> class.</summary>
     /// <param name="dataSource">The PostgreSQL data source.</param>
@@ -217,6 +229,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         this.ownsClient = ownsClient;
         this.unaryTimeout = unaryTimeout;
         this.canRetainSyncConnection = CanRetainSyncConnection(dataSource);
+        this.wakeNotifier = this.canRetainSyncConnection ? PostgresWakeNotifier.SharedFor(dataSource) : null;
         this.endpointRegistry.SetTenantSyncCallback(this.SyncTenantFromDatabaseAsync);
     }
 
@@ -225,6 +238,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
     /// <returns>A task that completes when in-memory routing tables match PostgreSQL.</returns>
     public async Task HydrateFromDatabaseAsync(CancellationToken cancellationToken = default)
     {
+        await this.EnsureListenerReadyAsync();
         await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             """
@@ -404,12 +418,18 @@ public sealed class ServerDeploymentRegistry : IDisposable
             {
                 await using var insertCmd = new NpgsqlCommand(
                     """
-                    INSERT INTO bifrost_server.deployment (
-                        tenant, deployment_id, deployment_name, base_uri, protocol_version,
-                        graph_digest, manifest, state_schema_versions, draining, registered_at
+                    WITH inserted AS (
+                        INSERT INTO bifrost_server.deployment (
+                            tenant, deployment_id, deployment_name, base_uri, protocol_version,
+                            graph_digest, manifest, state_schema_versions, draining, registered_at
+                        )
+                        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, false, clock_timestamp())
+                        RETURNING registered_at
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, false, clock_timestamp())
-                    RETURNING registered_at
+                    SELECT i.registered_at,
+                           pg_notify('bifrost_pool_wake', 'deployment:' || $1),
+                           pg_notify('bifrost_deployment_changed', $1)
+                    FROM inserted AS i
                     """,
                     conn,
                     tx);
@@ -441,6 +461,15 @@ public sealed class ServerDeploymentRegistry : IDisposable
             draining,
             registeredAt);
 
+        lock (this.routingGate)
+        {
+            this.tenantLocalEpochs[tenant] = this.GetTenantLocalEpochLocked(tenant) + 1;
+            this.tenantDbFingerprints.Remove(tenant);
+            this.tenantCleanSync.Remove(tenant);
+            this.tenantLastSyncedTicks.Remove(tenant);
+        }
+
+        this.wakeNotifier?.PulseLocal(GetDeploymentWakeKey(tenant));
         return (await this.GetDeploymentStatusAsync(tenant, deploymentId, cancellationToken))!;
     }
 
@@ -461,15 +490,23 @@ public sealed class ServerDeploymentRegistry : IDisposable
         {
             await using var cmd = new NpgsqlCommand(
                 """
-                UPDATE bifrost_server.deployment
-                SET draining = true,
-                    drained_at = COALESCE(drained_at, clock_timestamp())
-                WHERE tenant = $1 AND deployment_id = $2
+                WITH updated AS (
+                    UPDATE bifrost_server.deployment
+                    SET draining = true,
+                        drained_at = COALESCE(drained_at, clock_timestamp())
+                    WHERE tenant = $1 AND deployment_id = $2
+                    RETURNING 1
+                )
+                SELECT count(*)::int,
+                       CASE WHEN count(*) > 0 THEN pg_notify('bifrost_pool_wake', 'deployment:' || $1) END,
+                       CASE WHEN count(*) > 0 THEN pg_notify('bifrost_deployment_changed', $1) END
+                FROM updated
                 """,
                 conn);
             cmd.Parameters.AddWithValue(tenant);
             cmd.Parameters.AddWithValue(deploymentId);
-            int updated = await cmd.ExecuteNonQueryAsync(cancellationToken);
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            int updated = await reader.ReadAsync(cancellationToken) ? reader.GetInt32(0) : 0;
             if (updated == 0)
             {
                 return null;
@@ -478,7 +515,10 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
         lock (this.routingGate)
         {
+            this.tenantLocalEpochs[tenant] = this.GetTenantLocalEpochLocked(tenant) + 1;
             this.tenantDbFingerprints.Remove(tenant);
+            this.tenantCleanSync.Remove(tenant);
+            this.tenantLastSyncedTicks.Remove(tenant);
             this.drainedIds.Add((tenant, deploymentId));
             this.dirtyEndpointTenants.Add(tenant);
             if (this.byId.TryGetValue((tenant, deploymentId), out var cached))
@@ -486,6 +526,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 this.byId[(tenant, deploymentId)] = cached with { Draining = true };
             }
         }
+
+        this.wakeNotifier?.PulseLocal(GetDeploymentWakeKey(tenant));
 
         this.RebuildTenantActiveJobEndpoints(tenant);
         return await this.GetDeploymentStatusAsync(tenant, deploymentId, cancellationToken);
@@ -605,6 +647,30 @@ public sealed class ServerDeploymentRegistry : IDisposable
             return;
         }
 
+        lock (this.routingGate)
+        {
+            this.tenantCleanSync.Clear();
+            this.tenantLastSyncedTicks.Clear();
+        }
+
+        PostgresWakeNotifier.ListenerScope scopeToRelease = default;
+        bool hasScopeToRelease = false;
+        lock (this.wakeScopeGate)
+        {
+            if (this.wakeScopeAcquired)
+            {
+                scopeToRelease = this.wakeListenerScope;
+                this.wakeListenerScope = default;
+                this.wakeScopeAcquired = false;
+                hasScopeToRelease = true;
+            }
+        }
+
+        if (hasScopeToRelease)
+        {
+            _ = scopeToRelease.DisposeAsync().AsTask();
+        }
+
         if (this.ownsClient)
         {
             this.discoveryClient.Dispose();
@@ -633,9 +699,13 @@ public sealed class ServerDeploymentRegistry : IDisposable
         string? deploymentOverride,
         CancellationToken cancellationToken)
     {
-        if (this.ShouldSyncTenantFromDatabase())
+        bool synced = false;
+        if (this.ShouldSyncTenantFromDatabase() &&
+            (!this.IsTenantFreshForCachedResolution(tenant) ||
+             !this.HasCachedWorkflowTarget(tenant, workflowName, workflowVersion, deploymentOverride)))
         {
             await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
+            synced = true;
         }
 
         bool found = this.TryResolveWorkflowForNewStart(
@@ -646,6 +716,19 @@ public sealed class ServerDeploymentRegistry : IDisposable
             out string deploymentId,
             out string graphDigest,
             out var table);
+        if (!found && !synced && this.ShouldSyncTenantFromDatabase())
+        {
+            await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
+            found = this.TryResolveWorkflowForNewStart(
+                tenant,
+                workflowName,
+                workflowVersion,
+                deploymentOverride,
+                out deploymentId,
+                out graphDigest,
+                out table);
+        }
+
         return (found, deploymentId, graphDigest, table);
     }
 
@@ -656,7 +739,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
         string? deploymentOverride,
         CancellationToken cancellationToken)
     {
-        if (this.ShouldSyncTenantFromDatabase())
+        if (this.ShouldSyncTenantFromDatabase() &&
+            (!this.IsTenantFreshForCachedResolution(tenant) ||
+             !this.HasCachedJobTarget(tenant, jobName, jobVersion, deploymentOverride)))
         {
             await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
         }
@@ -769,15 +854,22 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
     private async Task SyncTenantOnceFromDatabaseAsync(string tenant)
     {
+        await this.EnsureListenerReadyAsync();
         Interlocked.Increment(ref this.databaseSyncQueryCount);
+
+        string wakeKey = GetDeploymentWakeKey(tenant);
+        bool preSyncListening = this.wakeNotifier?.IsListening == true;
+        long preSyncWakeEpoch = preSyncListening ? this.wakeNotifier!.ReadEpoch(wakeKey) : 0;
 
         long expectedFingerprint = 0;
         bool hasExpectedFingerprint;
         bool isDirty;
+        long preSyncLocalEpoch;
         lock (this.routingGate)
         {
             isDirty = this.dirtyEndpointTenants.Contains(tenant);
             hasExpectedFingerprint = !isDirty && this.tenantDbFingerprints.TryGetValue(tenant, out expectedFingerprint);
+            preSyncLocalEpoch = this.GetTenantLocalEpochLocked(tenant);
         }
 
         if (hasExpectedFingerprint &&
@@ -785,6 +877,17 @@ public sealed class ServerDeploymentRegistry : IDisposable
             Volatile.Read(ref this.disposed) == 0 &&
             await this.TryVerifyUnchangedTenantFingerprintAsync(tenant, expectedFingerprint))
         {
+            long verifiedTicks = this.TimestampProvider();
+            lock (this.routingGate)
+            {
+                this.RecordCompletedTenantSyncLocked(
+                    tenant,
+                    verifiedTicks,
+                    preSyncListening,
+                    preSyncWakeEpoch,
+                    preSyncLocalEpoch);
+            }
+
             return;
         }
 
@@ -893,9 +996,16 @@ public sealed class ServerDeploymentRegistry : IDisposable
         if (loadedAllMissing)
         {
             long snapshotFingerprint = (rowCount << 48) ^ xorHash;
+            long syncedTicks = this.TimestampProvider();
             lock (this.routingGate)
             {
                 this.tenantDbFingerprints[tenant] = snapshotFingerprint;
+                this.RecordCompletedTenantSyncLocked(
+                    tenant,
+                    syncedTicks,
+                    preSyncListening,
+                    preSyncWakeEpoch,
+                    preSyncLocalEpoch);
             }
         }
     }
@@ -1414,6 +1524,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
         DateTimeOffset registeredAt)
     {
         this.endpointRegistry.RegisterDeployment(tenant, deploymentId, baseUri);
+        bool supportsFusedStepSession = manifest.Capabilities is not null &&
+            manifest.Capabilities.Contains("fused-step-session.v1", StringComparer.Ordinal);
+        bool supportsReusableStepSession = manifest.Capabilities is not null &&
+            manifest.Capabilities.Contains("reusable-step-session.v1", StringComparer.Ordinal);
+        this.endpointRegistry.SetDeploymentFusedStepSession(tenant, deploymentId, supportsFusedStepSession);
+        this.endpointRegistry.SetDeploymentReusableStepSession(tenant, deploymentId, supportsReusableStepSession);
         if (manifest.Bindings is not null)
         {
             foreach (var binding in manifest.Bindings)
@@ -1422,6 +1538,14 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 {
                     this.remoteBindings.RegisterJsonPointerHint(tenant, deploymentId, binding.BindingId, binding.JsonPointer);
                 }
+            }
+        }
+
+        if (manifest.WorkflowStarts is not null)
+        {
+            foreach (var startDescriptor in manifest.WorkflowStarts)
+            {
+                this.remoteBindings.RegisterWorkflowStartDescriptor(tenant, deploymentId, startDescriptor);
             }
         }
 
@@ -1613,6 +1737,181 @@ public sealed class ServerDeploymentRegistry : IDisposable
             this.syncConnGate.Release();
         }
     }
+
+    private static string GetDeploymentWakeKey(string tenant) => DeploymentWakePrefix + tenant;
+
+    private long GetTenantLocalEpochLocked(string tenant) =>
+        this.tenantLocalEpochs.TryGetValue(tenant, out long epoch) ? epoch : 0;
+
+    private void RecordCompletedTenantSyncLocked(
+        string tenant,
+        long syncedTicks,
+        bool preSyncListening,
+        long preSyncWakeEpoch,
+        long preSyncLocalEpoch)
+    {
+        if (this.dirtyEndpointTenants.Contains(tenant))
+        {
+            this.tenantCleanSync.Remove(tenant);
+            this.tenantLastSyncedTicks.Remove(tenant);
+            return;
+        }
+
+        if (this.wakeNotifier is null)
+        {
+            if (this.GetTenantLocalEpochLocked(tenant) == preSyncLocalEpoch)
+            {
+                this.tenantLastSyncedTicks[tenant] = syncedTicks;
+            }
+            else
+            {
+                this.tenantLastSyncedTicks.Remove(tenant);
+            }
+
+            return;
+        }
+
+        string wakeKey = GetDeploymentWakeKey(tenant);
+        if (preSyncListening &&
+            this.wakeNotifier.IsListening &&
+            this.wakeNotifier.ReadEpoch(wakeKey) == preSyncWakeEpoch &&
+            this.GetTenantLocalEpochLocked(tenant) == preSyncLocalEpoch)
+        {
+            this.tenantCleanSync[tenant] = new TenantCleanSyncState(preSyncWakeEpoch, preSyncLocalEpoch);
+            this.tenantLastSyncedTicks[tenant] = syncedTicks;
+        }
+        else
+        {
+            this.tenantCleanSync.Remove(tenant);
+            this.tenantLastSyncedTicks.Remove(tenant);
+        }
+    }
+
+    private bool IsTenantFreshForCachedResolution(string tenant)
+    {
+        if (this.AfterTenantSyncSnapshotForTesting is not null || Volatile.Read(ref this.disposed) != 0)
+        {
+            return false;
+        }
+
+        lock (this.refreshGate)
+        {
+            if (this.tenantRefreshes.TryGetValue(tenant, out var active) && active.Active)
+            {
+                return false;
+            }
+        }
+
+        lock (this.routingGate)
+        {
+            if (this.dirtyEndpointTenants.Contains(tenant) || !this.tenantDbFingerprints.ContainsKey(tenant))
+            {
+                return false;
+            }
+
+            if (this.wakeNotifier is not null)
+            {
+                return this.wakeNotifier.IsListening &&
+                    this.tenantCleanSync.TryGetValue(tenant, out var clean) &&
+                    clean.LocalEpoch == this.GetTenantLocalEpochLocked(tenant) &&
+                    this.wakeNotifier.ReadEpoch(GetDeploymentWakeKey(tenant)) == clean.WakeEpoch;
+            }
+
+            return this.tenantLastSyncedTicks.TryGetValue(tenant, out long lastTicks) &&
+                Stopwatch.GetElapsedTime(lastTicks, this.TimestampProvider()) < SmallPoolFallbackTtl;
+        }
+    }
+
+    private bool HasCachedWorkflowTarget(
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string? deploymentOverride)
+    {
+        string wfKey = FormatVersionedKey(workflowName, workflowVersion);
+        lock (this.routingGate)
+        {
+            if (!string.IsNullOrWhiteSpace(deploymentOverride))
+            {
+                return this.byId.ContainsKey((tenant, deploymentOverride));
+            }
+
+            if (!this.workflowDeployments.TryGetValue((tenant, wfKey), out var candidates))
+            {
+                return false;
+            }
+
+            for (int i = candidates.Count - 1; i >= 0; i--)
+            {
+                if (this.byId.TryGetValue((tenant, candidates[i]), out var dep) && !dep.Draining)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    private bool HasCachedJobTarget(
+        string tenant,
+        string jobName,
+        int jobVersion,
+        string? deploymentOverride)
+    {
+        string jobKey = FormatVersionedKey(jobName, jobVersion);
+        lock (this.routingGate)
+        {
+            if (!string.IsNullOrWhiteSpace(deploymentOverride))
+            {
+                return this.byId.ContainsKey((tenant, deploymentOverride));
+            }
+
+            if (!this.jobDeployments.TryGetValue((tenant, jobKey), out var candidates))
+            {
+                return false;
+            }
+
+            for (int i = candidates.Count - 1; i >= 0; i--)
+            {
+                if (this.byId.TryGetValue((tenant, candidates[i]), out var dep) && !dep.Draining)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    private async ValueTask EnsureListenerReadyAsync()
+    {
+        if (this.wakeNotifier is null || Volatile.Read(ref this.disposed) != 0)
+        {
+            return;
+        }
+
+        lock (this.wakeScopeGate)
+        {
+            if (Volatile.Read(ref this.disposed) != 0)
+            {
+                return;
+            }
+
+            if (!this.wakeScopeAcquired)
+            {
+                this.wakeListenerScope = this.wakeNotifier.AcquireScope();
+                this.wakeScopeAcquired = true;
+            }
+        }
+
+        if (!this.wakeNotifier.IsListening)
+        {
+            await this.wakeNotifier.WaitUntilListeningOrDisabledAsync(TimeSpan.FromMilliseconds(250));
+        }
+    }
+
+    private readonly record struct TenantCleanSyncState(long WakeEpoch, long LocalEpoch);
 
     private sealed class TenantRefreshState
     {

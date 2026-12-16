@@ -129,7 +129,7 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
             foreach (var entry in memoSnapshot)
             {
                 JsonElement element = WorkflowStateUpcasterChain.ToJsonElement(entry.Value);
-                this.entries[entry.StepKey] = new CachedEntry(element, entry.SchemaId, FromSnapshot: true);
+                this.entries[entry.StepKey] = new CachedEntry(element, entry.SchemaId, FromSnapshot: true, Metered: entry.Metered == true);
             }
         }
     }
@@ -155,7 +155,7 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
             return ValueTask.FromResult<JsonElement?>(null);
         }
 
-        ValidateSchema(key, entry.SchemaId, expectedSchemaId);
+        ValidateSchema(key, entry.SchemaId, expectedSchemaId, entry.Metered);
         if (entry.FromSnapshot)
         {
             Interlocked.Increment(ref this.replayedCount);
@@ -181,7 +181,7 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
         cancellationToken.ThrowIfCancellationRequested();
         if (this.entries.TryGetValue(key.StepKey, out var existing))
         {
-            ValidateSchema(key, existing.SchemaId, schemaId);
+            ValidateSchema(key, existing.SchemaId, schemaId, existing.Metered);
             return existing.Value;
         }
 
@@ -259,12 +259,14 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
         }
 
         var winner = this.entries.GetOrAdd(key.StepKey, new CachedEntry(cloned, effectiveSchemaId, FromSnapshot: false));
-        ValidateSchema(key, winner.SchemaId, schemaId);
+        ValidateSchema(key, winner.SchemaId, schemaId, winner.Metered);
         return winner.Value;
     }
 
-    private static void ValidateSchema(RemoteAttemptStepKey key, string? storedSchemaId, string? expectedSchemaId)
+    private static void ValidateSchema(RemoteAttemptStepKey key, string? storedSchemaId, string? expectedSchemaId, bool metered = false)
     {
+        if (metered)
+            throw new InvalidOperationException("This step belongs to a metered operation.");
         if (storedSchemaId is not null &&
             expectedSchemaId is not null &&
             !string.Equals(storedSchemaId, expectedSchemaId, StringComparison.Ordinal))
@@ -287,7 +289,7 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
         }
     }
 
-    private readonly record struct CachedEntry(JsonElement Value, string? SchemaId, bool FromSnapshot);
+    private readonly record struct CachedEntry(JsonElement Value, string? SchemaId, bool FromSnapshot, bool Metered = false);
 
     private sealed record FencedMemoWritePayload
     {

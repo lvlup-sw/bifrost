@@ -98,6 +98,30 @@ public static partial class JobHttpEndpoints
         await WriteJsonAsync(context.Response, accepted.Replayed ? 200 : 202, WireJson.Serialize(receipt), ct);
     }
 
+    private static async Task BatchItemAsync(HttpContext context, JobKeyV1 job, Guid workId, bool cancel)
+    {
+        context.Response.Headers.CacheControl = NoStoreHeaderValue;
+        if (ResolvePrincipal(context) is not { } identity)
+        {
+            await RejectStartAsync(context, JobStartFailure.Forbidden);
+            return;
+        }
+
+        var store = context.RequestServices.GetRequiredService<IBatchItemStore>();
+        var caller = new RemoteJobPrincipal { TenantId = identity.TenantId, ActorId = identity.ActorId };
+        var status = cancel ? await store.CancelBatchItemAsync(caller, job, workId, context.RequestAborted) :
+            await store.GetBatchItemAsync(caller, job, workId, context.RequestAborted);
+        if (status is null)
+        {
+            await RejectStartAsync(context, JobStartFailure.NotFound);
+            return;
+        }
+
+        if (status.Status.Receipt.TenantId != caller.TenantId || !JobHttpProtocol.Matches(job, workId, status.Status))
+            throw new InvalidOperationException("The batch store returned a foreign receipt.");
+        await WriteJsonAsync(context.Response, 200, WireJson.Serialize(status), context.RequestAborted);
+    }
+
     private static async Task ReadCapabilitiesAsync(HttpContext context, JobKeyV1 job)
     {
         context.Response.Headers.CacheControl = NoStoreHeaderValue;

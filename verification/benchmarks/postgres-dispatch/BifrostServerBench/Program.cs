@@ -149,7 +149,7 @@ internal static class Program
         await RecreateDatabaseAsync(monitorConn, dbName);
         try
         {
-            string serverConn = $"{host};Database={dbName};Application Name=bifrost-server;Maximum Pool Size=160;No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
+            string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
             string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
 
             await using var worker = await StartSdkWorkerAsync(onJobHandlerEnter: null, keyed);
@@ -226,7 +226,7 @@ internal static class Program
         await RecreateDatabaseAsync(monitorConn, dbName);
         try
         {
-            string serverConn = $"{host};Database={dbName};Application Name=bifrost-server;Maximum Pool Size=160;No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
+            string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
             string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
 
             await using var worker = await StartSdkWorkerAsync(onJobHandlerEnter: null);
@@ -262,11 +262,15 @@ internal static class Program
 
             long startTick = Stopwatch.GetTimestamp();
             await startRuns("run", runs);
-            long completed;
+            long completed = 0;
             using (var runCts = new CancellationTokenSource(TimeSpan.FromMinutes(15)))
             {
                 await WaitDispatcherCompletedAsync(dispatcher, (WorkflowWarmupRuns + runs) * WorkflowSteps, runCts.Token);
+#if HISTORICAL_SERVER
                 completed = await WaitWorkflowsSucceededAsync(harnessConn, WorkflowWarmupRuns + runs, runCts.Token);
+#else
+                _ = await runtime.WaitForSettledWorkflowCountAsync(WorkflowWarmupRuns + runs, runCts.Token);
+#endif
             }
 
             double seconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
@@ -276,6 +280,12 @@ internal static class Program
             await Task.Delay(TimeSpan.FromMilliseconds(300));
             await TraceStatementsAsync(monitorConn, dbName, $"workflow/{runs}");
             var after = await ReadCountersAsync(monitorConn, dbName);
+#if !HISTORICAL_SERVER
+            using (var censusCts = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
+            {
+                completed = await WaitWorkflowsSucceededAsync(harnessConn, WorkflowWarmupRuns + runs, censusCts.Token);
+            }
+#endif
             await BenchWal.ReportAsync(harnessConn, walStart, walEnd, runs, after.WalBytes - before.WalBytes);
             await WorkflowCensus.VerifyAsync(harnessConn, WorkflowWarmupRuns + runs, WorkflowSteps, embedded: false);
             double n = runs;
@@ -302,7 +312,7 @@ internal static class Program
         await RecreateDatabaseAsync(monitorConn, dbName);
         try
         {
-            string serverConn = $"{host};Database={dbName};Application Name=bifrost-server;Maximum Pool Size=160;No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
+            string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
             string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
 
             long[] handlerNs = new long[plan.TotalJobs];
@@ -577,7 +587,6 @@ internal static class Program
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
             opts.UseInsecureDevelopmentDefaults();
-            opts.DefaultPoolCapacity = PoolWindow;
         });
         if (keyed)
         {
@@ -628,6 +637,20 @@ internal static class Program
 
                             return ValueTask.FromResult(new BenchJobOutput(input.Index + 1));
                         })
+                    .AddWorkflowStartDescriptor(new HandlerWorkflowStartDescriptorV1
+                    {
+                        WorkflowName = "three-steps",
+                        WorkflowVersion = 1,
+                        StateSchemaId = "bench.state",
+                        StateSchemaVersion = 1,
+                        EntryNode = "step1",
+                        JobName = "wf-step-job",
+                        JobVersion = 1,
+                        RequestSchemaId = "bench.req",
+                        OperationKey = "step-1",
+                        ConstantInput = JsonSerializer.SerializeToElement(new BenchStepRequest(1), WireOptions),
+                        DefaultDeadlineSeconds = 7200,
+                    })
                     .AddWorkflowEvaluator("three-steps", 1, "bench.state", 1, (item, _) =>
                     {
                         if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
@@ -837,7 +860,7 @@ internal static class Program
                 (tenant, invocation_id, pool, priority, dispatch_key, dispatch_stripe, dispatch_rank, dispatch_scope, dispatch_generation, dispatch_deadline)
             SELECT $2, g.vid, 'default', 0,
                    CASE WHEN $6 THEN 'k' || ((g.idx - 1) % 8)::text ELSE '' END,
-                   CASE WHEN $6 THEN 0 ELSE -10002 END, 0, 'jobs:default', 1, $5
+                   CASE WHEN $6 THEN -16 ELSE -10002 END, 0, 'jobs:default', 1, $5
             FROM gen AS g
             JOIN ins_intent AS ii ON ii.invocation_id = g.vid
             ORDER BY g.idx
@@ -867,50 +890,38 @@ internal static class Program
     }
 
 #if !HISTORICAL_SERVER
-    // Keep the same hosted pump, scope lifetime, executor and data source. Only the
-    // benchmark's isolated default pool changes from FIFO to capped tenant rotation.
-    private static async Task ConfigureKeyedPoolAsync(IServiceCollection services, string connectionString)
+    private static Task ConfigureKeyedPoolAsync(IServiceCollection services, string connectionString)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
-        await using var transaction = await connection.BeginTransactionAsync();
-        await new PostgresAllocator().InitializeAsync(transaction);
-        await using var seed = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_allocation.pool
-                (pool, workflow_capacity, workflow_tenant_capacity, fairness_pending, fairness_concurrency)
-            VALUES ('default', $1, $1, $1, $2)
-            """, connection, transaction);
-        seed.Parameters.AddWithValue(PendingCapacity);
-        seed.Parameters.AddWithValue(KeyConcurrency);
-        await seed.ExecuteNonQueryAsync();
-        await transaction.CommitAsync();
-
+        _ = connectionString;
         var limits = new AllocationLimits
         {
             Pool = PoolWindow,
             PerTenant = PoolWindow,
             FairnessKey = new() { Pending = PendingCapacity, Concurrency = KeyConcurrency },
+            RelaxedPriority = new(2, 16),
         };
         var original = services.Single(d => d.ServiceType == typeof(PostgresWorkDispatcher) && Equals(d.ServiceKey, "default"));
         services.Remove(original);
-        services.AddKeyedSingleton("default", (provider, _) => new PostgresWorkDispatcher(
-            provider.GetRequiredService<NpgsqlDataSource>(),
-            "default",
-            limits,
-            async (grant, cancellationToken) =>
-            {
-                await using var scope = provider.CreateAsyncScope();
-                return await scope.ServiceProvider.GetRequiredService<ServerWorkflowRuntime>().ExecuteDispatchedGrantAsync(grant, cancellationToken);
-            },
-            new PostgresWorkDispatcherOptions
-            {
-                WorkerCount = 64,
-                PrefetchPerWorker = 1,
-                LeaseDuration = TimeSpan.FromSeconds(30),
-                RequireCommittedLease = true,
-                WakeNotifier = provider.GetRequiredService<IPoolWakeNotifier>(),
-            }));
+        services.AddKeyedSingleton("default", (provider, _) =>
+        {
+            ServerWorkflowRuntime? cachedRuntime = null;
+            return new PostgresWorkDispatcher(
+                provider.GetRequiredService<NpgsqlDataSource>(),
+                "default",
+                limits,
+                (grant, cancellationToken) =>
+                    (cachedRuntime ??= provider.GetRequiredService<ServerWorkflowRuntime>()).ExecuteDispatchedGrantAsync(grant, cancellationToken),
+                new PostgresWorkDispatcherOptions
+                {
+                    WorkerCount = 64,
+                    PrefetchPerWorker = 1,
+                    MaxShardSessions = 2,
+                    LeaseDuration = TimeSpan.FromSeconds(30),
+                    RequireCommittedLease = true,
+                    WakeNotifier = provider.GetRequiredService<IPoolWakeNotifier>(),
+                });
+        });
+        return Task.CompletedTask;
     }
 #endif
 

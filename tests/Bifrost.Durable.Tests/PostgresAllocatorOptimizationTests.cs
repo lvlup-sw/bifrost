@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net.Sockets;
 using System.Reflection;
@@ -25,6 +27,8 @@ public sealed class PostgresAllocatorOptimizationTests
 {
     private const string Schema = "test.result.v1";
     private const string DigestHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    private const string HarnessTag = "t05-opt-harness";
+    private const string HarnessSqlPrefix = "/* " + HarnessTag + " */ ";
 
     [Test]
     public async Task DeliveryIdMatchesReferenceAnonymousObjectHashByteForByteAcrossEdgeCases()
@@ -854,6 +858,666 @@ public sealed class PostgresAllocatorOptimizationTests
         }
     }
 
+    [Test]
+    [NotInParallel]
+    [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
+    public async Task ShardedKeyedRelaxedFastClaimsAndCollapsedBurstDrainsRecordZeroOpenWorkWritesAndDrainCounters()
+    {
+        string baseConn = Environment.GetEnvironmentVariable("BIFROST_DURABLE_WAL_TEST_CONN")
+            ?? Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!;
+        await using var db = await PrivateAllocatorDatabase.CreateAsync(baseConn);
+
+        string harnessConnString = new NpgsqlConnectionStringBuilder(db.ConnectionString)
+        {
+            ApplicationName = HarnessTag,
+            Pooling = false,
+        }.ConnectionString;
+        string workerConnString = new NpgsqlConnectionStringBuilder(db.ConnectionString)
+        {
+            ApplicationName = "t05-opt-worker",
+            MaxPoolSize = 32,
+            NoResetOnClose = true,
+            MaxAutoPrepare = 32,
+            AutoPrepareMinUsages = 2,
+        }.ConnectionString;
+
+        var allocator = new PostgresAllocator();
+        await using var dataSource = NpgsqlDataSource.Create(workerConnString);
+        await using var harnessConn = new NpgsqlConnection(harnessConnString);
+        await harnessConn.OpenAsync();
+
+        await using (var initTx = await harnessConn.BeginTransactionAsync())
+        {
+            await allocator.InitializeAsync(initTx);
+            await initTx.CommitAsync();
+        }
+
+        bool hasPgStatStatements = await TryEnablePgStatStatementsAsync(harnessConn);
+        var initialStats = await ReadAllocationTableWriteStatsAsync(harnessConn);
+        await Assert.That(initialStats.TotalWrites).IsEqualTo(0L);
+
+        var limits = new AllocationLimits
+        {
+            Pool = 128,
+            PerTenant = 128,
+            FairnessKey = new DurableFairnessLimits { Pending = 2_048, Concurrency = 32 },
+            RelaxedPriority = new DurableRelaxedPriority(4, 16),
+        };
+        var successOutcome = new AllocationOutcome(AllocationOutcomeKind.Succeeded, "done");
+
+        const string sqlPool = "keyed-sql-pool";
+        const string sqlScope = "scope-keyed-sql-pool";
+        const int sqlPoolJobs = 160;
+        var deadline = DateTimeOffset.UtcNow.AddHours(1);
+
+        await using (var seedTx = await harnessConn.BeginTransactionAsync())
+        {
+            await allocator.SetGenerationAsync(seedTx, "tenant-keyed", sqlScope, 1);
+            for (int i = 0; i < sqlPoolJobs; i++)
+            {
+                var req = new AllocationRequest(
+                    "tenant-keyed",
+                    sqlScope,
+                    1,
+                    Guid.NewGuid(),
+                    sqlPool,
+                    string.Create(CultureInfo.InvariantCulture, $"sql-op-{i}"),
+                    string.Create(CultureInfo.InvariantCulture, $"{{\"idx\":{i}}}"),
+                    deadline)
+                {
+                    FairnessKey = string.Create(CultureInfo.InvariantCulture, $"k{i % 8}"),
+                };
+                var recorded = await allocator.RecordWorkflowIntentAsync(
+                    seedTx,
+                    req,
+                    new WorkflowPendingLimits { Pool = 2_048, PerTenant = 2_048 },
+                    i % 4,
+                    limits,
+                    CancellationToken.None);
+                await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
+            }
+
+            await seedTx.CommitAsync();
+        }
+
+        await using (var ensureCmd = new NpgsqlCommand(PostgresAllocator.EnsurePoolShardsSql, harnessConn))
+        {
+            ensureCmd.Parameters.AddWithValue(sqlPool);
+            ensureCmd.Parameters.AddWithValue(2);
+            ensureCmd.Parameters.AddWithValue(limits.Pool);
+            ensureCmd.Parameters.AddWithValue(limits.PerTenant);
+            ensureCmd.Parameters.AddWithValue(limits.FairnessKey!.Concurrency);
+            ensureCmd.Parameters.AddWithValue(limits.FairnessKey.Pending);
+            ensureCmd.Parameters.AddWithValue(limits.OrderingIdentity);
+            ensureCmd.Parameters.AddWithValue(RelaxedDispatchTopology.AlgorithmVersion);
+            ensureCmd.Parameters.AddWithValue(4);
+            ensureCmd.Parameters.AddWithValue(true);
+            ensureCmd.Parameters.AddWithValue(16);
+            int actualShards = (int)(await ensureCmd.ExecuteScalarAsync())!;
+            await Assert.That(actualShards).IsEqualTo(2);
+        }
+
+        var shard0Leases = new List<(string Tenant, Guid WorkId, Guid LeaseId)>();
+        var shard1Leases = new List<(string Tenant, Guid WorkId, Guid LeaseId)>();
+
+        await using (var txGrant = await harnessConn.BeginTransactionAsync())
+        {
+            shard0Leases.AddRange(await GrantKeyedShardBatchInTxAsync(harnessConn, txGrant, sqlPool, shard: 0, wanted: 32, keyCap: 16));
+            shard1Leases.AddRange(await GrantKeyedShardBatchInTxAsync(harnessConn, txGrant, sqlPool, shard: 1, wanted: 32, keyCap: 16));
+            await Assert.That(await ReadXactOpenWorkAndHistoryWritesAsync(harnessConn, txGrant)).IsEqualTo(0L);
+            await txGrant.CommitAsync();
+        }
+
+        await Assert.That(shard0Leases.Count + shard1Leases.Count).IsEqualTo(64);
+
+        var handoffSlice = shard0Leases.GetRange(0, 16);
+        shard0Leases.RemoveRange(0, 16);
+        var replacementLeases = new List<(string Tenant, Guid WorkId, Guid LeaseId)>();
+
+        await using (var txHandoff = await harnessConn.BeginTransactionAsync())
+        {
+            await using var handoffCmd = new NpgsqlCommand(
+                """
+                SELECT finished, tenant, work_id, lease_id
+                FROM bifrost_allocation.handoff_relaxed_shard_batch(
+                    $1, $2, $3,
+                    array_fill(1::smallint, ARRAY[cardinality($1)]),
+                    array_fill('done'::text, ARRAY[cardinality($1)]),
+                    array_fill(''::text, ARRAY[cardinality($1)]),
+                    $4, 0, 16, false, 16, interval '0', NULL::interval, true, interval '5 minutes')
+                """,
+                harnessConn,
+                txHandoff);
+            handoffCmd.Parameters.AddWithValue(handoffSlice.Select(static x => x.Tenant).ToArray());
+            handoffCmd.Parameters.AddWithValue(handoffSlice.Select(static x => x.WorkId).ToArray());
+            handoffCmd.Parameters.AddWithValue(handoffSlice.Select(static x => x.LeaseId).ToArray());
+            handoffCmd.Parameters.AddWithValue(sqlPool);
+
+            int finishedCount = 0;
+            await using (var reader = await handoffCmd.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    if (reader.GetBoolean(0))
+                    {
+                        finishedCount++;
+                    }
+                    else
+                    {
+                        replacementLeases.Add((reader.GetString(1), reader.GetGuid(2), reader.GetGuid(3)));
+                    }
+                }
+            }
+
+            await Assert.That(finishedCount).IsEqualTo(16);
+            await Assert.That(replacementLeases.Count).IsEqualTo(16);
+            await Assert.That(await ReadXactOpenWorkAndHistoryWritesAsync(harnessConn, txHandoff)).IsEqualTo(0L);
+            await txHandoff.CommitAsync();
+        }
+
+        shard0Leases.AddRange(replacementLeases);
+
+        await using (var txComplete = await harnessConn.BeginTransactionAsync())
+        {
+            await using (var shardCompleteCmd = new NpgsqlCommand(
+                """
+                SELECT count(*)::integer
+                FROM bifrost_allocation.complete_relaxed_shard_batch(
+                    $1, $2, $3,
+                    array_fill(1::smallint, ARRAY[cardinality($1)]),
+                    array_fill('done'::text, ARRAY[cardinality($1)]),
+                    array_fill(''::text, ARRAY[cardinality($1)]),
+                    $4)
+                """,
+                harnessConn,
+                txComplete))
+            {
+                shardCompleteCmd.Parameters.AddWithValue(shard0Leases.Select(static x => x.Tenant).ToArray());
+                shardCompleteCmd.Parameters.AddWithValue(shard0Leases.Select(static x => x.WorkId).ToArray());
+                shardCompleteCmd.Parameters.AddWithValue(shard0Leases.Select(static x => x.LeaseId).ToArray());
+                shardCompleteCmd.Parameters.AddWithValue(sqlPool);
+                int completedShard0 = (int)(await shardCompleteCmd.ExecuteScalarAsync())!;
+                await Assert.That(completedShard0).IsEqualTo(shard0Leases.Count);
+            }
+
+            var shard1Items = shard1Leases
+                .Select(x => new AllocationCompletionItem(x.Tenant, x.WorkId, x.LeaseId, successOutcome))
+                .ToArray();
+            var appliedShard1 = await allocator.CompleteBatchAsync(txComplete, shard1Items);
+            await Assert.That(appliedShard1.Count).IsEqualTo(shard1Leases.Count);
+            await Assert.That(await ReadXactOpenWorkAndHistoryWritesAsync(harnessConn, txComplete)).IsEqualTo(0L);
+            await txComplete.CommitAsync();
+        }
+
+        await using (var sqlPoolDrainDispatcher = new PostgresWorkDispatcher(
+            dataSource,
+            sqlPool,
+            limits,
+            (_, _) => ValueTask.FromResult(successOutcome),
+            new PostgresWorkDispatcherOptions
+            {
+                WorkerCount = 4,
+                PrefetchPerWorker = 15,
+                MaxShardSessions = 2,
+                CompletionBatchSize = 32,
+            }))
+        {
+            long tailDrained = await sqlPoolDrainDispatcher.DrainAsync();
+            await Assert.That(tailDrained).IsEqualTo(sqlPoolJobs - 80L);
+        }
+
+        const string hostedPool = "keyed-hosted-pool";
+        const string hostedScope = "scope-keyed-hosted-pool";
+        const int lowDepthJobs = 64;
+        const int burstJobs = 512;
+
+        var isHarness = new AsyncLocal<bool>();
+        int countingActive = 0;
+        int dispatcherStatements = 0;
+        int openWorkStatements = 0;
+
+        using var activityListener = new ActivityListener
+        {
+            ShouldListenTo = static source => source.Name == "Npgsql",
+            Sample = static (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (Volatile.Read(ref countingActive) == 0 || isHarness.Value)
+                {
+                    return;
+                }
+
+                if (activity.GetTagItem("db.namespace") is string ns &&
+                    string.Equals(ns, db.DatabaseName, StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref dispatcherStatements);
+                    string? stmt = (activity.GetTagItem("db.query.text") ?? activity.GetTagItem("db.statement")) as string;
+                    if (stmt is not null &&
+                        (stmt.Contains("bifrost_allocation.open_work", StringComparison.Ordinal) ||
+                         stmt.Contains("bifrost_allocation.work_history", StringComparison.Ordinal)))
+                    {
+                        Interlocked.Increment(ref openWorkStatements);
+                    }
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(activityListener);
+
+        var handled = new ConcurrentDictionary<Guid, int>();
+        await using var hostedDispatcher = new PostgresWorkDispatcher(
+            dataSource,
+            hostedPool,
+            limits,
+            (grant, _) =>
+            {
+                handled.AddOrUpdate(grant.InvocationId, 1, static (_, n) => n + 1);
+                return ValueTask.FromResult(successOutcome);
+            },
+            new PostgresWorkDispatcherOptions
+            {
+                WorkerCount = 4,
+                PrefetchPerWorker = 31,
+                MaxShardSessions = 2,
+                CompletionBatchSize = 32,
+            });
+        await hostedDispatcher.WarmAsync();
+
+        using var runCts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        Task<long> hostedRunTask = hostedDispatcher.RunUntilCompletedAsync(lowDepthJobs + burstJobs, runCts.Token);
+
+        await SeedKeyedPoolAsync(harnessConn, allocator, hostedPool, hostedScope, limits, startOrdinal: 0, lowDepthJobs, deadline, notify: true);
+        await hostedDispatcher.WaitForCompletedCountAsync(lowDepthJobs, runCts.Token);
+
+        isHarness.Value = true;
+        await using (var prepCmd = new NpgsqlCommand("VACUUM ANALYZE; CHECKPOINT;", harnessConn))
+        {
+            await prepCmd.ExecuteNonQueryAsync();
+        }
+
+        var beforeBurstTableStats = await ReadAllocationTableWriteStatsAsync(harnessConn);
+        await Assert.That(beforeBurstTableStats.TotalWrites).IsEqualTo(0L);
+
+        await SeedKeyedPoolAsync(harnessConn, allocator, hostedPool, hostedScope, limits, startOrdinal: lowDepthJobs, burstJobs, deadline, notify: false);
+
+        long pgStatCallsBefore = hasPgStatStatements
+            ? await ReadPgStatStatementCallsAsync(harnessConn, db.DatabaseName)
+            : 0L;
+        long pgStatOpenWorkBefore = hasPgStatStatements
+            ? await ReadPgStatOpenWorkStatementCallsAsync(harnessConn, db.DatabaseName)
+            : 0L;
+        string startLsn;
+        await using (var startLsnCmd = new NpgsqlCommand("SELECT pg_current_wal_insert_lsn()::text", harnessConn))
+        {
+            startLsn = (string)(await startLsnCmd.ExecuteScalarAsync())!;
+        }
+
+        Interlocked.Exchange(ref dispatcherStatements, 0);
+        Interlocked.Exchange(ref openWorkStatements, 0);
+        Volatile.Write(ref countingActive, 1);
+
+        await using (var wakeTx = await harnessConn.BeginTransactionAsync())
+        {
+            await PostgresWakeNotifier.NotifyInTransactionAsync(wakeTx, hostedPool);
+            await wakeTx.CommitAsync();
+        }
+
+        isHarness.Value = false;
+
+        long totalHostedCompleted = await hostedRunTask;
+        Volatile.Write(ref countingActive, 0);
+
+        await Assert.That(totalHostedCompleted).IsEqualTo((long)(lowDepthJobs + burstJobs));
+        await Assert.That(handled.Count).IsEqualTo(lowDepthJobs + burstJobs);
+        await Assert.That(handled.Values.All(static count => count == 1)).IsTrue();
+        await Assert.That(hostedDispatcher.LowDepthExpansions).IsGreaterThanOrEqualTo(1L);
+
+        isHarness.Value = true;
+        long walBytes;
+        await using (var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", harnessConn))
+        {
+            diffCmd.Parameters.AddWithValue(startLsn);
+            walBytes = (long)(await diffCmd.ExecuteScalarAsync())!;
+        }
+
+        dataSource.Clear();
+        await using (var waitBackendsCmd = new NpgsqlCommand(
+            HarnessSqlPrefix + "SELECT count(*)::bigint FROM pg_stat_activity WHERE datname = $1 AND application_name = 't05-opt-worker'",
+            harnessConn))
+        {
+            waitBackendsCmd.Parameters.AddWithValue(db.DatabaseName);
+            using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while ((long)(await waitBackendsCmd.ExecuteScalarAsync(waitCts.Token))! > 0)
+            {
+                await Task.Yield();
+            }
+        }
+
+        var finalTableStats = await ReadAllocationTableWriteStatsAsync(harnessConn);
+        await Assert.That(finalTableStats.OpenWorkInserts).IsEqualTo(0L);
+        await Assert.That(finalTableStats.OpenWorkUpdates).IsEqualTo(0L);
+        await Assert.That(finalTableStats.OpenWorkDeletes).IsEqualTo(0L);
+        await Assert.That(finalTableStats.WorkHistoryInserts).IsEqualTo(0L);
+        await Assert.That(finalTableStats.WorkHistoryUpdates).IsEqualTo(0L);
+        await Assert.That(finalTableStats.WorkHistoryDeletes).IsEqualTo(0L);
+
+        await Assert.That(Volatile.Read(ref openWorkStatements)).IsEqualTo(0);
+        double stmtsPerJob = (double)Volatile.Read(ref dispatcherStatements) / burstJobs;
+        await Assert.That(stmtsPerJob).IsLessThanOrEqualTo(0.25);
+
+        double walBytesPerJob = (double)walBytes / burstJobs;
+        await Assert.That(walBytesPerJob).IsLessThan(2_000.0);
+
+        if (hasPgStatStatements)
+        {
+            long pgStatCallsAfter = await ReadPgStatStatementCallsAsync(harnessConn, db.DatabaseName);
+            long pgStatOpenWorkAfter = await ReadPgStatOpenWorkStatementCallsAsync(harnessConn, db.DatabaseName);
+            await Assert.That(pgStatOpenWorkAfter - pgStatOpenWorkBefore).IsEqualTo(0L);
+            await Assert.That((double)(pgStatCallsAfter - pgStatCallsBefore) / burstJobs).IsLessThanOrEqualTo(0.30);
+        }
+
+        await using var censusCmd = new NpgsqlCommand(
+            """
+            SELECT
+                (SELECT count(*) FROM bifrost_allocation.workflow_pending),
+                (SELECT count(*) FROM bifrost_allocation.open_work),
+                (SELECT count(*) FROM bifrost_allocation.work_history),
+                (SELECT count(*) FROM bifrost_allocation.shard_held_work),
+                (SELECT coalesce(sum(active_count), 0)::bigint FROM bifrost_allocation.pool),
+                (SELECT coalesce(sum(active_count), 0)::bigint FROM bifrost_allocation.pool_tenant_active),
+                (SELECT coalesce(sum(active_count), 0)::bigint FROM bifrost_allocation.pool_shard),
+                (SELECT coalesce(sum(active_count), 0)::bigint FROM bifrost_allocation.pool_shard_key),
+                (SELECT count(*) FROM bifrost_allocation.intent AS i
+                 CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS o
+                 WHERE i.work_id IS NOT NULL AND o.outcome_kind = 1)
+            """,
+            harnessConn);
+        await using var censusReader = await censusCmd.ExecuteReaderAsync();
+        await Assert.That(await censusReader.ReadAsync()).IsTrue();
+        await Assert.That(censusReader.GetInt64(0)).IsEqualTo(0L);
+        await Assert.That(censusReader.GetInt64(1)).IsEqualTo(0L);
+        await Assert.That(censusReader.GetInt64(2)).IsEqualTo(0L);
+        await Assert.That(censusReader.GetInt64(3)).IsEqualTo(0L);
+        await Assert.That(censusReader.GetInt64(4)).IsEqualTo(0L);
+        await Assert.That(censusReader.GetInt64(5)).IsEqualTo(0L);
+        await Assert.That(censusReader.GetInt64(6)).IsEqualTo(0L);
+        await Assert.That(censusReader.GetInt64(7)).IsEqualTo(0L);
+        await Assert.That(censusReader.GetInt64(8)).IsEqualTo((long)(sqlPoolJobs + lowDepthJobs + burstJobs));
+    }
+
+    private static async Task SeedKeyedPoolAsync(
+        NpgsqlConnection connection,
+        PostgresAllocator allocator,
+        string pool,
+        string scope,
+        AllocationLimits limits,
+        int startOrdinal,
+        int count,
+        DateTimeOffset deadline,
+        bool notify)
+    {
+        byte[] payloadFingerprint = SHA256.HashData("{}"u8);
+        await using var tx = await connection.BeginTransactionAsync();
+        await allocator.SetGenerationAsync(tx, "tenant-hosted", scope, 1);
+
+        var firstRequest = new AllocationRequest(
+            "tenant-hosted",
+            scope,
+            1,
+            Guid.NewGuid(),
+            pool,
+            string.Create(CultureInfo.InvariantCulture, $"hosted-op-{startOrdinal}"),
+            "{}",
+            deadline)
+        {
+            FairnessKey = string.Create(CultureInfo.InvariantCulture, $"k{startOrdinal % 8}"),
+        };
+        var firstStatus = await allocator.RecordWorkflowIntentAsync(
+            tx,
+            firstRequest,
+            new WorkflowPendingLimits { Pool = 4_096, PerTenant = 4_096 },
+            startOrdinal % 4,
+            limits,
+            CancellationToken.None);
+        await Assert.That(firstStatus).IsEqualTo(IntentStatus.Recorded);
+
+        if (count > 1)
+        {
+            await using var bulkCmd = new NpgsqlCommand(
+                HarnessSqlPrefix + """
+                WITH gen AS MATERIALIZED (
+                    SELECT ($1 + gs)::integer AS idx, gen_random_uuid() AS vid
+                    FROM generate_series(1, $2) AS gs
+                ), ins_intent AS (
+                    INSERT INTO bifrost_allocation.intent
+                        (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline, fairness_key)
+                    SELECT 'tenant-hosted', g.vid, $3, 1, $4, 'hosted-op-' || g.idx::text, $5, '{}', $6, 'k' || (g.idx % 8)::text
+                    FROM gen AS g
+                    RETURNING invocation_id
+                )
+                INSERT INTO bifrost_allocation.workflow_pending
+                    (tenant, invocation_id, pool, priority)
+                SELECT 'tenant-hosted', g.vid, $4, (g.idx % 4)::integer
+                FROM gen AS g
+                JOIN ins_intent AS ii ON ii.invocation_id = g.vid
+                ORDER BY g.idx
+                """,
+                connection,
+                tx);
+            bulkCmd.Parameters.AddWithValue(startOrdinal);
+            bulkCmd.Parameters.AddWithValue(count - 1);
+            bulkCmd.Parameters.AddWithValue(scope);
+            bulkCmd.Parameters.AddWithValue(pool);
+            bulkCmd.Parameters.AddWithValue(payloadFingerprint);
+            bulkCmd.Parameters.AddWithValue(deadline.ToUniversalTime());
+            await bulkCmd.ExecuteNonQueryAsync();
+        }
+
+        await using (var analyzeCmd = new NpgsqlCommand(HarnessSqlPrefix + "ANALYZE bifrost_allocation.intent, bifrost_allocation.workflow_pending;", connection, tx))
+        {
+            await analyzeCmd.ExecuteNonQueryAsync();
+        }
+
+        if (notify)
+        {
+            await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool);
+        }
+
+        await tx.CommitAsync();
+    }
+
+    private static async Task<List<(string Tenant, Guid WorkId, Guid LeaseId)>> GrantKeyedShardBatchInTxAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        string pool,
+        int shard,
+        int wanted,
+        int keyCap)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT tenant, work_id, lease_id
+            FROM bifrost_allocation.grant_relaxed_shard_batch(
+                $1, $2, $3, $4, interval '0', NULL::interval, true, interval '5 minutes')
+            """,
+            connection,
+            transaction);
+        cmd.Parameters.AddWithValue(pool);
+        cmd.Parameters.AddWithValue(shard);
+        cmd.Parameters.AddWithValue(wanted);
+        cmd.Parameters.AddWithValue(keyCap);
+        var leases = new List<(string, Guid, Guid)>();
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            leases.Add((reader.GetString(0), reader.GetGuid(1), reader.GetGuid(2)));
+        }
+
+        return leases;
+    }
+
+    private static async Task<long> ReadXactOpenWorkAndHistoryWritesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::bigint
+            FROM pg_stat_xact_user_tables
+            WHERE schemaname = 'bifrost_allocation'
+              AND relname IN ('open_work', 'work_history')
+            """,
+            connection,
+            transaction);
+        return (long)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    private static async Task<AllocationTableWriteStats> ReadAllocationTableWriteStatsAsync(NpgsqlConnection connection)
+    {
+        await using (var flushCmd = new NpgsqlCommand(HarnessSqlPrefix + "SELECT pg_stat_force_next_flush(), pg_stat_clear_snapshot()", connection))
+        {
+            await flushCmd.ExecuteNonQueryAsync();
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            HarnessSqlPrefix + """
+            SELECT
+                coalesce((SELECT n_tup_ins FROM pg_stat_user_tables WHERE schemaname = 'bifrost_allocation' AND relname = 'open_work'), 0)::bigint,
+                coalesce((SELECT n_tup_upd FROM pg_stat_user_tables WHERE schemaname = 'bifrost_allocation' AND relname = 'open_work'), 0)::bigint,
+                coalesce((SELECT n_tup_del FROM pg_stat_user_tables WHERE schemaname = 'bifrost_allocation' AND relname = 'open_work'), 0)::bigint,
+                coalesce((SELECT n_tup_ins FROM pg_stat_user_tables WHERE schemaname = 'bifrost_allocation' AND relname = 'work_history'), 0)::bigint,
+                coalesce((SELECT n_tup_upd FROM pg_stat_user_tables WHERE schemaname = 'bifrost_allocation' AND relname = 'work_history'), 0)::bigint,
+                coalesce((SELECT n_tup_del FROM pg_stat_user_tables WHERE schemaname = 'bifrost_allocation' AND relname = 'work_history'), 0)::bigint
+            """,
+            connection);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        await reader.ReadAsync();
+        return new AllocationTableWriteStats(
+            reader.GetInt64(0),
+            reader.GetInt64(1),
+            reader.GetInt64(2),
+            reader.GetInt64(3),
+            reader.GetInt64(4),
+            reader.GetInt64(5));
+    }
+
+    private static async Task<bool> TryEnablePgStatStatementsAsync(NpgsqlConnection connection)
+    {
+        await using var preloadCmd = new NpgsqlCommand(HarnessSqlPrefix + "SELECT current_setting('shared_preload_libraries')", connection);
+        string preload = (string)(await preloadCmd.ExecuteScalarAsync())!;
+        if (!preload.Contains("pg_stat_statements", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        try
+        {
+            await using var extCmd = new NpgsqlCommand(HarnessSqlPrefix + "CREATE EXTENSION IF NOT EXISTS pg_stat_statements", connection);
+            await extCmd.ExecuteNonQueryAsync();
+            await using var probeCmd = new NpgsqlCommand(HarnessSqlPrefix + "SELECT count(*)::bigint FROM pg_stat_statements WHERE false", connection);
+            _ = await probeCmd.ExecuteScalarAsync();
+            return true;
+        }
+        catch (PostgresException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task<long> ReadPgStatStatementCallsAsync(NpgsqlConnection connection, string databaseName)
+    {
+        await using var cmd = new NpgsqlCommand(
+            HarnessSqlPrefix + """
+            SELECT coalesce(sum(s.calls), 0)::bigint
+            FROM pg_stat_statements AS s
+            JOIN pg_database AS d ON d.oid = s.dbid
+            WHERE d.datname = $1
+              AND s.toplevel
+              AND s.query NOT LIKE '%t05-opt-harness%'
+              AND s.query NOT LIKE '%pg_notify%'
+            """,
+            connection);
+        cmd.Parameters.AddWithValue(databaseName);
+        return (long)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    private static async Task<long> ReadPgStatOpenWorkStatementCallsAsync(NpgsqlConnection connection, string databaseName)
+    {
+        await using var cmd = new NpgsqlCommand(
+            HarnessSqlPrefix + """
+            SELECT coalesce(sum(s.calls), 0)::bigint
+            FROM pg_stat_statements AS s
+            JOIN pg_database AS d ON d.oid = s.dbid
+            WHERE d.datname = $1
+              AND s.toplevel
+              AND s.query NOT LIKE '%t05-opt-harness%'
+              AND (s.query LIKE '%bifrost_allocation.open_work%' OR s.query LIKE '%bifrost_allocation.work_history%')
+            """,
+            connection);
+        cmd.Parameters.AddWithValue(databaseName);
+        return (long)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    private readonly record struct AllocationTableWriteStats(
+        long OpenWorkInserts,
+        long OpenWorkUpdates,
+        long OpenWorkDeletes,
+        long WorkHistoryInserts,
+        long WorkHistoryUpdates,
+        long WorkHistoryDeletes)
+    {
+        public long TotalWrites =>
+            this.OpenWorkInserts +
+            this.OpenWorkUpdates +
+            this.OpenWorkDeletes +
+            this.WorkHistoryInserts +
+            this.WorkHistoryUpdates +
+            this.WorkHistoryDeletes;
+    }
+
+    private sealed class PrivateAllocatorDatabase : IAsyncDisposable
+    {
+        private readonly string adminConnectionString;
+
+        private PrivateAllocatorDatabase(string adminConnectionString, string databaseName, string connectionString)
+        {
+            this.adminConnectionString = adminConnectionString;
+            this.DatabaseName = databaseName;
+            this.ConnectionString = connectionString;
+        }
+
+        public string DatabaseName { get; }
+
+        public string ConnectionString { get; }
+
+        public static async Task<PrivateAllocatorDatabase> CreateAsync(string baseConnectionString)
+        {
+            string dbName = $"bifrost_opt_{Guid.NewGuid():N}";
+            await using (var adminConn = new NpgsqlConnection(baseConnectionString))
+            {
+                await adminConn.OpenAsync();
+                await using var createCmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", adminConn);
+                await createCmd.ExecuteNonQueryAsync();
+            }
+
+            var builder = new NpgsqlConnectionStringBuilder(baseConnectionString)
+            {
+                Database = dbName,
+            };
+            return new PrivateAllocatorDatabase(baseConnectionString, dbName, builder.ConnectionString);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            using (var pooled = new NpgsqlConnection(this.ConnectionString))
+            {
+                NpgsqlConnection.ClearPool(pooled);
+            }
+
+            await using var adminConn = new NpgsqlConnection(this.adminConnectionString);
+            await adminConn.OpenAsync();
+            await using var dropCmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.DatabaseName}\" WITH (FORCE)", adminConn);
+            await dropCmd.ExecuteNonQueryAsync();
+        }
+    }
+
     private static Guid ReferenceDeliveryId(string tenant, string kind, JobKeyV1 job, string deliveryKey) =>
         new(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { tenant, kind, job.Service, job.Job, job.Version, deliveryKey })).AsSpan(0, 16));
 
@@ -1638,7 +2302,10 @@ public sealed class PostgresAllocatorOptimizationTests
 
             if (sql.Contains("SELECT g.generation, i.invocation_id", StringComparison.Ordinal))
             {
-                return new RowSpec([OidInt8, OidUuid], [[EncodeInt8(1L), EncodeUuid(this.sample.InvocationId)]], "SELECT 1");
+                if (!sql.Contains("p.virtual_policy", StringComparison.Ordinal))
+                    return new RowSpec([OidInt8, OidUuid], [[EncodeInt8(1L), EncodeUuid(this.sample.InvocationId)]], "SELECT 1");
+                return new RowSpec([OidInt8, OidUuid, OidText, OidText],
+                    [[EncodeInt8(1L), EncodeUuid(this.sample.InvocationId), EncodeText(this.sample.Pool), null]], "SELECT 1");
             }
 
             if (sql.Contains("SELECT c.lease_expires_at, c.payload", StringComparison.Ordinal))

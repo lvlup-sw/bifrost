@@ -15,6 +15,6 @@ The source generator reads a catalog, compiles the workflow and emits role artif
 
 ## Recover
 
-The standard durable path uses PostgreSQL, Marten documents and the Wolverine outbox. The [opt-in embedded kernel](../configuration/) can keep eligible runs in compact rows. Both require careful handling of effects outside the database transaction. Use a destination operation key and reconcile ambiguous results.
+The standard durable path uses PostgreSQL, Marten documents and the Wolverine outbox. The [embedded kernel](../configuration/) can keep eligible runs in compact rows. Both require careful handling of effects outside the database transaction. Use a destination operation key and reconcile ambiguous results.
 
 For the historical Basileus design, see [the 3.0 architecture record](https://github.com/lvlup-sw/bifrost/blob/c57c7055/docs/src/content/docs/reference/platform-architecture.md).

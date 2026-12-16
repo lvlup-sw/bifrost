@@ -368,7 +368,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static CompiledService Compile(bool fork = false, TimeSpan? approvalTimeout = null, bool supervisedRetry = false,
         bool terminalFirst = false, bool keyed = false, bool relaxed = false, bool approvalFirst = false, string jobName = "execute", TimeSpan? retryDelay = null, bool cancellationSuccessor = false,
-        string? dependency = null)
+        string? dependency = null, string[]? operations = null)
     {
         var definition = Service.Create("durable-proof");
         var number = new Schema<int>(Schema);
@@ -394,6 +394,7 @@ public sealed partial class WorkflowCoordinatorTests
             job.RequiresDependency(dependency);
         }
 
+        if (operations is not null) job.MeterOperations(operations);
         job.Handler("durable.execute");
         var flow = definition.Workflow("flow", 1, number);
         if (fork)
@@ -683,10 +684,11 @@ public sealed partial class WorkflowCoordinatorTests
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
-        public async Task<Guid> WaitForAsync(string hop, Func<Task<Guid?>> load)
+        public async Task<Guid> WaitForAsync(string hop, Func<Task<Guid?>> load, CancellationToken token = default)
         {
             var limit = TestTiming.Deadline(TimeSpan.FromSeconds(15));
-            using var timeout = new CancellationTokenSource(limit);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(limit);
             try
             {
                 while (true)
@@ -699,7 +701,7 @@ public sealed partial class WorkflowCoordinatorTests
                     await Task.Delay(50, timeout.Token);
                 }
             }
-            catch (OperationCanceledException exception) when (timeout.IsCancellationRequested)
+            catch (OperationCanceledException exception) when (timeout.IsCancellationRequested && !token.IsCancellationRequested)
             {
                 throw new TimeoutException($"The durable fixture did not observe {hop} within {limit.TotalSeconds:N0} seconds.", exception);
             }
@@ -724,7 +726,8 @@ public sealed partial class WorkflowCoordinatorTests
             Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customBindings = null,
             bool productionFastPath = false, Func<int, JobAttemptContext, CancellationToken, ValueTask<int>>? inProcessWorker = null,
             Func<DurableJobRoute, DurableJobRoute>? configureRoute = null, CompiledService? retainedService = null,
-            bool useWorkflowKernel = false)
+            bool useWorkflowKernel = false, bool validateScopes = false, string? operationPolicy = null,
+            Action<DurableWorkerHandlerBuilder, JobHandle<int, int>, string>? remoteOperations = null)
         {
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
@@ -739,7 +742,13 @@ public sealed partial class WorkflowCoordinatorTests
                 workerInference ?? JsonSerializer.SerializeToElement(new { }));
             var catalog = new WorkflowActivationCatalog(new WorkflowActivation(activation, compiled.Coordinator, bindings), retained is null ? [] : [retained]);
             var fault = new FaultObserver();
-            var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
+            var hostBuilder = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders());
+            if (validateScopes)
+            {
+                hostBuilder = hostBuilder.UseDefaultServiceProvider(o => o.ValidateScopes = true);
+            }
+
+            var host = hostBuilder.UseWolverine(options =>
             {
                 configureProducer?.Invoke(options.Services);
                 if (!productionFastPath)
@@ -836,9 +845,9 @@ public sealed partial class WorkflowCoordinatorTests
                     externalWork is null ? [] : [DurableExternalWorkBinding.Create(compiled.Digest,
                         new JobHandle<int, int>(new(compiled.Dispatcher.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema),
                         FixtureFairnessJson.Default.Int32, externalWork)]));
-                if (supervisedRunner is not null || inProcessWorker is not null)
+                if (supervisedRunner is not null || inProcessWorker is not null || remoteOperations is not null)
                 {
-                    if (inProcessWorker is not null)
+                    if (inProcessWorker is not null || remoteOperations is not null)
                     {
                         var handle = new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema);
                         var workers = options.Services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, FixtureFairnessJson.Default.Options);
@@ -847,7 +856,22 @@ public sealed partial class WorkflowCoordinatorTests
                             workers.Retain(retainedService.Worker, retained!.Manifest, retained.Manifest.Workers);
                         }
 
-                        workers.Bind(handle, (_, input, attempt, ct) => inProcessWorker(input, attempt, ct));
+                        if (remoteOperations is not null)
+                        {
+                            workers.WithCapabilities(new HashSet<string> { OperationDependency.Capability });
+                            remoteOperations(workers, handle, activation.Identity);
+                        }
+                        else if (operationPolicy is null)
+                        {
+                            workers.Bind(handle, (_, input, attempt, ct) => inProcessWorker!(input, attempt, ct));
+                        }
+                        else
+                        {
+                            workers.WithCapabilities(new HashSet<string> { OperationDependency.Capability })
+                                .BindResumable(handle, operationPolicy, (_, input, attempt, ct) => inProcessWorker!(input, attempt, ct),
+                                    (_, input, attempt, ct) => inProcessWorker!(input, attempt, ct));
+                        }
+
                         options.Services.AddBifrostInProcessWorker();
                     }
                     else
@@ -873,7 +897,7 @@ public sealed partial class WorkflowCoordinatorTests
                         options.Services.AddScoped(supervisorOverride);
                     }
 
-                    HostActivationCheck[] hosted = inProcessWorker is null
+                    HostActivationCheck[] hosted = inProcessWorker is null && remoteOperations is null
                         ? [Check(RoleArtifacts.Requirements(compiled.Coordinator)), Check(RoleArtifacts.Requirements(compiled.Dispatcher))]
                         : [Check(RoleArtifacts.Requirements(compiled.Coordinator)), Check(RoleArtifacts.Requirements(compiled.Dispatcher)),
                             Check(RoleArtifacts.Requirements(compiled.Worker))];
@@ -882,18 +906,11 @@ public sealed partial class WorkflowCoordinatorTests
                         hosted = [.. hosted, Check(RoleArtifacts.Requirements(retainedService.Dispatcher)), Check(RoleArtifacts.Requirements(retainedService.Worker))];
                     }
 
-                    if (useWorkflowKernel)
-                    {
-                        options.UseBifrostDurableWorkflow(
-                            connection,
-                            new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
-                            workflowOptions => workflowOptions.UseWorkflowKernel = true,
-                            hosted);
-                    }
-                    else
-                    {
-                        options.UseBifrostDurableWorkflow(connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" }, hosted);
-                    }
+                    options.UseBifrostDurableWorkflow(
+                        connection,
+                        new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
+                        workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel,
+                        hosted);
 
                     if (polling is null)
                     {
@@ -1075,6 +1092,10 @@ public sealed partial class WorkflowCoordinatorTests
     {
         private ExecutionTransaction? cut;
         private string? write;
+        private ExecutionTransaction? holdTransaction;
+        private string? holdWrite;
+        private TaskCompletionSource? reached;
+        private TaskCompletionSource? release;
 
         public void Cut(ExecutionTransaction transaction, string? afterWrite = null)
         {
@@ -1082,7 +1103,16 @@ public sealed partial class WorkflowCoordinatorTests
             this.write = afterWrite;
         }
 
-        public ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
+        public (Task Reached, Action Release) Hold(ExecutionTransaction transaction, string afterWrite)
+        {
+            this.reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            this.release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            this.holdTransaction = transaction;
+            this.holdWrite = afterWrite;
+            return (this.reached.Task, () => this.release.TrySetResult());
+        }
+
+        public async ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
         {
             bool matchingPoint = this.write is null
                 ? checkpoint.Moment == TransactionMoment.BeforeCommit
@@ -1094,7 +1124,17 @@ public sealed partial class WorkflowCoordinatorTests
                 throw new FixtureFault();
             }
 
-            return ValueTask.CompletedTask;
+            if (checkpoint.Transaction == this.holdTransaction &&
+                checkpoint.Moment == TransactionMoment.AfterWrite &&
+                checkpoint.Write == this.holdWrite)
+            {
+                var reachedTcs = this.reached!;
+                var releaseTcs = this.release!;
+                this.holdTransaction = null;
+                this.holdWrite = null;
+                reachedTcs.TrySetResult();
+                await releaseTcs.Task.WaitAsync(cancellationToken);
+            }
         }
     }
 

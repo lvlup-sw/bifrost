@@ -1,0 +1,248 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
+
+using Bifrost.Contracts;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+
+using Marten;
+using Npgsql;
+
+namespace Bifrost.Durable.Workflow;
+
+internal sealed record WorkflowBatchItem(Guid Id, string Tenant, string Actor, string Budget, string Partition,
+    Guid Group, ReceiptV1 Receipt, string InputSchema, string ResultSchema, byte[] Payload)
+{
+    public bool Pending { get; init; } = true;
+    public JobStateV1 State { get; init; } = JobStateV1.Pending;
+    public bool CancelRequested { get; init; }
+    public int Attempts { get; init; }
+    public string? Reason { get; init; }
+    public string? Value { get; init; }
+
+    internal bool Visible(RemoteJobPrincipal principal, JobKeyV1 job) =>
+        principal.TenantId == Tenant && principal.ActorId == Actor && Receipt.Job == job;
+
+    internal JobStatusV1 Status => new(1, Receipt, State, Pending ? 0 : 1);
+}
+
+internal sealed partial record WorkflowBatchGroup(Guid Id, string Budget, string Partition, string Key, BatchPolicy Policy,
+    WorkflowVisitDocument Template, ImmutableArray<Guid> Members, int Bytes, DateTimeOffset Due)
+{
+    public bool Open { get; init; } = true;
+    public BatchFlushReason? Reason { get; init; }
+    public DateTimeOffset? CheckAt { get; init; }
+    public DateTimeOffset? CleanupAt { get; init; }
+    public ImmutableArray<Guid>? Started { get; init; }
+    public bool HasReview { get; init; }
+    public bool CanReplay { get; init; }
+    public bool Settled { get; init; }
+    public Guid? Parent { get; init; }
+
+    internal WorkflowBatchGroup Seal(BatchFlushReason reason, DateTimeOffset now) =>
+        this with { Open = false, Reason = reason, CheckAt = now };
+
+    internal static string Digest(params string?[] parts) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(parts!, DurableDefaultJsonContext.Default.StringArray)));
+
+    // Lock the partition before the shared admission budget. Take just the partition for cancellation,
+    // execution and settlement. The handler runs only after the transaction commits.
+    internal static async Task<bool> LockAsync(WorkflowTransactionContext context, string key, bool wait, CancellationToken token)
+    {
+        await using var sql = new NpgsqlCommand(wait
+            ? "SELECT pg_advisory_xact_lock(hashtextextended($1, 77219))"
+            : "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 77219))", context.Transaction.Connection, context.Transaction);
+        sql.Parameters.AddWithValue(key);
+        return await sql.ExecuteScalarAsync(token) is true || wait;
+    }
+
+    internal static WorkflowVisitDocument VisitFor(WorkflowVisitDocument template, Guid id)
+    {
+        var source = template.Visit.Intent;
+        string scope = $"batch-{id:N}";
+        var intent = source with
+        {
+            Run = source.Run with { Scope = scope },
+            CursorId = id,
+            InvocationId = id,
+            Node = "batch",
+            OperationKey = scope,
+            AdmissionDeadline = DateTimeOffset.MaxValue.AddTicks(-9),
+            InputBytes = [.. JsonSerializer.SerializeToUtf8Bytes(id.ToString("N"), DurableDefaultJsonContext.Default.String)],
+        };
+        var origin = template.Origin!;
+        return template with
+        {
+            Id = id, Visit = new(intent, DispatchPhase.AwaitingAdmission),
+            Route = template.Route with { Batch = null }, Submission = null,
+            Origin = origin with { Key = origin.Key with { DeliveryKey = scope } },
+        };
+    }
+}
+
+public sealed partial class DurableStandaloneJobStore
+{
+    // A member uses its own standalone delivery scope only as a permanent deduplication fence.
+    // The group uses a distinct scope for execution. Single-job writers can never reclaim a purged member.
+    private const long BatchDeliveryFence = 2;
+
+    private static JobStartResult ReplayMember(WorkflowBatchItem prior, RemoteJobPrincipal principal, JobStartKeyV1 key,
+        JobStartV1? start = null)
+    {
+        if (!prior.Visible(principal, key.Job) || prior.Receipt.OperationKey != key.DeliveryKey)
+            return new JobStartResult.Rejected(JobStartFailure.NotFound);
+        if (start is not null && (start.InputSchema != prior.InputSchema ||
+            !JsonElement.DeepEquals(JsonElement.Parse(prior.Payload), start.Input)))
+            return new JobStartResult.Rejected(JobStartFailure.Conflict);
+        return new JobStartResult.Accepted(prior.Receipt, true);
+    }
+
+    private static async Task<JobStartResult> BufferAsync(WorkflowTransactionContext context, WorkflowVisitDocument visit,
+        BatchPolicy policy, bool canReplay, DurableBatchBinding binding, byte[] payload, PostgresJobAdmissionEffect? effect, CancellationToken token)
+    {
+        var origin = visit.Origin!;
+        var intent = visit.Visit.Intent;
+        var route = visit.Route;
+        var job = origin.Key.Job;
+        if (payload.Length > policy.MaxBytes || binding.Result != intent.ResultSchema ||
+            visit.Submission is { NotBefore: not null } or { MaximumFailures: not null } or { ReplayExpiredClaims: true })
+            throw new AdmissionRejected(JobStartFailure.InvalidRequest);
+        string projected;
+        try
+        {
+            projected = binding.Select(payload);
+        }
+        catch (JsonException)
+        {
+            throw new AdmissionRejected(JobStartFailure.InvalidRequest);
+        }
+
+        if (!BatchRules.IsKey(projected)) throw new AdmissionRejected(JobStartFailure.InvalidRequest);
+        var budget = WorkflowBatchGroup.Digest(job.Service, job.Job, job.Version.ToString(CultureInfo.InvariantCulture));
+        var operations = route.Operations?.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .SelectMany(pair => new[] { pair.Key, pair.Value.Key }).ToArray() ?? [];
+        var partition = WorkflowBatchGroup.Digest(budget, intent.Run.Tenant, origin.Actor, intent.Run.GraphDigest, intent.Run.ActivationId,
+            route.Pool, route.Dependency, WorkflowBatchGroup.Digest(operations), route.WorkClass?.ToString(), visit.FairnessKey, projected);
+        await WorkflowBatchGroup.LockAsync(context, partition, true, token);
+        await WorkflowBatchGroup.LockAsync(context, budget, true, token);
+        var db = context.Documents;
+        var now = await DurableCoordinator.DatabaseNowAsync(context, token);
+        if (intent.AdmissionDeadline <= now) throw new AdmissionRejected(JobStartFailure.Expired);
+        if (await db.Query<WorkflowBatchItem>().CountAsync(item => item.Budget == budget && item.Pending, token) >= binding.Pending ||
+            await db.Query<WorkflowBatchItem>().CountAsync(item => item.Partition == partition && item.Pending, token) >= binding.PendingPerKey)
+            throw new AdmissionRejected(JobStartFailure.Full);
+        var open = await db.Query<WorkflowBatchGroup>().SingleOrDefaultAsync(group => group.Partition == partition && group.Open, token);
+        if (open is not null && BatchRules.Before(policy, open.Due, now, open.Bytes, payload.Length) is { } before)
+        {
+            db.Store(open.Seal(before, now));
+            open = null;
+        }
+
+        if (open is null)
+        {
+            var id = Guid.NewGuid();
+            var due = DurableDispatchRoutes.CeilingMicrosecond(now.Add(policy.MaxAge));
+            open = new(id, budget, partition, projected, policy, WorkflowBatchGroup.VisitFor(visit, id), [], 0, due) { CheckAt = due, CanReplay = canReplay };
+        }
+
+        var receipt = new ReceiptV1(1, job, intent.Run.Tenant, visit.Id.ToString("N"), origin.Key.DeliveryKey, visit.Id.ToString("N"),
+            1, now, intent.AdmissionDeadline);
+        var member = new WorkflowBatchItem(visit.Id, intent.Run.Tenant, origin.Actor, budget, partition, open.Id, receipt,
+            intent.InputSchema, intent.ResultSchema, payload);
+        var updated = open with { Members = open.Members.Add(member.Id), Bytes = checked(open.Bytes + payload.Length) };
+        if (BatchRules.After(policy, updated.Members.Length, updated.Bytes) is { } after) updated = updated.Seal(after, now);
+        db.Store(updated);
+        db.Insert(member);
+        if (effect is not null && await effect(context.Transaction, receipt, token) is { } rejected)
+            throw new AdmissionRejected(rejected);
+        await context.ObserveWriteAsync("batch-buffered", token);
+        return new JobStartResult.Accepted(receipt, false);
+    }
+
+    internal async Task<int> FlushBatchesAsync(int limit, CancellationToken token)
+    {
+        await using var read = documents.QuerySession();
+        await using var clock = database.CreateCommand("SELECT clock_timestamp()");
+        var observed = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(token))!);
+        var supported = activations.Activations.Select(entry => entry.Manifest.Identity).ToArray();
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        var query = read.Query<WorkflowBatchGroup>().Where(group => group.CheckAt <= observed &&
+            supported.Contains(group.Template.Visit.Intent.Run.ActivationId!))
+            .OrderBy(group => group.CheckAt).ThenBy(group => group.Id);
+        int issued = 0;
+        int skipped = 0;
+        int attempted = 0;
+        while (attempted < limit)
+        {
+            var size = limit - attempted;
+            var due = await query.Skip(skipped).Take(size).ToListAsync(token);
+            if (due.Count == 0) break;
+            foreach (var candidate in due)
+            {
+                var intent = candidate.Template.Visit.Intent;
+                if (activations.Find(intent.Run.ActivationId!) is null || routes.Find(intent.Run.GraphDigest, intent.Job)?.Batch is null)
+                {
+                    ++skipped;
+                    continue;
+                }
+
+                try
+                {
+                    if (await TryFlushAsync(candidate)) ++issued;
+                    else ++skipped;
+                    ++attempted;
+                }
+                catch (RecoveryGateException error) when (error.ScopeQuarantined)
+                {
+                    ++skipped;
+                }
+            }
+
+            if (due.Count < size) break;
+        }
+
+        await this.CleanupBatchesAsync(observed, limit, token);
+        return issued;
+
+        Task<bool> TryFlushAsync(WorkflowBatchGroup candidate)
+        {
+            var intent = candidate.Template.Visit.Intent;
+            return transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, candidate.Id, null,
+                new RecoveryScope(intent.Run.Tenant, intent.Run.Scope), async (context, ct) =>
+                {
+                    if (!await WorkflowBatchGroup.LockAsync(context, candidate.Partition, false, ct)) return false;
+                    var group = await context.Documents.LoadAsync<WorkflowBatchGroup>(candidate.Id, ct);
+                    var now = await DurableCoordinator.DatabaseNowAsync(context, ct);
+                    if (group?.CheckAt is not { } check || check > now) return false;
+                    if (group.Open) group = group.Seal(BatchFlushReason.Age, now);
+                    var visit = group.Template;
+                    var generation = await allocator.AdvanceGenerationAsync(context.Transaction, intent.Run.Tenant, intent.Run.Scope, 1, ct);
+                    if (!generation.Active) throw new InvalidOperationException("A batch dispatch generation was superseded.");
+                    var recorded = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
+                        visit.Route.Pending, visit.Route.Priority, visit.Route.Limits, ct, adoptExisting: false);
+                    if (recorded == IntentStatus.PendingOverloaded)
+                    {
+                        context.Documents.Store(group with { CheckAt = now.AddMilliseconds(250) });
+                        return false;
+                    }
+
+                    if (recorded != IntentStatus.Recorded) throw new InvalidOperationException("A batch requires a unique allocator intent.");
+                    context.Documents.Store(group with { CheckAt = null });
+                    var wake = new DurableAdmissionMessage(intent.Address);
+                    var admission = await dispatcher.AdmitCoreAsync(context, wake, null, ct, visit with { PendingReserved = true },
+                        grantNext: visit.Route.Limits.Capacity is not null);
+                    if (admission.Status is not (AdmissionStatus.Accepted or AdmissionStatus.Full))
+                        throw new InvalidOperationException($"Unexpected batch admission status {admission.Status}.");
+                    context.StagePoolWake(visit.Route.Pool);
+                    if (admission.Status == AdmissionStatus.Accepted) await context.SendTracedAsync(wake);
+                    await context.ObserveWriteAsync("batch-dispatched", ct);
+                    return true;
+                }, token);
+        }
+    }
+}

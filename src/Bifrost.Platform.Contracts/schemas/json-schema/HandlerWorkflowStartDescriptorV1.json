@@ -1,0 +1,99 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "HandlerWorkflowStartDescriptorV1.json",
+    "type": "object",
+    "properties": {
+        "workflowName": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Target workflow name."
+        },
+        "workflowVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Target workflow version (`>= 1`)."
+        },
+        "stateSchemaId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Expected portable initial state schema identifier (`StateEnvelopeV1.schemaId`)."
+        },
+        "stateSchemaVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Expected initial state schema version (`>= 1`); mismatches fall back to `bindings:evaluate`."
+        },
+        "entryNode": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Initial `Dispatch` node key entered at revision `1`."
+        },
+        "jobName": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Target catalog job name dispatched by `entryNode`."
+        },
+        "jobVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Target catalog job version (`>= 1`)."
+        },
+        "requestSchemaId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Portable schema identifier for the projected job input (`TRequest`)."
+        },
+        "operationKey": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Operation key staged for the initial entry dispatch."
+        },
+        "inputJsonPointer": {
+            "type": "string",
+            "pattern": "^(/([^/~]|~[01])*)*$",
+            "description": "Optional RFC 6901 JSON Pointer projecting `TRequest` from `InitialState.payload` (`\"\"` selects root)."
+        },
+        "constantInput": {
+            "description": "Optional static JSON request payload used when `inputJsonPointer` is omitted."
+        },
+        "fairnessKeyJsonPointer": {
+            "type": "string",
+            "pattern": "^(/([^/~]|~[01])*)*$",
+            "description": "Optional RFC 6901 JSON Pointer extracting a fairness key string from `InitialState.payload`."
+        },
+        "pool": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Optional target worker pool override."
+        },
+        "defaultDeadlineSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Optional default step deadline in seconds from start evaluation (`>= 1`; defaults to 3600)."
+        }
+    },
+    "required": [
+        "workflowName",
+        "workflowVersion",
+        "stateSchemaId",
+        "stateSchemaVersion",
+        "entryNode",
+        "jobName",
+        "jobVersion",
+        "requestSchemaId",
+        "operationKey"
+    ],
+    "description": "Optional `B3-lite` zero-hop workflow start descriptor advertised in\n`HandlerDiscoveryManifestV1`, enabling `Bifrost.Server` to synthesize the initial\n`Revision 0 -> entryNode` `SpeculativeContinuationV1` in-process without a\n`POST /bifrost/v1/bindings:evaluate` round trip when `InitialState` matches\n`(stateSchemaId, stateSchemaVersion)`.",
+    "additionalProperties": true
+}

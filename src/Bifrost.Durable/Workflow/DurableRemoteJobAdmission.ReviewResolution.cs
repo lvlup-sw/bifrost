@@ -132,7 +132,9 @@ internal sealed partial class DurableRemoteJobAdmission
 
         var latestLaunch = await context.Documents.Query<WorkflowSupervisorLaunch>().Where(launch => launch.WorkId == workId)
             .OrderByDescending(launch => launch.Number).FirstOrDefaultAsync(cancellationToken);
-        if (latestLaunch is not null && latestLaunch.Phase != SupervisorLaunchPhase.Closed)
+        if ((latestLaunch is not null && latestLaunch.Phase != SupervisorLaunchPhase.Closed) ||
+            (latestLaunch?.Metered == true && await context.Documents.Query<WorkflowOperation>()
+                .AnyAsync(item => item.WorkId == workId && item.Holding, cancellationToken)))
         {
             return new(RemoteJobWorkReviewResolutionStatus.Conflict);
         }

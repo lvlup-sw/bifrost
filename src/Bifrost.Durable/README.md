@@ -54,7 +54,16 @@ options.UseBifrostDurableWorkflow(
 
 To use a data source that is built elsewhere, such as one from `AddNpgsqlDataSource` or Aspire, pass a factory instead: `services => services.GetRequiredKeyedService<NpgsqlDataSource>("workflows")`. Bifrost applies no defaults to that data source.
 
-The defaults are `No Reset On Close=true` and auto-prepare of 64 statements after 2 uses. A value that the connection string sets is kept. Since 4.2.0, an explicit `No Reset On Close=true` does not turn auto-prepare off. Behind a transaction-pooling proxy, such as PgBouncer in transaction mode, set `Max Auto Prepare=0` in the connection string. The callback runs once. The wake listener gets its own unpooled connection from the same configured builder.
+The defaults are `No Reset On Close=true` and auto-prepare of 64 statements after 2 uses. A value that the connection string sets is kept. Since 4.2.0, an explicit `No Reset On Close=true` does not turn auto-prepare off. The callback runs once. The wake listener gets its own unpooled connection from the same configured builder.
+
+### Direct PostgreSQL session requirement
+
+Durable Bifrost hosts require a **direct PostgreSQL session connection** (typically port 5432). Do **not** point a durable host at a transaction pooler such as Cloudflare Hyperdrive, PgBouncer in transaction mode, or PlanetScale's pooled PgBouncer port (6432):
+
+- **Pool wakeups:** `PostgresWakeNotifier` uses `LISTEN bifrost_pool_wake` on an unpooled session (this can be disabled via `PostgresWorkDispatcher.EnableListenNotifyWake` or replaced with another `IPoolWakeNotifier` such as Redis).
+- **Wolverine queues and advisory locks:** Even if Bifrost's own `LISTEN` wakes are disabled, Wolverine PostgreSQL queues still require a non-multiplexed session for `LISTEN wolverine_queue_wakeup` and session-level advisory locks (`pg_advisory_lock` / `pg_advisory_unlock`) on its dedicated advisory-lock connection. Transaction poolers break `LISTEN` delivery and can leave session advisory locks stuck on pooled backend connections.
+- **Startup preflight:** `DurableSchemaPreflight` runs a `LISTEN`/`NOTIFY` self-check at host startup and fails fast with a clear error when `LISTEN` does not deliver.
+- **Edge Workers:** A separate Worker (for example on Cloudflare Workers) can still use Hyperdrive for its own application data and interact with Bifrost through Bifrost's HTTP endpoints.
 
 Pass the compiled dispatcher manifests for the active and retained graphs to `DurableDispatchRoutes`. If a job declares `KeepReceiptsFor`, the route must meet that minimum at PostgreSQL precision. Leave `AllocationLimits.ReceiptRetention` unset to retain the receipt indefinitely. Scheduled routes use the same validation.
 
