@@ -18,7 +18,7 @@ const csv = 'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/ben
       <p>We randomized the order of engines in each of five rounds. Each median uses the five measurements for one engine and workload. Latency medians summarize per-round percentiles.</p>
       <dl>
         <dt>Host</dt><dd>Intel Xeon Platinum 8573C on Azure. We pinned storage to two vCPUs and workers to two more.</dd>
-        <dt>Bifrost</dt><dd>Commit <a href="https://github.com/lvlup-sw/bifrost/commit/b1e00f21">b1e00f21</a>.
+        <dt>Bifrost</dt><dd>Commit <a href="https://github.com/lvlup-sw/bifrost/commit/7559ec93">7559ec93</a>.
           The embedded host used the shared workflow kernel. Bifrost.Server called handlers over HTTP/2.</dd>
         <dt>Concurrency</dt><dd>Bifrost allowed 128 workflows in flight. Embedded job drains allowed 64 jobs in flight and Bifrost.Server allowed 128.
           Restate and DBOS used no in-flight limit for workflows or unkeyed jobs and a limit of 128 for keyed jobs.</dd>
