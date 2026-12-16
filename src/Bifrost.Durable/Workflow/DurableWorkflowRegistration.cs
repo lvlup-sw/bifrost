@@ -207,7 +207,6 @@ public static class DurableWorkflowRegistration
         useStorage(options);
         bool useWorkflowKernel = configuredWorkflowOptions?.UseWorkflowKernel ?? true;
         if (useWorkflowKernel
-            && roles.Any(role => role.Role == ServiceRole.Dispatcher)
             && roles.Any(role => role.Role == ServiceRole.Coordinator))
         {
             DurableSchemaPreflight.Register(options.Services, "workflow");
@@ -271,7 +270,6 @@ public static class DurableWorkflowRegistration
         }
 
         if (useWorkflowKernel
-            && roles.Any(role => role.Role == ServiceRole.Dispatcher)
             && roles.Any(role => role.Role == ServiceRole.Coordinator))
         {
             options.Services.TryAddSingleton<EmbeddedWorkflowKernelService>();

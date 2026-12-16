@@ -170,6 +170,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         """;
 
     private readonly HostActivationCheck[] dispatcherRoles = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
+    private readonly HostActivationCheck[] coordinatorRoles = registrations.Where(role => role.Role == ServiceRole.Coordinator).ToArray();
     private readonly ConcurrentDictionary<string, EmbeddedPoolKernel> poolKernels = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string ActivationId, VersionedKey Workflow), KernelGraphEligibility> eligibilityCache = new();
     private readonly ConcurrentDictionary<VersionedKey, ScopeModeTracker> scopeModeTrackers = new();
@@ -178,6 +179,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private readonly SemaphoreSlim sweepGate = new(1, 1);
     private long nextExecutionId;
     private int pendingTimerResweep;
+    private string? controlPoolName;
 
     private NpgsqlDataSource? dataSource;
     private IDocumentStore? documentStore;
@@ -195,6 +197,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     internal bool IsReady => this.isReady;
 
     internal TimeProvider Clock => clock;
+
+    internal void CancelActiveLease(Guid workId)
+    {
+        if (this.activeLeases.TryGetValue(workId, out var lease))
+        {
+            lease.Cancel();
+        }
+    }
 
     internal void TriggerTimedPoolSweep(string pool)
     {
@@ -214,19 +224,20 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     {
         var workflowOptions = rootServices.GetService<DurableWorkflowOptions>();
         if (workflowOptions?.UseWorkflowKernel != true ||
-            this.dispatcherRoles.Length == 0 ||
+            (this.dispatcherRoles.Length == 0 && this.coordinatorRoles.Length == 0) ||
             rootServices.GetService<RecoveryRuntimeSession>() is not null ||
             rootServices.GetService<ITransactionObserver>() is not null ||
             (rootServices.GetService<WorkflowHistoryRecorder>() is not null && !workflowOptions.ExplicitUseWorkflowKernel) ||
-            rootServices.GetService<IStepExecutor>() is not { } resolvedExecutor ||
-            rootServices.GetService<IDurableResultReader>() is not { } resolvedReader ||
-            rootServices.GetService<DurableDispatchRoutes>() is not { } resolvedRoutes ||
             rootServices.GetService<WorkflowActivationCatalog>() is not { } resolvedActivations ||
-            rootServices.GetService<IDocumentStore>() is not { } resolvedDocuments ||
-            rootServices.GetService<DirectStepExecutionHub>() is not { } directHub)
+            rootServices.GetService<IDocumentStore>() is not { } resolvedDocuments)
         {
             return;
         }
+
+        var resolvedExecutor = rootServices.GetService<IStepExecutor>();
+        var resolvedReader = rootServices.GetService<IDurableResultReader>();
+        var resolvedRoutes = rootServices.GetService<DurableDispatchRoutes>();
+        var directHub = rootServices.GetService<DirectStepExecutionHub>();
 
         var explicitOptions = rootServices.GetService<StepExecutionOptions>();
         var pollingPolicy = rootServices.GetService<SupervisorPollingPolicy>();
@@ -235,19 +246,23 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return;
         }
 
-        var graphs = this.dispatcherRoles.Select(role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
         var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();
         bool hasCustomReconciler = DurableDispatchRoutes.HasCustomWorkerEffectReconciler(rootServices);
-        string[] directPools = resolvedRoutes.DirectPoolsFor(
-            graphs,
-            customLaunchers,
-            recoveryEnabled: false,
-            resolvedActivations,
-            hasCustomReconciler,
-            kernelTimedRetries: true);
-        if (directPools.Length == 0)
+        string[] directPools = [];
+        if (this.dispatcherRoles.Length > 0 &&
+            resolvedRoutes is not null &&
+            resolvedExecutor is not null &&
+            resolvedReader is not null &&
+            directHub is not null)
         {
-            return;
+            var graphs = this.dispatcherRoles.Select(role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
+            directPools = resolvedRoutes.DirectPoolsFor(
+                graphs,
+                customLaunchers,
+                recoveryEnabled: false,
+                resolvedActivations,
+                hasCustomReconciler,
+                kernelTimedRetries: true);
         }
 
         var supervisorLimits = rootServices.GetService<SupervisorLimits>();
@@ -278,7 +293,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         foreach (string pool in directPools)
         {
-            if (resolvedRoutes.GetBatchLimits(pool) is not { } allocLimits ||
+            if (resolvedRoutes!.GetBatchLimits(pool) is not { } allocLimits ||
                 resolvedRoutes.GetUniformPendingLimits(pool) is not { } pendingLimits ||
                 allocLimits.Capacity is not null || allocLimits.FirstInFirstOut ||
                 allocLimits.RelaxedPriority is not null ||
@@ -289,33 +304,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 continue;
             }
 
-            string expectedPolicy = allocLimits.OrderingIdentity ?? string.Empty;
-            bool poolCompatible = false;
-            await using (var seedCmd = new NpgsqlCommand(SeedPoolSql, conn))
-            {
-                seedCmd.Parameters.AddWithValue(pool);
-                seedCmd.Parameters.AddWithValue(pendingLimits.Pool);
-                seedCmd.Parameters.AddWithValue(pendingLimits.PerTenant);
-                seedCmd.Parameters.AddWithValue(expectedPolicy);
-                await using var seedReader = await seedCmd.ExecuteReaderAsync(cancellationToken);
-                if (await seedReader.ReadAsync(cancellationToken))
-                {
-                    int? actualCap = await seedReader.IsDBNullAsync(0, cancellationToken) ? null : seedReader.GetInt32(0);
-                    int? actualTenantCap = await seedReader.IsDBNullAsync(1, cancellationToken) ? null : seedReader.GetInt32(1);
-                    string actualPolicy = seedReader.GetString(2);
-                    int relaxedVersion = seedReader.GetInt32(3);
-                    int fairnessPending = seedReader.GetInt32(4);
-                    int fairnessConcurrency = seedReader.GetInt32(5);
-                    poolCompatible = actualCap == pendingLimits.Pool &&
-                        actualTenantCap == pendingLimits.PerTenant &&
-                        string.Equals(actualPolicy, expectedPolicy, StringComparison.Ordinal) &&
-                        relaxedVersion == 0 &&
-                        fairnessPending == 0 &&
-                        fairnessConcurrency == 0;
-                }
-            }
-
-            if (!poolCompatible)
+            if (!await TrySeedKernelPoolAsync(conn, pool, pendingLimits, allocLimits, cancellationToken))
             {
                 LogIncompatiblePoolConfig(logger, pool);
                 continue;
@@ -323,7 +312,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
             int poolCeiling = resolvedRoutes.GetPoolCeiling(pool) ?? configuredMaxInFlight;
             int maxPoolInFlight = Math.Max(1, Math.Min(configuredMaxInFlight, poolCeiling));
-            _ = directHub.RegisterPool(pool, this.leaseDuration);
+            _ = directHub!.RegisterPool(pool, this.leaseDuration);
             var slotTracker = directHub.GetOrCreateSlotTracker(pool, maxPoolInFlight);
             var poolKernel = new EmbeddedPoolKernel(
                 this,
@@ -338,7 +327,74 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.poolKernels[pool] = poolKernel;
         }
 
+        if (this.coordinatorRoles.Length > 0 || !this.poolKernels.IsEmpty)
+        {
+            string ctrlPool = $"__kernel_ctrl:{serviceSchema}";
+            int ctrlCap = Math.Max(128, configuredMaxInFlight);
+            var ctrlPending = new WorkflowPendingLimits { Pool = 65_536, PerTenant = 65_536 };
+            var ctrlLimits = new AllocationLimits { Pool = ctrlCap, PerTenant = ctrlCap };
+            if (await TrySeedKernelPoolAsync(conn, ctrlPool, ctrlPending, ctrlLimits, cancellationToken))
+            {
+                DirectPoolSlotTracker ctrlTracker;
+                if (directHub is not null)
+                {
+                    _ = directHub.RegisterPool(ctrlPool, this.leaseDuration);
+                    ctrlTracker = directHub.GetOrCreateSlotTracker(ctrlPool, ctrlCap);
+                }
+                else
+                {
+                    ctrlTracker = new DirectPoolSlotTracker(ctrlCap);
+                }
+
+                var ctrlKernel = new EmbeddedPoolKernel(
+                    this,
+                    resolvedDataSource,
+                    ctrlPool,
+                    serviceSchema,
+                    this.leaseDuration,
+                    ctrlPending,
+                    ctrlLimits,
+                    ctrlTracker);
+                ctrlKernel.RegisterPool(ctrlPool, ctrlPending, ctrlLimits);
+                this.poolKernels[ctrlPool] = ctrlKernel;
+                this.controlPoolName = ctrlPool;
+            }
+        }
+
         this.isReady = !this.poolKernels.IsEmpty;
+    }
+
+    private static async ValueTask<bool> TrySeedKernelPoolAsync(
+        NpgsqlConnection conn,
+        string pool,
+        WorkflowPendingLimits pendingLimits,
+        AllocationLimits allocLimits,
+        CancellationToken cancellationToken)
+    {
+        string expectedPolicy = allocLimits.OrderingIdentity ?? string.Empty;
+        await using var seedCmd = new NpgsqlCommand(SeedPoolSql, conn);
+        seedCmd.Parameters.AddWithValue(pool);
+        seedCmd.Parameters.AddWithValue(pendingLimits.Pool);
+        seedCmd.Parameters.AddWithValue(pendingLimits.PerTenant);
+        seedCmd.Parameters.AddWithValue(expectedPolicy);
+        await using var seedReader = await seedCmd.ExecuteReaderAsync(cancellationToken);
+        if (!await seedReader.ReadAsync(cancellationToken))
+        {
+            return false;
+        }
+
+        int? actualCap = await seedReader.IsDBNullAsync(0, cancellationToken) ? null : seedReader.GetInt32(0);
+        int? actualTenantCap = await seedReader.IsDBNullAsync(1, cancellationToken) ? null : seedReader.GetInt32(1);
+        string actualPolicy = seedReader.GetString(2);
+        int relaxedVersion = seedReader.GetInt32(3);
+        int fairnessPending = seedReader.GetInt32(4);
+        int fairnessConcurrency = seedReader.GetInt32(5);
+        return actualCap == pendingLimits.Pool &&
+            actualTenantCap == pendingLimits.PerTenant &&
+            string.Equals(actualPolicy, expectedPolicy, StringComparison.Ordinal) &&
+            relaxedVersion == 0 &&
+            fairnessPending == 0 &&
+            fairnessConcurrency == 0;
     }
 
     public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -414,17 +470,16 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private KernelGraphEligibility ComputeGraphEligibility(WorkflowActivation activation, VersionedKey workflowKey)
     {
         var ineligible = new KernelGraphEligibility(false, string.Empty, default, new AllocationLimits { Pool = 1, PerTenant = 1 });
-        if (!this.isReady || this.routes is null || this.activations is null || activation.FindWorkflow(workflowKey) is not { } table)
+        if (!this.isReady || this.activations is null || activation.FindWorkflow(workflowKey) is not { } table)
         {
             return ineligible;
         }
 
         string graphDigest = activation.Manifest.GraphDigest;
         var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();
-        string? sharedPool = null;
-        PoolWorkClass? sharedAllocationClass = null;
-        WorkflowPendingLimits sharedPending = default;
-        AllocationLimits? sharedLimits = null;
+        string? primaryPool = null;
+        WorkflowPendingLimits primaryPending = default;
+        AllocationLimits? primaryLimits = null;
 
         var visited = new HashSet<string>(StringComparer.Ordinal);
         var queue = new Queue<string>();
@@ -478,31 +533,24 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     break;
 
                 case NodeKind.Dispatch:
-                    if (node.Dispatch is not { } dispatch ||
+                    if (this.routes is null ||
+                        this.stepExecutor is null ||
+                        this.resultReader is null ||
+                        node.Dispatch is not { } dispatch ||
                         node.Compensation is not null ||
                         this.routes.HasSpecialBindings(graphDigest, dispatch.Job) ||
                         this.routes.Find(graphDigest, dispatch.Job) is not { } route ||
-                        this.routes.RequiresSupervision((graphDigest, dispatch.Job), route, customLaunchers, this.activations, this.customEffectReconciler, kernelTimedRetries: true))
+                        this.routes.RequiresSupervision((graphDigest, dispatch.Job), route, customLaunchers, this.activations, this.customEffectReconciler, kernelTimedRetries: true) ||
+                        !this.poolKernels.TryGetValue(route.Pool, out var routePoolKernel))
                     {
                         return ineligible;
                     }
 
-                    if (sharedPool is null)
+                    if (primaryPool is null)
                     {
-                        if (!this.poolKernels.TryGetValue(route.Pool, out var poolKernel))
-                        {
-                            return ineligible;
-                        }
-
-                        sharedPool = route.Pool;
-                        sharedAllocationClass = route.AllocationClass;
-                        sharedPending = poolKernel.ConfiguredPendingLimits;
-                        sharedLimits = poolKernel.ConfiguredAllocationLimits;
-                    }
-                    else if (!string.Equals(sharedPool, route.Pool, StringComparison.Ordinal) ||
-                             sharedAllocationClass != route.AllocationClass)
-                    {
-                        return ineligible;
+                        primaryPool = route.Pool;
+                        primaryPending = routePoolKernel.ConfiguredPendingLimits;
+                        primaryLimits = routePoolKernel.ConfiguredAllocationLimits;
                     }
 
                     foreach (var edge in node.Edges)
@@ -512,7 +560,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                             continue;
                         }
 
-                        if (edge.Kind is not (EdgeKind.Success or EdgeKind.Failure))
+                        if (edge.Kind is not (EdgeKind.Success or EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded))
                         {
                             if (edge.Target is { } nonSuccessTarget &&
                                 (!table.Nodes.TryGetValue(nonSuccessTarget, out var targetNode) ||
@@ -543,15 +591,20 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             }
         }
 
-        if (sharedPool is null)
+        if (primaryPool is null)
         {
+            if (this.controlPoolName is { } ctrlName && this.poolKernels.TryGetValue(ctrlName, out var ctrlKernel))
+            {
+                return new KernelGraphEligibility(true, ctrlKernel.PoolName, ctrlKernel.ConfiguredPendingLimits, ctrlKernel.ConfiguredAllocationLimits);
+            }
+
             var firstKernel = this.poolKernels.Values.FirstOrDefault();
             return firstKernel is null
                 ? ineligible
                 : new KernelGraphEligibility(true, firstKernel.PoolName, firstKernel.ConfiguredPendingLimits, firstKernel.ConfiguredAllocationLimits);
         }
 
-        return new KernelGraphEligibility(true, sharedPool, sharedPending, sharedLimits!.Value);
+        return new KernelGraphEligibility(true, primaryPool, primaryPending, primaryLimits!.Value);
     }
 
     internal void NotifyRunCancelled(WorkflowRunIdentity run)
@@ -890,7 +943,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     private async Task DrainDueSleepsOnPoolAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
     {
-        if (this.activations is null || this.routes is null)
+        if (this.activations is null)
         {
             return;
         }
@@ -918,7 +971,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
                 if (transition.HasDispatch && transition.NextNode is not null)
                 {
-                    bool reservedSlot = poolKernel.SlotTracker.TryReserve(1) == 1;
+                    var targetKernel = transition.TargetPool is { } tp && this.TryGetPoolKernel(tp, out var tk)
+                        ? tk
+                        : poolKernel;
+                    bool reservedSlot = targetKernel.SlotTracker.TryReserve(1) == 1;
                     Guid workId = Guid.CreateVersion7();
                     Guid leaseId = Guid.CreateVersion7();
                     Guid effectId = Guid.CreateVersion7();
@@ -927,7 +983,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     bool dispatchedNow = false;
                     try
                     {
-                        var outcome = await poolKernel.AdvanceWaitingRunAsync(
+                        var outcome = await targetKernel.AdvanceWaitingRunAsync(
                             due.Tenant,
                             due.Run,
                             due.Revision,
@@ -937,15 +993,15 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                             transition.StateJson,
                             transition.LoopsJson,
                             transition.StagedJson,
-                            poolKernel.PoolName,
+                            targetKernel.PoolName,
                             invocationId,
                             wakeAtUtc: null,
                             canDirect: true,
                             allowDirectLease: reservedSlot,
                             workId,
                             leaseId,
-                            poolKernel.ConfiguredPendingLimits,
-                            poolKernel.ConfiguredAllocationLimits,
+                            targetKernel.ConfiguredPendingLimits,
+                            targetKernel.ConfiguredAllocationLimits,
                             cancellationToken);
                         if (outcome.Applied && outcome.Admitted && reservedSlot && outcome.TakenAt is { } takenAt && outcome.ExpiresAt is { } expiresAt)
                         {
@@ -956,14 +1012,18 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                                 ResidentPayload = payload,
                                 KernelLease = true,
                             };
-                            dispatchedNow = poolKernel.DispatchWithAlreadyReservedSlot(grant);
+                            dispatchedNow = targetKernel.DispatchWithAlreadyReservedSlot(grant);
+                        }
+                        else if (outcome.Applied && !outcome.Admitted && !ReferenceEquals(targetKernel, poolKernel))
+                        {
+                            this.TriggerTimedPoolSweep(targetKernel.PoolName);
                         }
                     }
                     finally
                     {
                         if (reservedSlot && !dispatchedNow)
                         {
-                            poolKernel.SlotTracker.Release(1);
+                            targetKernel.SlotTracker.Release(1);
                         }
                     }
 
@@ -1175,11 +1235,13 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     }
 
     private async Task RunKernelGrantAsync(
-        EmbeddedPoolKernel poolKernel,
-        AllocatedWorkGrant rootGrant,
+        EmbeddedPoolKernel initialPoolKernel,
+        AllocatedWorkGrant initialRootGrant,
         long executionId,
         CancellationToken stoppingToken)
     {
+        EmbeddedPoolKernel poolKernel = initialPoolKernel;
+        AllocatedWorkGrant rootGrant = initialRootGrant;
         bool localSlotOwned = true;
         var currentGrant = rootGrant;
         var currentLease = rootGrant.Lease!;
@@ -1211,6 +1273,19 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
                 if (trackedLease is null)
                 {
+                    trackedLease = new ActiveKernelLease(
+                        currentGrant.Tenant,
+                        kernelRun.WorkflowName,
+                        kernelRun.WorkflowVersion,
+                        kernelRun.Scope,
+                        currentGrant.WorkId,
+                        currentLease.LeaseId,
+                        leaseCts);
+                    this.activeLeases[currentGrant.WorkId] = trackedLease;
+                }
+                else if (trackedLease.WorkId != currentGrant.WorkId)
+                {
+                    this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveKernelLease>(trackedLease.WorkId, trackedLease));
                     trackedLease = new ActiveKernelLease(
                         currentGrant.Tenant,
                         kernelRun.WorkflowName,
@@ -1411,6 +1486,46 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
                 if (transition.HasDispatch && transition.NextNode is not null)
                 {
+                    string nextPoolName = transition.TargetPool ?? poolKernel.PoolName;
+                    if (!string.Equals(nextPoolName, poolKernel.PoolName, StringComparison.Ordinal) &&
+                        this.TryGetPoolKernel(nextPoolName, out var targetPoolKernel))
+                    {
+                        trackedLease.InTransition = true;
+                        var (crossApplied, crossNext) = await this.TryCrossPoolStepHandoffAsync(
+                            poolKernel,
+                            targetPoolKernel,
+                            rootGrant.DirectSingleSlotRunToken,
+                            currentGrant,
+                            currentLease,
+                            kernelRun,
+                            transition,
+                            stoppingToken);
+                        if (!crossApplied)
+                        {
+                            trackedLease.InTransition = false;
+                            await this.HandleFencedKernelTransitionAsync(poolKernel, currentGrant, currentLease, kernelRun, stoppingToken);
+                            return;
+                        }
+
+                        var releasedPool = poolKernel;
+                        releasedPool.SlotTracker.Release(1);
+                        this.TriggerTimedPoolSweep(releasedPool.PoolName);
+                        if (crossNext is null)
+                        {
+                            localSlotOwned = false;
+                            targetPoolKernel.RecordQueuedWaiterAdded();
+                            this.TriggerTimedPoolSweep(targetPoolKernel.PoolName);
+                            return;
+                        }
+
+                        poolKernel = targetPoolKernel;
+                        rootGrant = crossNext.NextGrant;
+                        currentGrant = crossNext.NextGrant;
+                        currentLease = crossNext.NextLease;
+                        currentGrant.ResidentPayload = crossNext.NextPayload;
+                        continue;
+                    }
+
                     trackedLease.InTransition = true;
                     var next = await poolKernel.EnqueueFusedStepHandoffAsync(
                         currentGrant,
@@ -1521,6 +1636,238 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             }
 
             this.runningTasks.TryRemove(executionId, out _);
+        }
+    }
+
+    private const string CrossPoolHandoffSql = """
+        WITH timing AS MATERIALIZED (
+            SELECT clock_timestamp() AS now
+        ),
+        locked_run AS MATERIALIZED (
+            SELECT wr.ctid AS tid, wr.run_id
+            FROM bifrost_server.workflow_run AS wr
+            WHERE wr.tenant = $1
+              AND wr.workflow_name = $2
+              AND wr.workflow_version = $3
+              AND wr.scope = $4
+              AND wr.generation = $5
+              AND wr.revision = $6
+              AND wr.status = 'Running'
+              AND wr.active_work_id = $7
+              AND wr.lease_id = $8
+              AND wr.lease_expires_at > clock_timestamp()
+              AND EXISTS (
+                  SELECT 1
+                  FROM bifrost_allocation.generation AS g
+                  WHERE g.tenant = wr.tenant
+                    AND g.scope = wr.scope
+                    AND g.generation = $5)
+            FOR NO KEY UPDATE
+        ),
+        freed_source AS MATERIALIZED (
+            DELETE FROM bifrost_server.workflow_slot AS s
+            USING locked_run AS lr
+            WHERE s.tenant = $1
+              AND s.work_id = $7
+              AND s.pool = $14
+            RETURNING s.pool, s.tenant
+        ),
+        lower_source AS MATERIALIZED (
+            SELECT bifrost_server.lower_pool_counts_v1(
+                array_agg(fs.pool),
+                array_agg(fs.tenant)) AS ok
+            FROM freed_source AS fs
+            HAVING count(*) > 0
+        ),
+        target_admission AS MATERIALIZED (
+            SELECT (
+                $16
+                AND EXISTS (
+                    SELECT 1
+                    FROM bifrost_allocation.pool AS p
+                    WHERE p.pool = $15
+                      AND p.workflow_capacity = $20
+                      AND p.workflow_tenant_capacity = $21
+                      AND p.relaxed_version = 0
+                      AND coalesce(p.fairness_pending, 0) = 0
+                      AND coalesce(p.fairness_concurrency, 0) = 0
+                      AND ($22 - (p.active_count + (
+                          SELECT count(*)::int FROM (
+                              SELECT 1 FROM bifrost_allocation.open_work AS oi
+                              WHERE oi.pool = $15
+                              LIMIT $22) AS po))) > 0
+                      AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $15)
+                      AND NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $15 AND wq.not_before IS NULL AND wq.queue_kind IN (0, 1, 3))
+                      AND NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $15 AND wq.not_before IS NOT NULL AND wq.not_before <= (SELECT now FROM timing) AND wq.queue_kind IN (0, 1, 3)))
+                AND (
+                    $23 >= $22
+                    OR (
+                        coalesce((SELECT pta.active_count FROM bifrost_allocation.pool_tenant_active AS pta WHERE pta.pool = $15 AND pta.tenant = $1), 0)
+                        + (SELECT count(*)::int FROM (
+                            SELECT 1 FROM bifrost_allocation.open_work AS ti
+                            WHERE ti.pool = $15 AND ti.tenant = $1
+                              AND (ti.supervisor_retry_at IS NULL OR ti.supervisor_retry_at <= (SELECT now FROM timing))
+                            LIMIT $23) AS trows)
+                    ) < $23)
+            ) AS admit
+            FROM locked_run
+        ),
+        updated_run AS MATERIALIZED (
+            UPDATE bifrost_server.workflow_run AS wr
+            SET revision = $6 + 1,
+                status = 'Running',
+                current_node = $9,
+                current_effect_scope = $10,
+                staged_dispatch = NULLIF($13, '')::jsonb,
+                active_work_id = CASE WHEN ta.admit THEN $17 END,
+                lease_id = CASE WHEN ta.admit THEN $18 END,
+                lease_expires_at = CASE WHEN ta.admit THEN t.now + $24 END,
+                attempt = 0,
+                updated_at = t.now
+            FROM locked_run AS lr
+            CROSS JOIN target_admission AS ta
+            CROSS JOIN timing AS t
+            LEFT JOIN lower_source AS ls ON TRUE
+            WHERE wr.ctid = lr.tid
+            RETURNING wr.run_id, ta.admit, t.now AS committed_at, CASE WHEN ta.admit THEN t.now + $24 END AS expires_at
+        ),
+        inserted_cp AS (
+            INSERT INTO bifrost_server.workflow_checkpoint
+                (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+            SELECT ur.run_id,
+                   $6 + 1,
+                   $5,
+                   $9,
+                   $10,
+                   $11::jsonb,
+                   CASE WHEN $12 = '{}' THEN '{}'::jsonb ELSE $12::jsonb END,
+                   NULLIF($13, '')::jsonb,
+                   ur.committed_at
+            FROM updated_run AS ur
+        ),
+        inserted_slot AS (
+            INSERT INTO bifrost_server.workflow_slot
+                (tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at)
+            SELECT $1, $17, $19, $15, $2, $3, $4, ur.committed_at
+            FROM updated_run AS ur
+            WHERE ur.admit
+        ),
+        bump_target_pool AS (
+            UPDATE bifrost_allocation.pool AS p
+            SET active_count = p.active_count + 1
+            FROM updated_run AS ur
+            WHERE ur.admit
+              AND p.pool = $15
+        ),
+        bump_target_tenant AS (
+            INSERT INTO bifrost_allocation.pool_tenant_active (pool, tenant, active_count)
+            SELECT $15, $1, 1
+            FROM updated_run AS ur
+            WHERE ur.admit
+            ON CONFLICT (pool, tenant) DO UPDATE
+            SET active_count = bifrost_allocation.pool_tenant_active.active_count + 1
+        ),
+        queued_target AS (
+            INSERT INTO bifrost_server.workflow_queue
+                (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+            SELECT $15, $1, $2, $3, $4, $19, ur.committed_at, NULL, 3::smallint
+            FROM updated_run AS ur
+            WHERE NOT ur.admit
+            ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
+            SET pool = EXCLUDED.pool,
+                invocation_id = EXCLUDED.invocation_id,
+                queued_at = EXCLUDED.queued_at,
+                not_before = NULL,
+                queue_kind = 3::smallint
+        )
+        SELECT ur.admit, ur.committed_at, ur.expires_at
+        FROM updated_run AS ur
+        """;
+
+    private async Task<(bool Applied, WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant? Next)> TryCrossPoolStepHandoffAsync(
+        EmbeddedPoolKernel sourcePoolKernel,
+        EmbeddedPoolKernel targetPoolKernel,
+        object? directRunToken,
+        AllocatedWorkGrant currentGrant,
+        AllocationLease currentLease,
+        WorkflowKernel.Run kernelRun,
+        DurableCoordinator.EmbeddedKernelTransition transition,
+        CancellationToken cancellationToken)
+    {
+        if (this.dataSource is null)
+        {
+            return (false, null);
+        }
+
+        bool reservedTargetSlot = targetPoolKernel.SlotTracker.TryReserve(1) == 1;
+        bool keepTargetSlot = false;
+        Guid nextWorkId = Guid.CreateVersion7();
+        Guid nextLeaseId = Guid.CreateVersion7();
+        Guid nextEffectId = Guid.CreateVersion7();
+        string nextEffectScope = nextEffectId.ToString("N");
+        Guid nextInvocationId = transition.PreparedInvocationId ?? Guid.CreateVersion7();
+        try
+        {
+            await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+            await using var cmd = new NpgsqlCommand(CrossPoolHandoffSql, conn);
+            cmd.Parameters.AddWithValue(currentGrant.Tenant);
+            cmd.Parameters.AddWithValue(kernelRun.WorkflowName);
+            cmd.Parameters.AddWithValue(kernelRun.WorkflowVersion);
+            cmd.Parameters.AddWithValue(kernelRun.Scope);
+            cmd.Parameters.AddWithValue(kernelRun.Generation);
+            cmd.Parameters.AddWithValue(transition.ExpectedRunRevision);
+            cmd.Parameters.AddWithValue(currentGrant.WorkId);
+            cmd.Parameters.AddWithValue(currentLease.LeaseId);
+            cmd.Parameters.AddWithValue(transition.NextNode!);
+            cmd.Parameters.AddWithValue(nextEffectScope);
+            cmd.Parameters.AddWithValue(transition.StateJson);
+            cmd.Parameters.AddWithValue(transition.LoopsJson);
+            cmd.Parameters.AddWithValue(transition.StagedJson);
+            cmd.Parameters.AddWithValue(sourcePoolKernel.PoolName);
+            cmd.Parameters.AddWithValue(targetPoolKernel.PoolName);
+            cmd.Parameters.AddWithValue(reservedTargetSlot);
+            cmd.Parameters.AddWithValue(nextWorkId);
+            cmd.Parameters.AddWithValue(nextLeaseId);
+            cmd.Parameters.AddWithValue(nextInvocationId);
+            cmd.Parameters.AddWithValue(targetPoolKernel.ConfiguredPendingLimits.Pool);
+            cmd.Parameters.AddWithValue(targetPoolKernel.ConfiguredPendingLimits.PerTenant);
+            cmd.Parameters.AddWithValue(targetPoolKernel.ConfiguredAllocationLimits.Pool);
+            cmd.Parameters.AddWithValue(targetPoolKernel.ConfiguredAllocationLimits.PerTenant);
+            cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.leaseDuration });
+
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return (false, null);
+            }
+
+            bool admitted = reader.GetBoolean(0);
+            DateTimeOffset committedAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
+            DateTimeOffset? expiresAt = await reader.IsDBNullAsync(2, cancellationToken)
+                ? null
+                : await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
+            if (!admitted || !reservedTargetSlot || expiresAt is not { } validExpires)
+            {
+                return (true, null);
+            }
+
+            keepTargetSlot = true;
+            var nextPayload = transition.CreatePayload(kernelRun, transition.ExpectedRunRevision + 1, nextInvocationId, nextEffectId, nextEffectScope);
+            var nextLease = new AllocationLease(nextWorkId, nextLeaseId, validExpires, string.Empty);
+            var nextGrant = new AllocatedWorkGrant(currentGrant.Tenant, nextInvocationId, nextWorkId, committedAt, nextLease)
+            {
+                DirectSingleSlotRunToken = directRunToken,
+                ResidentPayload = nextPayload,
+                KernelLease = true,
+            };
+            return (true, new WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant(nextGrant, nextLease, nextPayload));
+        }
+        finally
+        {
+            if (reservedTargetSlot && !keepTargetSlot)
+            {
+                targetPoolKernel.SlotTracker.Release(1);
+            }
         }
     }
 

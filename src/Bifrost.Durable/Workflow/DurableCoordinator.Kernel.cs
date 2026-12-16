@@ -43,7 +43,7 @@ public sealed partial class DurableCoordinator
         }
 
         var eligibility = kernelService.EvaluateGraphEligibility(currentActivation, key);
-        if (!eligibility.Eligible || !kernelService.TryGetPoolKernel(eligibility.Pool, out var poolKernel))
+        if (!eligibility.Eligible)
         {
             return null;
         }
@@ -57,6 +57,7 @@ public sealed partial class DurableCoordinator
         string? startSleepNode = null;
         TimeSpan? startSleepDuration = null;
         DateTimeOffset? startSleepWakeAt = null;
+        string startPoolName = eligibility.Pool;
         if (cursor.Node is not null)
         {
             firstCursorId = Guid.CreateVersion7();
@@ -74,7 +75,14 @@ public sealed partial class DurableCoordinator
                 {
                     return null;
                 }
+
+                startPoolName = routes.Find(currentActivation.Manifest.GraphDigest, firstIntent.Job)?.Pool ?? eligibility.Pool;
             }
+        }
+
+        if (!kernelService.TryGetPoolKernel(startPoolName, out var poolKernel))
+        {
+            return null;
         }
 
         var origin = new EmbeddedKernelRunOrigin(
@@ -105,7 +113,8 @@ public sealed partial class DurableCoordinator
             originJson: originJson,
             sleepNode: startSleepNode,
             sleepDuration: startSleepDuration,
-            sleepWakeAt: startSleepWakeAt);
+            sleepWakeAt: startSleepWakeAt,
+            targetPool: firstIntent is not null ? startPoolName : null);
         var kernelRun = new WorkflowKernel.Run(
             key.Name,
             key.Version,
@@ -170,7 +179,7 @@ public sealed partial class DurableCoordinator
         }
 
         var eligibility = kernelService.EvaluateGraphEligibility(currentActivation, requested.Workflow);
-        if (!eligibility.Eligible || !kernelService.TryGetPoolKernel(eligibility.Pool, out var poolKernel))
+        if (!eligibility.Eligible)
         {
             return (false, null);
         }
@@ -184,6 +193,7 @@ public sealed partial class DurableCoordinator
         string? startSleepNode = null;
         TimeSpan? startSleepDuration = null;
         DateTimeOffset? startSleepWakeAt = null;
+        string startPoolName = eligibility.Pool;
         if (cursor.Node is not null)
         {
             firstCursorId = Guid.CreateVersion7();
@@ -201,7 +211,14 @@ public sealed partial class DurableCoordinator
                 {
                     return (false, null);
                 }
+
+                startPoolName = routes.Find(currentActivation.Manifest.GraphDigest, firstIntent.Job)?.Pool ?? eligibility.Pool;
             }
+        }
+
+        if (!kernelService.TryGetPoolKernel(startPoolName, out var poolKernel))
+        {
+            return (false, null);
         }
 
         var origin = new EmbeddedKernelRunOrigin(
@@ -231,7 +248,8 @@ public sealed partial class DurableCoordinator
             originJson: originJson,
             sleepNode: startSleepNode,
             sleepDuration: startSleepDuration,
-            sleepWakeAt: startSleepWakeAt);
+            sleepWakeAt: startSleepWakeAt,
+            targetPool: firstIntent is not null ? startPoolName : null);
         var kernelRun = new WorkflowKernel.Run(
             run.Workflow.Name,
             run.Workflow.Version,
@@ -503,7 +521,7 @@ public sealed partial class DurableCoordinator
 
     internal static EmbeddedKernelTransition? PlanEmbeddedKernelContinuation(
         WorkflowActivationCatalog activations,
-        DurableDispatchRoutes routes,
+        DurableDispatchRoutes? routes,
         EmbeddedKernelStepPayload current,
         Guid workId,
         AllocationOutcome outcome,
@@ -573,6 +591,7 @@ public sealed partial class DurableCoordinator
             {
                 AllocationOutcomeKind.Succeeded => "Succeeded",
                 AllocationOutcomeKind.Cancelled => "Cancelled",
+                AllocationOutcomeKind.Superseded => "Superseded",
                 AllocationOutcomeKind.ReviewRequired => "ReviewRequired",
                 _ => "Failed",
             };
@@ -607,12 +626,12 @@ public sealed partial class DurableCoordinator
             now);
 
         static bool finalIsTerminalOrNonContinuation(AllocationOutcomeKind kind, string? nextNode) =>
-            nextNode is null || kind is not (AllocationOutcomeKind.Succeeded or AllocationOutcomeKind.Failed);
+            nextNode is null || kind is not (AllocationOutcomeKind.Succeeded or AllocationOutcomeKind.Failed or AllocationOutcomeKind.Cancelled or AllocationOutcomeKind.Superseded);
     }
 
     internal static EmbeddedKernelTransition? PlanEmbeddedKernelSleepWake(
         WorkflowActivationCatalog activations,
-        DurableDispatchRoutes routes,
+        DurableDispatchRoutes? routes,
         WorkflowKernel.DueSleepCursor sleep,
         DateTimeOffset now)
     {
@@ -718,7 +737,7 @@ public sealed partial class DurableCoordinator
 
     private static EmbeddedKernelTransition? PlanResolvedKernelCursor(
         CoordinatorExecution execution,
-        DurableDispatchRoutes routes,
+        DurableDispatchRoutes? routes,
         int expectedRunRevision,
         WorkflowRunIdentity runIdentity,
         WorkflowActivationInputs inputs,
@@ -853,7 +872,7 @@ public sealed partial class DurableCoordinator
                 originJson: null);
         }
 
-        _ = routes;
+        string? nextTargetPool = routes?.Find(runIdentity.GraphDigest, nextIntent.Job)?.Pool;
         return new EmbeddedKernelTransition(
             expectedRunRevision,
             runIdentity,
@@ -866,7 +885,8 @@ public sealed partial class DurableCoordinator
             nextCursorId,
             nextIntent,
             deterministicRunId: null,
-            originJson: null);
+            originJson: null,
+            targetPool: nextTargetPool);
     }
 
     internal sealed class EmbeddedKernelTransition : WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.Transition
@@ -886,6 +906,7 @@ public sealed partial class DurableCoordinator
         private readonly string? sleepNode;
         private readonly TimeSpan? sleepDuration;
         private readonly DateTimeOffset? sleepWakeAt;
+        private readonly string? targetPool;
         private string? cachedStateJson;
         private string? cachedLoopsJson;
         private string? cachedStagedJson;
@@ -905,7 +926,8 @@ public sealed partial class DurableCoordinator
             string? originJson,
             string? sleepNode = null,
             TimeSpan? sleepDuration = null,
-            DateTimeOffset? sleepWakeAt = null)
+            DateTimeOffset? sleepWakeAt = null,
+            string? targetPool = null)
         {
             this.expectedRunRevision = expectedRunRevision;
             this.runIdentity = runIdentity;
@@ -922,7 +944,10 @@ public sealed partial class DurableCoordinator
             this.sleepNode = sleepNode;
             this.sleepDuration = sleepDuration;
             this.sleepWakeAt = sleepWakeAt;
+            this.targetPool = targetPool;
         }
+
+        internal string? TargetPool => this.targetPool;
 
         internal override int ExpectedRunRevision => this.expectedRunRevision;
 

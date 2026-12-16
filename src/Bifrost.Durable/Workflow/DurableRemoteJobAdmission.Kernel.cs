@@ -281,14 +281,16 @@ internal sealed partial class DurableRemoteJobAdmission
 
         var row = found.Work.RunRow;
         var intent = found.Intent;
-        return await transactions.ExecuteScopedAsync(
+        string? queuedTargetPool = null;
+        DateTimeOffset? scheduledWakeAt = null;
+        var result = await transactions.ExecuteScopedAsync(
             ExecutionTransaction.Outcome,
             intent.InvocationId,
             null,
             new RecoveryScope(row.Tenant, row.Scope),
             async (context, token) =>
             {
-                var (status, recordedAt, committedRev, savedActor, savedReason) = await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(
+                var (status, recordedAt, committedRev, savedActor, savedReason, qPool, wakeAt) = await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(
                     context.Transaction,
                     documents.Options.DatabaseSchemaName,
                     row.Tenant,
@@ -300,12 +302,18 @@ internal sealed partial class DurableRemoteJobAdmission
                     expectedRevision,
                     principal.ActorId,
                     reason,
+                    intent,
+                    activations,
+                    dispatchRoutes,
+                    transactions.Clock.GetUtcNow(),
                     token);
                 if (status != RemoteJobWorkStopStatus.Recorded)
                 {
                     return new RemoteJobWorkStop(status);
                 }
 
+                queuedTargetPool = qPool;
+                scheduledWakeAt = wakeAt;
                 await context.ObserveWriteAsync("work-stop", token);
                 var receipt = Receipt(job, intent, new AllocationReceipt(intent.InvocationId, workId, found.Work.AdmittedAt));
                 return new RemoteJobWorkStop(
@@ -322,6 +330,31 @@ internal sealed partial class DurableRemoteJobAdmission
                         savedReason ?? reason));
             },
             cancellationToken);
+
+        if (result.Status == RemoteJobWorkStopStatus.Recorded && transactions.EmbeddedKernel is { IsReady: true } kernelService)
+        {
+            kernelService.CancelActiveLease(workId);
+            if (!string.IsNullOrEmpty(found.Work.Pool))
+            {
+                kernelService.TriggerTimedPoolSweep(found.Work.Pool);
+            }
+
+            if (queuedTargetPool is not null && kernelService.TryGetPoolKernel(queuedTargetPool, out var targetKernel))
+            {
+                if (scheduledWakeAt is { } dueWake)
+                {
+                    targetKernel.RecordTimedWaitParked();
+                    targetKernel.ArmLocalWakeTimer(dueWake, notifyPeers: true);
+                }
+                else
+                {
+                    targetKernel.RecordQueuedWaiterAdded();
+                    kernelService.TriggerTimedPoolSweep(queuedTargetPool);
+                }
+            }
+        }
+
+        return result;
     }
 
     private async ValueTask<RemoteJobEffectFreeRerun> TryRefuseKernelWorkRerunAsync(
