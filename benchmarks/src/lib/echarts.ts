@@ -2,7 +2,7 @@
  * Tree-shaken Apache ECharts setup, theme tokens, formatters, and responsive mount helper.
  */
 import * as echarts from 'echarts/core';
-import { BarChart, CustomChart, LineChart } from 'echarts/charts';
+import { BarChart, CustomChart, LineChart, ScatterChart } from 'echarts/charts';
 import {
   DataZoomComponent,
   GridComponent,
@@ -17,6 +17,7 @@ import type { EChartsCoreOption, EChartsType } from 'echarts/core';
 
 echarts.use([
   BarChart,
+  ScatterChart,
   LineChart,
   CustomChart,
   GridComponent,

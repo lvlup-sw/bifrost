@@ -1,0 +1,155 @@
+{
+  "started_utc": "2026-12-16T19:41:49+00:00",
+  "bifrost_commit": "09885fcaeaa47eb58ed1749e324b34f133a8727d",
+  "bifrost_describe": "v4.1.0-rc.8-12-g09885fca",
+  "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.39",
+  "kernel": "7.0.0-1020-azure",
+  "lscpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           48 bits physical, 57 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  8\nOn-line CPU(s) list:                     0-7\nVendor ID:                               GenuineIntel\nModel name:                              INTEL(R) XEON(R) PLATINUM 8573C\nCPU family:                              6\nModel:                                   207\nThread(s) per core:                      2\nCore(s) per socket:                      4\nSocket(s):                               1\nStepping:                                2\nCPU(s) scaling MHz:                      173%\nCPU max MHz:                             2300.0000\nCPU min MHz:                             800.0000\nBogoMIPS:                                4600.00\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology tsc_reliable nonstop_tsc cpuid aperfmperf tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch tpr_shadow ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves user_shstk avx_vnni avx512_bf16 vnmi avx512vbmi umip waitpkg avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq la57 rdpid cldemote movdiri movdir64b fsrm serialize tsxldtrk ibt amx_bf16 avx512_fp16 amx_tile amx_int8 arch_capabilities\nVirtualization:                          VT-x\nHypervisor vendor:                       Microsoft\nVirtualization type:                     full\nL1d cache:                               192 KiB (4 instances)\nL1i cache:                               128 KiB (4 instances)\nL2 cache:                                8 MiB (4 instances)\nL3 cache:                                260 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-7\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Mitigation; Aligned branch/return thunks\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Not affected\nVulnerability Retbleed:                  Vulnerable\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Vulnerable\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Retpolines; STIBP disabled; RSB filling; PBRSB-eIBRS Not affected; BHI Retpoline\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+  "nproc": 8,
+  "meminfo_total": "MemTotal:       173086116 kB",
+  "disk": "Filesystem     Type  Size  Used Avail Use% Mounted on\n/dev/nvme1n1   ext4  433G  236K  411G   1% /mnt/nvme",
+  "block_devices": "NAME    ROTA  SIZE MODEL\nsr0        1  628K Virtual DVD-ROM\nnvme0n1    0   64G MSFT NVMe Accelerator v1.0\nnvme1n1    0  440G Microsoft NVMe Direct Disk v2",
+  "container_runtime": "29.1.3",
+  "loadavg_start": "1.13 0.45 0.17 1/253 3326",
+  "store_cpus": "0,1",
+  "store_data_dir": "/mnt/nvme/pgdata",
+  "worker_cpus": "2,3",
+  "repeats": 5,
+  "block_cooldown_seconds": 0.0,
+  "order_seed": 729106678,
+  "postgres_settings": {
+    "max_connections": "300",
+    "fsync": "on",
+    "synchronous_commit": "on",
+    "full_page_writes": "on",
+    "wal_compression": "lz4",
+    "shared_buffers": "1GB",
+    "max_wal_size": "4GB",
+    "checkpoint_timeout": "30min",
+    "shared_preload_libraries": "pg_stat_statements",
+    "pg_stat_statements.track": "top",
+    "pg_stat_statements.track_planning": "off"
+  },
+  "wal_segment_mb": 16,
+  "warm_wal": false,
+  "bifrost_latency_modes": "hosted",
+  "pg_test_fsync": {
+    "pin_mode": "cgroup-cpuset",
+    "single_8kb_write": {
+      "open_datasync": {
+        "ops_per_sec": 47599.143,
+        "usecs_per_op": 21.0
+      },
+      "fdatasync": {
+        "ops_per_sec": 44254.27,
+        "usecs_per_op": 23.0
+      },
+      "fsync": {
+        "ops_per_sec": 39780.364,
+        "usecs_per_op": 25.0
+      },
+      "open_sync": {
+        "ops_per_sec": 42996.963,
+        "usecs_per_op": 23.0
+      }
+    }
+  },
+  "tools": {
+    "dotnet": "Microsoft.AspNetCore.App 10.0.16 [/usr/lib/dotnet/shared/Microsoft.AspNetCore.App]\nMicrosoft.NETCore.App 10.0.16 [/usr/lib/dotnet/shared/Microsoft.NETCore.App]",
+    "go": "go1.27.5-X:nodwarf5"
+  },
+  "finished_utc": "2026-12-16T20:45:00+00:00",
+  "loadavg_end": "4.01 5.51 6.35 1/248 85965",
+  "rounds": [
+    {
+      "round": 1,
+      "order": [
+        "bifrost-server",
+        "restate-latency",
+        "bifrost-latency",
+        "bifrost",
+        "dbos",
+        "restate",
+        "bifrost-server-workflow",
+        "dbos-latency",
+        "bifrost-server-keyed",
+        "bifrost-workflow",
+        "bifrost-server-latency"
+      ],
+      "started_utc": "2026-12-16T19:41:50+00:00",
+      "failed_blocks": []
+    },
+    {
+      "round": 2,
+      "order": [
+        "bifrost-server-workflow",
+        "restate",
+        "bifrost-server-latency",
+        "dbos",
+        "restate-latency",
+        "bifrost-workflow",
+        "bifrost-server-keyed",
+        "bifrost-latency",
+        "bifrost",
+        "bifrost-server",
+        "dbos-latency"
+      ],
+      "started_utc": "2026-12-16T19:52:57+00:00",
+      "failed_blocks": []
+    },
+    {
+      "round": 3,
+      "order": [
+        "bifrost-server-latency",
+        "restate",
+        "bifrost-server",
+        "restate-latency",
+        "bifrost-latency",
+        "dbos-latency",
+        "bifrost-server-workflow",
+        "bifrost-server-keyed",
+        "bifrost",
+        "dbos",
+        "bifrost-workflow"
+      ],
+      "started_utc": "2026-12-16T20:11:40+00:00",
+      "failed_blocks": []
+    },
+    {
+      "round": 4,
+      "order": [
+        "restate",
+        "bifrost-server-latency",
+        "dbos-latency",
+        "bifrost-workflow",
+        "bifrost-server",
+        "bifrost-server-keyed",
+        "restate-latency",
+        "dbos",
+        "bifrost-latency",
+        "bifrost-server-workflow",
+        "bifrost"
+      ],
+      "started_utc": "2026-12-16T20:22:45+00:00",
+      "failed_blocks": []
+    },
+    {
+      "round": 5,
+      "order": [
+        "dbos-latency",
+        "bifrost",
+        "bifrost-latency",
+        "bifrost-server-workflow",
+        "bifrost-server",
+        "dbos",
+        "bifrost-workflow",
+        "restate",
+        "bifrost-server-latency",
+        "bifrost-server-keyed",
+        "restate-latency"
+      ],
+      "started_utc": "2026-12-16T20:33:53+00:00",
+      "failed_blocks": []
+    }
+  ]
+}

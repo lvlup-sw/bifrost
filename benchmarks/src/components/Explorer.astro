@@ -1,0 +1,86 @@
+---
+import type { Report } from '../lib/report';
+interface Props { report: Report }
+const {report} = Astro.props;
+const {id,title,description,sizes,metrics,groups,paced} = report;
+const initial = paced ? -1 : sizes.length-1;
+const format = (n:number) => n.toLocaleString('en-US',{maximumFractionDigits:metrics[0].digits});
+---
+<section class="panel explorer" id={id} aria-labelledby={id+'-title'}>
+  <h2 id={id+'-title'}>{title}</h2>
+  <p>{description}</p>
+  <div class="filters">
+    {groups.length > 1 && <label>Dispatch
+      <select class="control-select" data-group>{groups.map((g,i) => <option value={i}>{g.label}</option>)}</select>
+    </label>}
+    <label>Metric
+      <select class="control-select" data-metric>{metrics.map((m,i) => <option value={i}>{m.label}</option>)}</select>
+    </label>
+    <label>{paced ? 'Offered jobs/s' : 'Batch size'}
+      <select class="control-select" data-size>
+        <option value="-1" selected={initial===-1}>{paced?'All rates':'All sizes'}</option>
+        {sizes.map((size,i) => <option value={i} selected={i===initial}>{format(size)}</option>)}
+      </select>
+    </label>
+    <label>Statistic
+      <select class="control-select" data-stat>
+        <option value="median">Median</option>
+        <option value="min">Minimum</option>
+        <option value="max">Maximum</option>
+        {[1,2,3,4,5].map(i=><option value={i}>Round {i}</option>)}
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" data-log checked={paced}/>Log scale</label>
+    <button class="control-btn" data-export>Export PNG</button>
+  </div>
+  <div class="caption" aria-live="polite"></div>
+  <div class="plot" role="img" aria-label={title}></div>
+  <p class="note"></p>
+  <details>
+    <summary>Measurements by round</summary>
+    <div class="data-table-wrap" tabindex="0" role="region" aria-label={title+' data'}>
+      <table class="data-table">
+        <thead><tr><th>Engine</th><th>{paced?'Jobs/s':'Batch'}</th><th>Median</th>{[1,2,3,4,5].map(i=><th>Round {i}</th>)}</tr></thead>
+        <tbody>
+          {groups[0].engines.map(engine => engine.cells.map((cell,i) => (
+            <tr><td>{engine.name}</td><td>{format(sizes[i])}</td>
+            <td>{format(cell.measurements[0].median!)}</td>
+            {cell.measurements[0].rounds.map((value,j) => <td>{format(value!)}{cell.saturated[j]?' (saturated)':''}</td>)}</tr>
+          )))}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  <script type="application/json" set:html={JSON.stringify(report).replaceAll('<','\\u003c')}></script>
+</section>
+<script>
+  import { explore } from '../lib/explore';
+  document.querySelectorAll<HTMLElement>('.explorer').forEach(explore);
+</script>
+<style>
+  h2 { margin:0; font-size:clamp(1.4rem,2.4vw,1.9rem); letter-spacing:-.03em; }
+  p { color:var(--muted); max-width:95ch; margin:.35rem 0 1rem; }
+  .filters { display:flex; flex-wrap:wrap; gap:.8rem 1rem; align-items:end; padding-block:1rem; border-block:1px solid var(--border); }
+  label { display:grid; gap:.3rem; font-size:.8rem; color:var(--muted); font-weight:600; }
+  select { appearance:auto; font-size:.93rem; border-radius:6px; background:var(--surface); padding:.45rem .6rem; }
+  .check { display:flex; align-items:center; height:2.35rem; cursor:pointer; font-size:.9rem; }
+  input { accent-color:var(--orange); }
+  button { margin-left:auto; height:2.35rem; border-radius:6px; }
+  .caption { margin:1rem 0 .25rem; color:var(--orange); font:600 .8rem/1.6 var(--font-mono); }
+  .plot { height:330px; }
+  .note { font-size:.87rem; margin:.5rem 0; }
+  details { border-top:1px solid var(--border); margin-top:1rem; padding-top:.85rem; }
+  summary { cursor:pointer; color:var(--accent); font-weight:700; }
+  .data-table :global(:is(td,th):not(:first-child)) { text-align:right; }
+  .data-table :global(td:nth-child(3)) { font-weight:800; color:var(--orange); }
+  @media(max-width:660px) {
+    .plot { height:385px; }
+  }
+  @media(max-width:600px) {
+    .panel { padding:1rem; }
+    .filters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.65rem; }
+    label:has([data-metric]) { grid-column:1/-1; grid-row:1; }
+    select { width:100%; }
+    button { margin:0; }
+  }
+</style>
