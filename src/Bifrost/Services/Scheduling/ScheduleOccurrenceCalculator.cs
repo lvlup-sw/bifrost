@@ -111,7 +111,8 @@ public static class ScheduleOccurrenceCalculator
             throw new ArgumentException("The schedule, scope and original deployment settings must form a valid compiled generation.", nameof(schedule), e);
         }
 
-        if (!HasValidMetadata(definition) || definition.Job is null || definition.Input is null ||
+        if (schedule.Overlap is < ScheduleOverlapPolicy.QueueAll or > ScheduleOverlapPolicy.KeepOnePending ||
+            !HasValidMetadata(definition) || definition.Job is null || definition.Input is null ||
             (schedule.PortableIntervalSeed is { } seed && (seed == Guid.Empty || definition.Cadence.Kind != CadenceKind.Interval)) ||
             (schedule.PortableCronTransitions && definition.Cadence.Kind != CadenceKind.Cron) ||
             schedule.Scope.Key != definition.Key || string.IsNullOrWhiteSpace(schedule.GraphDigest) ||
@@ -125,7 +126,9 @@ public static class ScheduleOccurrenceCalculator
             ? schedule
             : schedule with { Anchor = canonicalAnchor };
 
-        var first = normalized.Definition.Cadence.Kind == CadenceKind.OneShot
+        var first = normalized.Runtime is { RunNow: true } initial && !Excluded(initial, prepared.Zone, normalized.Anchor)
+            ? normalized.Anchor
+            : normalized.Definition.Cadence.Kind == CadenceKind.OneShot
             ? CanonicalUtc(normalized.Definition.Cadence.At!.Value)
             : Next(normalized, prepared, normalized.Anchor, registered, checkSpacing: false);
         return new WorkflowScheduleState(normalized, first >= normalized.Anchor ? first : null);
@@ -182,6 +185,7 @@ public static class ScheduleOccurrenceCalculator
 
         bool supportsFastForward = definition.Cadence.Kind == CadenceKind.Interval
             || (definition.Cadence.Kind == CadenceKind.Cron
+                && schedule.Runtime is not { ExcludedDates.Length: > 0 }
                 && ReferenceEquals(cadence.Zone, TimeZoneInfo.Utc)
                 && cadence.UtcExactPeriod.HasValue);
 
@@ -782,11 +786,30 @@ public static class ScheduleOccurrenceCalculator
         {
             CadenceKind.OneShot => null,
             CadenceKind.Interval => IntervalScheduleJitter.Next(schedule, after),
-            CadenceKind.Cron => CalendarMath.NextCron(cadence.Cron!, cadence.Zone, after, preserveCronosTransitions: schedule.PortableCronTransitions),
+            CadenceKind.Cron => NextIncludedCron(schedule, cadence, after),
             CadenceKind.Custom => NextRegistered(registered ?? throw new InvalidOperationException(
                 "A custom cadence needs its exact host registration."), after, schedule.Definition.Cadence.Registration!, checkSpacing),
             _ => throw new InvalidOperationException("The installed calendar has an invalid cadence."),
         };
+
+    private static DateTimeOffset? NextIncludedCron(WorkflowSchedule schedule, PreparedCadence cadence, DateTimeOffset after)
+    {
+        while (CalendarMath.NextCron(cadence.Cron!, cadence.Zone, after, schedule.PortableCronTransitions) is { } next)
+        {
+            if (schedule.Runtime is not { } input || !Excluded(input, cadence.Zone, next))
+            {
+                return next;
+            }
+
+            after = next;
+        }
+
+        return null;
+    }
+
+    private static bool Excluded(CalendarInputs settings, TimeZoneInfo zone, DateTimeOffset instant) =>
+        !settings.ExcludedDates.IsDefaultOrEmpty &&
+        settings.ExcludedDates.Contains(TimeZoneInfo.ConvertTime(instant, zone).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
 
     private static DateTimeOffset? NextRegistered(Func<DateTimeOffset, DateTimeOffset?> next, DateTimeOffset after,
         RegisteredCadence registration, bool checkSpacing)
@@ -817,6 +840,8 @@ public static class ScheduleOccurrenceCalculator
             definition.Job, definition.Input!, schedule.GraphDigest, nominal,
             CalendarMath.Add(now, schedule.AdmissionWindow) ?? CanonicalUtc(DateTimeOffset.MaxValue))
         {
+            RuntimeTemplate = schedule.Runtime?.Template,
+            RuntimeInput = schedule.Runtime?.Select(TimeZoneInfo.ConvertTime(nominal, ResolveTimeZone(definition)).DayOfWeek),
             RejectOnFull = schedule.RejectOnFull,
             JitteredDueAt = due == nominal ? null : due,
         };

@@ -85,6 +85,8 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000009_CleanupFence", "ab00d38820bfa2c80f2581720ede25cce744425655ff05e9c98de43b4536121b"),
                 ("20261204000010_OccurrenceReason", "9df6aa7d8efc820889b8e302830572c0b946ced69406bc662cb46982caf94a61"),
                 ("20261204000011_ScheduleChangeHistory", "dd673250b1a5994f44adfd66daede391b66c2541716651f86de7ddf8f811a0a5"),
+                ("20261204000012_RuntimeCalendarRequests", "2478fbfcd9276125979c7bb0e5f9a8545f5d6681629d3734f5e7bfb58b1dcdec"),
+                ("20261204000013_CalendarOwnership", "bf970af0c7e40ca1e74a658ab89da735f0bb7e942c6aa0a3f3755a6339a28f20"),
             ]),
         "control" => new("control", "bifrost_recovery_control", "hashtextextended('bifrost_recovery_control.schema', 0)", false,
             connection => new Control.ControlContext(new DbContextOptionsBuilder<Control.ControlContext>()

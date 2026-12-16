@@ -72,6 +72,11 @@ public sealed class LocalScheduleBinding
             return candidate =>
             {
                 var admission = dispatcher.TryDispatch(job, request);
+                if (admission.Ticket is { } ticket)
+                {
+                    targets.Track(candidate, ticket.Completion);
+                }
+
                 return admission.Outcome switch
                 {
                     LocalAdmissionOutcome.Accepted => (ScheduleSettlement.Delivered, admission.Ticket?.WorkId, null),
@@ -118,11 +123,13 @@ public sealed class LocalScheduleBinding
 }
 
 /// <summary>The local destinations a schedule occurrence can reach: the dispatcher, and the workflow runner when a schedule starts workflows.</summary>
-internal sealed class LocalScheduleTargets(LocalDispatcher dispatcher, LocalWorkflowRunner? workflows)
+internal sealed class LocalScheduleTargets(LocalDispatcher dispatcher, LocalWorkflowRunner? workflows, InMemoryWorkflowScheduleJournal journal)
 {
     private readonly ConcurrentDictionary<Task, byte> runs = new();
 
     internal LocalDispatcher Dispatcher => dispatcher;
+
+    internal void Track(WorkflowOccurrence occurrence, Task task) => journal.TrackExecution(occurrence, task);
 
     internal (ScheduleSettlement Settlement, Guid? WorkId, string? Reason) StartWorkflow(
         VersionedKey workflow, WorkflowOccurrence occurrence, JsonElement initial)
@@ -134,6 +141,7 @@ internal sealed class LocalScheduleTargets(LocalDispatcher dispatcher, LocalWork
 
         var scope = $"schedule-{occurrence.Scope.Key}-{occurrence.Id}";
         var run = Task.Run(() => workflows.RunJsonAsync(workflow, new LocalWorkflowScope { Tenant = occurrence.Scope.Tenant, Scope = scope }, initial, PoolWorkClass.Batch));
+        this.Track(occurrence, run);
         this.runs.TryAdd(run, 0);
         _ = run.ContinueWith(finished => this.runs.TryRemove(finished, out _), CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -310,7 +318,7 @@ public sealed class LocalScheduleDelivery
         this.bindings = bindings;
         this.clock = clock ?? TimeProvider.System;
         this.runner = new(journal, this.clock);
-        this.targets = new(dispatcher, workflows);
+        this.targets = new(dispatcher, workflows, journal);
     }
 
 #pragma warning disable CA2213 // SemaphoreSlim without AvailableWaitHandle holds no unmanaged handle

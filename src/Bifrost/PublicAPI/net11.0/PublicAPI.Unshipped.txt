@@ -235,3 +235,9 @@ const Bifrost.Execution.OperationDependency.Capability = "operation-quota.v1" ->
 const Bifrost.Services.BatchPolicy.Capability = "keyed-batch.v1" -> string!
 const Bifrost.Services.SubworkflowDefinition.Capability = "first-child.v1" -> string!
 static Bifrost.Services.CompilerServices.WorkflowTaskMethodBuilder<TState>.Create() -> Bifrost.Services.CompilerServices.WorkflowTaskMethodBuilder<TState>
+Bifrost.Services.Scheduling.ScheduleOverlapPolicy
+Bifrost.Services.Scheduling.ScheduleOverlapPolicy.KeepOnePending = 2 -> Bifrost.Services.Scheduling.ScheduleOverlapPolicy
+Bifrost.Services.Scheduling.ScheduleOverlapPolicy.QueueAll = 0 -> Bifrost.Services.Scheduling.ScheduleOverlapPolicy
+Bifrost.Services.Scheduling.ScheduleOverlapPolicy.SkipIfActive = 1 -> Bifrost.Services.Scheduling.ScheduleOverlapPolicy
+Bifrost.Services.Scheduling.WorkflowSchedule.Overlap.get -> Bifrost.Services.Scheduling.ScheduleOverlapPolicy
+Bifrost.Services.Scheduling.WorkflowSchedule.Overlap.init -> void

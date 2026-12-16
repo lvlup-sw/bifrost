@@ -125,9 +125,12 @@ public sealed partial class ScheduleJournalTests
     {
         public string ServiceKey => this.Compiled.Dispatcher.Header.ServiceKey;
 
-        public static KeyedScheduleFixture Create(DateTimeOffset now, params string[] names)
+        public static KeyedScheduleFixture Create(DateTimeOffset now, params string[] names) =>
+            CreateNamed($"keyed-{Guid.NewGuid():N}", now, names);
+
+        public static KeyedScheduleFixture CreateNamed(string service, DateTimeOffset now, params string[] names)
         {
-            var definition = Service.Create($"keyed-{Guid.NewGuid():N}");
+            var definition = Service.Create(service);
             var schema = new Schema<string>("scheduled-text");
             var pool = definition.Pool("keyed").FairnessKey("schedule.group", schema, ReadKey);
             var job = definition.Job("deliver", 1, schema, schema).In(pool).Handler("schedule.deliver");

@@ -85,7 +85,7 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
             !this.inputs.TryGetValue(job, out var input)) return null;
 
         var payload = oldPayload is null
-            ? binding.Projection.Project(occurrence.Projection)
+            ? binding.Projection.Materialize(occurrence)
             : JsonSerializer.Deserialize(oldPayload, DurableDefaultJsonContext.Default.JsonElement);
         var wire = new JobRequestV1(1, job, scope.Tenant, id.ToString("N"), occurrence.Id, occurrence.Generation,
             compiled.InputSchema, payload, occurrence.AdmissionDeadline);

@@ -505,6 +505,40 @@ public sealed class ScheduleExecutionTests
         }
     }
 
+    [Test]
+    [Arguments(ScheduleOverlapPolicy.KeepOnePending)]
+    [Arguments(ScheduleOverlapPolicy.SkipIfActive)]
+    public async Task LocalOverlapFollowsExecutionAfterDelivery(ScheduleOverlapPolicy policy)
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var spec = Spec(now, CadenceDefinition.Every(TimeSpan.FromSeconds(30))) with { Overlap = policy };
+        var journal = new InMemoryWorkflowScheduleJournal();
+        await journal.RegisterAsync(spec);
+        var service = spec.Scope.Service;
+        var lease = TimeSpan.FromSeconds(1);
+        var first = (await journal.ReadDueAsync(service, now.AddMinutes(1), 1)).Single();
+        now = first.DueAt;
+        await journal.ReconcileAsync(first, now);
+        var claim = (await journal.ClaimAsync(service, now, lease))!;
+        var execution = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        journal.OfferLocal(claim, now, lease, occurrence =>
+        {
+            journal.TrackExecution(occurrence, execution.Task);
+            return ScheduleSettlement.Delivered;
+        });
+        for (int i = 0; i < 24; i++)
+        {
+            now = now.AddSeconds(30);
+            await journal.ReconcileAsync((await journal.ReadDueAsync(service, now, 1)).Single(), now);
+            await Assert.That(await journal.ClaimAsync(service, now, lease)).IsNull();
+        }
+
+        execution.SetResult();
+        var next = await journal.ClaimAsync(service, now, lease);
+        await Assert.That(next?.Occurrence.NominalAt).IsEqualTo(policy == ScheduleOverlapPolicy.KeepOnePending ? first.DueAt.AddSeconds(30) : (DateTimeOffset?)null);
+        await Assert.That(await journal.ClaimAsync(service, now, lease)).IsNull();
+    }
+
     private static string Project(ScheduleOccurrence occurrence) => occurrence.Schedule;
 
     private static WorkflowSchedule Spec(DateTimeOffset anchor, CadenceDefinition cadence,

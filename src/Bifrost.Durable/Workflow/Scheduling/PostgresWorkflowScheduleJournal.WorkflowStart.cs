@@ -63,7 +63,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         var job = new JobKeyV1(occurrence.Scope.Service, occurrence.Job.Name, occurrence.Job.Version);
         var grant = new DurableWorkflowStartGrant(JobStartAccess.Allowed, NoStartFacts,
             $"schedule-{occurrence.Scope.Key}-{occurrence.Id}", 1);
-        var state = binding.Projection.Project(occurrence.Projection);
+        var state = binding.Projection.Materialize(occurrence);
         var (result, commit) = await coordinator.StartProducerInCallerTransactionAsync(
             transaction, principal, job, occurrence.Job, binding.Projection.Output, state, occurrence.Id, grant, cancellationToken);
         await this.ObserveAsync(ExecutionTransaction.Request, id.ToString("N"), "scheduled-workflow-start", cancellationToken);

@@ -21,6 +21,38 @@ namespace Bifrost.Services.Scheduling;
 /// <summary>The service and tenant that own a logical schedule.</summary>
 public sealed record ScheduleScope(string Service, string Tenant, string Key);
 
+internal sealed record WeekdayInput(DayOfWeek Day, string Input);
+
+internal sealed record CalendarInputs(string Template, string Input, ImmutableArray<WeekdayInput> Weekdays,
+    ImmutableArray<string> ExcludedDates, bool RunNow)
+{
+    internal string Select(DayOfWeek day)
+    {
+        foreach (var value in this.Weekdays)
+        {
+            if (value.Day == day)
+            {
+                return value.Input;
+            }
+        }
+
+        return this.Input;
+    }
+}
+
+/// <summary>Controls ticks that arrive before the previous occurrence settles.</summary>
+public enum ScheduleOverlapPolicy
+{
+    /// <summary>Offer every eligible occurrence independently.</summary>
+    QueueAll = 0,
+
+    /// <summary>Record a refusal for each overlapping tick.</summary>
+    SkipIfActive = 1,
+
+    /// <summary>Retain the first overlapping tick until the owner settles.</summary>
+    KeepOnePending = 2,
+}
+
 /// <summary>The compiled definition and immutable deployment settings for one schedule generation.</summary>
 /// <param name="Scope">The trusted service, tenant and schedule key.</param>
 /// <param name="Definition">The corresponding compiled dispatcher definition.</param>
@@ -39,6 +71,14 @@ public sealed record WorkflowSchedule(
             TimeSpan.FromSeconds(60) - TimeSpan.FromTicks(PortablePlatform.TicksPerMicrosecond), TimeSpan.FromMinutes(5))
     {
     }
+
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal CalendarInputs? Runtime { get; init; }
+
+    /// <summary>How this calendar handles ticks during an unfinished execution.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ScheduleOverlapPolicy Overlap { get; init; }
 
     /// <summary>The original portable scheduler seed when adopting its interval clock.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -96,6 +136,14 @@ public sealed record WorkflowOccurrence(
     string Id, ScheduleScope Scope, long Generation, VersionedKey Job, BindingReference Input, string GraphDigest,
     DateTimeOffset NominalAt, DateTimeOffset AdmissionDeadline)
 {
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal string? RuntimeTemplate { get; init; }
+
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal string? RuntimeInput { get; init; }
+
     /// <summary>The due time when interval jitter shifted it away from the original nominal instant.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? JitteredDueAt { get; init; }

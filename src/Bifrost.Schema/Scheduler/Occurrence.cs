@@ -7,6 +7,8 @@ namespace Bifrost.Schema.Scheduler;
 
 internal partial class Occurrence
 {
+    public bool? WorkflowOwner { get; set; }
+
     public string Id { get; set; } = null!;
 
     public string Service { get; set; } = null!;

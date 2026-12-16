@@ -118,3 +118,41 @@ static Bifrost.Durable.Workflow.DurableBatchBinding.Create<T, TResult>(Bifrost.C
 static Bifrost.Durable.Workflow.Supervisor.DurableOperationAdministration.GetBifrostOperationAsync(this System.IServiceProvider! services, Bifrost.Execution.Continuation.DispatchAddress! address, System.Guid launchId, string! stepKey, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Supervisor.DurableOperationStatus?>!
 static Bifrost.Durable.Workflow.Supervisor.DurableOperationAdministration.ReconcileBifrostOperationAsync(this System.IServiceProvider! services, Bifrost.Execution.Continuation.DispatchAddress! address, System.Guid launchId, string! stepKey, System.Guid grant, string! evidence, System.Text.Json.JsonElement? result, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.Outcome.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.Runner.IsolatedWorkerOutcome!>!
+Bifrost.Durable.Workflow.Scheduling.CalendarReceipt
+Bifrost.Durable.Workflow.Scheduling.CalendarReceipt.Lifecycle.get -> Bifrost.Services.Scheduling.ScheduleLifecycle
+Bifrost.Durable.Workflow.Scheduling.CalendarReceipt.Lifecycle.init -> void
+Bifrost.Durable.Workflow.Scheduling.CalendarReceipt.NextAt.get -> System.DateTimeOffset?
+Bifrost.Durable.Workflow.Scheduling.CalendarReceipt.NextAt.init -> void
+Bifrost.Durable.Workflow.Scheduling.CalendarReceipt.Version.get -> Bifrost.Services.Scheduling.ScheduleVersion
+Bifrost.Durable.Workflow.Scheduling.CalendarReceipt.Version.init -> void
+Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal.ApplyCalendarAsync(Bifrost.Durable.Workflow.Scheduling.PostgresScheduleBindings! bindings, System.Security.Claims.ClaimsPrincipal! actor, Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand! command, System.DateTimeOffset now, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Scheduling.CalendarReceipt!>!
+Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal.StageCalendarAsync(Npgsql.NpgsqlTransaction! transaction, Bifrost.Durable.Workflow.Scheduling.PostgresScheduleBindings! bindings, System.Security.Claims.ClaimsPrincipal! actor, Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand! command, System.DateTimeOffset now, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Scheduling.CalendarReceipt!>!
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Cadence.get -> Bifrost.Services.CadenceDefinition!
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Cadence.init -> void
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Control.get -> Bifrost.Services.Scheduling.ScheduleControl?
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Control.init -> void
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.EffectiveAt.get -> System.DateTimeOffset
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.EffectiveAt.init -> void
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Exclusions.get -> System.Collections.Immutable.ImmutableArray<System.DateOnly>
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Exclusions.init -> void
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Expected.get -> Bifrost.Services.Scheduling.ScheduleVersion?
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Expected.init -> void
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Input.get -> string!
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Input.init -> void
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Key.get -> string!
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Key.init -> void
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.RequestId.get -> System.Guid
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.RequestId.init -> void
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.RunNow.get -> bool
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.RunNow.init -> void
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Template.get -> string!
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Template.init -> void
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.TimeZone.get -> string!
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.TimeZone.init -> void
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Weekdays.get -> System.Collections.Immutable.ImmutableSortedDictionary<System.DayOfWeek, string!>!
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Weekdays.init -> void
+Bifrost.Durable.Workflow.Scheduling.CalendarReceipt.CalendarReceipt(Bifrost.Services.Scheduling.ScheduleVersion Version, Bifrost.Services.Scheduling.ScheduleLifecycle Lifecycle, System.DateTimeOffset? NextAt) -> void
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.RuntimeCalendarCommand(System.Guid RequestId, string! Key, string! Template, Bifrost.Services.Scheduling.ScheduleVersion? Expected, Bifrost.Services.CadenceDefinition! Cadence, string! TimeZone, System.DateTimeOffset EffectiveAt, string! Input) -> void
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Overlap.get -> Bifrost.Services.Scheduling.ScheduleOverlapPolicy
+Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Overlap.init -> void

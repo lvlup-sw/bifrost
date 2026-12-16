@@ -1,9 +1,11 @@
 using System.Globalization;
+using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Execution.Continuation;
 using Marten;
 using Marten.Services;
@@ -71,6 +73,22 @@ public sealed class ProducerSession
         this.RequireActive();
         this.commits.Add(await stage(this.transaction ??
             throw new InvalidOperationException("Use a durable intent inside an ambient transaction.")));
+    }
+
+    /// <summary>Stages a calendar instance with the business write on the selected tenant's store.</summary>
+    public async Task<CalendarReceipt> ScheduleAsync(PostgresWorkflowScheduleJournal journal, PostgresScheduleBindings bindings,
+        ClaimsPrincipal actor, RuntimeCalendarCommand command, DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(journal);
+        ArgumentNullException.ThrowIfNull(actor);
+        this.RequireActive();
+        if (actor.Identity is not ClaimsIdentity identity || identity.FindFirst("tenant")?.Value != this.tenant)
+        {
+            throw new UnauthorizedAccessException("The calendar belongs to another tenant.");
+        }
+
+        var current = this.transaction ?? throw new InvalidOperationException("Calendar writes require an explicit transaction.");
+        return await journal.StageCalendarAsync(current, bindings, actor, command, now, cancellationToken);
     }
 
     /// <summary>Appends an application event only if the current stream version matches the caller's expectation.</summary>
