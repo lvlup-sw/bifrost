@@ -58,6 +58,8 @@
   <Project Path="src/Bifrost.Contracts.Codegen/Bifrost.Contracts.Codegen.csproj" />
   <Project Path="src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
   <Project Path="src/Bifrost.Durable/Bifrost.Durable.csproj" />
+  <Project Path="src/Bifrost.Durable.EntityFrameworkCore/Bifrost.Durable.EntityFrameworkCore.csproj" />
+  <Project Path="src/Bifrost.Durable.RabbitMQ/Bifrost.Durable.RabbitMQ.csproj" />
   <Project Path="src/Bifrost.Durable.Redis/Bifrost.Durable.Redis.csproj" />
   <Project Path="src/Bifrost.Generators/Bifrost.Generators.csproj" />
   <Project Path="src/Bifrost.Infrastructure/Bifrost.Infrastructure.csproj" />

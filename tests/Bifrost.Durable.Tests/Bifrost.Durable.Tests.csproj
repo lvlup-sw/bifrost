@@ -15,6 +15,8 @@
     <None Include="../../contracts/tests/payment-union.json" Link="payment-union.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../eng/api/workflow-vocabulary.yml" Link="workflow-vocabulary.yml" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="TUnit" />
+    <ProjectReference Include="../../src/Bifrost.Durable.EntityFrameworkCore/Bifrost.Durable.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Durable.RabbitMQ/Bifrost.Durable.RabbitMQ.csproj" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <ProjectReference Include="../../src/Bifrost.Server/Bifrost.Server.csproj" />
