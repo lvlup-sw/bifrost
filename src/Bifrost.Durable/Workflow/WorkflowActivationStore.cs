@@ -343,11 +343,11 @@ internal static class WorkflowActivationStore
     {
         await using var cmd = new NpgsqlCommand(
             """
-            SELECT count(*) = 5
+            SELECT count(*) = 6
             FROM pg_catalog.pg_attribute
             WHERE attrelid = to_regclass($1)
               AND NOT attisdropped
-              AND attname IN ('carrier_work_id', 'step_work_id', 'step_payload', 'step_operation_key', 'step_deadline')
+              AND attname IN ('carrier_work_id', 'step_work_id', 'step_payload', 'step_operation_key', 'step_deadline', 'step_attempt')
             """,
             transaction.Connection,
             transaction);
@@ -467,7 +467,8 @@ internal static class WorkflowActivationStore
                  step_work_id = u.step_work,
                  step_payload = u.step_payload,
                  step_operation_key = u.step_op,
-                 step_deadline = u.step_deadline
+                 step_deadline = u.step_deadline,
+                 step_attempt = 0
              FROM input AS u
              JOIN locked_gen AS lg
                ON lg.tenant = u.tenant
@@ -592,7 +593,8 @@ internal static class WorkflowActivationStore
                  ADD COLUMN IF NOT EXISTS step_work_id uuid NULL,
                  ADD COLUMN IF NOT EXISTS step_payload text NULL,
                  ADD COLUMN IF NOT EXISTS step_operation_key text NULL,
-                 ADD COLUMN IF NOT EXISTS step_deadline timestamptz NULL;
+                 ADD COLUMN IF NOT EXISTS step_deadline timestamptz NULL,
+                 ADD COLUMN IF NOT EXISTS step_attempt integer NOT NULL DEFAULT 0;
              """,
             connection))
         {

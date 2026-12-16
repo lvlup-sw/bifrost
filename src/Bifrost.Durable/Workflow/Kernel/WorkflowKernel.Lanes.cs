@@ -314,7 +314,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         string PreviousResultReference,
         Transition Continuation,
         bool FromDispatcherWorker,
-        TaskCompletionSource<bool> Tcs);
+        TaskCompletionSource<bool> Tcs,
+        int SettledAttempt = 0);
 
     internal sealed record FusedNextStepGrant(
         AllocatedWorkGrant NextGrant,

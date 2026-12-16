@@ -184,6 +184,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private DurableDispatchRoutes? routes;
     private IStepExecutor? stepExecutor;
     private IDurableResultReader? resultReader;
+    private IWorkerEffectPlan? effectPlan;
+    private bool customEffectReconciler;
     private CancellationTokenSource? executionCts;
     private TimeSpan leaseDuration = TimeSpan.FromSeconds(30);
     private TimeSpan executionTimeout = TimeSpan.FromMinutes(5);
@@ -218,7 +220,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         var graphs = this.dispatcherRoles.Select(role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
         var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();
-        string[] directPools = resolvedRoutes.DirectPoolsFor(graphs, customLaunchers, recoveryEnabled: false, resolvedActivations);
+        bool hasCustomReconciler = DurableDispatchRoutes.HasCustomWorkerEffectReconciler(rootServices);
+        string[] directPools = resolvedRoutes.DirectPoolsFor(graphs, customLaunchers, recoveryEnabled: false, resolvedActivations, hasCustomReconciler);
         if (directPools.Length == 0)
         {
             return;
@@ -242,6 +245,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         this.routes = resolvedRoutes;
         this.stepExecutor = resolvedExecutor;
         this.resultReader = resolvedReader;
+        this.effectPlan = rootServices.GetService<IWorkerEffectPlan>();
+        this.customEffectReconciler = hasCustomReconciler;
         this.executionCts = new CancellationTokenSource();
 
         string serviceSchema = resolvedDocuments.Options.DatabaseSchemaName;
@@ -447,10 +452,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 case NodeKind.Dispatch:
                     if (node.Dispatch is not { } dispatch ||
                         node.Compensation is not null ||
-                        node.Retry is { MaxAttempts: > 1 } ||
+                        node.Retry is { MaxAttempts: > 1, Delay.Ticks: > 0 } ||
                         this.routes.HasSpecialBindings(graphDigest, dispatch.Job) ||
                         this.routes.Find(graphDigest, dispatch.Job) is not { } route ||
-                        this.routes.RequiresSupervision((graphDigest, dispatch.Job), route, customLaunchers, this.activations))
+                        this.routes.RequiresSupervision((graphDigest, dispatch.Job), route, customLaunchers, this.activations, this.customEffectReconciler))
                     {
                         return ineligible;
                     }
@@ -480,7 +485,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                             continue;
                         }
 
-                        if (edge.Kind != EdgeKind.Success)
+                        if (edge.Kind is not (EdgeKind.Success or EdgeKind.Failure))
                         {
                             if (edge.Target is { } nonSuccessTarget &&
                                 (!table.Nodes.TryGetValue(nonSuccessTarget, out var targetNode) ||
@@ -1011,9 +1016,27 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     trackedLease.InTransition = false;
                 }
 
+                int maxAttempts = Math.Max(1, payload.Intent.AuthoredRetry?.MaxAttempts ?? 1);
+                ReadOnlyMemory<byte> inputBytes = ImmutableCollectionsMarshal.AsArray(payload.Intent.InputBytes);
                 var now = clock.GetUtcNow();
+                int executedAttempts = 1;
                 StepExecutionOutcome stepOutcome;
-                if (currentGrant.RecoveredAttempt is null &&
+                if (maxAttempts > 1 && payload.Attempt > maxAttempts)
+                {
+                    executedAttempts = maxAttempts;
+                    var deadline = now.Add(payload.Intent.ExecutionTimeout ?? this.executionTimeout);
+                    stepOutcome = new StepExecutionOutcome
+                    {
+                        Outcome = this.IsKernelStepEffectFree(payload, currentGrant.WorkId, inputBytes, deadline)
+                            ? new AllocationOutcome(
+                                AllocationOutcomeKind.Failed,
+                                Reason: "Isolated worker stopped before producing a successful result.")
+                            : new AllocationOutcome(
+                                AllocationOutcomeKind.ReviewRequired,
+                                Reason: "Isolated worker effect requires reconciliation."),
+                    };
+                }
+                else if (currentGrant.RecoveredAttempt is null &&
                     (currentGrant.AdmittedAt >= payload.Intent.AdmissionDeadline || now >= payload.Intent.AdmissionDeadline))
                 {
                     stepOutcome = new StepExecutionOutcome
@@ -1023,28 +1046,75 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 }
                 else
                 {
-                    var deadline = now.Add(payload.Intent.ExecutionTimeout ?? this.executionTimeout);
-                    ReadOnlyMemory<byte> inputBytes = ImmutableCollectionsMarshal.AsArray(payload.Intent.InputBytes);
-
-                    var request = new StepExecutionRequest
+                    while (true)
                     {
-                        Address = payload.Intent.Address,
-                        WorkId = currentGrant.WorkId,
-                        LeaseId = currentLease.LeaseId,
-                        AttemptId = Guid.CreateVersion7(),
-                        EffectId = payload.EffectId,
-                        ActivationId = payload.RunIdentity.ActivationId!,
-                        GraphDigest = payload.RunIdentity.GraphDigest,
-                        Executable = executable,
-                        OperationKey = payload.Intent.OperationKey,
-                        InputSchema = payload.Intent.InputSchema,
-                        InputUtf8 = inputBytes,
-                        ResultSchema = payload.Intent.ResultSchema,
-                        ExecutionDeadline = deadline,
-                    };
+                        now = clock.GetUtcNow();
+                        var deadline = now.Add(payload.Intent.ExecutionTimeout ?? this.executionTimeout);
+                        var attemptId = Guid.CreateVersion7();
+                        var request = new StepExecutionRequest
+                        {
+                            Address = payload.Intent.Address,
+                            WorkId = currentGrant.WorkId,
+                            LeaseId = currentLease.LeaseId,
+                            AttemptId = attemptId,
+                            EffectId = payload.EffectId,
+                            ActivationId = payload.RunIdentity.ActivationId!,
+                            GraphDigest = payload.RunIdentity.GraphDigest,
+                            Executable = executable,
+                            OperationKey = payload.Intent.OperationKey,
+                            InputSchema = payload.Intent.InputSchema,
+                            InputUtf8 = inputBytes,
+                            ResultSchema = payload.Intent.ResultSchema,
+                            ExecutionDeadline = deadline,
+                        };
 
-                    leaseCts.Token.ThrowIfCancellationRequested();
-                    stepOutcome = await this.stepExecutor!.ExecuteAsync(request, leaseCts.Token);
+                        leaseCts.Token.ThrowIfCancellationRequested();
+                        stepOutcome = await this.stepExecutor!.ExecuteAsync(request, leaseCts.Token);
+                        executedAttempts = maxAttempts > 1 ? payload.Attempt : Math.Max(1, payload.Attempt);
+                        if (stepOutcome.YieldRecheckAt is not null)
+                        {
+                            break;
+                        }
+
+                        if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Failed &&
+                            !this.IsKernelStepEffectFree(payload, currentGrant.WorkId, inputBytes, deadline, attemptId))
+                        {
+                            stepOutcome = new StepExecutionOutcome
+                            {
+                                Outcome = new AllocationOutcome(
+                                    AllocationOutcomeKind.ReviewRequired,
+                                    Reason: "Isolated worker effect requires reconciliation."),
+                            };
+                            break;
+                        }
+
+                        if (stepOutcome.Outcome.Kind != AllocationOutcomeKind.Failed ||
+                            stepOutcome.IsFinalFailure ||
+                            payload.Attempt >= maxAttempts ||
+                            clock.GetUtcNow() >= payload.Intent.AdmissionDeadline)
+                        {
+                            break;
+                        }
+
+                        trackedLease.InTransition = true;
+                        var rotatedLease = await poolKernel.TryRotateKernelLeaseForRetryAsync(
+                            currentGrant,
+                            currentLease,
+                            kernelRun,
+                            stoppingToken);
+                        if (rotatedLease is null)
+                        {
+                            trackedLease.InTransition = false;
+                            await this.HandleFencedKernelTransitionAsync(poolKernel, currentGrant, currentLease, kernelRun, stoppingToken);
+                            return;
+                        }
+
+                        currentLease = rotatedLease;
+                        trackedLease.LeaseId = currentLease.LeaseId;
+                        trackedLease.InTransition = false;
+                        payload = payload with { Attempt = payload.Attempt + 1 };
+                        currentGrant.ResidentPayload = payload;
+                    }
                 }
 
                 if (stepOutcome.YieldRecheckAt is { } recheckAt)
@@ -1134,7 +1204,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     previousResultReference: string.Empty,
                     transition,
                     fromDispatcherWorker: true,
-                    CancellationToken.None);
+                    CancellationToken.None,
+                    settledAttempt: Math.Max(0, executedAttempts - 1));
                 if (applied)
                 {
                     localSlotOwned = false;
@@ -1180,6 +1251,39 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
             this.runningTasks.TryRemove(executionId, out _);
         }
+    }
+
+    private bool IsKernelStepEffectFree(
+        EmbeddedKernelStepPayload payload,
+        Guid workId,
+        ReadOnlyMemory<byte> inputBytes,
+        DateTimeOffset executionDeadline,
+        Guid? attemptId = null)
+    {
+        if (this.effectPlan is null || this.customEffectReconciler)
+        {
+            return true;
+        }
+
+        JsonElement input = JsonSerializer.Deserialize(
+            inputBytes.Span,
+            DurableDefaultJsonContext.Default.JsonElement);
+        var workerRequest = new IsolatedWorkerRequest(
+            attemptId ?? Guid.CreateVersion7(),
+            payload.Intent.Address,
+            payload.EffectId,
+            payload.RunIdentity.ActivationId!,
+            payload.Intent.Executable!,
+            payload.Intent.InputSchema,
+            payload.Intent.ResultSchema,
+            input,
+            executionDeadline,
+            SpendLimit: 1)
+        {
+            WorkId = workId,
+            OperationKey = payload.Intent.OperationKey,
+        };
+        return this.effectPlan.Describe(workerRequest) is { Count: 0 };
     }
 
     private async Task HandleFencedKernelTransitionAsync(

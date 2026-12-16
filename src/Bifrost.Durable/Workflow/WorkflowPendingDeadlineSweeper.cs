@@ -339,11 +339,15 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             for (int i = 0; i < batch.Count; i++)
             {
                 var candidate = batch[i];
-                var (terminalStatus, finalStateJson, finalLoopsJson) = PlanOverdueQueuedStartFailure(
+                var planned = PlanOverdueQueuedStartFailure(
                     candidate,
                     cutoff,
                     activations,
                     routes);
+                if (!planned.ShouldSettle)
+                {
+                    continue;
+                }
 
                 await using var settleCmd = new NpgsqlCommand(SettleOverdueKernelQueueRowSql, conn);
                 settleCmd.Parameters.AddWithValue(candidate.Pool);
@@ -352,10 +356,10 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
                 settleCmd.Parameters.AddWithValue(candidate.WorkflowName);
                 settleCmd.Parameters.AddWithValue(candidate.WorkflowVersion);
                 settleCmd.Parameters.AddWithValue(candidate.Scope);
-                settleCmd.Parameters.AddWithValue(terminalStatus);
+                settleCmd.Parameters.AddWithValue(planned.Status);
                 settleCmd.Parameters.AddWithValue(serviceSchema);
-                settleCmd.Parameters.AddWithValue(finalStateJson);
-                settleCmd.Parameters.AddWithValue(finalLoopsJson);
+                settleCmd.Parameters.AddWithValue(planned.StateJson);
+                settleCmd.Parameters.AddWithValue(planned.LoopsJson);
                 if (await settleCmd.ExecuteScalarAsync(cancellationToken) is true)
                 {
                     settled++;
@@ -371,7 +375,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         return settled;
     }
 
-    private static (string Status, string StateJson, string LoopsJson) PlanOverdueQueuedStartFailure(
+    private static (bool ShouldSettle, string Status, string StateJson, string LoopsJson) PlanOverdueQueuedStartFailure(
         OverdueKernelQueueCandidate candidate,
         DateTimeOffset now,
         WorkflowActivationCatalog? activations,
@@ -382,7 +386,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             string.IsNullOrWhiteSpace(candidate.CurrentNode) ||
             activations.Find(candidate.DeploymentId) is not { } activation)
         {
-            return ("Failed", candidate.StateJson, candidate.LoopsJson);
+            return (true, "Failed", candidate.StateJson, candidate.LoopsJson);
         }
 
         var runIdentity = new WorkflowRunIdentity(
@@ -422,7 +426,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             ingressActor: origin?.IngressActor);
         if (plan.Table.Nodes.GetValueOrDefault(candidate.CurrentNode) is not { Kind: NodeKind.Dispatch })
         {
-            return ("Failed", candidate.StateJson, candidate.LoopsJson);
+            return (true, "Failed", candidate.StateJson, candidate.LoopsJson);
         }
 
         var prepared = plan.Planner.Prepare(runIdentity, candidate.CurrentNode, cursorId, state);
@@ -456,9 +460,14 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             result: null,
             now,
             resultAlreadyCloned: true);
-        return transition is null
-            ? ("Failed", candidate.StateJson, candidate.LoopsJson)
-            : (transition.Status, transition.StateJson, transition.LoopsJson);
+        if (transition is null)
+        {
+            return (true, "Failed", candidate.StateJson, candidate.LoopsJson);
+        }
+
+        return transition.IsSettled
+            ? (true, transition.Status, transition.StateJson, transition.LoopsJson)
+            : (false, transition.Status, transition.StateJson, transition.LoopsJson);
     }
 
     private sealed record OverdueKernelQueueCandidate(

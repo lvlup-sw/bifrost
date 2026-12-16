@@ -293,11 +293,17 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
             };
         }
 
+        if (classified is WorkflowRunStatus.Review)
+        {
+            return "WorkflowReviewRequired";
+        }
+
         return rawStatus switch
         {
             "Succeeded" => "WorkflowSucceeded",
             "Cancelled" or "Stopped" => "WorkflowCancelled",
             "Superseded" => "WorkflowSuperseded",
+            "ReviewRequired" => "WorkflowReviewRequired",
             _ => "WorkflowFailed",
         };
     }

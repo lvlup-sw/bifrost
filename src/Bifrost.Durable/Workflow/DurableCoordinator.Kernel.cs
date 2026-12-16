@@ -535,7 +535,7 @@ public sealed partial class DurableCoordinator
         }
 
         var cursor = ResolveCursor(execution, mutation.NextNode, mutation.State, current.LoopIterations, stateAlreadyCloned: true);
-        if (finalIsTerminalOrNonSuccess(outcome.Kind, cursor.Node))
+        if (finalIsTerminalOrNonContinuation(outcome.Kind, cursor.Node))
         {
             string terminalStatus = outcome.Kind switch
             {
@@ -566,7 +566,8 @@ public sealed partial class DurableCoordinator
             return null;
         }
 
-        if (nextIntent.AdmissionDeadline <= now)
+        int simulatedRevision = current.ExpectedRunRevision + 1;
+        for (int hop = 0; hop < 64 && nextIntent.AdmissionDeadline <= now; hop++, simulatedRevision++)
         {
             var expiredNotice = new OutcomeNotification(nextIntent.Address, workId, 1);
             var expiredVisit = new DispatchVisit(nextIntent, DispatchPhase.AwaitingOutcome) { WorkId = workId };
@@ -574,13 +575,57 @@ public sealed partial class DurableCoordinator
             var expiredDecision = execution.Planner.Plan(
                 expiredNotice,
                 new ContinuationObservation(
-                    current.ExpectedRunRevision + 1,
+                    simulatedRevision,
                     current.RunIdentity.Generation,
                     expiredVisit,
                     cursor.State,
                     CurrentWorkRevision: 1,
                     expiredOutcome));
-            JsonElement failedState = expiredDecision.Mutation?.State ?? cursor.State;
+            if (expiredDecision.Mutation is not { } expiredMutation)
+            {
+                return new EmbeddedKernelTransition(
+                    current.ExpectedRunRevision,
+                    current.RunIdentity,
+                    current.Inputs,
+                    current.IngressActor,
+                    current.WorkClass,
+                    "Failed",
+                    cursor.State,
+                    cursor.Iterations,
+                    nextCursorId: null,
+                    nextIntent: null,
+                    deterministicRunId: null,
+                    originJson: null);
+            }
+
+            cursor = ResolveCursor(execution, expiredMutation.NextNode, expiredMutation.State, cursor.Iterations, stateAlreadyCloned: true);
+            if (cursor.Node is null)
+            {
+                return new EmbeddedKernelTransition(
+                    current.ExpectedRunRevision,
+                    current.RunIdentity,
+                    current.Inputs,
+                    current.IngressActor,
+                    current.WorkClass,
+                    "Failed",
+                    cursor.State,
+                    cursor.Iterations,
+                    nextCursorId: null,
+                    nextIntent: null,
+                    deterministicRunId: null,
+                    originJson: null);
+            }
+
+            nextCursorId = expiredMutation.NextCursorId ?? Guid.CreateVersion7();
+            nextIntent = expiredMutation.NextIntent ?? Prepare(execution, current.RunIdentity, cursor, nextCursorId);
+            if (nextIntent is null)
+            {
+                return null;
+            }
+        }
+
+        if (nextIntent.AdmissionDeadline <= now)
+        {
             return new EmbeddedKernelTransition(
                 current.ExpectedRunRevision,
                 current.RunIdentity,
@@ -588,7 +633,7 @@ public sealed partial class DurableCoordinator
                 current.IngressActor,
                 current.WorkClass,
                 "Failed",
-                failedState,
+                cursor.State,
                 cursor.Iterations,
                 nextCursorId: null,
                 nextIntent: null,
@@ -611,8 +656,8 @@ public sealed partial class DurableCoordinator
             deterministicRunId: null,
             originJson: null);
 
-        static bool finalIsTerminalOrNonSuccess(AllocationOutcomeKind kind, string? nextNode) =>
-            kind != AllocationOutcomeKind.Succeeded || nextNode is null;
+        static bool finalIsTerminalOrNonContinuation(AllocationOutcomeKind kind, string? nextNode) =>
+            nextNode is null || kind is not (AllocationOutcomeKind.Succeeded or AllocationOutcomeKind.Failed);
     }
 
     internal sealed class EmbeddedKernelTransition : WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.Transition

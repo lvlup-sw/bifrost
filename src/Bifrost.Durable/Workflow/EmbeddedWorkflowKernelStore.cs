@@ -77,7 +77,8 @@ internal sealed record ResolvedKernelWork(
     AllocationOutcomeKind? TerminalOutcome = null,
     string? StopActor = null,
     string? StopReason = null,
-    DateTimeOffset? StopRecordedAt = null);
+    DateTimeOffset? StopRecordedAt = null,
+    string? NextStepNode = null);
 
 /// <summary>
 /// Shared SQL queries and mutations over <c>bifrost_server.workflow_run</c>, <c>workflow_slot</c>, <c>workflow_queue</c>,
@@ -345,7 +346,7 @@ internal static class EmbeddedWorkflowKernelStore
 
     private const string ReadCheckpointKernelWorkByInvocationIdSql =
         "SELECT wc.revision, wc.node_key, wc.state_envelope::text, wc.staged_dispatch::text, wc.recorded_at, " +
-        "EXISTS (SELECT 1 FROM bifrost_server.workflow_checkpoint AS later_cp WHERE later_cp.run_id = wr.run_id AND later_cp.revision > wc.revision AND later_cp.node_key IS NOT NULL) AS has_later_step, " +
+        "(SELECT later_cp.node_key FROM bifrost_server.workflow_checkpoint AS later_cp WHERE later_cp.run_id = wr.run_id AND later_cp.revision > wc.revision AND later_cp.node_key IS NOT NULL ORDER BY later_cp.revision ASC LIMIT 1) AS next_step_node, " +
         "stop_ev.actor, stop_ev.reason, stop_ev.recorded_at, stop_ev.target_deployment_id, " +
         KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_checkpoint AS wc
@@ -372,7 +373,7 @@ internal static class EmbeddedWorkflowKernelStore
         """;
 
     private const string ReadStoppedKernelWorkByWorkIdSql =
-        "SELECT oe.actor, oe.reason, oe.recorded_at, oe.revision, oe.target_deployment_id, " +
+        "SELECT oe.actor, oe.reason, oe.recorded_at, oe.revision, oe.target_deployment_id, wr.attempt, " +
         KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_operator_event AS oe
         JOIN bifrost_server.workflow_run AS wr
@@ -390,7 +391,7 @@ internal static class EmbeddedWorkflowKernelStore
         """;
 
     private const string ReadSettledKernelWorkByWorkIdSql =
-        "SELECT cp.revision, cp.node_key, cp.state_envelope::text, cp.staged_dispatch::text, " +
+        "SELECT cp.revision, cp.node_key, cp.state_envelope::text, cp.staged_dispatch::text, wr.attempt, " +
         KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_run AS wr
         JOIN LATERAL (
@@ -1102,7 +1103,8 @@ internal static class EmbeddedWorkflowKernelStore
                 DateTimeOffset stopRecordedAt = await stopReader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
                 int stoppedRevision = stopReader.GetInt32(3);
                 string? metaText = await stopReader.IsDBNullAsync(4, cancellationToken) ? null : stopReader.GetString(4);
-                var runRow = await ReadStoredKernelRunColumnsAsync(stopReader, 5, cancellationToken);
+                int stoppedAttempt = stopReader.GetInt32(5);
+                var runRow = await ReadStoredKernelRunColumnsAsync(stopReader, 6, cancellationToken);
 
                 (string pool, DateTimeOffset admittedAt) = ReadStopMeta(metaText, runRow.StartedAt);
 
@@ -1133,7 +1135,7 @@ internal static class EmbeddedWorkflowKernelStore
                     LeaseId: null,
                     LeaseExpiresAt: null,
                     HasLiveLease: false,
-                    Attempt: 0,
+                    Attempt: stoppedAttempt,
                     runRow,
                     stoppedRevision,
                     cp.NodeKey,
@@ -1161,7 +1163,8 @@ internal static class EmbeddedWorkflowKernelStore
         string settledNode = settledReader.GetString(1);
         string settledStateJson = settledReader.GetString(2);
         string? settledStagedJson = await settledReader.IsDBNullAsync(3, cancellationToken) ? null : settledReader.GetString(3);
-        var settledRun = await ReadStoredKernelRunColumnsAsync(settledReader, 4, cancellationToken);
+        int settledAttempt = settledReader.GetInt32(4);
+        var settledRun = await ReadStoredKernelRunColumnsAsync(settledReader, 5, cancellationToken);
         if (MapTerminalOutcomeKind(settledRun.Status) is not { } terminalOutcome)
         {
             return null;
@@ -1180,7 +1183,7 @@ internal static class EmbeddedWorkflowKernelStore
             LeaseId: null,
             LeaseExpiresAt: null,
             HasLiveLease: false,
-            Attempt: 0,
+            Attempt: settledAttempt,
             settledRun,
             settledRev,
             settledNode,
@@ -1270,7 +1273,8 @@ internal static class EmbeddedWorkflowKernelStore
         string cpStateJson = cpReader.GetString(2);
         string? cpStagedJson = await cpReader.IsDBNullAsync(3, cancellationToken) ? null : cpReader.GetString(3);
         DateTimeOffset cpRecordedAt = await cpReader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken);
-        bool hasLaterStep = cpReader.GetBoolean(5);
+        string? nextStepNode = await cpReader.IsDBNullAsync(5, cancellationToken) ? null : cpReader.GetString(5);
+        bool hasLaterStep = nextStepNode is not null;
         string? stopActor = await cpReader.IsDBNullAsync(6, cancellationToken) ? null : cpReader.GetString(6);
         string? stopReason = await cpReader.IsDBNullAsync(7, cancellationToken) ? null : cpReader.GetString(7);
         DateTimeOffset? stopRecordedAt = await cpReader.IsDBNullAsync(8, cancellationToken)
@@ -1307,7 +1311,8 @@ internal static class EmbeddedWorkflowKernelStore
             TerminalOutcome: cpTerminal,
             StopActor: !hasLaterStep ? stopActor : null,
             StopReason: !hasLaterStep ? stopReason : null,
-            StopRecordedAt: !hasLaterStep ? stopRecordedAt : null);
+            StopRecordedAt: !hasLaterStep ? stopRecordedAt : null,
+            NextStepNode: nextStepNode);
     }
 
     internal static async Task<List<ResolvedKernelWork>> SearchKernelWorkAsync(
@@ -1521,7 +1526,6 @@ internal static class EmbeddedWorkflowKernelStore
                     current_effect_scope = NULL,
                     lease_id = NULL,
                     lease_expires_at = NULL,
-                    attempt = 0,
                     updated_at = clock_timestamp()
                 WHERE tenant = $1
                   AND workflow_name = $2

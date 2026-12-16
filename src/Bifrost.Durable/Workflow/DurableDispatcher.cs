@@ -27,6 +27,9 @@ internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocu
 
     /// <summary>True when the claim replaced an expired grant of a submission that refuses a replay after expiry.</summary>
     internal bool RefusesReplay { get; init; }
+
+    /// <summary>Gets the 1-based attempt number hydrated when reclaiming an expired lease.</summary>
+    internal int Attempt { get; init; } = 1;
 }
 
 /// <summary>Admits a persisted intent under the original operation key, payload and deadline.</summary>

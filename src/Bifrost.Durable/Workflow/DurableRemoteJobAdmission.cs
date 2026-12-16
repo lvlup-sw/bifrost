@@ -206,7 +206,7 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
         var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken);
         if (visit is null)
         {
-            return await this.TryReadKernelAttemptHistoryAsync(principal, job, workId, after, cancellationToken);
+            return await this.TryReadKernelAttemptHistoryAsync(principal, job, workId, after, limit, includeFinished, cancellationToken);
         }
 
         var intent = visit.Visit.Intent;
