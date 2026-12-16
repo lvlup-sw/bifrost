@@ -1,3 +1,1 @@
 #nullable enable
-Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior.Defer = 3 -> Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior
-Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior.FinalFailure = 4 -> Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior

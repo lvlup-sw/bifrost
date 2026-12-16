@@ -9,6 +9,16 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-15
+
+This is the first stable 4.1 release. The changes below cover the upgrade from 4.1.0-rc.8.
+
+### Server performance and recovery
+
+- Server workers reuse duplex step sessions and support keyed job execution with `KeyedRelaxed`.
+- Apply workflow migration `0003` before starting upgraded hosts. It uses primary key probes for workflow runs and matches expired leases by workflow key during recovery.
+- The [T2 results](docs/architecture/benchmarks/2026-12-15-server-t2-qualification.md) show a 4.6% drop in hosted Relaxed throughput at 20,000 jobs, beyond the 3% guard.
+
 ### Durable workload controls
 
 - Meter individual supplier calls with the [operation overload of `RunAsync`](docs/src/content/docs/guide/dispatch-policy.md#limit-each-supplier-request). Completed steps replay from their memo. An uncertain send holds its permit for review.
@@ -19,7 +29,7 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ### Operator client targets (#521)
 
-- **Breaking: operator client methods take `WorkDecisionTarget`.** `BifrostWorkActionAuditClient.GetActionAuditAsync`, `BifrostWorkReviewClient.ResolveReviewAsync`, and `BifrostWorkStopClient.RequestStopAsync` remove their positional `(string tenant, Guid workId, ...)` overloads in favor of `WorkDecisionTarget` (`Tenant`, `WorkId`, and optional `DecisionId` where applicable). The JSON wire format does not change.
+- **Breaking: operator client methods take `WorkDecisionTarget`.** `BifrostWorkActionAuditClient.GetActionAuditAsync`, `BifrostWorkReviewClient.ResolveReviewAsync`, and `BifrostWorkStopClient.RequestStopAsync` now take a single target with three required fields (`Job`, `WorkId`, and `DecisionId`). The JSON wire format does not change.
 
 ### Workflow defaults
 
@@ -1997,7 +2007,8 @@ First stable release of the Bifrost library for building production-grade agenti
 - Transactional outbox pattern
 - Time-travel debugging via event replay
 
-[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.1.0-rc.8...HEAD
+[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.1.0...HEAD
+[4.1.0]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0
 [4.1.0-rc.8]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.8
 [4.1.0-rc.7]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.7
 [4.1.0-rc.6]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.6
