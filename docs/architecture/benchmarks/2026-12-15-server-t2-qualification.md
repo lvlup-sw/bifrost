@@ -1,57 +1,58 @@
-# Reusable Step Sessions & Keyed Server Pool T2 Qualification (2026-12-15)
+# Reusable Step Sessions, Keyed Server Pool & Index-Pinned Workflow Plans T2 Qualification (2026-12-15)
 
-Candidate (`pr582`): `7559ec930bd88161ec45109c4f2ef6f8d4f1d481` (`perf/server-reusable-sessions-and-keyed-pool`, PR #582, based on `main` `03f3437f`).
+Candidate (`pr582`): `e7350e51baebc8c632da5de9648356d62b3ec32a` (`perf/server-reusable-sessions-and-keyed-pool`, PR #582, based on `main` `03f3437f`; open-loop standalone job arrival latency measured at `7559ec930bd88161ec45109c4f2ef6f8d4f1d481` prior to workflow-only migration `0003`).
 Previous T2 Baseline (`pr580`): `b1e00f21f80bbecf71f507811abbadca78ba5f85` (published December 15 T2 dataset prior to PR #582).
-Host: Azure `Standard_FX8mds_v2` in `centralus` (Intel Xeon Platinum 8573C @ 4.00 GHz turbo, 8 vCPUs, 165 GiB RAM, 440 GiB NVMe Direct Disk v2 at `/mnt/pgdata`, Podman `4.9.3`, ASP.NET Core `10.0.16`).
+Host: Azure `Standard_FX8mds_v2` in `centralus` (Intel Xeon Platinum 8573C @ 4.00 GHz turbo, 8 vCPUs, 165 GiB RAM, 440 GiB NVMe Direct Disk v2 mounted at `/mnt`, Podman `4.9.3`, ASP.NET Core `10.0.16`).
 Pins and settings: PostgreSQL 16 on CPUs `0,1` (`fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `wal_compression=off`, `pg_stat_statements.track=top`), workers on CPUs `2,3` (`DOTNET_PROCESSOR_COUNT=2`), and `DOTNET_TieredPGO=0`, `DOTNET_TC_CallCountingDelayMs=0`, `BIFROST_BENCH_WORKFLOW_KERNEL=1`.
 
 Published raw artifacts:
-- Five-round throughput summary and rounds (`105/105` Bifrost and `Bifrost.Server` cell runs): [`2026-12-15-server-t2-summary.csv`](2026-12-15-server-t2-summary.csv), [`2026-12-15-server-t2-unified.csv`](2026-12-15-server-t2-unified.csv)
-- Five-round open-loop latency summary and rounds (`60/60` runs across `100`, `1,000`, and `4,000` jobs/s): [`2026-12-15-server-t2-latency-summary.csv`](2026-12-15-server-t2-latency-summary.csv), [`2026-12-15-server-t2-latency.csv`](2026-12-15-server-t2-latency.csv)
+- Five-round throughput summary and rounds (`105/105` Bifrost and `Bifrost.Server` cell runs at `e7350e51`): [`2026-12-15-server-t2-summary.csv`](2026-12-15-server-t2-summary.csv), [`2026-12-15-server-t2-unified.csv`](2026-12-15-server-t2-unified.csv)
+- Five-round open-loop latency summary and rounds (`60/60` runs across `100`, `1,000`, and `4,000` jobs/s at `7559ec93`): [`2026-12-15-server-t2-latency-summary.csv`](2026-12-15-server-t2-latency-summary.csv), [`2026-12-15-server-t2-latency.csv`](2026-12-15-server-t2-latency.csv)
 
 ## 1. T2 Gate and Guard Scorecard
 
-All `105/105` throughput runs and `60/60` open-loop arrival runs exited cleanly and passed terminal census checks with zero allocator carrier spills (`Carriers = 0`). `pg_test_fsync` single 8 KiB `fdatasync` measured `45.0 us/op` (`22,412.5 ops/s`).
+All `105/105` throughput runs and `60/60` open-loop arrival runs exited cleanly and passed terminal census checks with zero allocator carrier spills (`Carriers = 0`). `pg_test_fsync` single 8 KiB `fdatasync` on `/mnt/pgdata` measured `23.0 us/op` (`42,758.1 ops/s`).
 
-| Gate or guard | Target | Prior T2 (`b1e00f21`) | `pr582` (`7559ec93`) | Ratio vs. Prior | Same-tier Restate 1.8.1 | Status |
+| Gate or guard | Target | Prior T2 (`b1e00f21`) | `pr582` (`e7350e51`) | Ratio vs. Prior | Same-tier Restate 1.8.1 | Status |
 |---|---|---:|---:|---:|---:|---|
-| **`bifrost-server` (`64` unkeyed)** | `>= 3,600/s` | `2,935.8/s` | **`4,324.3/s`** (`4,183.0..4,413.8`, `1.06x` spread) | **`1.473x`** | `3,575.4/s` (Go), `3,333.3/s` (`.NET`) | **Pass** (`1.21x` Restate Go, `1.30x` Restate `.NET`) |
-| **`bifrost-server` (`2,048` unkeyed)** | `>= 10,800/s` | `10,000.0/s` | **`12,792.0/s`** (`12,329.9..12,994.9`, `1.05x` spread) | **`1.279x`** | `7,382.8/s` (`.NET`), `5,692.1/s` (Go) | **Pass** (`1.73x` Restate `.NET`, `2.25x` Restate Go) |
-| **`bifrost-server` (`20,000` unkeyed)** | `WAL <= 900 B/job` | `10,614.0/s` (`811.3 B`) | **`14,650.9/s`** (**`809.5 B/job`**, `1.02x` spread) | **`1.380x`** | `5,706.0/s` (Go), `4,858.3/s` (`.NET`) | **Pass** (`2.57x` Restate Go, `3.02x` Restate `.NET`) |
-| **`bifrost-server-keyed` (`64` keyed)** | `>= 3,000/s` | `1,787.7/s` (`4.45` commits) | **`3,478.3/s`** (`0.031` commits, `0.016` syncs) | **`1.946x`** | `3,809.5/s` (`.NET` bimodal `1.76x`) | **Pass** (`3.00x` DBOS Go `1,161.5/s`) |
-| **`bifrost-server-keyed` (`2,048` keyed)** | `>= 9,500/s` | `5,907.1/s` (`1.035` stmts) | **`11,810.8/s`** (`0.025` stmts, `1.10x` spread) | **`1.999x`** | `7,707.9/s` (`.NET`) | **Pass** (`1.53x` Restate `.NET`, `3.39x` DBOS Go) |
-| **`bifrost-server-keyed` (`20,000` keyed)** | `>= 10,500/s` | `6,620.8/s` (`1.031` stmts) | **`12,937.4/s`** (`0.019` stmts, `1.02x` spread) | **`1.954x`** | `2,270.7/s` (`.NET`) | **Pass** (`5.70x` Restate `.NET`, `3.09x` DBOS Go) |
-| **`bifrost-server-workflow` (`2,048` HTTP/2)** | `>= 4,300/s` | `3,619.0/s` | **`4,998.8/s`** (`4,401.5..5,289.3`, `14,996.3` steps/s) | **`1.381x`** | `3,681.5/s` (`.NET`), `2,209.0/s` (Go) | **Pass** (`1.36x` Restate `.NET`, `2.26x` Restate Go) |
-| **`bifrost-server-workflow` (`64` HTTP/2)** | Low-depth parity | `2,206.9/s` (`1.47x` spread) | **`1,933.5/s`** (`1,772.9..2,012.6`, `1.14x` spread) | `0.876x` | `2,169.5/s` (`.NET`), `2,105.3/s` (Go) | **Pass** (`33.1 ms` vs. `27.6 ms` embedded ceiling) |
-| **`bifrost-workflow` (`2,048` embedded)** | `stmts <= 0.20` | `6,084.4/s` (`0.163` stmts) | **`6,059.2/s`** (`5,924.2..6,187.3`, **`0.161` stmts**) | `0.996x` | — | **Pass** (`1.04x` spread) |
-| **Hosted drains (`20,000`)** | No regression | `26,423.6` / `15,715.9` / `11,435.8` | **`26,399.2`** / **`15,124.0`** / **`12,749.4/s`** | `0.999x` / `0.962x` / **`1.115x`** | — | **Pass** (`1.01x..1.02x` spread) |
-| **Open-loop latency (`100..4,000/s`)** | `0/5` saturated | `0/5` saturated | **`0/5` saturated** across all 12 cells | — | Restate `4,000/s`: `5/5` saturated | **Pass** (`bifrost-server` `4,000/s` `p99 = 28.78 ms`) |
+| **`bifrost-server` (`64` unkeyed)** | `>= 3,600/s` | `2,935.8/s` | **`4,413.8/s`** (`4,050.6..4,571.4`, `1.13x` spread) | **`1.503x`** | `3,575.4/s` (Go), `3,333.3/s` (`.NET`) | **Pass** (`1.23x` Restate Go, `1.32x` Restate `.NET`) |
+| **`bifrost-server` (`2,048` unkeyed)** | `>= 10,800/s` | `10,000.0/s` | **`13,221.4/s`** (`12,921.1..13,772.7`, `1.07x` spread) | **`1.322x`** | `7,382.8/s` (`.NET`), `5,692.1/s` (Go) | **Pass** (`1.79x` Restate `.NET`, `2.32x` Restate Go) |
+| **`bifrost-server` (`20,000` unkeyed)** | `WAL <= 900 B/job` | `10,614.0/s` (`811.3 B`) | **`14,682.1/s`** (**`812.1 B/job`**, `1.01x` spread) | **`1.383x`** | `5,706.0/s` (Go), `4,858.3/s` (`.NET`) | **Pass** (`2.57x` Restate Go, `3.02x` Restate `.NET`) |
+| **`bifrost-server-keyed` (`64` keyed)** | `>= 3,000/s` | `1,787.7/s` (`4.45` commits) | **`3,575.4/s`** (`0.031` commits, `1.14x` spread) | **`2.000x`** | `3,809.5/s` (`.NET` bimodal `1.76x`) | **Pass** (`3.08x` DBOS Go `1,161.5/s`) |
+| **`bifrost-server-keyed` (`2,048` keyed)** | `>= 9,500/s` | `5,907.1/s` (`1.035` stmts) | **`11,467.0/s`** (`0.025` stmts, `1.07x` spread) | **`1.941x`** | `7,707.9/s` (`.NET`) | **Pass** (`1.49x` Restate `.NET`, `3.29x` DBOS Go) |
+| **`bifrost-server-keyed` (`20,000` keyed)** | `>= 10,500/s` | `6,620.8/s` (`1.031` stmts) | **`12,849.3/s`** (`0.019` stmts, `1.02x` spread) | **`1.941x`** | `2,270.7/s` (`.NET`) | **Pass** (`5.66x` Restate `.NET`, `3.07x` DBOS Go) |
+| **`bifrost-server-workflow` (`64` HTTP/2)** | Low-depth parity | `2,206.9/s` (`1.47x` spread) | **`2,077.9/s`** (`1,916.2..2,162.2`, `1.13x` spread) | `0.942x` | `2,169.5/s` (`.NET`), `2,105.3/s` (Go) | **Pass** (`98.7%` Restate Go, `95.8%` Restate `.NET`) |
+| **`bifrost-server-workflow` (`2,048` HTTP/2)** | `>= 4,300/s` | `3,619.0/s` | **`4,708.0/s`** (`4,539.0..4,989.0`, `1.10x` spread) | **`1.301x`** | `3,681.5/s` (`.NET`), `2,209.0/s` (Go) | **Pass** (`1.28x` Restate `.NET`, `2.13x` Restate Go) |
+| **`bifrost-server-workflow` (`20,000` HTTP/2)** | `spread <= 1.25x` | `4,168.1/s` | **`5,244.1/s`** (`5,206.0..5,280.5`, **`1.01x` spread**) | **`1.258x`** | `3,573.1/s` (`.NET`), `1,979.8/s` (Go) | **Pass** (`1.47x` Restate `.NET`, `2.65x` Restate Go, `3.14x` DBOS Go) |
+| **`bifrost-workflow` (`2,048` embedded)** | `stmts <= 0.20` | `6,084.4/s` (`0.163` stmts) | **`5,415.1/s`** (`5,354.2..5,486.2`, **`0.166` stmts**) | `0.890x` | — | **Pass** (`1.02x` spread, `5,899.5/s` at `20,000` `1.01x`) |
+| **Hosted drains (`20,000`)** | No drop over 3% | `26,423.6` / `15,715.9` / `11,435.8` | **`25,980.8`** / **`14,992.5`** / **`12,658.2/s`** | `0.983x` / `0.954x` / **`1.107x`** | — | **Fail** (Relaxed fell 4.6%) (`1.01x..1.02x` spread) |
+| **Open-loop latency (`100..4,000/s`)** at `7559ec93` | `0/5` saturated | `0/5` saturated | **`0/5` saturated** across all 12 cells | — | Restate `4,000/s`: `5/5` saturated | **Pass** (`bifrost-server` `4,000/s` `p99 = 28.78 ms`) |
 
-## 2. Five-Round T2 Throughput Medians (`7559ec93`)
+## 2. Five-Round T2 Throughput Medians (`e7350e51`)
 
 | Arm | Jobs | Median (`/s`) | Min..Max (`/s`) | Spread | Worker CPU (`ms`) | Store CPU (`ms`) | WAL (`B`) | Stmts | Commits | WAL Syncs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `Bifrost Fifo` | `64` | `5,333.3` | `3,902.4..6,881.7` | `1.76x` | `0.249` | `0.041` | `1,437.5` | `0.266` | `0.141` | `0.031` |
-| `Bifrost Fifo` | `2,048` | `25,891.3` | `25,504.4..26,089.2` | `1.02x` | `0.020` | `0.032` | `657.5` | `0.099` | `0.020` | `0.017` |
-| `Bifrost Fifo` | `20,000` | `26,399.2` | `26,264.0..26,504.1` | `1.01x` | `0.009` | `0.032` | `638.8` | `0.095` | `0.016` | `0.016` |
-| `Bifrost Relaxed` | `64` | `4,923.1` | `3,615.8..5,039.4` | `1.39x` | `0.071` | `0.265` | `2,198.5` | `0.266` | `0.609` | `0.219` |
-| `Bifrost Relaxed` | `2,048` | `14,639.0` | `14,251.9..14,948.9` | `1.05x` | `0.010` | `0.124` | `1,182.6` | `0.039` | `0.049` | `0.037` |
-| `Bifrost Relaxed` | `20,000` | `15,124.0` | `15,011.6..15,341.0` | `1.02x` | `0.007` | `0.122` | `1,181.8` | `0.032` | `0.033` | `0.029` |
-| `Bifrost KeyedRelaxed` | `64` | `3,062.2` | `2,976.7..3,809.5` | `1.28x` | `0.115` | `0.432` | `2,296.0` | `0.312` | `0.688` | `0.281` |
-| `Bifrost KeyedRelaxed` | `2,048` | `11,723.0` | `11,577.2..12,068.4` | `1.04x` | `0.010` | `0.157` | `1,213.9` | `0.040` | `0.051` | `0.037` |
-| `Bifrost KeyedRelaxed` | `20,000` | `12,749.4` | `12,511.7..12,808.2` | `1.02x` | `0.006` | `0.148` | `1,209.9` | `0.032` | `0.034` | `0.030` |
-| `bifrost-workflow` | `64` | `2,318.8` | `2,206.9..2,746.8` | `1.24x` | `0.516` | `0.378` | `4,803.4` | `0.422` | `0.563` | `0.031` |
-| `bifrost-workflow` | `2,048` | `6,059.2` | `5,924.2..6,187.3` | `1.04x` | `0.172` | `0.154` | `4,361.3` | `0.161` | `0.028` | `0.013` |
-| `bifrost-workflow` | `20,000` | `6,770.3` | `6,732.4..6,804.6` | `1.01x` | `0.143` | `0.154` | `4,370.1` | `0.164` | `0.132` | `0.108` |
-| `bifrost-server` | `64` | **`4,324.3`** | `4,183.0..4,413.8` | `1.06x` | `0.232` | `0.156` | `838.5` | `0.109` | `0.031` | `0.016` |
-| `bifrost-server` | `2,048` | **`12,792.0`** | `12,329.9..12,994.9` | `1.05x` | `0.069` | `0.055` | `814.7` | `0.027` | `0.018` | `0.010` |
-| `bifrost-server` | `20,000` | **`14,650.9`** | `14,581.5..14,801.7` | `1.02x` | `0.044` | `0.049` | `809.5` | `0.023` | `0.010` | `0.010` |
-| `bifrost-server-keyed` | `64` | **`3,478.3`** | `2,723.4..3,855.4` | `1.42x` | `0.245` | `0.224` | `1,193.3` | `0.141` | `0.031` | `0.016` |
-| `bifrost-server-keyed` | `2,048` | **`11,810.8`** | `10,893.6..11,941.7` | `1.10x` | `0.075` | `0.130` | `1,193.5` | `0.025` | `0.006` | `0.004` |
-| `bifrost-server-keyed` | `20,000` | **`12,937.4`** | `12,784.5..12,998.8` | `1.02x` | `0.054` | `0.118` | `1,202.5` | `0.019` | `0.012` | `0.011` |
-| `bifrost-server-workflow` | `64` | **`1,933.5`** | `1,772.9..2,012.6` | `1.14x` | `0.929` | `0.343` | `4,601.9` | `0.391` | `0.438` | `0.375` |
-| `bifrost-server-workflow` | `2,048` | **`4,998.8`** | `4,401.5..5,289.3` | `1.20x` | `0.349` | `0.200` | `4,148.4` | `0.246` | `0.013` | `0.009` |
-| `bifrost-server-workflow` | `20,000` | **`3,199.4`** | `3,106.4..5,775.3` | `1.86x` | `0.321` | `0.444` | `4,163.5` | `0.205` | `0.198` | `0.197` |
+| `Bifrost Fifo` | `64` | `5,765.8` | `4,238.4..5,981.3` | `1.41x` | `0.235` | `0.036` | `1,422.9` | `0.266` | `0.141` | `0.031` |
+| `Bifrost Fifo` | `2,048` | `24,824.2` | `24,497.6..25,346.5` | `1.03x` | `0.020` | `0.031` | `655.2` | `0.099` | `0.020` | `0.017` |
+| `Bifrost Fifo` | `20,000` | `25,980.8` | `25,730.1..26,079.0` | `1.01x` | `0.009` | `0.032` | `637.9` | `0.095` | `0.016` | `0.016` |
+| `Bifrost Relaxed` | `64` | `4,539.0` | `3,555.6..5,289.3` | `1.49x` | `0.078` | `0.257` | `2,258.3` | `0.266` | `0.609` | `0.203` |
+| `Bifrost Relaxed` | `2,048` | `14,095.0` | `13,960.5..14,432.7` | `1.03x` | `0.012` | `0.124` | `1,184.3` | `0.039` | `0.049` | `0.037` |
+| `Bifrost Relaxed` | `20,000` | `14,992.5` | `14,922.0..15,006.0` | `1.01x` | `0.007` | `0.122` | `1,185.4` | `0.032` | `0.033` | `0.028` |
+| `Bifrost KeyedRelaxed` | `64` | `3,184.1` | `3,018.9..4,183.0` | `1.39x` | `0.081` | `0.363` | `2,305.9` | `0.297` | `0.672` | `0.266` |
+| `Bifrost KeyedRelaxed` | `2,048` | `11,851.9` | `11,499.2..12,004.7` | `1.04x` | `0.009` | `0.155` | `1,210.7` | `0.040` | `0.051` | `0.038` |
+| `Bifrost KeyedRelaxed` | `20,000` | `12,658.2` | `12,568.3..12,793.4` | `1.02x` | `0.006` | `0.149` | `1,207.1` | `0.032` | `0.034` | `0.029` |
+| `bifrost-workflow` | `64` | `2,169.5` | `1,945.3..2,758.6` | `1.42x` | `0.501` | `0.431` | `4,966.5` | `0.469` | `1.078` | `0.078` |
+| `bifrost-workflow` | `2,048` | `5,415.1` | `5,354.2..5,486.2` | `1.02x` | `0.175` | `0.215` | `4,519.8` | `0.166` | `0.026` | `0.011` |
+| `bifrost-workflow` | `20,000` | `5,899.5` | `5,866.5..5,941.1` | `1.01x` | `0.142` | `0.214` | `4,533.5` | `0.162` | `0.125` | `0.102` |
+| `bifrost-server` | `64` | **`4,413.8`** | `4,050.6..4,571.4` | `1.13x` | `0.219` | `0.156` | `836.8` | `0.109` | `0.031` | `0.016` |
+| `bifrost-server` | `2,048` | **`13,221.4`** | `12,921.1..13,772.7` | `1.07x` | `0.069` | `0.053` | `816.2` | `0.028` | `0.018` | `0.010` |
+| `bifrost-server` | `20,000` | **`14,682.1`** | `14,511.7..14,716.7` | `1.01x` | `0.044` | `0.049` | `812.1` | `0.023` | `0.010` | `0.010` |
+| `bifrost-server-keyed` | `64` | **`3,575.4`** | `3,497.3..3,975.2` | `1.14x` | `0.215` | `0.195` | `1,194.3` | `0.141` | `0.031` | `0.016` |
+| `bifrost-server-keyed` | `2,048` | **`11,467.0`** | `10,796.0..11,544.5` | `1.07x` | `0.073` | `0.129` | `1,202.8` | `0.025` | `0.006` | `0.004` |
+| `bifrost-server-keyed` | `20,000` | **`12,849.3`** | `12,595.3..12,895.7` | `1.02x` | `0.055` | `0.119` | `1,199.5` | `0.019` | `0.012` | `0.011` |
+| `bifrost-server-workflow` | `64` | **`2,077.9`** | `1,916.2..2,162.2` | `1.13x` | `0.864` | `0.312` | `4,763.5` | `0.328` | `0.453` | `0.406` |
+| `bifrost-server-workflow` | `2,048` | **`4,708.0`** | `4,539.0..4,989.0` | `1.10x` | `0.367` | `0.201` | `4,277.9` | `0.253` | `0.015` | `0.010` |
+| `bifrost-server-workflow` | `20,000` | **`5,244.1`** | `5,206.0..5,280.5` | **`1.01x`** | `0.321` | `0.194` | `4,281.4` | `0.239` | `0.190` | `0.189` |
 
 ## 3. Five-Round Open-Loop Arrival Latency Medians (`7559ec93`)
 
@@ -74,4 +75,6 @@ All `105/105` throughput runs and `60/60` open-loop arrival runs exited cleanly 
 
 | Timestamp (UTC) | Resource group | VM name | SKU | Region | Total wall time | Billed hours (`azure-gate.sh`) | Est. compute cost (`$1.584/hr` Linux PAYG) | Cleanup verification |
 |---|---|---|---|---|---:|---:|---:|---|
-| `2026-12-15T22:33:37Z` .. `2026-12-16T05:09:12Z` | `rg-bifrost-bench-server-t2` | `benchsrvt2` | `Standard_FX8mds_v2` | `centralus` | `6h 35m 35s` (`6.59 h`, incl. idle wait before collection) | `7h` | `$11.09` (`$10.44` pro-rated per-second) | `az group exists -n rg-bifrost-bench-server-t2` = `false` (`rg-bifrost-528-independent` untouched) |
+| `2026-12-15T22:33:37Z` .. `2026-12-16T05:09:12Z` | `rg-bifrost-bench-server-t2` | `benchsrvt2` | `Standard_FX8mds_v2` | `centralus` | `6h 35m 35s` (`6.59 h`, incl. idle wait before collection) | `7h` | `$11.09` (`$10.44` pro-rated) | `az group exists -n rg-bifrost-bench-server-t2` = `false` |
+| `2026-12-16T05:58:12Z` .. `2026-12-16T06:13:39Z` | `rg-bifrost-bench-server-t2` | `benchsrvt2` | `Standard_FX8mds_v2` | `centralus` | `15m 27s` (`0.26 h`, OS-disk diagnostic pass) | `1h` | `$1.58` (`$0.41` pro-rated) | `az group exists -n rg-bifrost-bench-server-t2` = `false` |
+| `2026-12-16T06:13:59Z` .. `2026-12-16T06:27:30Z` | `rg-bifrost-bench-server-t2` | `benchsrvt2` | `Standard_FX8mds_v2` | `centralus` | `13m 31s` (`0.23 h`, NVMe-mounted 5-round confirmation) | `1h` | `$1.58` (`$0.36` pro-rated) | `az group exists -n rg-bifrost-bench-server-t2` = `false` (`rg-bifrost-528-independent` untouched) |
