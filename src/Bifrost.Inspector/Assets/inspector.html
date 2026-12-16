@@ -6,7 +6,7 @@
   <title>Bifrost Inspector · Workflows &amp; Pools</title>
   <link rel="stylesheet" href="{{BASE_PATH}}/assets/inspector.css" />
 </head>
-<body data-base-path="{{BASE_PATH}}">
+<body data-app-root="{{APP_ROOT}}" data-operations="{{OPERATIONS}}" data-base-path="{{BASE_PATH}}">
   <div class="bf-shell">
     <header class="bf-topbar">
       <div class="bf-brand">
@@ -67,6 +67,44 @@
         <span class="bf-kpi-label">Pending Approvals</span>
         <strong id="bf-kpi-approvals" class="bf-kpi-value bf-kpi-warn">0</strong>
       </article>
+    </section>
+
+    <section id="bf-operations" class="bf-card" hidden aria-labelledby="bf-operations-title">
+      <div class="bf-card-header">
+        <h2 id="bf-operations-title" class="bf-section-title">Operations</h2>
+        <span id="bf-observed" class="bf-section-sub" role="status"></span>
+      </div>
+      <form class="bf-lookup" id="bf-track">
+        <label>Invocation ID<input class="bf-input bf-mono" name="id" required maxlength="36" placeholder="Job invocation UUID" /></label>
+        <label>Pool<input class="bf-input" name="pool" maxlength="256" required /></label>
+        <label>Fairness key<input class="bf-input" name="key" maxlength="256" placeholder="All keys" /></label>
+        <button class="bf-btn bf-btn-accent" type="submit">Track job</button>
+        <button class="bf-btn bf-btn-outline" type="button" id="bf-stop" hidden>Stop tracking</button>
+      </form>
+      <div class="bf-job-state" id="bf-job-state" hidden>
+        <strong id="bf-job-badge" class="bf-pill" role="status"></strong>
+        <span id="bf-job-id" class="bf-mono"></span>
+        <span id="bf-key-counts"></span>
+      </div>
+      <details class="bf-run-search">
+        <summary>Search workflow runs and job admissions</summary>
+        <form class="bf-lookup" id="bf-search">
+          <label>Search in<select name="collection" class="bf-select"><option value="runs">Workflow runs</option><option value="jobs">Job admissions</option></select></label>
+          <label>Name<input name="definition" maxlength="256" class="bf-input" placeholder="Exact name" /></label>
+          <label>Status<select name="status" class="bf-select"><option value="">Any</option><option>Running</option><option>Success</option><option>Failure</option><option>Cancelled</option></select></label>
+          <label>Origin<select name="origin" class="bf-select"><option value="">Any</option><option>Manual</option><option>Schedule</option><option>Automation</option><option>Unknown</option></select></label>
+          <label>Tag<input name="tag" class="bf-input" maxlength="256" placeholder="app:region=west" /></label>
+          <label>Newest first<select name="sort" class="bf-select"><option>Started</option><option>Completed</option></select></label>
+          <button class="bf-btn bf-btn-accent" type="submit">Search</button>
+        </form>
+        <div class="bf-search-scroll">
+          <table class="bf-table" id="bf-result-table" hidden>
+            <thead><tr><th>Name</th><th>Run or invocation ID</th><th>Status</th><th>Origin</th><th>Started</th><th>Completed</th><th>Tags</th></tr></thead>
+            <tbody id="bf-matches"></tbody>
+          </table>
+        </div>
+        <div class="bf-lookup"><span id="bf-search-summary" role="status"></span><button class="bf-btn bf-btn-outline" id="bf-next-page" hidden>Next page</button></div>
+      </details>
     </section>
 
     <main class="bf-main-grid">

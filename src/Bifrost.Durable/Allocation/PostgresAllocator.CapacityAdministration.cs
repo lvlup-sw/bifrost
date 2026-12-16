@@ -17,7 +17,7 @@ public sealed partial class PostgresAllocator
         ValidateKey(pool, nameof(pool));
         ValidateKey(tenant, nameof(tenant));
         if (key is not null) ValidateKey(key, nameof(key));
-        await using var command = Command(transaction, """
+        await using var command = ReadCommand(transaction, """
             WITH items AS (
                 SELECT i.work_id, i.lease_expires_at, i.external_recheck_at, i.supervisor_retry_at, i.first_grant_after,
                        coalesce(i.admitted_at, to_timestamp(p.virtual_time / 1000000.0)) AS entered

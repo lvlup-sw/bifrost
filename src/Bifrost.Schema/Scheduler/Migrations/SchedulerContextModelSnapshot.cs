@@ -218,6 +218,9 @@ namespace Bifrost.Schema.Scheduler.Migrations
                         .HasColumnName("tenant")
                         .UseCollation("C");
 
+                    b.Property<DateTime?>("ObservedAt").HasColumnType("timestamp with time zone").HasColumnName("observed_at");
+                    b.Property<string>("Scheduler").HasColumnType("text").HasColumnName("scheduler");
+                    b.Property<string>("Publisher").HasColumnType("text").HasColumnName("publisher");
                     b.Property<bool?>("WorkflowOwner").HasColumnType("boolean").HasColumnName("workflow_owner");
                     b.HasIndex(new[] { "Service", "Tenant", "ScheduleKey" }, "occurrence_owner")
                         .IsUnique().HasFilter("(workflow_owner IS NOT NULL)");

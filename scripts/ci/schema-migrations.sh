@@ -209,6 +209,7 @@ run_tool apply scheduler 20261204000010_OccurrenceReason
 run_tool apply scheduler 20261204000011_ScheduleChangeHistory
 run_tool apply scheduler 20261204000012_RuntimeCalendarRequests
 run_tool apply scheduler 20261204000013_CalendarOwnership
+run_tool apply scheduler 20261204000014_CalendarReplica
 assert_current scheduler
 [[ $(sql "$candidate_db" -c "SELECT count(*) FROM bifrost_schedule.calendar_change") == 0 ]]
 [[ $(sql "$candidate_db" -c "SELECT reason IS NULL AND disposition=4 FROM bifrost_schedule.occurrence WHERE id='old-rejection'") == t ]]

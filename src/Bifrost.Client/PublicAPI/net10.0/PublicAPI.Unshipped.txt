@@ -16,3 +16,6 @@ Bifrost.Client.WorkDecisionTarget.Job.get -> Bifrost.Contracts.JobKeyV1!
 Bifrost.Client.WorkDecisionTarget.Job.init -> void
 Bifrost.Client.WorkDecisionTarget.WorkId.get -> System.Guid
 Bifrost.Client.WorkDecisionTarget.WorkId.init -> void
+Bifrost.Client.BifrostClient.ObserveAsync(Bifrost.Contracts.Generated.OperationsQueryV1! query, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Contracts.Generated.OperationsObservationV1!>!
+Bifrost.Client.BifrostClient.SearchRunsAsync(Bifrost.Contracts.Generated.RunSearchV1! query, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Contracts.Generated.RunSearchPageV1!>!
+Bifrost.Client.BifrostClient.SearchJobsAsync(Bifrost.Contracts.Generated.RunSearchV1! query, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Contracts.Generated.RunSearchPageV1!>!

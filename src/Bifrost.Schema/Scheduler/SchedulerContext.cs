@@ -174,6 +174,9 @@ internal partial class SchedulerContext : DbContext
             entity.Property(e => e.Tenant)
                 .UseCollation("C")
                 .HasColumnName("tenant");
+            entity.Property(e => e.ObservedAt).HasColumnName("observed_at");
+            entity.Property(e => e.Scheduler).HasColumnName("scheduler");
+            entity.Property(e => e.Publisher).HasColumnName("publisher");
             entity.Property(e => e.WorkflowOwner).HasColumnName("workflow_owner");
             entity.HasIndex(e => new { e.Service, e.Tenant, e.ScheduleKey }, "occurrence_owner")
                 .IsUnique().HasFilter("(workflow_owner IS NOT NULL)");

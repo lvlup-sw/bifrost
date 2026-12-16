@@ -1,0 +1,67 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "RunSearchV1.json",
+    "type": "object",
+    "properties": {
+        "definition": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Exact workflow name."
+        },
+        "status": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "Exact terminal outcome or Running."
+        },
+        "origin": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Manual, Schedule, Automation or Unknown."
+        },
+        "source": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Exact authenticated source recorded at admission."
+        },
+        "tags": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 16,
+            "description": "Required system and application tags."
+        },
+        "exclude": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 32,
+            "description": "Omit any of these exact workflow names."
+        },
+        "sort": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "Started or Completed. Null completion times always sort last."
+        },
+        "descending": {
+            "type": "boolean"
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+        },
+        "cursor": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "Opaque continuation from a previous page with identical criteria."
+        }
+    },
+    "required": [
+        "limit"
+    ],
+    "description": "Tenant comes from the authenticated request. All specified filters must match."
+}

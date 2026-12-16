@@ -57,6 +57,8 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000042_RemoteAdmissionCapacityLock", "ef3d4baf718e158fb624122f5a5fb8e57af74ca9d6d2dc48d523a971f4a1b7da"),
                 ("20261204000043_KeyedShardedFastTransitions", "666d40f6e871e2a94a385e16a70ea41ebbb2c77c5094be70d98eb324b5cff12b"),
                 ("20261204000044_BatchedStandalonePermitFenceAndCompactWal", "0ad2b107040f907704ced88020ef040f4d1ad159e09c59f8ff707f063e0066c4"),
+                ("20261204000045_ClaimReplica", "e73577236e37d28987e123a33d95d746b9b9af8395fb76063e445036e92d174d"),
+                ("20261204000046_LastClaim", "1ea3ca98694b685744145ae7e3894b1d22c5d98257ab0d3fcfcd7667e3e313c9"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
@@ -87,6 +89,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000011_ScheduleChangeHistory", "dd673250b1a5994f44adfd66daede391b66c2541716651f86de7ddf8f811a0a5"),
                 ("20261204000012_RuntimeCalendarRequests", "2478fbfcd9276125979c7bb0e5f9a8545f5d6681629d3734f5e7bfb58b1dcdec"),
                 ("20261204000013_CalendarOwnership", "bf970af0c7e40ca1e74a658ab89da735f0bb7e942c6aa0a3f3755a6339a28f20"),
+                ("20261204000014_CalendarReplica", "d374a5b57dee6212e76bcc985bcb71f2e3a012749e683ab6a27c48fc7c0143e5"),
             ]),
         "control" => new("control", "bifrost_recovery_control", "hashtextextended('bifrost_recovery_control.schema', 0)", false,
             connection => new Control.ControlContext(new DbContextOptionsBuilder<Control.ControlContext>()

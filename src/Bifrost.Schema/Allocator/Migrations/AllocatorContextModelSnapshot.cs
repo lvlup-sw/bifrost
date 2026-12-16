@@ -47,6 +47,8 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("kind");
 
+                    b.Property<string>("Replica").HasColumnType("text").HasColumnName("replica");
+
                     b.Property<byte[]>("LeaseFingerprint")
                         .HasColumnType("bytea")
                         .HasColumnName("lease_fingerprint");
@@ -209,6 +211,14 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.Property<long>("Generation")
                         .HasColumnType("bigint")
                         .HasColumnName("generation");
+
+                    b.Property<DateTime?>("LastClaimAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_claim_at");
+
+                    b.Property<string>("LastClaimReplica")
+                        .HasColumnType("text")
+                        .HasColumnName("last_claim_replica");
 
                     b.Property<DateTime?>("LeaseExpiresAt")
                         .HasColumnType("timestamp with time zone")

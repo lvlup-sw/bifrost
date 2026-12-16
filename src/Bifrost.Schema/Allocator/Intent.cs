@@ -29,6 +29,10 @@ internal partial class Intent
 
     public DateTime? AdmittedAt { get; set; }
 
+    public DateTime? LastClaimAt { get; set; }
+
+    public string? LastClaimReplica { get; set; }
+
     public Guid? LeaseId { get; set; }
 
     public DateTime? LeaseExpiresAt { get; set; }

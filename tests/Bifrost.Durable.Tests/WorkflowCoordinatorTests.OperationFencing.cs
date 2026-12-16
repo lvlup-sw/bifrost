@@ -8,10 +8,10 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
-    private static Task<Fixture> StartMeteredAsync(DurableDependencyQuota quota, string provider = "provider")
+    private static Task<Fixture> StartMeteredAsync(DurableDependencyQuota quota, string provider = "provider", bool optimized = false)
     {
         var service = Compile(terminalFirst: true, supervisedRetry: true, operations: ["supplier"]);
-        return Fixture.StartAsync(service: service, effects: true, effectPlan: new EffectFreeReentryPlan(),
+        return Fixture.StartAsync(service: service, productionFastPath: optimized, effects: true, effectPlan: new EffectFreeReentryPlan(),
             supervisedLimits: NewSupervisorLimits() with { CpuSlots = 2 }, allocationLimits: new() { Pool = 2, PerTenant = 2 },
             configureRoute: route => MeteredRoute(service, route, quota, provider: provider),
             operationPolicy: EffectFreeReentryPlan.Policy, inProcessWorker: (input, _, _) => ValueTask.FromResult(input));

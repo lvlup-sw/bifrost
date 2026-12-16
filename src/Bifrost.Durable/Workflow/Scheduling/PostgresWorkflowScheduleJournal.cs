@@ -414,8 +414,8 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             var command = new NpgsqlBatchCommand(
                 """
                 INSERT INTO bifrost_schedule.occurrence
-                    (service, tenant, schedule_key, id, generation, nominal_at, deadline, available_at, body, is_manual, disposition, workflow_owner, reason)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (id) DO NOTHING
+                    (service, tenant, schedule_key, id, generation, nominal_at, deadline, available_at, body, is_manual, disposition, workflow_owner, reason, observed_at, scheduler)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, statement_timestamp(), nullif(current_setting('application_name'),'')) ON CONFLICT (id) DO NOTHING
                 """);
             command.Parameters.AddWithValue(occurrence.Scope.Service);
             command.Parameters.AddWithValue(occurrence.Scope.Tenant);

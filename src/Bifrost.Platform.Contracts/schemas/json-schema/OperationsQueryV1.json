@@ -1,0 +1,36 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "OperationsQueryV1.json",
+    "type": "object",
+    "properties": {
+        "view": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+        },
+        "pool": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+        },
+        "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+        },
+        "service": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+        },
+        "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+        }
+    },
+    "required": [
+        "view"
+    ],
+    "description": "Read the caller's capacity, operation, occurrence, event or outbox. Fleet requires a distinct grant."
+}

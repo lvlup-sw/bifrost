@@ -1,0 +1,88 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "OperationsObservationV1.json",
+    "type": "object",
+    "properties": {
+        "observedAt": {
+            "type": "string"
+        },
+        "status": {
+            "type": "string"
+        },
+        "reason": {
+            "type": "string"
+        },
+        "eligibleAt": {
+            "type": "string"
+        },
+        "oldestPendingAt": {
+            "type": "string"
+        },
+        "pending": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "active": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "blocked": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "quarantined": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "drained": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "revision": {
+            "type": "string"
+        },
+        "occurrenceId": {
+            "type": "string"
+        },
+        "nominalAt": {
+            "type": "string"
+        },
+        "recordedAt": {
+            "type": "string"
+        },
+        "scheduler": {
+            "type": "string"
+        },
+        "admittedAt": {
+            "type": "string"
+        },
+        "publisher": {
+            "type": "string"
+        },
+        "claimedAt": {
+            "type": "string"
+        },
+        "worker": {
+            "type": "string"
+        },
+        "workId": {
+            "type": "string"
+        },
+        "targets": {
+            "type": "array",
+            "items": {
+                "$ref": "TargetObservationV1.json"
+            }
+        }
+    },
+    "required": [
+        "observedAt",
+        "status"
+    ],
+    "description": "Absent measurements are unknown. No inferred release times or business payloads."
+}

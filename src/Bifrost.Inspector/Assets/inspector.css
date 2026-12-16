@@ -675,3 +675,33 @@ body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.bf-lookup,
+.bf-job-state {
+  display: flex;
+  gap: 12px;
+  align-items: end;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+}
+
+.bf-lookup label {
+  display: grid;
+  gap: 4px;
+  color: var(--neutral-foreground-secondary);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.bf-lookup input[name="id"] { width: min(320px, 65vw); }
+.bf-lookup input { min-width: 0; }
+.bf-job-state { align-items: center; overflow-wrap: anywhere; }
+.bf-job-state[hidden], #bf-operations [hidden] { display: none; }
+#bf-job-badge { border: 1px solid var(--neutral-foreground-hint); }
+#bf-job-badge[data-status="Pending"] { border-color: var(--kind-approval); }
+#bf-job-badge[data-status="Running"] { border-color: var(--kind-dispatch); }
+#bf-job-badge[data-status="Succeeded"] { border-color: var(--success-fill); }
+#bf-job-badge[data-status="Failed"] { border-color: var(--danger-fill); }
+.bf-run-search { border-top: 1px solid var(--neutral-stroke-divider-rest); }
+.bf-run-search summary { cursor: pointer; padding: 12px 16px; font-weight: 600; }
+.bf-search-scroll { overflow: auto; max-height: 420px; }

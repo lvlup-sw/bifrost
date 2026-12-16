@@ -1,0 +1,25 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "RunSearchPageV1.json",
+    "type": "object",
+    "properties": {
+        "observedAt": {
+            "type": "string"
+        },
+        "runs": {
+            "type": "array",
+            "items": {
+                "$ref": "RunObservationV1.json"
+            },
+            "maxItems": 100
+        },
+        "cursor": {
+            "type": "string"
+        }
+    },
+    "required": [
+        "observedAt",
+        "runs"
+    ],
+    "description": "A consistent run search page. Times are UTC ISO 8601 strings."
+}

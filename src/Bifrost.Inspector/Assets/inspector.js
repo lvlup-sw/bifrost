@@ -449,6 +449,140 @@
     }
   });
 
+  function enableOperations() {
+    if (document.body.dataset.operations !== "enabled") return;
+    el("bf-operations").hidden = false;
+    const track = el("bf-track");
+    const search = el("bf-search");
+    const next = el("bf-next-page");
+    const badge = el("bf-job-badge");
+    const stop = el("bf-stop");
+    let watch;
+    let timer;
+    let query;
+    let searchRequest;
+    const collection = search.elements.namedItem("collection");
+    collection.addEventListener("change", () => {
+      for (const name of ["status", "origin", "sort"]) {
+        search.elements.namedItem(name).disabled = collection.value === "jobs";
+      }
+      el("bf-result-table").hidden = true;
+      next.hidden = true;
+    });
+
+    async function read(view, body, signal) {
+      const response = await fetch(`${document.body.dataset.appRoot}/bifrost/v1/operations/${view}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      });
+      if (!response.ok) {
+        if ([401, 403].includes(response.status)) throw new Error("Operations access required.");
+        if (response.status === 400) throw new Error("Check the filters or start a new search.");
+        throw new Error("Operations data unavailable.");
+      }
+      return response.json();
+    }
+
+    function stopTracking() {
+      window.clearTimeout(timer);
+      watch?.abort();
+      stop.hidden = true;
+    }
+
+    stop.addEventListener("click", stopTracking);
+    track.addEventListener("submit", (event) => {
+      event.preventDefault();
+      stopTracking();
+      watch = new AbortController();
+      const { signal } = watch;
+      const { id, pool, key } = Object.fromEntries(new FormData(track));
+      stop.hidden = false;
+      el("bf-job-state").hidden = false;
+      el("bf-job-id").textContent = id;
+      el("bf-observed").textContent = "";
+      el("bf-key-counts").textContent = "";
+      badge.textContent = "Loading";
+      badge.dataset.status = "";
+      async function update() {
+        try {
+          const [job, counts] = await Promise.all([
+            read("observe", { view: "Operation", id }, signal),
+            read("observe", { view: "Capacity", pool, key: key || undefined }, signal),
+          ]);
+          if (signal.aborted) return;
+          badge.dataset.status = job.status;
+          badge.textContent = job.status === "Pending" ? "Queued" : job.status;
+          el("bf-observed").textContent = `Observed ${new Date(job.observedAt).toLocaleTimeString()}`;
+          el("bf-key-counts").textContent = counts.status === "Known"
+            ? `${pool} / ${key || "All keys"} · ${counts.pending} queued · ${counts.active} running · ${counts.blocked} blocked`
+            : "Capacity unknown";
+          if (["Pending", "Running"].includes(job.status)) timer = window.setTimeout(update, 1000);
+          else stopTracking();
+        } catch (error) {
+          if (signal.aborted) return;
+          badge.textContent = "Unknown";
+          badge.dataset.status = "";
+          el("bf-key-counts").textContent = error.message;
+          stopTracking();
+        }
+      }
+      update();
+    });
+
+    async function loadPage() {
+      searchRequest?.abort();
+      searchRequest = new AbortController();
+      const { signal } = searchRequest;
+      const summary = el("bf-search-summary");
+      const matches = el("bf-matches");
+      next.hidden = true;
+      summary.textContent = "Loading results…";
+      try {
+        const page = await read(collection.value, query, signal);
+        if (signal.aborted) return;
+        clearChildren(matches);
+        for (const run of page.runs) {
+          const row = make("tr");
+          for (const cell of [run.definition, run.runId, run.status, [run.origin, run.source].filter(Boolean).join(" / "),
+              new Date(run.startedAt).toLocaleString(), run.completedAt ? new Date(run.completedAt).toLocaleString() : "—",
+              run.tags.join(" · ")]) {
+            row.appendChild(make("td", null, cell));
+          }
+          matches.appendChild(row);
+        }
+        el("bf-result-table").hidden = !page.runs.length;
+        summary.textContent = `${page.runs.length} results on this page · As of ${new Date(page.observedAt).toLocaleString()}`;
+        query.cursor = page.cursor;
+        next.hidden = !page.cursor;
+      } catch (error) {
+        if (signal.aborted) return;
+        clearChildren(matches);
+        el("bf-result-table").hidden = true;
+        summary.textContent = error.message;
+      }
+    }
+
+    search.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const { tag, collection: selected, ...filters } = Object.fromEntries(new FormData(search));
+      query = { limit: 50, descending: true };
+      if (tag) query.tags = [tag];
+      if (selected === "jobs") query.sort = "Started";
+      for (const [key, value] of Object.entries(filters)) if (value) query[key] = value;
+      loadPage();
+    });
+    search.addEventListener("input", () => {
+      searchRequest?.abort();
+      next.hidden = true;
+      el("bf-search-summary").textContent = "Search to apply filters.";
+    });
+    next.addEventListener("click", loadPage);
+  }
+
+  enableOperations();
+
   refreshAll()
     .then(connectEvents)
     .catch((err) => showToast(`Failed to load Inspector: ${err.message}`));

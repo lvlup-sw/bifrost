@@ -1,0 +1,17 @@
+{
+  "RunSearchV1": { "limit": 50, "tags": ["app:region=west"], "exclude": ["poll"], "descending": true },
+  "RunSearchPageV1": {
+    "observedAt": "2026-12-15T09:00:00Z",
+    "runs": [
+      { "runId": "fd002f22-aac8-4e89-aaa2-d93599a892ab", "definition": "import", "status": "Running", "startedAt": "2026-12-15T08:45:00Z", "origin": "Schedule", "source": "daily", "tags": ["app:region=west"] }
+    ]
+  },
+  "OperationsQueryV1": { "view": "Event", "id": "batch-123" },
+  "OperationsObservationV1": {
+    "observedAt": "2026-12-15T09:00:00Z",
+    "status": "Recorded",
+    "targets": [
+      { "target": "import", "disposition": "Deferred", "reason": "Concurrency" }
+    ]
+  }
+}

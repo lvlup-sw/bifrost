@@ -34,12 +34,12 @@ public sealed partial class PostgresAllocator
                 ORDER BY sequence DESC LIMIT 1
             ) a ON true
         ), journal AS (
-            INSERT INTO bifrost_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint)
-            SELECT $1, $2, 1, 1, 1, granted_at, sha256(uuid_send(fast_lease_id)) FROM tracked WHERE virtual_head
+            INSERT INTO bifrost_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint, replica)
+            SELECT $1, $2, 1, 1, 1, granted_at, sha256(uuid_send(fast_lease_id)), NULL::text FROM tracked WHERE virtual_head
             UNION ALL
-            SELECT $1, $2, sequence + 1, attempt, 2, now, NULL::bytea FROM tracked WHERE observed_expiration
+            SELECT $1, $2, sequence + 1, attempt, 2, now, NULL::bytea, NULL::text FROM tracked WHERE observed_expiration
             UNION ALL
-            SELECT $1, $2, sequence + CASE WHEN observed_expiration THEN 2 ELSE 1 END, attempt + 1, 1, now, sha256(uuid_send($3))
+            SELECT $1, $2, sequence + CASE WHEN observed_expiration THEN 2 ELSE 1 END, attempt + 1, 1, now, sha256(uuid_send($3)), nullif(current_setting('application_name'),'')
             FROM tracked
         )
         SELECT c.lease_expires_at, c.payload,

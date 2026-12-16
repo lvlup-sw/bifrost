@@ -7,3 +7,22 @@ Bifrost.Server.RuntimeCalendarReload
 Bifrost.Server.RuntimeCalendarReload.ReloadAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Scheduling.CalendarReceipt!>!
 Bifrost.Server.RuntimeCalendarReload.RuntimeCalendarReload(Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal! journal, Bifrost.Durable.Workflow.Scheduling.PostgresScheduleBindings! bindings, System.Security.Claims.ClaimsPrincipal! actor, Microsoft.Extensions.Configuration.IConfigurationSection! section) -> void
 static Bifrost.Server.RuntimeCalendarEndpoints.MapBifrostRuntimeCalendars(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal! journal, Bifrost.Durable.Workflow.Scheduling.PostgresScheduleBindings! bindings) -> Microsoft.AspNetCore.Builder.IEndpointConventionBuilder!
+Bifrost.Server.OperationsEndpoints
+Bifrost.Server.OperationsStore
+Bifrost.Server.OperationsStore.DescribeStartAsync(Npgsql.NpgsqlTransaction! transaction, string! tenant, System.Guid runId, string! origin, string! sourceName, System.Collections.Generic.IReadOnlyList<string!>! tags, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Server.OperationsStore.InstallAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Server.OperationsStore.OperationsStore(Npgsql.NpgsqlDataSource! source, string! documentSchema, System.ReadOnlyMemory<byte> cursorKey) -> void
+static Bifrost.Server.OperationsEndpoints.MapBifrostOperations(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, Bifrost.Server.OperationsStore! store) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
+Bifrost.Server.OperationsStore.OperationsStore(Npgsql.NpgsqlDataSource! source, string! documentSchema, System.ReadOnlyMemory<byte> cursorKey, System.Collections.Generic.IReadOnlyDictionary<string!, Npgsql.NpgsqlDataSource!>! publisherStores) -> void
+Bifrost.Server.EventRoute
+Bifrost.Server.EventRoute.Pattern.get -> string!
+Bifrost.Server.EventRoute.Pattern.init -> void
+Bifrost.Server.EventRoute.Target.get -> string!
+Bifrost.Server.EventRoute.Target.init -> void
+Bifrost.Server.OperationsStore.InstallEventsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Server.OperationsStore.SubmitEventAsync(string! tenant, string! eventId, string! eventName, string! payloadDigest, System.Collections.Generic.IReadOnlyList<Bifrost.Server.EventRoute!>! routes, System.Func<string!, Npgsql.NpgsqlTransaction!, System.Threading.CancellationToken, System.Threading.Tasks.Task<Bifrost.Contracts.Generated.TargetObservationV1!>!>! admit, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Contracts.Generated.OperationsObservationV1!>!
+static Bifrost.Server.EventRoute.Match(string! eventName, System.Collections.Generic.IReadOnlyList<Bifrost.Server.EventRoute!>! routes) -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Server.EventRoute.EventRoute(string! Target, string! Pattern) -> void
+Bifrost.Server.OperationsStore.RetryDeferredAsync(string! tenant, System.TimeSpan delay, System.Func<Bifrost.Contracts.Generated.TargetObservationV1!, Npgsql.NpgsqlTransaction!, System.Threading.CancellationToken, System.Threading.Tasks.Task<Bifrost.Contracts.Generated.TargetObservationV1!>!>! admit, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Bifrost.Server.OperationsStore.DescribeJobAsync(Npgsql.NpgsqlTransaction! transaction, string! tenant, System.Guid invocationId, string! definition, System.Collections.Generic.IReadOnlyList<string!>! tags, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Server.OperationsStore.InstallJobsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
