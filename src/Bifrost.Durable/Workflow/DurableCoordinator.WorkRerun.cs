@@ -256,20 +256,17 @@ public sealed partial class DurableCoordinator
                 address.Generation,
                 cancellationToken))
             {
-                var kernelWork = await EmbeddedWorkflowKernelStore.TryResolveKernelWorkByWorkIdAsync(
-                    transactions.DataSource,
-                    transactions.DocumentStore.Options.DatabaseSchemaName,
-                    address.Tenant,
-                    request.ParentWorkId,
+                return await EmbeddedWorkflowKernelStore.IssueKernelWorkRerunInTxAsync(
+                    transactions,
+                    activations,
+                    routes,
+                    context,
+                    principal,
+                    request,
+                    access,
+                    effects,
+                    journal,
                     cancellationToken);
-                if (kernelWork is not null &&
-                    kernelWork.RunRow.Scope == address.Scope &&
-                    kernelWork.RunRow.Generation == address.Generation &&
-                    this.TryReconstructKernelIntent(kernelWork) is { } kIntent &&
-                    await access.AllowsAsync(principal, kIntent, request, cancellationToken))
-                {
-                    return new(WorkflowWorkRerunStatus.Ineligible);
-                }
             }
 
             return new(WorkflowWorkRerunStatus.NotFound);

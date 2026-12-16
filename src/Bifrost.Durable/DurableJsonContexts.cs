@@ -33,6 +33,8 @@ internal sealed partial class DurableWebJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(RecoveryScopeReconciliation))]
 [JsonSerializable(typeof(EmbeddedKernelStagedDispatch))]
 [JsonSerializable(typeof(EmbeddedKernelRunOrigin))]
+[JsonSerializable(typeof(KernelChildMemberRecord[]))]
+[JsonSerializable(typeof(KernelForkArmRecord[]))]
 [JsonSerializable(typeof(ImmutableDictionary<string, int>))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(BatchRequest<JsonElement>), TypeInfoPropertyName = "BatchInput")]
@@ -74,7 +76,32 @@ internal sealed record EmbeddedKernelStagedDispatch(
     [property: JsonPropertyName("k"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OperationKey = null,
     [property: JsonPropertyName("u"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeadlineUtc = null,
     [property: JsonPropertyName("w"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WakeAtUtc = null,
-    [property: JsonPropertyName("d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Duration = null);
+    [property: JsonPropertyName("d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Duration = null,
+    [property: JsonPropertyName("rb"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? RollbackId = null,
+    [property: JsonPropertyName("cs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CompensationStepOrd = null,
+    [property: JsonPropertyName("co"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CompensationOriginalInvocationId = null,
+    [property: JsonPropertyName("ce"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CompensationEffectId = null,
+    [property: JsonPropertyName("ck"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CompensationKey = null,
+    [property: JsonPropertyName("ca"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? CompensationAttempt = null,
+    [property: JsonPropertyName("rf"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RollbackFinalOutcome = null,
+    [property: JsonPropertyName("ra"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RollbackActor = null,
+    [property: JsonPropertyName("rr"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RollbackReason = null,
+    [property: JsonPropertyName("rq"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? QuiescingForkId = null,
+    [property: JsonPropertyName("rc"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RollbackCompleted = false,
+    [property: JsonPropertyName("ie"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? InheritedEffectId = null);
+
+internal sealed record KernelChildMemberRecord(
+    [property: JsonPropertyName("k")] string Key,
+    [property: JsonPropertyName("c")] Guid CallId);
+
+internal sealed record KernelForkArmRecord(
+    [property: JsonPropertyName("i")] int Index,
+    [property: JsonPropertyName("l")] string Label,
+    [property: JsonPropertyName("s")] string StateJson,
+    [property: JsonPropertyName("p")] string LoopsJson,
+    [property: JsonPropertyName("n"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Node = null,
+    [property: JsonPropertyName("t"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Terminal = null,
+    [property: JsonPropertyName("e"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EndNode = null);
 
 internal sealed record EmbeddedKernelRunOrigin(
     [property: JsonPropertyName("c")] DateTimeOffset CapturedAt,

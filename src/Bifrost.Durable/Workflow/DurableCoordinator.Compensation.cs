@@ -55,7 +55,7 @@ public sealed partial class DurableCoordinator
     public const string CompensationGrant = "workflow.compensate";
 
     /// <summary>Applies the separately identified pure compensation of the currently eligible verified effect.</summary>
-    public Task<DurableCompensationResult> CancelAndCompensateAsync(
+    public async Task<DurableCompensationResult> CancelAndCompensateAsync(
         WorkflowRunIdentity run, DurableCompensationRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
@@ -74,10 +74,25 @@ public sealed partial class DurableCoordinator
         if (address is null || address.Tenant != run.Tenant || address.Scope != run.Scope || address.Generation != run.Generation ||
             address.InvocationId == Guid.Empty || notice.WorkId == Guid.Empty || notice.Revision <= 0)
         {
-            return Task.FromResult(new DurableCompensationResult(false, Reason: "The proof does not identify this workflow generation."));
+            return new DurableCompensationResult(false, Reason: "The proof does not identify this workflow generation.");
         }
 
-        return transactions.ExecuteScopedAsync<DurableCompensationResult>(ExecutionTransaction.Resume, request.DecisionId, null,
+        if (transactions.FastPathEnabled)
+        {
+            var kernelComp = await EmbeddedWorkflowKernelStore.TryCancelAndCompensateKernelRunAsync(
+                transactions,
+                activations,
+                compensationEvidence,
+                run,
+                request,
+                cancellationToken);
+            if (kernelComp is not null)
+            {
+                return kernelComp;
+            }
+        }
+
+        return await transactions.ExecuteScopedAsync<DurableCompensationResult>(ExecutionTransaction.Resume, request.DecisionId, null,
             new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
         {
             var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct);
@@ -180,7 +195,7 @@ public sealed partial class DurableCoordinator
     }
 
     /// <summary>Cancels an active or completed multi-visit workflow generation and unwinds its completed visits in reverse sequence order.</summary>
-    public Task<DurableRollbackResult> RollbackWorkflowAsync(
+    public async Task<DurableRollbackResult> RollbackWorkflowAsync(
         WorkflowRunIdentity run, DurableRollbackRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
@@ -194,7 +209,22 @@ public sealed partial class DurableCoordinator
             throw new UnauthorizedAccessException("The actor lacks the workflow compensation grant.");
         }
 
-        return transactions.ExecuteScopedAsync<DurableRollbackResult>(
+        if (transactions.FastPathEnabled)
+        {
+            var kernelRollback = await EmbeddedWorkflowKernelStore.TryRollbackKernelWorkflowAsync(
+                transactions,
+                activations,
+                routes,
+                run,
+                request,
+                cancellationToken);
+            if (kernelRollback is not null)
+            {
+                return kernelRollback;
+            }
+        }
+
+        return await transactions.ExecuteScopedAsync<DurableRollbackResult>(
             ExecutionTransaction.Resume,
             request.DecisionId,
             null,
@@ -795,7 +825,7 @@ public sealed partial class DurableCoordinator
             new(document.Visit, completedVisit, failedRun.State, null, null, null));
     }
 
-    private static Guid CompensationIdentity(string kind, string tenant, Guid identity)
+    internal static Guid CompensationIdentity(string kind, string tenant, Guid identity)
     {
         const string prefix = "bifrost-compensation:";
         int maxBytes = prefix.Length + Encoding.UTF8.GetMaxByteCount(kind.Length) + 1 + 11 + 1

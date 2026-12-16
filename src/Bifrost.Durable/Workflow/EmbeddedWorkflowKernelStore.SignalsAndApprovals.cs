@@ -21,12 +21,18 @@ internal static partial class EmbeddedWorkflowKernelStore
 {
     private const string SignalPayloadConflictMessage = "The signal delivery identity already exists with a different payload or schema.";
 
+    internal readonly record struct KernelPoolNotification(
+        string Pool,
+        bool QueuedDispatch,
+        DateTimeOffset? ScheduledWakeAtUtc = null);
+
     internal sealed record KernelAppliedTransitionOutcome(
         bool Applied,
         DispatchIntent? FirstIntent,
         string? TargetPool,
         DateTimeOffset? ScheduledWakeAtUtc,
-        bool QueuedDispatch);
+        bool QueuedDispatch,
+        IReadOnlyList<KernelPoolNotification>? ExtraNotifications = null);
 
     internal static string KernelSignalDedupId(long generation, string signalName, string deliveryId) =>
         string.Create(CultureInfo.InvariantCulture, $"{generation}:{signalName.Length}:{signalName}:{deliveryId}");
@@ -343,12 +349,52 @@ internal static partial class EmbeddedWorkflowKernelStore
             return new KernelAppliedTransitionOutcome(opened, null, defaultPool, opened ? current.WakeAtUtc : null, false);
         }
 
+        if (current.WaitKind == KernelWaitKind.Subworkflow && current.NextNode is not null)
+        {
+            return await EnterKernelSubworkflowInTxAsync(
+                conn,
+                tx,
+                serviceSchema,
+                defaultPool,
+                tenant,
+                run,
+                expectedRevision,
+                sourceWorkId,
+                sourceLeaseId,
+                runOriginJson,
+                current,
+                activations,
+                routes,
+                nowUtc,
+                cancellationToken);
+        }
+
+        if (current.WaitKind == KernelWaitKind.Fork && current.NextNode is not null)
+        {
+            return await EnterKernelForkInTxAsync(
+                conn,
+                tx,
+                serviceSchema,
+                defaultPool,
+                tenant,
+                run,
+                expectedRevision,
+                sourceWorkId,
+                sourceLeaseId,
+                runOriginJson,
+                current,
+                activations,
+                routes,
+                nowUtc,
+                cancellationToken);
+        }
+
         string targetPool = current.TargetPool ?? defaultPool;
         string? nextNode = current.NextNode;
         string? nextEffectScope = nextNode is not null
             ? (current.PreparedInvocationId ?? Guid.CreateVersion7()).ToString("N")
             : null;
-        string? nextStagedJson = nextNode is not null && !string.IsNullOrEmpty(current.StagedJson)
+        string? nextStagedJson = !string.IsNullOrEmpty(current.StagedJson) && (nextNode is not null || current.StagedJson.Contains("\"rb\"", StringComparison.Ordinal))
             ? current.StagedJson
             : null;
         Guid queueInvocationId = current.PreparedInvocationId ?? Guid.CreateVersion7();
@@ -510,7 +556,25 @@ internal static partial class EmbeddedWorkflowKernelStore
             await backFillCmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        return new KernelAppliedTransitionOutcome(true, current.NextIntent, targetPool, scheduledWake, queuedDispatch);
+        List<KernelPoolNotification>? cascadedNotifications = null;
+        if (nextNode is null && IsCascadingChildOrForkArmScope(run.Scope))
+        {
+            cascadedNotifications = await CascadeTerminalChildOrForkArmInTxAsync(
+                conn,
+                tx,
+                serviceSchema,
+                defaultPool,
+                tenant,
+                run,
+                current.Status,
+                current.StateJson,
+                activations,
+                routes,
+                nowUtc,
+                cancellationToken);
+        }
+
+        return new KernelAppliedTransitionOutcome(true, current.NextIntent, targetPool, scheduledWake, queuedDispatch, cascadedNotifications);
     }
 
     internal static async Task<DurableSignalDeliveryResult?> TryDeliverKernelSignalAsync(
@@ -1599,25 +1663,51 @@ internal static partial class EmbeddedWorkflowKernelStore
 
     internal static void NotifyKernelAfterTransitionCommit(
         WorkflowTransactions transactions,
+        KernelAppliedTransitionOutcome applied) =>
+        NotifyKernelAfterTransitionCommit(transactions.EmbeddedKernel, applied);
+
+    internal static void NotifyKernelAfterTransitionCommit(
+        EmbeddedWorkflowKernelService? kernelService,
         KernelAppliedTransitionOutcome applied)
     {
-        if (!applied.Applied ||
-            applied.TargetPool is not { Length: > 0 } targetPool ||
-            transactions.EmbeddedKernel is not { IsReady: true } kernelService ||
-            !kernelService.TryGetPoolKernel(targetPool, out var targetKernel))
+        if (!applied.Applied || kernelService is not { IsReady: true })
         {
             return;
         }
 
-        if (applied.ScheduledWakeAtUtc is { } dueWake)
+        if (applied.TargetPool is { Length: > 0 } targetPool &&
+            kernelService.TryGetPoolKernel(targetPool, out var targetKernel))
         {
-            targetKernel.RecordTimedWaitParked();
-            targetKernel.ArmLocalWakeTimer(dueWake, notifyPeers: true);
+            if (applied.ScheduledWakeAtUtc is { } dueWake)
+            {
+                targetKernel.RecordTimedWaitParked();
+                targetKernel.ArmLocalWakeTimer(dueWake, notifyPeers: true);
+            }
+            else if (applied.QueuedDispatch)
+            {
+                targetKernel.RecordQueuedWaiterAdded();
+                kernelService.TriggerTimedPoolSweep(targetPool);
+            }
         }
-        else if (applied.QueuedDispatch)
+
+        if (applied.ExtraNotifications is { Count: > 0 } extras)
         {
-            targetKernel.RecordQueuedWaiterAdded();
-            kernelService.TriggerTimedPoolSweep(targetPool);
+            foreach (var extra in extras)
+            {
+                if (!string.IsNullOrEmpty(extra.Pool) && kernelService.TryGetPoolKernel(extra.Pool, out var extraKernel))
+                {
+                    if (extra.ScheduledWakeAtUtc is { } extraWake)
+                    {
+                        extraKernel.RecordTimedWaitParked();
+                        extraKernel.ArmLocalWakeTimer(extraWake, notifyPeers: true);
+                    }
+                    else if (extra.QueuedDispatch)
+                    {
+                        extraKernel.RecordQueuedWaiterAdded();
+                        kernelService.TriggerTimedPoolSweep(extra.Pool);
+                    }
+                }
+            }
         }
     }
 }

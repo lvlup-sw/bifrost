@@ -78,7 +78,8 @@ internal sealed record ResolvedKernelWork(
     string? StopActor = null,
     string? StopReason = null,
     DateTimeOffset? StopRecordedAt = null,
-    string? NextStepNode = null);
+    string? NextStepNode = null,
+    string? StepEffectScope = null);
 
 /// <summary>
 /// Shared SQL queries and mutations over <c>bifrost_server.workflow_run</c>, <c>workflow_slot</c>, <c>workflow_queue</c>,
@@ -259,6 +260,7 @@ internal static partial class EmbeddedWorkflowKernelStore
           AND wr.workflow_name = $2
           AND wr.workflow_version = $3
           AND ($4::text IS NULL OR wr.tenant = $4)
+          AND POSITION(E'\x1ffork:' IN wr.scope) = 0
           AND wr.status IN ('Running', 'Waiting', 'Paused')
         ORDER BY wr.started_at DESC
         LIMIT $5
@@ -271,6 +273,7 @@ internal static partial class EmbeddedWorkflowKernelStore
           AND wr.workflow_name = $2
           AND wr.workflow_version = $3
           AND ($4::text IS NULL OR wr.tenant = $4)
+          AND POSITION(E'\x1ffork:' IN wr.scope) = 0
           AND wr.status NOT IN ('Running', 'Waiting', 'Paused')
         ORDER BY wr.started_at DESC
         LIMIT $5
@@ -284,6 +287,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                wr.current_node
         FROM bifrost_server.workflow_run AS wr
         WHERE wr.service_schema = $1
+          AND POSITION(E'\x1ffork:' IN wr.scope) = 0
           AND wr.status IN ('Running', 'Waiting', 'Paused')
           AND wr.current_node IS NOT NULL
           AND ($2::text IS NULL OR wr.tenant = $2)
@@ -409,11 +413,11 @@ internal static partial class EmbeddedWorkflowKernelStore
         """;
 
     private const string ReadSettledKernelWorkByWorkIdSql =
-        "SELECT cp.revision, cp.node_key, cp.state_envelope::text, cp.staged_dispatch::text, wr.attempt, " +
+        "SELECT cp.revision, cp.node_key, cp.state_envelope::text, cp.staged_dispatch::text, cp.effect_scope, wr.attempt, " +
         KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_run AS wr
         JOIN LATERAL (
-            SELECT wc.revision, wc.node_key, wc.state_envelope, wc.staged_dispatch
+            SELECT wc.revision, wc.node_key, wc.state_envelope, wc.staged_dispatch, wc.effect_scope
             FROM bifrost_server.workflow_checkpoint AS wc
             WHERE wc.run_id = wr.run_id
               AND wc.node_key IS NOT NULL
@@ -1201,7 +1205,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                     TerminalOutcome: AllocationOutcomeKind.Cancelled,
                     StopActor: stopActor,
                     StopReason: stopReason,
-                    StopRecordedAt: stopRecordedAt);
+                    StopRecordedAt: stopRecordedAt,
+                    StepEffectScope: cp.EffectScope);
             }
         }
 
@@ -1220,8 +1225,9 @@ internal static partial class EmbeddedWorkflowKernelStore
         string settledNode = settledReader.GetString(1);
         string settledStateJson = settledReader.GetString(2);
         string? settledStagedJson = await settledReader.IsDBNullAsync(3, cancellationToken) ? null : settledReader.GetString(3);
-        int settledAttempt = settledReader.GetInt32(4);
-        var settledRun = await ReadStoredKernelRunColumnsAsync(settledReader, 5, cancellationToken);
+        string? settledEffectScope = await settledReader.IsDBNullAsync(4, cancellationToken) ? null : settledReader.GetString(4);
+        int settledAttempt = settledReader.GetInt32(5);
+        var settledRun = await ReadStoredKernelRunColumnsAsync(settledReader, 6, cancellationToken);
         if (MapTerminalOutcomeKind(settledRun.Status) is not { } terminalOutcome)
         {
             return null;
@@ -1246,7 +1252,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             settledNode,
             settledStateJson,
             settledStaged,
-            TerminalOutcome: terminalOutcome);
+            TerminalOutcome: terminalOutcome,
+            StepEffectScope: settledEffectScope);
     }
 
     internal static async ValueTask<ResolvedKernelWork?> TryResolveKernelWorkByInvocationIdAsync(
@@ -1946,6 +1953,23 @@ internal static partial class EmbeddedWorkflowKernelStore
             : null;
 
         Guid? stagedInvId = staged?.InvocationId is { } stInv && stInv != Guid.Empty ? stInv : null;
+        WorkflowRollbackState? rollbackState = staged?.RollbackId is { } rbId
+            ? new WorkflowRollbackState(
+                rbId,
+                staged.RollbackReason ?? string.Empty,
+                staged.RollbackActor,
+                staged.RollbackFinalOutcome switch
+                {
+                    "Failed" or "Failure" => EdgeKind.Failure,
+                    "Superseded" => EdgeKind.Superseded,
+                    _ => EdgeKind.Cancelled,
+                },
+                staged.QuiescingForkId,
+                staged.CompensationStepOrd,
+                row.CurrentNode is not null && staged.CompensationStepOrd.HasValue ? stagedInvId : null,
+                staged.CompensationAttempt ?? 0,
+                staged.RollbackCompleted)
+            : null;
 
         return new WorkflowRunDocument(
             row.RunId,
@@ -1966,6 +1990,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             WorkClass = workClass,
             TerminalOutcome = MapTerminalStatus(row.Status),
             LastTerminalInvocation = MapTerminalStatus(row.Status) is not null ? stagedInvId ?? row.Origin?.FirstInvocationId ?? row.RunId : null,
+            Rollback = rollbackState,
         };
     }
 

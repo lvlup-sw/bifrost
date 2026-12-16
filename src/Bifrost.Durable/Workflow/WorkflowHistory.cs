@@ -68,6 +68,27 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
             return null;
         }
 
+        var runIdentity = new WorkflowRunIdentity(
+            kernelRun.Tenant,
+            kernelRun.Scope,
+            kernelRun.Generation,
+            new Services.VersionedKey(kernelRun.WorkflowName, kernelRun.WorkflowVersion),
+            kernelRun.GraphDigest)
+        {
+            ActivationId = kernelRun.ActivationId,
+        };
+        var explicitHistory = await EmbeddedWorkflowKernelStore.ReadKernelHistoryEntriesAsync(
+            conn,
+            tx,
+            runId,
+            after,
+            limit + 1,
+            cancellationToken);
+        if (explicitHistory.Count > 0)
+        {
+            return new(runIdentity, kernelRun.CurrentNode, explicitHistory.Take(limit).ToArray(), explicitHistory.Count > limit);
+        }
+
         var checkpoints = await EmbeddedWorkflowKernelStore.ReadKernelCheckpointsAsync(
             conn,
             tx,
@@ -78,15 +99,6 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
             after,
             limit + 1,
             cancellationToken);
-        var runIdentity = new WorkflowRunIdentity(
-            kernelRun.Tenant,
-            kernelRun.Scope,
-            kernelRun.Generation,
-            new Services.VersionedKey(kernelRun.WorkflowName, kernelRun.WorkflowVersion),
-            kernelRun.GraphDigest)
-        {
-            ActivationId = kernelRun.ActivationId,
-        };
         var entries = checkpoints
             .Take(limit)
             .Select(cp => new WorkflowHistoryEntry(

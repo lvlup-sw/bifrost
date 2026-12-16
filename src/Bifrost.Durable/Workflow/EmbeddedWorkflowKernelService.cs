@@ -37,7 +37,8 @@ internal sealed record EmbeddedKernelStepPayload(
     DispatchIntent Intent,
     Guid EffectId,
     string EffectScope,
-    int Attempt);
+    int Attempt,
+    EmbeddedKernelStagedDispatch? CompensationStaged = null);
 
 internal sealed record EmbeddedKernelStartOutcome(
     bool Inserted,
@@ -52,7 +53,8 @@ internal sealed record KernelGraphEligibility(
     bool Eligible,
     string Pool,
     WorkflowPendingLimits PendingLimits,
-    AllocationLimits AllocationLimits);
+    AllocationLimits AllocationLimits,
+    bool HasCompensations = false);
 
 /// <summary>
 /// Hosts the shared PostgreSQL <see cref="WorkflowKernel"/> inside an embedded <see cref="DurableCoordinator"/> process
@@ -466,10 +468,13 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     {
         return this.eligibilityCache.GetOrAdd(
             (activation.Manifest.Identity, workflowKey),
-            key => this.ComputeGraphEligibility(activation, key.Workflow));
+            key => this.ComputeGraphEligibility(activation, key.Workflow, []));
     }
 
-    private KernelGraphEligibility ComputeGraphEligibility(WorkflowActivation activation, VersionedKey workflowKey)
+    private KernelGraphEligibility ComputeGraphEligibility(
+        WorkflowActivation activation,
+        VersionedKey workflowKey,
+        HashSet<VersionedKey> activeWorkflowStack)
     {
         var ineligible = new KernelGraphEligibility(false, string.Empty, default, new AllocationLimits { Pool = 1, PerTenant = 1 });
         if (!this.isReady || this.activations is null || activation.FindWorkflow(workflowKey) is not { } table)
@@ -477,138 +482,179 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return ineligible;
         }
 
-        string graphDigest = activation.Manifest.GraphDigest;
-        var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();
-        string? primaryPool = null;
-        WorkflowPendingLimits primaryPending = default;
-        AllocationLimits? primaryLimits = null;
-
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        var queue = new Queue<string>();
-        queue.Enqueue(table.Entry);
-        visited.Add(table.Entry);
-
-        while (queue.TryDequeue(out string? nodeKey))
+        if (!activeWorkflowStack.Add(workflowKey))
         {
-            if (!table.Nodes.TryGetValue(nodeKey, out var node))
-            {
-                return ineligible;
-            }
-
-            switch (node.Kind)
-            {
-                case NodeKind.End:
-                    if (node.Emit is not null)
-                    {
-                        return ineligible;
-                    }
-
-                    break;
-
-                case NodeKind.Step:
-                    if (node.Compensation is not null || node.Retry is { MaxAttempts: > 1 })
-                    {
-                        return ineligible;
-                    }
-
-                    foreach (var edge in node.Edges)
-                    {
-                        if (edge?.Target is { } target && visited.Add(target))
-                        {
-                            queue.Enqueue(target);
-                        }
-                    }
-
-                    break;
-
-                case NodeKind.Branch:
-                case NodeKind.Loop:
-                case NodeKind.Sleep:
-                case NodeKind.Signal:
-                case NodeKind.Approval:
-                    foreach (var edge in node.Edges)
-                    {
-                        if (edge?.Target is { } target && visited.Add(target))
-                        {
-                            queue.Enqueue(target);
-                        }
-                    }
-
-                    break;
-
-                case NodeKind.Dispatch:
-                    if (this.routes is null ||
-                        this.stepExecutor is null ||
-                        this.resultReader is null ||
-                        node.Dispatch is not { } dispatch ||
-                        node.Compensation is not null ||
-                        this.routes.HasSpecialBindings(graphDigest, dispatch.Job) ||
-                        this.routes.Find(graphDigest, dispatch.Job) is not { } route ||
-                        this.routes.RequiresSupervision((graphDigest, dispatch.Job), route, customLaunchers, this.activations, this.customEffectReconciler, kernelTimedRetries: true) ||
-                        !this.poolKernels.TryGetValue(route.Pool, out var routePoolKernel))
-                    {
-                        return ineligible;
-                    }
-
-                    if (primaryPool is null)
-                    {
-                        primaryPool = route.Pool;
-                        primaryPending = routePoolKernel.ConfiguredPendingLimits;
-                        primaryLimits = routePoolKernel.ConfiguredAllocationLimits;
-                    }
-
-                    foreach (var edge in node.Edges)
-                    {
-                        if (edge is null)
-                        {
-                            continue;
-                        }
-
-                        if (edge.Kind is not (EdgeKind.Success or EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded))
-                        {
-                            if (edge.Target is { } nonSuccessTarget &&
-                                (!table.Nodes.TryGetValue(nonSuccessTarget, out var targetNode) ||
-                                 targetNode.Kind != NodeKind.End ||
-                                 targetNode.Emit is not null))
-                            {
-                                return ineligible;
-                            }
-
-                            if (edge.Target is { } endTarget && visited.Add(endTarget))
-                            {
-                                queue.Enqueue(endTarget);
-                            }
-
-                            continue;
-                        }
-
-                        if (edge.Target is { } nextTarget && visited.Add(nextTarget))
-                        {
-                            queue.Enqueue(nextTarget);
-                        }
-                    }
-
-                    break;
-
-                default:
-                    return ineligible;
-            }
-        }
-
-        if (primaryPool is null)
-        {
-            if (this.controlPoolName is { } ctrlName && this.poolKernels.TryGetValue(ctrlName, out var ctrlKernel))
-            {
-                return new KernelGraphEligibility(true, ctrlKernel.PoolName, ctrlKernel.ConfiguredPendingLimits, ctrlKernel.ConfiguredAllocationLimits);
-            }
-
-            var firstKernel = this.poolKernels.Values.FirstOrDefault();
-            return firstKernel is null
+            var cyclePool = this.poolKernels.Values.FirstOrDefault();
+            return cyclePool is null
                 ? ineligible
-                : new KernelGraphEligibility(true, firstKernel.PoolName, firstKernel.ConfiguredPendingLimits, firstKernel.ConfiguredAllocationLimits);
+                : new KernelGraphEligibility(true, cyclePool.PoolName, cyclePool.ConfiguredPendingLimits, cyclePool.ConfiguredAllocationLimits);
         }
 
-        return new KernelGraphEligibility(true, primaryPool, primaryPending, primaryLimits!.Value);
+        try
+        {
+            string graphDigest = activation.Manifest.GraphDigest;
+            var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();
+            string? primaryPool = null;
+            WorkflowPendingLimits primaryPending = default;
+            AllocationLimits? primaryLimits = null;
+            bool hasCompensations = false;
+
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            var queue = new Queue<string>();
+            queue.Enqueue(table.Entry);
+            visited.Add(table.Entry);
+
+            while (queue.TryDequeue(out string? nodeKey))
+            {
+                if (!table.Nodes.TryGetValue(nodeKey, out var node))
+                {
+                    return ineligible;
+                }
+
+                switch (node.Kind)
+                {
+                    case NodeKind.End:
+                        if (node.Emit is not null)
+                        {
+                            return ineligible;
+                        }
+
+                        break;
+
+                    case NodeKind.Step:
+                        if (node.Retry is { MaxAttempts: > 1 })
+                        {
+                            return ineligible;
+                        }
+
+                        if (node.Compensation is not null)
+                        {
+                            hasCompensations = true;
+                        }
+
+                        foreach (var edge in node.Edges)
+                        {
+                            if (edge?.Target is { } target && visited.Add(target))
+                            {
+                                queue.Enqueue(target);
+                            }
+                        }
+
+                        break;
+
+                    case NodeKind.Branch:
+                    case NodeKind.Loop:
+                    case NodeKind.Sleep:
+                    case NodeKind.Signal:
+                    case NodeKind.Approval:
+                    case NodeKind.Fork:
+                    case NodeKind.Join:
+                        foreach (var edge in node.Edges)
+                        {
+                            if (edge?.Target is { } target && visited.Add(target))
+                            {
+                                queue.Enqueue(target);
+                            }
+                        }
+
+                        break;
+
+                    case NodeKind.Subworkflow:
+                        if (node.Subworkflow is not { } subDef)
+                        {
+                            return ineligible;
+                        }
+
+                        var childElig = this.ComputeGraphEligibility(activation, subDef.Workflow, activeWorkflowStack);
+                        if (!childElig.Eligible)
+                        {
+                            return ineligible;
+                        }
+
+                        if (childElig.HasCompensations)
+                        {
+                            hasCompensations = true;
+                        }
+
+                        foreach (var edge in node.Edges)
+                        {
+                            if (edge?.Target is { } target && visited.Add(target))
+                            {
+                                queue.Enqueue(target);
+                            }
+                        }
+
+                        break;
+
+                    case NodeKind.Dispatch:
+                        if (this.routes is null ||
+                            this.stepExecutor is null ||
+                            this.resultReader is null ||
+                            node.Dispatch is not { } dispatch ||
+                            this.routes.HasSpecialBindings(graphDigest, dispatch.Job) ||
+                            this.routes.Find(graphDigest, dispatch.Job) is not { } route ||
+                            this.routes.RequiresSupervision((graphDigest, dispatch.Job), route, customLaunchers, this.activations, this.customEffectReconciler, kernelTimedRetries: true) ||
+                            !this.poolKernels.TryGetValue(route.Pool, out var routePoolKernel))
+                        {
+                            return ineligible;
+                        }
+
+                        if (node.Compensation is { } compDef)
+                        {
+                            hasCompensations = true;
+                            if (compDef.Dispatch is { } compDisp)
+                            {
+                                if (this.routes.HasSpecialBindings(graphDigest, compDisp.Job) ||
+                                    this.routes.Find(graphDigest, compDisp.Job) is not { } compRoute ||
+                                    this.routes.RequiresSupervision((graphDigest, compDisp.Job), compRoute, customLaunchers, this.activations, this.customEffectReconciler, kernelTimedRetries: true) ||
+                                    !this.poolKernels.ContainsKey(compRoute.Pool))
+                                {
+                                    return ineligible;
+                                }
+                            }
+                        }
+
+                        if (primaryPool is null)
+                        {
+                            primaryPool = route.Pool;
+                            primaryPending = routePoolKernel.ConfiguredPendingLimits;
+                            primaryLimits = routePoolKernel.ConfiguredAllocationLimits;
+                        }
+
+                        foreach (var edge in node.Edges)
+                        {
+                            if (edge?.Target is { } nextTarget && visited.Add(nextTarget))
+                            {
+                                queue.Enqueue(nextTarget);
+                            }
+                        }
+
+                        break;
+
+                    default:
+                        return ineligible;
+                }
+            }
+
+            if (primaryPool is null)
+            {
+                if (this.controlPoolName is { } ctrlName && this.poolKernels.TryGetValue(ctrlName, out var ctrlKernel))
+                {
+                    return new KernelGraphEligibility(true, ctrlKernel.PoolName, ctrlKernel.ConfiguredPendingLimits, ctrlKernel.ConfiguredAllocationLimits, hasCompensations);
+                }
+
+                var firstKernel = this.poolKernels.Values.FirstOrDefault();
+                return firstKernel is null
+                    ? ineligible
+                    : new KernelGraphEligibility(true, firstKernel.PoolName, firstKernel.ConfiguredPendingLimits, firstKernel.ConfiguredAllocationLimits, hasCompensations);
+            }
+
+            return new KernelGraphEligibility(true, primaryPool, primaryPending, primaryLimits!.Value, hasCompensations);
+        }
+        finally
+        {
+            activeWorkflowStack.Remove(workflowKey);
+        }
     }
 
     internal void NotifyRunCancelled(WorkflowRunIdentity run)
@@ -976,7 +1022,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 }
 
                 var transition = DurableCoordinator.PlanEmbeddedKernelSleepWake(
-                    this.activations,
+                    this.activations!,
                     this.routes,
                     due,
                     clock.GetUtcNow());
@@ -1046,7 +1092,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     continue;
                 }
 
-                if (transition.WaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval && transition.NextNode is not null)
+                if (transition.WaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval or KernelWaitKind.Subworkflow or KernelWaitKind.Fork && transition.NextNode is not null)
                 {
                     _ = await this.TryEnterKernelSignalOrApprovalAsync(
                         poolKernel,
@@ -1088,7 +1134,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     continue;
                 }
 
-                _ = await poolKernel.AdvanceWaitingRunAsync(
+                var settledOutcome = await poolKernel.AdvanceWaitingRunAsync(
                     due.Tenant,
                     due.Run,
                     due.Revision,
@@ -1108,6 +1154,26 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     poolKernel.ConfiguredPendingLimits,
                     poolKernel.ConfiguredAllocationLimits,
                     cancellationToken);
+                if (settledOutcome.Applied &&
+                    this.dataSource is not null &&
+                    this.documentStore is not null &&
+                    this.activations is not null &&
+                    EmbeddedWorkflowKernelStore.IsCascadingChildOrForkArmScope(due.Run.Scope))
+                {
+                    await EmbeddedWorkflowKernelStore.OnKernelChildOrForkArmSettledAsync(
+                        this,
+                        this.dataSource,
+                        this.documentStore.Options.DatabaseSchemaName,
+                        poolKernel.PoolName,
+                        due.Tenant,
+                        due.Run,
+                        transition.Status,
+                        transition.StateJson,
+                        this.activations,
+                        this.routes,
+                        clock.GetUtcNow(),
+                        cancellationToken);
+                }
             }
 
             if (dueWaits.Count < 64)
@@ -1214,12 +1280,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         await tx.CommitAsync(cancellationToken);
-        var transactions = rootServices.GetService<WorkflowTransactions>();
-        if (transactions is not null)
-        {
-            EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
-        }
-
+        EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(this, applied);
         return true;
     }
 
@@ -1325,6 +1386,50 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             inputs,
             recordedAt: null,
             ingressActor: origin?.IngressActor);
+        if (staged is { RollbackId: { } rbId, CompensationStepOrd: { } compOrd, CompensationOriginalInvocationId: { } origInv })
+        {
+            var compCtx = new CompensationContext(
+                origInv.ToString("N"),
+                staged.CompensationEffectId ?? string.Empty,
+                rbId,
+                compOrd,
+                step.CurrentNode);
+            DateTimeOffset compDeadline = staged.DeadlineUtc is { } dlText &&
+                DateTimeOffset.TryParse(dlText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDl)
+                    ? parsedDl
+                    : step.Grant.AdmittedAt.AddHours(1);
+            int compAttempt = Math.Max(1, staged.CompensationAttempt ?? (step.Attempt + 1));
+            var compPrepared = plan.Planner.PrepareCompensation(
+                runIdentity,
+                step.CurrentNode,
+                cursorId,
+                state,
+                compCtx,
+                compDeadline,
+                compAttempt);
+            Guid compInvId = staged.InvocationId != Guid.Empty ? staged.InvocationId : step.Grant.InvocationId;
+            var compIntent = compPrepared with
+            {
+                InvocationId = compInvId,
+                OperationKey = staged.OperationKey ?? compPrepared.OperationKey,
+            };
+            Guid compEffectId = Guid.TryParseExact(step.EffectScope, "N", out var parsedCompEff) ? parsedCompEff : step.Grant.WorkId;
+            payload = new EmbeddedKernelStepPayload(
+                runIdentity,
+                inputs,
+                origin?.IngressActor,
+                workClass,
+                step.Revision,
+                state,
+                loops,
+                compIntent,
+                compEffectId,
+                step.EffectScope,
+                compAttempt,
+                CompensationStaged: staged);
+            return PayloadReconstructionStatus.Success;
+        }
+
         if (plan.Table.Nodes.GetValueOrDefault(step.CurrentNode) is not { Kind: NodeKind.Dispatch })
         {
             payload = null;
@@ -1332,7 +1437,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         var prepared = plan.Planner.Prepare(runIdentity, step.CurrentNode, cursorId, state);
-        Guid invocationId = staged?.InvocationId ?? step.Grant.InvocationId;
+        Guid invocationId = staged?.InvocationId is { } sInv && sInv != Guid.Empty ? sInv : step.Grant.InvocationId;
         string operationKey = staged?.OperationKey ?? prepared.OperationKey;
         var intent = prepared with
         {
@@ -1340,7 +1445,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             OperationKey = operationKey,
         };
 
-        Guid effectId = Guid.TryParseExact(step.EffectScope, "N", out var parsedEffect) ? parsedEffect : step.Grant.WorkId;
+        Guid effectId = staged?.InheritedEffectId
+            ?? (Guid.TryParseExact(step.EffectScope, "N", out var parsedEffect) ? parsedEffect : step.Grant.WorkId);
         payload = new EmbeddedKernelStepPayload(
             runIdentity,
             inputs,
@@ -1606,6 +1712,62 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     }
                 }
 
+                if (payload.CompensationStaged is { } compStaged)
+                {
+                    trackedLease.InTransition = true;
+                    bool compApplied = await EmbeddedWorkflowKernelStore.CompleteKernelCompensationStepAsync(
+                        this,
+                        this.dataSource!,
+                        this.documentStore!.Options.DatabaseSchemaName,
+                        poolKernel.PoolName,
+                        currentGrant.Tenant,
+                        kernelRun,
+                        payload.ExpectedRunRevision,
+                        currentGrant.WorkId,
+                        currentLease.LeaseId,
+                        payload,
+                        compStaged,
+                        finalOutcome,
+                        typedResult,
+                        this.activations!,
+                        this.routes,
+                        clock.GetUtcNow(),
+                        stoppingToken);
+                    if (compApplied)
+                    {
+                        localSlotOwned = false;
+                        poolKernel.SlotTracker.Release(1);
+                        this.TriggerTimedPoolSweep(poolKernel.PoolName);
+                        return;
+                    }
+
+                    trackedLease.InTransition = false;
+                    await this.HandleFencedKernelTransitionAsync(poolKernel, currentGrant, currentLease, kernelRun, stoppingToken);
+                    return;
+                }
+
+                WorkflowActivation? currentRunActivation = this.activations!.Find(payload.RunIdentity.ActivationId ?? string.Empty);
+                bool runHasCompensations = currentRunActivation is not null &&
+                    this.EvaluateGraphEligibility(currentRunActivation, payload.RunIdentity.Workflow).HasCompensations;
+
+                if (finalOutcome.Kind == AllocationOutcomeKind.Succeeded &&
+                    runHasCompensations &&
+                    currentRunActivation!.FindWorkflow(payload.RunIdentity.Workflow) is { } completedTable &&
+                    completedTable.Nodes.TryGetValue(payload.Intent.Node, out var completedNodeDef) &&
+                    completedNodeDef.Compensation is not null)
+                {
+                    await EmbeddedWorkflowKernelStore.RecordKernelCompensableVisitSuccessAsync(
+                        this.dataSource!,
+                        this.documentStore!.Options.DatabaseSchemaName,
+                        new ScopedCompensationEvidenceProvider(rootServices),
+                        payload.RunIdentity,
+                        payload.Intent.Node,
+                        payload.Intent.InvocationId,
+                        currentGrant.WorkId,
+                        payload.EffectId,
+                        stoppingToken);
+                }
+
                 var transition = DurableCoordinator.PlanEmbeddedKernelContinuation(
                     this.activations!,
                     this.routes!,
@@ -1685,7 +1847,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     continue;
                 }
 
-                if (!transition.HasDispatch && transition.WaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval && transition.NextNode is not null)
+                if (!transition.HasDispatch &&
+                    transition.WaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval or KernelWaitKind.Subworkflow or KernelWaitKind.Fork &&
+                    transition.NextNode is not null)
                 {
                     string originJson = JsonSerializer.Serialize(
                         new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } pwc ? (int)pwc : null),
@@ -1747,6 +1911,42 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     return;
                 }
 
+                if (transition.IsSettled && transition.Status == "Failed" && runHasCompensations)
+                {
+                    string originJson = JsonSerializer.Serialize(
+                        new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } fwc ? (int)fwc : null),
+                        DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+                    trackedLease.InTransition = true;
+                    bool startedRollback = await EmbeddedWorkflowKernelStore.TryStartUnhandledKernelFailureRollbackAsync(
+                        this,
+                        this.dataSource!,
+                        this.documentStore!.Options.DatabaseSchemaName,
+                        poolKernel.PoolName,
+                        currentGrant.Tenant,
+                        kernelRun,
+                        transition.ExpectedRunRevision,
+                        currentGrant.WorkId,
+                        currentLease.LeaseId,
+                        payload.RunIdentity,
+                        transition.StateElement,
+                        transition.LoopIterations,
+                        originJson,
+                        finalOutcome.Reason,
+                        this.activations!,
+                        this.routes,
+                        clock.GetUtcNow(),
+                        stoppingToken);
+                    if (startedRollback)
+                    {
+                        localSlotOwned = false;
+                        poolKernel.SlotTracker.Release(1);
+                        this.TriggerTimedPoolSweep(poolKernel.PoolName);
+                        return;
+                    }
+
+                    trackedLease.InTransition = false;
+                }
+
                 trackedLease.InTransition = true;
                 bool applied = await poolKernel.EnqueueFusedTerminalStepAsync(
                     rootGrant,
@@ -1761,6 +1961,22 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 if (applied)
                 {
                     localSlotOwned = false;
+                    if (EmbeddedWorkflowKernelStore.IsCascadingChildOrForkArmScope(kernelRun.Scope))
+                    {
+                        await EmbeddedWorkflowKernelStore.OnKernelChildOrForkArmSettledAsync(
+                            this,
+                            this.dataSource!,
+                            this.documentStore!.Options.DatabaseSchemaName,
+                            poolKernel.PoolName,
+                            currentGrant.Tenant,
+                            kernelRun,
+                            transition.Status,
+                            transition.StateJson,
+                            this.activations!,
+                            this.routes,
+                            clock.GetUtcNow(),
+                            CancellationToken.None);
+                    }
                 }
                 else
                 {

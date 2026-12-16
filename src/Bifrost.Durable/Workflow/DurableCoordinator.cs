@@ -826,7 +826,7 @@ public sealed partial class DurableCoordinator(
 
     private static ContinuationDecision Reconcile(string reason) => new(ContinuationDisposition.Reconcile, Reason: reason);
 
-    private readonly record struct CoordinatorExecution(
+    internal sealed record CoordinatorExecution(
         WorkflowTransitionTable Table,
         DurableActivationExecutionCache.BoundContinuationPlanner Planner,
         IContinuationBindings Bindings,
