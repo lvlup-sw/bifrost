@@ -101,3 +101,4 @@ Bifrost.Testing.WorkflowHarnessProgress<TState>.Result.init -> void
 Bifrost.Testing.WorkflowHarnessProgress<TState>.Steps.get -> int
 Bifrost.Testing.WorkflowHarnessProgress<TState>.Steps.init -> void
 Bifrost.Testing.WorkflowHarnessProgress<TState>.WorkflowHarnessProgress(int Steps, bool BudgetExhausted, System.DateTimeOffset? NextTimer, Bifrost.Execution.LocalApprovalPrompt? Approval, Bifrost.Execution.LocalWorkflowRunResult<TState>? Result) -> void
+Bifrost.Testing.WorkflowHarness<TState>.WithSchedules(Bifrost.Execution.Scheduling.LocalScheduleBindings! schedules) -> Bifrost.Testing.WorkflowHarness<TState>!
