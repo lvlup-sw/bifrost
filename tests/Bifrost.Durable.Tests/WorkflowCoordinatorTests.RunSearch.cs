@@ -226,6 +226,7 @@ public sealed partial class WorkflowCoordinatorTests
             var actor = context.Request.Headers["test-actor"].FirstOrDefault() ?? "reader";
             var claims = new List<Claim> { new("tenant", tenant), new("sub", actor) };
             if (!context.Request.Headers.ContainsKey("test-deny")) claims.Add(new("bifrost.operations", "read"));
+            if (context.Request.Headers.ContainsKey("test-diagnostics") || context.Request.Headers.Authorization == "Bearer diagnostic-test") claims.Add(new("bifrost.operations", "diagnostics"));
             if (fleet) claims.Add(new("bifrost.operations", "fleet"));
             if (drillDown) claims.Add(new("bifrost.operations", "fleet-tenant"));
             context.User = new ClaimsPrincipal(new ClaimsIdentity(claims, "fixture"));

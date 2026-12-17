@@ -21,6 +21,14 @@ public sealed partial class BifrostClient
     public Task<OperationsObservationV1> ObserveAsync(OperationsQueryV1 query, CancellationToken cancellationToken = default) =>
         this.InspectAsync("observe", query, OperationsJson.Default.OperationsQueryV1, OperationsJson.Default.OperationsObservationV1, cancellationToken);
 
+    /// <summary>Reads sanitized diagnostics with the separate diagnostics grant.</summary>
+    public Task<FailureDetailV1> ReadFailureAsync(FailureQueryV1 query, CancellationToken cancellationToken = default) =>
+        this.InspectAsync("failure", query, OperationsJson.Default.FailureQueryV1, OperationsJson.Default.FailureDetailV1, cancellationToken);
+
+    /// <summary>Reads one bounded page of protected task logs.</summary>
+    public Task<TaskLogPageV1> ReadTaskLogAsync(TaskLogQueryV1 query, CancellationToken cancellationToken = default) =>
+        this.InspectAsync("logs", query, OperationsJson.Default.TaskLogQueryV1, OperationsJson.Default.TaskLogPageV1, cancellationToken);
+
     private async Task<TResult> InspectAsync<TQuery, TResult>(string path, TQuery query, JsonTypeInfo<TQuery> input,
         JsonTypeInfo<TResult> output, CancellationToken token)
     {
@@ -43,6 +51,10 @@ public sealed partial class BifrostClient
 
 [JsonSerializable(typeof(RunSearchV1))]
 [JsonSerializable(typeof(RunSearchPageV1))]
+[JsonSerializable(typeof(TaskLogQueryV1))]
+[JsonSerializable(typeof(TaskLogPageV1))]
+[JsonSerializable(typeof(FailureQueryV1))]
+[JsonSerializable(typeof(FailureDetailV1))]
 [JsonSerializable(typeof(OperationsQueryV1))]
 [JsonSerializable(typeof(OperationsObservationV1))]
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]

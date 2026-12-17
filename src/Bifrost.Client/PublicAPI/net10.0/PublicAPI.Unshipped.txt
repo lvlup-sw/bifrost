@@ -47,3 +47,5 @@ Bifrost.Client.WorkflowCallPolicy.MaximumBackoff.get -> System.TimeSpan
 Bifrost.Client.WorkflowCallPolicy.MaximumBackoff.init -> void
 Bifrost.Client.ClientWorkflowStart.ClientWorkflowStart(string! WorkflowName, int WorkflowVersion, string! Scope, Bifrost.Contracts.Generated.StateEnvelopeV1! InitialState, string? OperationKey = null, string? DeploymentId = null) -> void
 Bifrost.Client.WorkflowCallPolicy.WorkflowCallPolicy(System.DateTimeOffset DeadlineUtc) -> void
+Bifrost.Client.BifrostClient.ReadFailureAsync(Bifrost.Contracts.Generated.FailureQueryV1! query, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Contracts.Generated.FailureDetailV1!>!
+Bifrost.Client.BifrostClient.ReadTaskLogAsync(Bifrost.Contracts.Generated.TaskLogQueryV1! query, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Contracts.Generated.TaskLogPageV1!>!

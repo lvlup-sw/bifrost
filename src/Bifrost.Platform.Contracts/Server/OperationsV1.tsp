@@ -93,3 +93,60 @@ model TargetObservationV1 {
   reason?: string;
   count?: int32;
 }
+
+/** One authorized launch identity. */
+@jsonSchema
+model FailureQueryV1 {
+  @maxLength(36) launchId: string;
+}
+
+/** A bounded exception type and original stack symbols excluding file paths. */
+@jsonSchema
+model FailureCauseV1 {
+  @maxLength(128) type: string;
+  @maxItems(8) frames: string[];
+}
+
+/** Committed launch failure, with separate primary and cleanup chains. */
+@jsonSchema
+model FailureDetailV1 {
+  version: int32;
+  launchId: string;
+  workId: string;
+  attempt: int32;
+  code?: string;
+  @maxItems(4) causes: FailureCauseV1[];
+  @maxItems(4) secondary: FailureCauseV1[];
+  truncated: boolean;
+}
+
+/** Read an immutable prefix of one launch's authorized task log. */
+@jsonSchema
+model TaskLogQueryV1 {
+  @maxLength(36) launchId: string;
+  @maxLength(4096) cursor?: string;
+}
+
+/** UTF-8 log bytes in base64 with their SHA-256 digest. */
+@jsonSchema
+model TaskSegmentV1 {
+  sequence: int32;
+  bytes: string;
+  sha256: string;
+}
+
+/** Contiguous segments, plus explicit tail and gap information. */
+@jsonSchema
+model TaskLogPageV1 {
+  runId: string;
+  taskId: string;
+  branch: string;
+  step: string;
+  attempt: int32;
+  worker: string;
+  launchId: string;
+  @maxItems(16) segments: TaskSegmentV1[];
+  expected: int32;
+  complete: boolean;
+  cursor?: string;
+}

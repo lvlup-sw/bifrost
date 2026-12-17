@@ -1,0 +1,19 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "TaskLogQueryV1.json",
+    "type": "object",
+    "properties": {
+        "launchId": {
+            "type": "string",
+            "maxLength": 36
+        },
+        "cursor": {
+            "type": "string",
+            "maxLength": 4096
+        }
+    },
+    "required": [
+        "launchId"
+    ],
+    "description": "Read an immutable prefix of one launch's authorized task log."
+}

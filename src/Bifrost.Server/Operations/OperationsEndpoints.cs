@@ -43,6 +43,24 @@ public static class OperationsEndpoints
             var result = await store.ObserveAsync(tenant, query, token);
             return Results.Json(result, OperationsHttpJson.Default.OperationsObservationV1);
         })));
+        group.MapPost("/failure", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, _, token) =>
+        {
+            if (context.User.Identity is not ClaimsIdentity identity || !identity.HasClaim("bifrost.operations", "diagnostics"))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var query = await context.Request.ReadFromJsonAsync(OperationsHttpJson.Default.FailureQueryV1, token);
+            if (!Guid.TryParseExact(query?.LaunchId, "D", out var id)) return Results.BadRequest();
+            var detail = await store.ReadFailureAsync(tenant, id, token);
+            return detail is null ? Results.NotFound() : Results.Json(detail, OperationsHttpJson.Default.FailureDetailV1);
+        })));
+        group.MapPost("/logs", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, actor, token) =>
+        {
+            if (context.User.Identity is not ClaimsIdentity identity || !identity.HasClaim("bifrost.operations", "diagnostics"))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var query = await context.Request.ReadFromJsonAsync(OperationsHttpJson.Default.TaskLogQueryV1, token);
+            if (query is null) return Results.BadRequest();
+            var page = await store.ReadTaskLogAsync(tenant, actor, query, token);
+            return page is null ? Results.NotFound() : Results.Json(page, OperationsHttpJson.Default.TaskLogPageV1);
+        })));
         return group;
     }
 

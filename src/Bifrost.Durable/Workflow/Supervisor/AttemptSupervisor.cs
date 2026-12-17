@@ -325,9 +325,10 @@ public sealed class AttemptSupervisor
             case IsolatedWorkerState.Succeeded:
                 return await this.CompleteAsync(claim, launch, seen, cancellationToken);
             case IsolatedWorkerState.Failed:
-                if (seen.IsFinalFailure && launch.FinalFailureReason is null)
+                if ((seen.IsFinalFailure && launch.FinalFailureReason is null) ||
+                    (seen.Failure is not null && launch.Failure is null))
                 {
-                    if (await this.store.MarkFinalFailureAsync(claim, launch.Id, seen.FailureReason, cancellationToken) is not { } marked)
+                    if (await this.store.MarkFailureAsync(claim, launch.Id, seen, cancellationToken) is not { } marked)
                     {
                         return new(SupervisorDisposition.LeaseLost, launch.Id);
                     }

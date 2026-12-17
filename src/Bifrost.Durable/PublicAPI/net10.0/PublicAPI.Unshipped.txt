@@ -392,3 +392,58 @@ Bifrost.Durable.Hosting.RouteInitializer.RouteInitializer() -> void
 Bifrost.Durable.Hosting.RouteInitializer.Failures.get -> int
 Bifrost.Durable.Hosting.RouteInitializer.OpenAsync<T>(System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>!>! open, System.Func<System.Exception!, bool>! transient, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<T>!
 Bifrost.Durable.Workflow.DurableOutcomeWriter.CompleteWithRecoveryAsync(Bifrost.Execution.Continuation.DispatchAddress! address, System.Guid workId, System.Guid leaseId, Bifrost.Durable.Allocation.AllocationOutcome! outcome, Bifrost.Durable.Workflow.DurableTypedResult? result = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Allocation.OutcomeResult>!
+Bifrost.Durable.Workflow.Supervisor.FailureCause
+Bifrost.Durable.Workflow.Supervisor.FailureCause.Frames.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Durable.Workflow.Supervisor.FailureCause.Frames.init -> void
+Bifrost.Durable.Workflow.Supervisor.FailureCause.Type.get -> string!
+Bifrost.Durable.Workflow.Supervisor.FailureCause.Type.init -> void
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation.Failure.get -> Bifrost.Durable.Workflow.Supervisor.WorkerFailure?
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation.Failure.init -> void
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest.PreviousFailure.get -> Bifrost.Durable.Workflow.Supervisor.WorkerFailure?
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest.PreviousFailure.init -> void
+Bifrost.Durable.Workflow.Supervisor.WorkerFailure
+Bifrost.Durable.Workflow.Supervisor.WorkerFailure.Causes.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Durable.Workflow.Supervisor.FailureCause!>!
+Bifrost.Durable.Workflow.Supervisor.WorkerFailure.Causes.init -> void
+Bifrost.Durable.Workflow.Supervisor.WorkerFailure.Code.get -> string?
+Bifrost.Durable.Workflow.Supervisor.WorkerFailure.Code.init -> void
+Bifrost.Durable.Workflow.Supervisor.WorkerFailure.LaunchId.get -> System.Guid
+Bifrost.Durable.Workflow.Supervisor.WorkerFailure.LaunchId.init -> void
+Bifrost.Durable.Workflow.Supervisor.WorkerFailure.Secondary.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Durable.Workflow.Supervisor.FailureCause!>!
+Bifrost.Durable.Workflow.Supervisor.WorkerFailure.Secondary.init -> void
+Bifrost.Durable.Workflow.Supervisor.WorkerFailure.Truncated.get -> bool
+Bifrost.Durable.Workflow.Supervisor.WorkerFailure.Truncated.init -> void
+Bifrost.Durable.Workflow.Supervisor.WorkerFailure.Version.get -> int
+Bifrost.Durable.Workflow.Supervisor.WorkerFailure.Version.init -> void
+static Bifrost.Durable.Workflow.Supervisor.WorkerFailure.Capture(System.Guid launchId, System.Exception! primary, string? code = null, System.Exception? cleanup = null) -> Bifrost.Durable.Workflow.Supervisor.WorkerFailure!
+Bifrost.Durable.Workflow.Supervisor.FailureCause.FailureCause(string! Type, System.Collections.Generic.IReadOnlyList<string!>! Frames) -> void
+Bifrost.Durable.Workflow.Supervisor.WorkerFailure.WorkerFailure(int Version, System.Guid LaunchId, string? Code, System.Collections.Generic.IReadOnlyList<Bifrost.Durable.Workflow.Supervisor.FailureCause!>! Causes, System.Collections.Generic.IReadOnlyList<Bifrost.Durable.Workflow.Supervisor.FailureCause!>! Secondary, bool Truncated) -> void
+Bifrost.Durable.Workflow.ExecutionDiagnostics
+Bifrost.Durable.Workflow.ExecutionDiagnostics.Dispose() -> void
+Bifrost.Durable.Workflow.ExecutionDiagnostics.ExecutionDiagnostics(Npgsql.NpgsqlDataSource! source, System.Collections.Generic.IReadOnlyCollection<string!>! serviceNames, System.Action<Bifrost.Durable.Workflow.Supervisor.WorkerFailure!>! observer) -> void
+Bifrost.Durable.Workflow.ExecutionDiagnostics.InstallAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.ExecutionDiagnostics.RecordStart(string! service) -> void
+Bifrost.Durable.Workflow.ExecutionDiagnostics.ReportDurationAsync(string! tenant, System.Guid runId, System.DateTimeOffset startedAt, System.DateTimeOffset completedAt, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.ExecutionDiagnostics.ReportFailureAsync(string! tenant, Bifrost.Durable.Workflow.Supervisor.WorkerFailure! failure, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.TaskLogIdentity
+Bifrost.Durable.Workflow.TaskLogIdentity.Attempt.get -> int
+Bifrost.Durable.Workflow.TaskLogIdentity.Attempt.init -> void
+Bifrost.Durable.Workflow.TaskLogIdentity.Branch.get -> string!
+Bifrost.Durable.Workflow.TaskLogIdentity.Branch.init -> void
+Bifrost.Durable.Workflow.TaskLogIdentity.LaunchId.get -> System.Guid
+Bifrost.Durable.Workflow.TaskLogIdentity.LaunchId.init -> void
+Bifrost.Durable.Workflow.TaskLogIdentity.RunId.get -> System.Guid
+Bifrost.Durable.Workflow.TaskLogIdentity.RunId.init -> void
+Bifrost.Durable.Workflow.TaskLogIdentity.Step.get -> string!
+Bifrost.Durable.Workflow.TaskLogIdentity.Step.init -> void
+Bifrost.Durable.Workflow.TaskLogIdentity.TaskId.get -> System.Guid
+Bifrost.Durable.Workflow.TaskLogIdentity.TaskId.init -> void
+Bifrost.Durable.Workflow.TaskLogIdentity.Worker.get -> string!
+Bifrost.Durable.Workflow.TaskLogIdentity.Worker.init -> void
+Bifrost.Durable.Workflow.TaskLogJournal
+Bifrost.Durable.Workflow.TaskLogJournal.AppendAsync(Bifrost.Durable.Workflow.TaskLogIdentity! task, int sequence, string! text, bool final, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Bifrost.Durable.Workflow.TaskLogJournal.InstallAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.TaskLogJournal.TaskLogJournal(Npgsql.NpgsqlDataSource! source, string! deployment, string! tenant, System.Func<string!, string!>! redact, int byteLimit = 8388608) -> void
+Bifrost.Durable.Workflow.TaskLogIdentity.TaskLogIdentity(System.Guid RunId, System.Guid TaskId, System.Guid LaunchId, string! Branch, string! Step, int Attempt, string! Worker) -> void
+Bifrost.Durable.Workflow.Supervisor.WorkerLogPolicy
+Bifrost.Durable.Workflow.Supervisor.WorkerLogPolicy.WorkerLogPolicy() -> void
+Bifrost.Durable.Workflow.Supervisor.WorkerLogPolicy.WorkerLogPolicy(System.Func<string!, string!, bool>! authorize, System.Action<System.Guid, string!, string!, bool>! protectedSink) -> void

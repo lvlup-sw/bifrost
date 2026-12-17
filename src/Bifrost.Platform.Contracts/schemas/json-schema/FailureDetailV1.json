@@ -1,0 +1,53 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "FailureDetailV1.json",
+    "type": "object",
+    "properties": {
+        "version": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "launchId": {
+            "type": "string"
+        },
+        "workId": {
+            "type": "string"
+        },
+        "attempt": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "code": {
+            "type": "string"
+        },
+        "causes": {
+            "type": "array",
+            "items": {
+                "$ref": "FailureCauseV1.json"
+            },
+            "maxItems": 4
+        },
+        "secondary": {
+            "type": "array",
+            "items": {
+                "$ref": "FailureCauseV1.json"
+            },
+            "maxItems": 4
+        },
+        "truncated": {
+            "type": "boolean"
+        }
+    },
+    "required": [
+        "version",
+        "launchId",
+        "workId",
+        "attempt",
+        "causes",
+        "secondary",
+        "truncated"
+    ],
+    "description": "Committed launch failure, with separate primary and cleanup chains."
+}

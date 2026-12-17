@@ -59,6 +59,9 @@ internal sealed record WorkflowSupervisorLaunch(
     /// <summary>The reason of a failure that the launcher reported as final, which ends the work with no retry.</summary>
     public string? FinalFailureReason { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public WorkerFailure? Failure { get; init; }
+
     internal int Attempt => this.Number - this.DeferredLaunches;
 
     internal DateTimeOffset? ExternalDeadline => WaitUntil < InheritedWaitUntil ? WaitUntil : InheritedWaitUntil ?? WaitUntil;

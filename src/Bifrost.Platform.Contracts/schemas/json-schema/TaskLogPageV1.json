@@ -1,0 +1,61 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "TaskLogPageV1.json",
+    "type": "object",
+    "properties": {
+        "runId": {
+            "type": "string"
+        },
+        "taskId": {
+            "type": "string"
+        },
+        "branch": {
+            "type": "string"
+        },
+        "step": {
+            "type": "string"
+        },
+        "attempt": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "worker": {
+            "type": "string"
+        },
+        "launchId": {
+            "type": "string"
+        },
+        "segments": {
+            "type": "array",
+            "items": {
+                "$ref": "TaskSegmentV1.json"
+            },
+            "maxItems": 16
+        },
+        "expected": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "complete": {
+            "type": "boolean"
+        },
+        "cursor": {
+            "type": "string"
+        }
+    },
+    "required": [
+        "runId",
+        "taskId",
+        "branch",
+        "step",
+        "attempt",
+        "worker",
+        "launchId",
+        "segments",
+        "expected",
+        "complete"
+    ],
+    "description": "Contiguous segments, plus explicit tail and gap information."
+}

@@ -331,6 +331,8 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                             }
                         : null,
                     HandlerReentryPolicy = visit.Route.HandlerReentryPolicy,
+                    PreviousFailure = last is not null && last.WorkId == claim.WorkId && last.Request.Address == claim.Address
+                        ? last.Failure ?? last.Request.PreviousFailure : null,
                     PreviousYield = resume ? last!.Id : last?.Request.PreviousYield,
                     DurableProgress = progress,
                     RecoveryEpoch = this.RecoveryEpoch,
@@ -675,9 +677,10 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     internal const string DefaultFinalFailureReason = "The worker reported a failure that another attempt cannot fix.";
 
     /// <summary>Remembers that a launcher reported the launch's failure as final, so the closure schedules no retry.</summary>
-    internal Task<WorkflowSupervisorLaunch?> MarkFinalFailureAsync(
-        SupervisedClaim claim, Guid launchId, string? reason, CancellationToken cancellationToken) =>
-        transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Admit, claim.Address.InvocationId, null,
+    internal async Task<WorkflowSupervisorLaunch?> MarkFailureAsync(
+        SupervisedClaim claim, Guid launchId, IsolatedWorkerObservation observation, CancellationToken cancellationToken)
+    {
+        var committed = await transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Admit, claim.Address.InvocationId, null,
             Scope(claim.Address), async (context, cancellationToken) =>
         {
             var now = await RenewAsync(context, claim, null, cancellationToken);
@@ -687,15 +690,30 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 return null;
             }
 
-            if (launch.FinalFailureReason is not null)
+            var marked = launch with
             {
-                return launch;
-            }
-
-            var marked = launch with { FinalFailureReason = BoundFinalReason(reason) };
+                Failure = launch.Failure ?? WorkerFailure.Validate(observation.Failure, launch.Id),
+                FinalFailureReason = launch.FinalFailureReason ??
+                    (observation.IsFinalFailure ? BoundFinalReason(observation.FailureReason) : null),
+            };
+            if (marked == launch) return launch;
             context.Documents.Store(marked);
             return marked;
         }, cancellationToken);
+        if (committed?.Failure is { } failure && transactions.Diagnostics is { } diagnostics)
+        {
+            try
+            {
+                await diagnostics.ReportFailureAsync(claim.Address.Tenant, failure, cancellationToken);
+            }
+            catch (Exception)
+            {
+                // Diagnostics storage and listeners are outside the attempt transaction.
+            }
+        }
+
+        return committed;
+    }
 
     internal static string BoundFinalReason(string? reason) =>
         string.IsNullOrWhiteSpace(reason) ? DefaultFinalFailureReason
