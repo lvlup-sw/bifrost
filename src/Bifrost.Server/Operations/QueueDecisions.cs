@@ -15,7 +15,7 @@ public sealed partial class OperationsStore
     {
         await using var page = QueueSql(tx, $"""
             SELECT work,revision,kind,decision FROM {this.schema}.operator_member
-            WHERE batch=$1 AND result IS NULL ORDER BY work LIMIT 100
+            WHERE batch=$1 AND result IS NULL ORDER BY scope,work LIMIT 100
             """, batch);
         var members = new List<Member>();
         await using (var rows = await page.ExecuteReaderAsync(token))
@@ -41,13 +41,14 @@ public sealed partial class OperationsStore
     {
         if (queue.Allows?.Invoke(actor, member.Work) != true) return ("Denied", null);
         var reviewed = queue.Standalone is null && query.Action == "Retry";
+        // RecordIntent takes an exclusive generation lock. Two shared holders upgrading it would deadlock.
         await using var lookup = QueueSql(tx, $"""
             SELECT i.scope,i.generation,i.invocation_id,i.revision,coalesce(i.outcome_kind,0),
                 i.ever_leased IS FALSE AND i.lease_id IS NULL AND i.external_recheck_at IS NULL,
                 i.deadline,i.payload,i.fairness_key,i.first_grant_after
             FROM bifrost_allocation.intent i JOIN bifrost_allocation.generation g USING(tenant,scope,generation)
             WHERE i.tenant=$1 AND i.pool=$2 AND i.work_id=$3 AND i.pruned_at IS NULL
-            {(reviewed ? "" : "FOR SHARE OF g FOR NO KEY UPDATE OF i")}
+            {(reviewed ? "" : "FOR UPDATE OF g FOR NO KEY UPDATE OF i")}
             """, queue.Tenant, queue.Pool, member.Work);
         AllocationRequest request;
         await using (var row = await lookup.ExecuteReaderAsync(token))

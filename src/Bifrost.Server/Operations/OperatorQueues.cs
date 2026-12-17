@@ -8,8 +8,23 @@ using Npgsql;
 namespace Bifrost.Server;
 
 /// <summary>Host policy for a dedicated physical pool. Only allow standalone replay with authoritative proof of no effects.</summary>
-public sealed record OperatorQueuePolicy(Guid Environment, string Tenant, string Pool, string Label, bool Development)
+public sealed record OperatorQueuePolicy
 {
+    /// <summary>Immutable environment identity shared by replicas.</summary>
+    public required Guid Environment { get; init; }
+
+    /// <summary>Only this tenant may enqueue work in the pool.</summary>
+    public required string Tenant { get; init; }
+
+    /// <summary>Physical allocator pool dedicated to this environment.</summary>
+    public required string Pool { get; init; }
+
+    /// <summary>Initial display name, preserved across registration after a rename.</summary>
+    public required string Label { get; init; }
+
+    /// <summary>Allows removal of inactive development work when explicitly enabled.</summary>
+    public bool Development { get; init; }
+
     /// <summary>Standalone allocator limits. Omit for workflow pools, where raw cancellation and replacement are prohibited.</summary>
     public AllocationLimits? Standalone { get; init; }
 

@@ -19,8 +19,13 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     private static OperatorQueuePolicy Dedicated(bool development = true) =>
-        new(Guid.NewGuid(), "incident-team", Guid.NewGuid().ToString("N"), development ? "Development" : "Production", development)
+        new()
         {
+            Environment = Guid.NewGuid(),
+            Tenant = "incident-team",
+            Pool = Guid.NewGuid().ToString("N"),
+            Label = development ? "Development" : "Production",
+            Development = development,
             Standalone = new() { Pool = 12000, PerTenant = 12000 },
             Allows = (actor, _) => actor == "operator",
         };

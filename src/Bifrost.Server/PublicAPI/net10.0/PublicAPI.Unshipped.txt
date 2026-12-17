@@ -46,6 +46,5 @@ Bifrost.Server.OperatorQueuePolicy.Standalone.get -> Bifrost.Durable.Allocation.
 Bifrost.Server.OperatorQueuePolicy.Standalone.init -> void
 Bifrost.Server.OperatorQueuePolicy.Tenant.get -> string!
 Bifrost.Server.OperatorQueuePolicy.Tenant.init -> void
-Bifrost.Server.OperatorQueuePolicy.OperatorQueuePolicy(System.Guid Environment, string! Tenant, string! Pool, string! Label, bool Development) -> void
 Bifrost.Server.OperationsStore.CurrentDeployment.get -> System.Func<string!, Bifrost.Services.Compilation.ActivationManifest?>?
 Bifrost.Server.OperationsStore.CurrentDeployment.init -> void
