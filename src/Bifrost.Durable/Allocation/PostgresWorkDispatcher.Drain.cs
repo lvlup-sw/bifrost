@@ -12,6 +12,35 @@ public sealed partial class PostgresWorkDispatcher
         return await this.RunCoreAsync(false, null, stop.Token);
     }
 
+    // Register dedicated pools before starting workers. Linearize handler admission against Pause
+    // under the same row lock as grants. Never cancel a handler that already crossed the fence.
+    private async ValueTask<AllocationOutcome> RunOperatorAsync(AllocatedWorkGrant grant,
+        Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler, CancellationToken token)
+    {
+        try
+        {
+            await using var check = this.dataSource.CreateCommand("""
+                SELECT 1 FROM bifrost_allocation.operator_queue q
+                JOIN bifrost_allocation.intent i ON i.pool=q.pool AND i.tenant=q.tenant
+                WHERE q.pool=$1 AND NOT q.paused AND i.tenant=$2 AND i.work_id=$3 AND i.lease_id=$4
+                  AND i.outcome_kind IS NULL AND i.lease_expires_at > clock_timestamp() FOR SHARE OF q
+                """);
+            check.Parameters.AddWithValue(this.pool);
+            check.Parameters.AddWithValue(grant.Tenant);
+            check.Parameters.AddWithValue(grant.WorkId);
+            check.Parameters.AddWithValue(grant.Lease!.LeaseId);
+            if (await check.ExecuteScalarAsync(token) is null) return await this.ReturnUnusedAsync(grant);
+        }
+        catch (Exception error) when (error is Npgsql.NpgsqlException or TimeoutException or OperationCanceledException)
+        {
+            return await this.ReturnUnusedAsync(grant);
+        }
+
+        return this.options.Drain is { } drain
+            ? await this.RunGuardedAsync(grant, handler, drain)
+            : await handler(grant, token);
+    }
+
     // A prefetched item can have been queued for longer than a lease. Verify before launch.
     // An in-process handler may ignore cancellation. Never substitute a second execution for uncertain work.
     private async ValueTask<AllocationOutcome> RunGuardedAsync(AllocatedWorkGrant grant,

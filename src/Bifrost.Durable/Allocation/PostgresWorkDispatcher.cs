@@ -80,6 +80,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
     private readonly AllocationLimits limits;
     private readonly RelaxedDispatchTopology? topology;
     private readonly Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler;
+    private bool operatorQueue;
     private readonly PostgresWorkDispatcherOptions options;
     private readonly IPoolWakeNotifier? wakeNotifier;
     private readonly int targetWindow;
@@ -221,7 +222,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
         this.limits = limits;
         this.topology = boundTopology;
         if (resolved.Drain is not null) resolved.RequireCommittedLease = true;
-        this.handler = resolved.Drain is null ? handler : (grant, _) => this.RunGuardedAsync(grant, handler, resolved.Drain);
+        this.handler = (grant, token) => this.operatorQueue ? this.RunOperatorAsync(grant, handler, token)
+            : resolved.Drain is null ? handler(grant, token) : this.RunGuardedAsync(grant, handler, resolved.Drain);
         this.options = resolved;
         this.wakeNotifier = resolved.EnableListenNotifyWake && resolved.PollDelay > TimeSpan.Zero
             ? (resolved.WakeNotifier ?? PostgresWakeNotifier.SharedFor(dataSource))
@@ -1446,6 +1448,13 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
     /// </remarks>
     private async Task<long> RunCoreAsync(bool stopWhenDrained, long? expectedCompletions, CancellationToken cancellationToken)
     {
+        await using (var check = this.dataSource.CreateCommand("SELECT 1 FROM bifrost_allocation.operator_queue WHERE pool=$1"))
+        {
+            check.Parameters.AddWithValue(this.pool);
+            this.operatorQueue = await check.ExecuteScalarAsync(cancellationToken) is not null;
+            if (this.operatorQueue) this.options.RequireCommittedLease = true;
+        }
+
         if (this.topology is not null)
         {
             return await this.RunShardedRelaxedCoreAsync(stopWhenDrained, expectedCompletions, cancellationToken);

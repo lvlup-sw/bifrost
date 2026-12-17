@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text.Json;
 using Bifrost.Client;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -110,6 +112,13 @@ public sealed partial class WorkflowCoordinatorTests
     [Property("Consumer", "320")]
     public async Task QueuePauseFencesAllClaims()
     {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        if (Environment.GetEnvironmentVariable(QueueReplica) is { } child)
+        {
+            await RunReplicaAsync(JsonSerializer.Deserialize<Replica>(child)!, deadline.Token);
+            return;
+        }
+
         var runner = new SupervisorRunner { LoseResponse = false };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), terminalFirst: true);
         var queue = Dedicated();
@@ -166,5 +175,142 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.ClaimAsync(queue.Tenant, pending)).IsNull();
         await ConfirmAsync(peer, CommandFor(queue, "Resume", 2));
         await Assert.That(await fixture.ClaimAsync(queue.Tenant, pending)).IsNotNull();
+        await VerifyEmbeddedPauseAsync(fixture, deadline.Token);
+    }
+
+    private const string QueueReplica = "BIFROST_TEST_QUEUE_REPLICA";
+    private static readonly AllocationLimits ReplicaLimits = new() { Pool = 8, PerTenant = 8, FirstInFirstOut = true };
+    private sealed record Replica(string Pool, string Folder, int Index);
+
+    private static async Task RunReplicaAsync(Replica replica, CancellationToken token)
+    {
+        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        var folder = replica.Folder;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var dispatcher = new PostgresWorkDispatcher(source, replica.Pool, ReplicaLimits, async (grant, _) =>
+        {
+            await File.WriteAllTextAsync(Path.Combine(folder, grant.WorkId + ".start"), replica.Index.ToString(System.Globalization.CultureInfo.InvariantCulture), token);
+            while (!File.Exists(Path.Combine(folder, "release"))) await Task.Delay(15, token);
+            return new(AllocationOutcomeKind.Succeeded, "{}");
+        }, new() { WorkerCount = 1, PrefetchPerWorker = 1, MaxGrantBatchSize = 2, EnableListenNotifyWake = false });
+        var running = dispatcher.RunAsync(stop.Token);
+        string marker = Path.Combine(folder, "worker-" + replica.Index);
+        while (!File.Exists(Path.Combine(folder, "release")))
+        {
+            if (running.IsCompleted) await running;
+            await Task.Delay(20, token);
+        }
+
+        var request = new AllocationRequest("incident-team", replica.Pool, 1, Guid.NewGuid(), replica.Pool,
+            Guid.NewGuid().ToString("N"), "{}", DateTimeOffset.UtcNow.AddMinutes(5));
+        var grants = await dispatcher.StartAndClaimAsync([request], new() { Pool = 32, PerTenant = 32 }, token);
+        await Assert.That(grants).IsZero();
+        await File.WriteAllTextAsync(marker, "paused", token);
+        while (!File.Exists(Path.Combine(folder, "stop"))) await Task.Delay(20, token);
+        await stop.CancelAsync();
+        try
+        {
+            await running;
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+        }
+    }
+
+    private static async Task VerifyEmbeddedPauseAsync(Fixture fixture, CancellationToken token)
+    {
+        var queue = Dedicated() with { Label = "Embedded", Standalone = ReplicaLimits };
+        await using var host = await QueueHostAsync(fixture, queue);
+        using var http = QueueHttp(host);
+        var client = new BifrostClient(http);
+        await using var db = await fixture.Database.OpenConnectionAsync(token);
+        var allocator = new PostgresAllocator();
+        await using (var tx = await db.BeginTransactionAsync(token))
+        {
+            await allocator.SetGenerationAsync(tx, queue.Tenant, queue.Pool, 1, token);
+            for (int i = 0; i < 4; i++)
+            {
+                var request = new AllocationRequest(queue.Tenant, queue.Pool, 1, Guid.NewGuid(), queue.Pool,
+                    Guid.NewGuid().ToString("N"), "{}", DateTimeOffset.UtcNow.AddMinutes(5));
+                await allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 32, PerTenant = 32 }, 0, ReplicaLimits, token);
+            }
+
+            await tx.CommitAsync(token);
+        }
+
+        var folder = Directory.CreateTempSubdirectory("bifrost-replicas-");
+        var workers = new List<Process>();
+        try
+        {
+            for (int index = 0; index < 2; index++)
+            {
+                var start = new ProcessStartInfo("dotnet")
+                {
+                    UseShellExecute = false,
+                    ArgumentList =
+                    {
+                        typeof(WorkflowCoordinatorTests).Assembly.Location, "--treenode-filter",
+                        "/*/*/WorkflowCoordinatorTests/" + nameof(QueuePauseFencesAllClaims),
+                    },
+                    Environment = { [QueueReplica] = JsonSerializer.Serialize(new Replica(queue.Pool, folder.FullName, index)) },
+                };
+                workers.Add(Process.Start(start)!);
+            }
+
+            while (folder.GetFiles("*.start").Length < 2 || await CountJobsAsync(fixture, queue, "lease_id IS NOT NULL") < 4)
+                await WaitAsync();
+            await ConfirmAsync(client, CommandFor(queue, "Pause"));
+            await File.WriteAllTextAsync(Path.Combine(folder.FullName, "release"), "", token);
+            while (folder.GetFiles("worker-*").Length < 2 || await CountJobsAsync(fixture, queue, "outcome_kind=1") < 2 ||
+                await CountJobsAsync(fixture, queue, "lease_expires_at > clock_timestamp() AND outcome_kind IS NULL") != 0)
+                await WaitAsync();
+            await Assert.That(folder.GetFiles("*.start").Length).IsEqualTo(2);
+            await File.WriteAllTextAsync(Path.Combine(folder.FullName, "stop"), "", token);
+            foreach (var worker in workers)
+            {
+                await worker.WaitForExitAsync(token);
+                await Assert.That(worker.ExitCode).IsZero();
+            }
+
+            await using var restarted = await QueueHostAsync(fixture, queue);
+            using var remote = QueueHttp(restarted);
+            await Assert.That(await allocator.GrantBatchAsync(db, queue.Pool, 8, ReplicaLimits, TimeSpan.FromMinutes(1), token)).IsEmpty();
+            var expired = new List<Guid>();
+            await using (var read = fixture.Database.CreateCommand("""
+                SELECT work_id FROM bifrost_allocation.intent WHERE pool=$1 AND lease_id IS NOT NULL AND outcome_kind IS NULL
+                """))
+            {
+                read.Parameters.AddWithValue(queue.Pool);
+                await using var rows = await read.ExecuteReaderAsync(token);
+                while (await rows.ReadAsync(token)) expired.Add(rows.GetGuid(0));
+            }
+
+            await Assert.That(expired.Count).IsEqualTo(2);
+            foreach (var id in expired) await Assert.That(await fixture.ClaimAsync(queue.Tenant, id)).IsNull();
+            var resume = CommandFor(queue, "Resume", 2);
+            await Task.WhenAll(ConfirmAsync(client, resume), ConfirmAsync(new BifrostClient(remote), resume));
+            await Assert.That((await client.ManageQueueAsync(CommandFor(queue))).Revision).IsEqualTo(3);
+            foreach (var id in expired) await Assert.That(await fixture.ClaimAsync(queue.Tenant, id)).IsNotNull();
+            var admitted = await allocator.GrantBatchAsync(db, queue.Pool, 8, ReplicaLimits, TimeSpan.FromMinutes(1), token);
+            await Assert.That(admitted.Count).IsEqualTo(2);
+            await Assert.That(await CountJobsAsync(fixture, queue, "lease_expires_at > clock_timestamp() AND outcome_kind IS NULL")).IsEqualTo(4L);
+        }
+        finally
+        {
+            foreach (var worker in workers)
+            {
+                if (!worker.HasExited) worker.Kill(entireProcessTree: true);
+                await worker.WaitForExitAsync();
+                worker.Dispose();
+            }
+
+            folder.Delete(recursive: true);
+        }
+
+        async Task WaitAsync()
+        {
+            if (workers.Any(p => p.HasExited)) throw new InvalidOperationException("Dispatcher exited early.");
+            await Task.Delay(25, token);
+        }
     }
 }
