@@ -1,6 +1,6 @@
 <svg viewBox="0 0 1280 418" width="1280" height="418" role="img" aria-labelledby="workflow-throughput-dark-title workflow-throughput-dark-desc" xmlns="http://www.w3.org/2000/svg">
   <title id="workflow-throughput-dark-title">Three-step workflows per second</title>
-  <desc id="workflow-throughput-dark-desc">Three-step workflows/s at 2,048 and 20,000 runs respectively. Bifrost embedded 6,084.4 and 7,096.5. Bifrost.Server 3,355.2 and 4,273.9. Restate .NET 3,681.5 and 3,573.1. Restate Go 2,209.0 and 1,979.8. DBOS Go 933.5 and 1,670.0.</desc>
+  <desc id="workflow-throughput-dark-desc">Three-step workflows/s at 2,048 and 20,000 runs respectively. Bifrost embedded 5,371.1 and 5,813.8. Bifrost.Server 4,615.7 and 5,166.4. Restate .NET 3,692.1 and 3,483.9. Restate Go 2,060.4 and 1,967.1. DBOS Go 918.0 and 1,529.5.</desc>
   <style>
     .paper { fill: #1B2550; }
     .tt { font: 600 20px Georgia, serif; fill: #FCF9F4; letter-spacing: -0.015em; }
@@ -65,24 +65,24 @@
   <text class="tick" x="674" y="338">8k</text>
   <text class="rl" x="251" y="117">Bifrost embedded</text>
   <text class="rs" x="251" y="133">Shared kernel, PostgreSQL 16</text>
-  <rect class="b-tint" x="274" y="106" width="304.22" height="26" rx="2"/>
-  <text class="val-f" x="588.22" y="124">6,084.4</text>
+  <rect class="b-tint" x="274" y="106" width="268.56" height="26" rx="2"/>
+  <text class="val-f" x="552.56" y="124">5,371.1</text>
   <text class="rl" x="251" y="162">Bifrost.Server</text>
   <text class="rs" x="251" y="178">HTTP/2, PostgreSQL 16</text>
-  <rect class="b-focal" x="274" y="151" width="167.76" height="26" rx="2"/>
-  <text class="val-f" x="451.76" y="169">3,355.2</text>
+  <rect class="b-focal" x="274" y="151" width="230.78" height="26" rx="2"/>
+  <text class="val-f" x="514.78" y="169">4,615.7</text>
   <text class="rl" x="251" y="207">Restate .NET</text>
   <text class="rs" x="251" y="223">1.8.1, RocksDB</text>
-  <rect class="b-other" x="274" y="196" width="184.07" height="26" rx="2"/>
-  <text class="val" x="468.07" y="214">3,681.5</text>
+  <rect class="b-other" x="274" y="196" width="184.61" height="26" rx="2"/>
+  <text class="val" x="468.61" y="214">3,692.1</text>
   <text class="rl" x="251" y="252">Restate Go</text>
   <text class="rs" x="251" y="268">1.8.1, RocksDB</text>
-  <rect class="b-other" x="274" y="241" width="110.45" height="26" rx="2"/>
-  <text class="val" x="394.45" y="259">2,209.0</text>
+  <rect class="b-other" x="274" y="241" width="103.02" height="26" rx="2"/>
+  <text class="val" x="387.02" y="259">2,060.4</text>
   <text class="rl" x="251" y="297">DBOS Go</text>
   <text class="rs" x="251" y="313">1.10.0, PostgreSQL 16</text>
-  <rect class="b-other" x="274" y="286" width="46.67" height="26" rx="2"/>
-  <text class="val" x="330.67" y="304">933.5</text>
+  <rect class="b-other" x="274" y="286" width="45.9" height="26" rx="2"/>
+  <text class="val" x="329.9" y="304">918.0</text>
   <text class="kicker" x="779" y="85">20,000 WORKFLOWS</text>
   <line class="axis" x1="779" y1="102" x2="779" y2="316"/>
   <text class="tick" x="779" y="338">0</text>
@@ -94,18 +94,18 @@
   <text class="tick" x="1079" y="338">6k</text>
   <line class="grid" x1="1179" y1="102" x2="1179" y2="316"/>
   <text class="tick" x="1179" y="338">8k</text>
-  <rect class="b-tint" x="779" y="106" width="354.82" height="26" rx="2"/>
-  <text class="val-f" x="1143.82" y="124">7,096.5</text>
-  <rect class="b-focal" x="779" y="151" width="213.69" height="26" rx="2"/>
-  <text class="val-f" x="1002.69" y="169">4,273.9</text>
-  <rect class="b-other" x="779" y="196" width="178.66" height="26" rx="2"/>
-  <text class="val" x="967.66" y="214">3,573.1</text>
-  <rect class="b-other" x="779" y="241" width="98.99" height="26" rx="2"/>
-  <text class="val" x="887.99" y="259">1,979.8</text>
-  <rect class="b-other" x="779" y="286" width="83.5" height="26" rx="2"/>
-  <text class="val" x="872.5" y="304">1,670.0</text>
+  <rect class="b-tint" x="779" y="106" width="290.69" height="26" rx="2"/>
+  <text class="val-f" x="1079.69" y="124">5,813.8</text>
+  <rect class="b-focal" x="779" y="151" width="258.32" height="26" rx="2"/>
+  <text class="val-f" x="1047.32" y="169">5,166.4</text>
+  <rect class="b-other" x="779" y="196" width="174.2" height="26" rx="2"/>
+  <text class="val" x="963.2" y="214">3,483.9</text>
+  <rect class="b-other" x="779" y="241" width="98.36" height="26" rx="2"/>
+  <text class="val" x="887.36" y="259">1,967.1</text>
+  <rect class="b-other" x="779" y="286" width="76.48" height="26" rx="2"/>
+  <text class="val" x="865.48" y="304">1,529.5</text>
   <line class="hair" x1="738" y1="76" x2="738" y2="338"/>
   <text class="axt" x="733" y="363">COMPLETED WORKFLOWS PER SECOND · HIGHER IS BETTER</text>
   <line class="hair" x1="16" y1="378" x2="1264" y2="378"/>
-  <text class="src" x="16" y="402">December 14, 2026 · Median of 5 randomized rounds on one host · 2 vCPUs for storage and 2 for workers · Each completion counts all 3 steps</text>
+  <text class="src" x="16" y="402">December 16, 2026 (v4.1.0) · Median of 5 randomized rounds on one host · 2 vCPUs for storage and 2 for workers · Each completion counts all 3 steps</text>
 </svg>

@@ -1,6 +1,6 @@
 <svg viewBox="0 0 1280 452" width="1280" height="452" role="img" aria-labelledby="bench-title bench-desc" xmlns="http://www.w3.org/2000/svg">
   <title id="bench-title">Durable jobs per second, 20,000-job drain</title>
-  <desc id="bench-desc">Median durable jobs per second across five rounds. Bifrost FIFO (Embedded, PostgreSQL 16) 26,424, Bifrost Relaxed (Embedded, PostgreSQL 16) 15,716, Bifrost.Server (HTTP/2, PostgreSQL 16) 11,544, Bifrost KeyedRelaxed (Embedded, per-key limits) 11,436, Restate 1.8.1 (Go SDK, RocksDB) 5,706, Restate 1.8.1 (.NET SDK, RocksDB) 4,858, DBOS 1.10.0 (Go SDK, PostgreSQL 16) 4,092.</desc>
+  <desc id="bench-desc">Median durable jobs per second across five rounds. Bifrost FIFO (Embedded, PostgreSQL 16) 25,833, Bifrost Relaxed (Embedded, PostgreSQL 16) 15,123, Bifrost.Server (HTTP/2, PostgreSQL 16) 14,144, Bifrost KeyedRelaxed (Embedded, per-key limits) 12,725, Restate 1.8.1 (Go SDK, RocksDB) 5,697, Restate 1.8.1 (.NET SDK, RocksDB) 5,224, DBOS 1.10.0 (Go SDK, PostgreSQL 16) 4,069.</desc>
   <style>
     .paper { fill: #FCF9F4; }
     .tt { font: 600 20px Georgia, serif; fill: #212E5E; letter-spacing: -0.015em; }
@@ -75,42 +75,42 @@
   <!-- Bars, sorted by throughput -->
   <text class="rl" x="332" y="97">Bifrost FIFO</text>
   <text class="rs" x="332" y="113">Embedded, PostgreSQL 16</text>
-  <rect class="b-focal" x="348" y="87" width="491" height="24" rx="2"/>
-  <text class="val-f" x="849" y="104">26,424</text>
+  <rect class="b-focal" x="348" y="87" width="480" height="24" rx="2"/>
+  <text class="val-f" x="838" y="104">25,833</text>
   <text class="rl" x="332" y="136">Bifrost Relaxed</text>
   <text class="rs" x="332" y="152">Embedded, PostgreSQL 16</text>
-  <rect class="b-tint" x="348" y="126" width="292" height="24" rx="2"/>
-  <text class="val-f" x="650" y="143">15,716</text>
+  <rect class="b-tint" x="348" y="126" width="281" height="24" rx="2"/>
+  <text class="val-f" x="639" y="143">15,123</text>
   <text class="rl" x="332" y="175">Bifrost.Server</text>
   <text class="rs" x="332" y="191">HTTP/2, PostgreSQL 16</text>
-  <rect class="b-focal" x="348" y="165" width="214" height="24" rx="2"/>
-  <text class="val-f" x="572" y="182">11,544</text>
+  <rect class="b-focal" x="348" y="165" width="263" height="24" rx="2"/>
+  <text class="val-f" x="621" y="182">14,144</text>
   <text class="rl" x="332" y="214">Bifrost KeyedRelaxed</text>
   <text class="rs" x="332" y="230">Embedded, per-key limits</text>
-  <rect class="b-tint" x="348" y="204" width="212" height="24" rx="2"/>
-  <text class="val-f" x="570" y="221">11,436</text>
+  <rect class="b-tint" x="348" y="204" width="236" height="24" rx="2"/>
+  <text class="val-f" x="594" y="221">12,725</text>
   <text class="rl" x="332" y="253">Restate 1.8.1</text>
   <text class="rs" x="332" y="269">Go SDK, RocksDB</text>
   <rect class="b-other" x="348" y="243" width="106" height="24" rx="2"/>
-  <text class="val" x="464" y="260">5,706</text>
+  <text class="val" x="464" y="260">5,697</text>
   <text class="rl" x="332" y="292">Restate 1.8.1</text>
   <text class="rs" x="332" y="308">.NET SDK, RocksDB</text>
-  <rect class="b-other" x="348" y="282" width="90" height="24" rx="2"/>
-  <text class="val" x="448" y="299">4,858</text>
+  <rect class="b-other" x="348" y="282" width="97" height="24" rx="2"/>
+  <text class="val" x="455" y="299">5,224</text>
   <text class="rl" x="332" y="331">DBOS 1.10.0</text>
   <text class="rs" x="332" y="347">Go SDK, PostgreSQL 16</text>
   <rect class="b-other" x="348" y="321" width="76" height="24" rx="2"/>
-  <text class="val" x="434" y="338">4,092</text>
+  <text class="val" x="434" y="338">4,069</text>
 
   <!-- Callouts -->
   <line class="hair" x1="928" y1="80" x2="928" y2="352"/>
-  <text class="big-acc" x="960" y="124">2.38×</text>
+  <text class="big-acc" x="960" y="124">2.71×</text>
   <text class="bl" x="960" y="148">Bifrost.Server vs. Restate .NET, jobs/s</text>
-  <text class="big" x="960" y="216">2.02×</text>
+  <text class="big" x="960" y="216">2.48×</text>
   <text class="bl" x="960" y="240">Bifrost.Server vs. Restate Go, jobs/s</text>
-  <text class="big" x="960" y="308">2.82×</text>
+  <text class="big" x="960" y="308">3.48×</text>
   <text class="bl" x="960" y="332">Bifrost.Server vs. DBOS Go, jobs/s</text>
 
   <line class="hair" x1="16" y1="412" x2="1264" y2="412"/>
-  <text class="src" x="16" y="436">Median of 5 rounds on December 14, 2026. Storage and workers each used 2 pinned vCPUs. All jobs were unkeyed except KeyedRelaxed.</text>
+  <text class="src" x="16" y="436">Median of 5 rounds on December 16, 2026 (v4.1.0). Storage and workers each used 2 pinned vCPUs. All jobs were unkeyed except KeyedRelaxed.</text>
 </svg>
