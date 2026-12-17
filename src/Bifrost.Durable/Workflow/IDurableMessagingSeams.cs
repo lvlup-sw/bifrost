@@ -6,11 +6,6 @@
 
 using Bifrost.Services;
 using Npgsql;
-using Wolverine;
-using Wolverine.Configuration;
-using Wolverine.Postgresql.Transport;
-using Wolverine.RDBMS;
-using Wolverine.Runtime;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -83,6 +78,15 @@ public interface IDurableOutboxSession
         CancellationToken cancellationToken = default)
         where T : class;
 
+    /// <summary>Publishes an outgoing message on the enlisted PostgreSQL transaction.</summary>
+    ValueTask PublishAsync<T>(
+        T message,
+        DateTimeOffset? scheduledTime = null,
+        IReadOnlyDictionary<string, string?>? headers = null,
+        CancellationToken cancellationToken = default)
+        where T : class =>
+        this.SendAsync(message, scheduledTime, headers, cancellationToken);
+
     /// <summary>Flushes staged outgoing messages after the PostgreSQL transaction commits.</summary>
     Task FlushOutgoingMessagesAsync(CancellationToken cancellationToken = default);
 }
@@ -142,119 +146,4 @@ public interface IDurableInboxTransaction
 
     /// <summary>Updates in-memory envelope state after the PostgreSQL transaction commits.</summary>
     void ConfirmCommitted(DurableMessageEnvelope incoming);
-}
-
-internal sealed class LegacyWolverineTerminalOutboxEmitter(IWolverineRuntime runtime) : ITerminalOutboxEmitter
-{
-    public Uri ValidateRoute(Type messageType, string schema)
-    {
-        var routes = runtime.ExplainRoutingFor(messageType).FinalRoutes;
-        var endpoint = routes.Count == 1
-            ? runtime.Options.Transports.AllEndpoints().SingleOrDefault(item => item.Uri == routes[0].Endpoint)
-            : null;
-        if (endpoint?.Mode != EndpointMode.Durable || endpoint.Uri.Scheme != "postgresql")
-        {
-            throw new InvalidOperationException($"Terminal message {schema} requires exactly one durable PostgreSQL route.");
-        }
-
-        return endpoint.Uri;
-    }
-
-    public async Task ConfigureTransportAsync(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var transport = runtime.Options.Transports.GetOrCreate<PostgresqlTransport>(null);
-        await transport.ConfigureAsync(runtime);
-    }
-
-    public async Task StageInContextAsync(
-        WorkflowTransactionContext context,
-        IWorkflowTerminalMessage message,
-        Uri expectedDestination,
-        ReadOnlyMemory<byte> expectedBodyUtf8,
-        CancellationToken cancellationToken = default)
-    {
-        await context.Outbox.SendAsync(message, DurableTracing.CreateOutboxOptions());
-        var envelope = context.Outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
-        if (envelope.Destination != expectedDestination || !expectedBodyUtf8.Span.SequenceEqual(envelope.Body.Span))
-        {
-            throw new InvalidDataException("The staged Wolverine envelope differs from the pinned terminal codec or route.");
-        }
-
-        await context.ObserveWriteAsync("terminal-envelope", cancellationToken);
-    }
-
-    public async Task<IOutboxFlushHandle> StageInTransactionAsync(
-        NpgsqlTransaction transaction,
-        IWorkflowTerminalMessage message,
-        Uri expectedDestination,
-        ReadOnlyMemory<byte> expectedBodyUtf8,
-        Func<ValueTask>? observeEnvelopeStaged = null,
-        CancellationToken cancellationToken = default)
-    {
-        if (runtime.Storage is not MessageDatabase<NpgsqlConnection> database)
-        {
-            throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
-        }
-
-        var outbox = new MessageContext(runtime);
-        await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
-        await outbox.SendAsync(message, DurableTracing.CreateOutboxOptions());
-        var envelope = outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
-        if (envelope.Destination != expectedDestination || !expectedBodyUtf8.Span.SequenceEqual(envelope.Body.Span))
-        {
-            throw new InvalidDataException("The staged Wolverine envelope differs from the pinned terminal codec or route.");
-        }
-
-        if (observeEnvelopeStaged is not null)
-        {
-            await observeEnvelopeStaged();
-        }
-
-        return new WolverineOutboxFlushHandle(outbox);
-    }
-
-    private sealed class WolverineOutboxFlushHandle(MessageContext outbox) : IOutboxFlushHandle
-    {
-        public Task FlushAsync(CancellationToken cancellationToken = default) => outbox.FlushOutgoingMessagesAsync();
-    }
-}
-
-internal sealed class LegacyWolverineDurableInboxTransaction(IWolverineRuntime runtime) : IDurableInboxTransaction
-{
-    public TimeSpan KeepAfterHandling => runtime.Options.Durability.KeepAfterMessageHandling;
-
-    public bool IsValidIncoming(DurableMessageEnvelope incoming) =>
-        incoming.NativeEnvelope is Envelope env
-            ? env.WasPersistedInInbox && env.Destination is not null
-            : incoming.PersistedInInbox && incoming.Destination is not null;
-
-    public Task MarkHandledAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
-        DurableMessageEnvelope incoming,
-        DateTimeOffset keepUntil,
-        CancellationToken cancellationToken = default)
-    {
-        if (runtime.Storage is not MessageDatabase<NpgsqlConnection> database)
-        {
-            throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
-        }
-
-        if (incoming.NativeEnvelope is not Envelope env)
-        {
-            throw new InvalidOperationException("Expected a Wolverine envelope in LegacyWolverineDurableInboxTransaction.");
-        }
-
-        return database.MarkIncomingEnvelopeAsHandledInTransactionAsync(
-            connection, transaction, env, keepUntil, cancellationToken);
-    }
-
-    public void ConfirmCommitted(DurableMessageEnvelope incoming)
-    {
-        if (incoming.NativeEnvelope is Envelope env)
-        {
-            env.Status = EnvelopeStatus.Handled;
-        }
-    }
 }

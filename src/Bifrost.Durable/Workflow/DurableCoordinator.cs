@@ -13,8 +13,6 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
-using Wolverine;
-
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>An existing workflow generation owns a different immutable start request.</summary>
@@ -190,7 +188,7 @@ public sealed partial class DurableCoordinator(
 
     /// <summary>Advances the currently linked visit from its exact committed outcome.</summary>
     public Task<ContinuationDecision> ResumeAsync(
-        OutcomeNotification notice, Envelope? incoming = null, CancellationToken cancellationToken = default)
+        OutcomeNotification notice, DurableMessageEnvelope? incoming = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(notice);
         if (notice.Address is not { InvocationId: var invocation } || invocation == Guid.Empty ||

@@ -71,6 +71,20 @@ public sealed class WolverineTerminalOutboxEmitter : ITerminalOutboxEmitter
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(expectedDestination);
+        if (context.Outbox is WolverineTransactionOutbox.OutboxSession wolverineOutbox)
+        {
+            var outbox = wolverineOutbox.NativeOutbox;
+            await outbox.SendAsync(message, CreateDeliveryOptions(scheduledTime: null, headers: null));
+            var envelope = outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
+            if (envelope.Destination != expectedDestination || !expectedBodyUtf8.Span.SequenceEqual(envelope.Body.Span))
+            {
+                throw new InvalidDataException("The staged Wolverine envelope differs from the pinned terminal codec or route.");
+            }
+
+            await context.ObserveWriteAsync("terminal-envelope", cancellationToken);
+            return;
+        }
+
         var handle = await this.StageInTransactionAsync(
             context.Transaction,
             message,
@@ -250,8 +264,9 @@ public sealed class WolverineTransactionOutbox : IDurableTransactionOutbox
         return new OutboxSession(outbox);
     }
 
-    private sealed class OutboxSession(MessageContext outbox) : IDurableOutboxSession
+    internal sealed class OutboxSession(MessageContext outbox) : IDurableOutboxSession
     {
+        internal MessageContext NativeOutbox => outbox;
         public ValueTask SendAsync<T>(
             T message,
             DateTimeOffset? scheduledTime = null,
@@ -262,6 +277,18 @@ public sealed class WolverineTransactionOutbox : IDurableTransactionOutbox
             ArgumentNullException.ThrowIfNull(message);
             _ = cancellationToken;
             return outbox.SendAsync(message, WolverineTerminalOutboxEmitter.CreateDeliveryOptions(scheduledTime, headers));
+        }
+
+        public ValueTask PublishAsync<T>(
+            T message,
+            DateTimeOffset? scheduledTime = null,
+            IReadOnlyDictionary<string, string?>? headers = null,
+            CancellationToken cancellationToken = default)
+            where T : class
+        {
+            ArgumentNullException.ThrowIfNull(message);
+            _ = cancellationToken;
+            return outbox.PublishAsync(message, WolverineTerminalOutboxEmitter.CreateDeliveryOptions(scheduledTime, headers));
         }
 
         public Task FlushOutgoingMessagesAsync(CancellationToken cancellationToken = default)

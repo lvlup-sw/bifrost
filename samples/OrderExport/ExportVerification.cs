@@ -17,8 +17,6 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
-using Wolverine;
-
 namespace Bifrost.Samples.OrderExport;
 
 internal static partial class ExportVerification
@@ -60,24 +58,24 @@ internal static partial class ExportVerification
         await using var source = NpgsqlDataSource.Create(connection);
         var fence = new ExportGenerationFence(source);
         var artifacts = new ExportArtifacts(Path.Combine(scratch, "rendered"));
-        using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
+        using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).ConfigureServices(services =>
         {
-            options.Services.AddSingleton(catalog);
-            ExportProducer.Register(options.Services);
-            options.Services.AddSingleton<IDurableResultReader>(new ExportResultReader(artifactDigest));
-            ExportWorkers.Register(options.Services, graph.Worker, activation, artifacts);
-            options.Services.AddSingleton(new DurableDispatchRoutes([graph.Dispatcher], graph.Dispatcher.Jobs.Select(
+            services.AddSingleton(catalog);
+            ExportProducer.Register(services);
+            services.AddSingleton<IDurableResultReader>(new ExportResultReader(artifactDigest));
+            ExportWorkers.Register(services, graph.Worker, activation, artifacts);
+            services.AddSingleton(new DurableDispatchRoutes([graph.Dispatcher], graph.Dispatcher.Jobs.Select(
                 job => new DurableJobRoute(graph.Digest, job.Key, pool, new() { Pool = slots, PerTenant = slots }))));
-            options.Services.AddSingleton(services => new LocalExportWorker(candidates, activation, fence, artifacts,
-                services.GetRequiredService<DurableWorkerHandlers>()));
-            options.Services.AddSingleton<IIsolatedWorkerLauncher>(services => services.GetRequiredService<LocalExportWorker>());
-            options.Services.AddSingleton<IWorkerArtifactVerifier>(services => services.GetRequiredService<LocalExportWorker>());
-            options.Services.AddSingleton<IWorkerEffectReconciler>(services => services.GetRequiredService<LocalExportWorker>());
-            options.Services.AddSingleton(new SupervisorLimits { Budget = pool, CpuSlots = slots, ProviderPermits = slots, SpendLimit = 12, LaunchSpend = 2, WaitSlots = 1, ExternalWait = TimeSpan.FromMinutes(1), HeartbeatLease = TimeSpan.FromSeconds(20), ExecutionTimeout = TimeSpan.FromMinutes(2) });
-            options.UseBifrostDurableWorkflow(connection, new DurableWorkflowSchemas { Documents = schema + "docs", Messages = schema + "messages", Queues = schema + "queues" },
+            services.AddSingleton(provider => new LocalExportWorker(candidates, activation, fence, artifacts,
+                provider.GetRequiredService<DurableWorkerHandlers>()));
+            services.AddSingleton<IIsolatedWorkerLauncher>(provider => provider.GetRequiredService<LocalExportWorker>());
+            services.AddSingleton<IWorkerArtifactVerifier>(provider => provider.GetRequiredService<LocalExportWorker>());
+            services.AddSingleton<IWorkerEffectReconciler>(provider => provider.GetRequiredService<LocalExportWorker>());
+            services.AddSingleton(new SupervisorLimits { Budget = pool, CpuSlots = slots, ProviderPermits = slots, SpendLimit = 12, LaunchSpend = 2, WaitSlots = 1, ExternalWait = TimeSpan.FromMinutes(1), HeartbeatLease = TimeSpan.FromSeconds(20), ExecutionTimeout = TimeSpan.FromMinutes(2) });
+            services.AddBifrostDurableWorkflow(connection, new DurableWorkflowSchemas { Documents = schema + "docs", Messages = schema + "messages", Queues = schema + "queues" },
                 Check(RoleArtifacts.Requirements(graph.Coordinator)), Check(RoleArtifacts.Requirements(graph.Dispatcher)));
-            options.UseBifrostWorkflowSupervisor();
-            options.Services.AddBifrostWorkflowEffects([destination.Protection(Tenant)]);
+            services.AddBifrostWorkflowSupervisor();
+            services.AddBifrostWorkflowEffects([destination.Protection(Tenant)]);
         }).Build();
         await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
         await host.Services.MigrateBifrostWorkflowEffectsAsync(ct);

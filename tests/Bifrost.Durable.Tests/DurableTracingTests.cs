@@ -119,8 +119,8 @@ public sealed class DurableTracingTests
         string? capturedTraceParent = null;
         await DurableTracing.TraceWorkflowStartAsync("fulfill-order", 1, 2, runId, () =>
         {
-            var options = DurableTracing.CreateOutboxOptions();
-            options.Headers.TryGetValue(DurableTracing.TraceParentHeader, out capturedTraceParent);
+            var headers = DurableTracing.CaptureOutboxHeaders();
+            headers?.TryGetValue(DurableTracing.TraceParentHeader, out capturedTraceParent);
             return Task.FromResult(42);
         });
 
@@ -129,13 +129,12 @@ public sealed class DurableTracingTests
         await Assert.That(startSpan.GetTagItem(DurableTracing.WorkflowTag)).IsEqualTo("fulfill-order@1");
         await Assert.That(startSpan.TagObjects.Any(tag => tag.Value is string text && text.Contains("secret", StringComparison.Ordinal))).IsFalse();
 
-        var incoming = new global::Wolverine.Envelope
-        {
-            Headers =
+        var incoming = new DurableMessageEnvelope(
+            Guid.NewGuid(),
+            Headers: new Dictionary<string, string?>(StringComparer.Ordinal)
             {
                 [DurableTracing.TraceParentHeader] = capturedTraceParent,
-            },
-        };
+            });
         var notice = new OutcomeNotification(address, workId, 1);
         var decision = await DurableTracing.TraceWorkflowResumeAsync(
             notice,
