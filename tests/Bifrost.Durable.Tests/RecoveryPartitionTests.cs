@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Text.Json;
 
+using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution.Continuation;
 
 using Npgsql;
 
@@ -24,13 +26,13 @@ public sealed class RecoveryPartitionTests
             var request = JsonSerializer.Deserialize<Child>(child)!;
             await using var store = NpgsqlDataSource.Create(request.Database);
             var partition = new RecoveryPartition(store, "tenant", request.Partition);
-            var acquired = (await partition.AcquireAsync(request.Revision,
+            var acquired = (await partition.WaitForLeaseAsync(request.Revision,
                 request.Partition == "control" ? Lease : TimeSpan.FromMilliseconds(350), 2, token))!;
             if (request.Partition == "definitions")
             {
                 try
                 {
-                    using var definition = JsonDocument.Parse(request.Revision);
+                    await partition.LoadDefinitionAsync(acquired, ParseAsync, token);
                     throw new InvalidOperationException("Bad definition unexpectedly loaded.");
                 }
                 catch (JsonException)
@@ -50,6 +52,14 @@ public sealed class RecoveryPartitionTests
             }
 
             await PublishAsync(acquired, request.Path, token);
+            if (request.Partition == "stalled")
+            {
+                while (!File.Exists(request.Path + ".resume")) await Task.Delay(10, token);
+                if (await partition.SettleAsync(acquired, (_, _) => throw new InvalidOperationException("Stale write"), token))
+                    throw new InvalidOperationException("Obsolete owner retained authority.");
+                return;
+            }
+
             await Task.Delay(Timeout.Infinite, token);
             return;
         }
@@ -85,13 +95,42 @@ public sealed class RecoveryPartitionTests
         }
     }
 
-    [Test]
-    [Property("Consumer", "111")]
-    public Task EvictionLoopStops() => VerifyQuarantineAsync("visit", "stuck");
+    private static Task<JsonElement> ParseAsync(string revision, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return Task.FromResult(JsonSerializer.Deserialize<JsonElement>(revision));
+    }
 
     [Test]
     [Property("Consumer", "120")]
-    public Task DefinitionFaultIsQuarantined() => VerifyQuarantineAsync("definitions", "{broken");
+    public async Task DefinitionFaultIsQuarantined()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var token = timeout.Token;
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
+        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        const string broken = "{broken";
+        var partition = new RecoveryPartition(source, "tenant", "definitions");
+        await partition.InstallAsync(token);
+        var good = (await partition.AcquireAsync("""{"version":1}""", Lease, 2, token))!;
+        await Assert.That(await partition.LoadDefinitionAsync(good, ParseAsync, token)).IsTrue();
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var old = await LoseOwnerAsync(db.ConnectionString, "definitions", broken, token);
+            await WaitForExpiryAsync(source, old, token);
+            await Assert.That((await partition.ReadDefinitionAsync(token))!.Value.GetProperty("version").GetInt32()).IsEqualTo(1);
+        }
+
+        await using var reopened = NpgsqlDataSource.Create(db.ConnectionString);
+        var peer = new RecoveryPartition(reopened, "tenant", "definitions");
+        await Assert.That(await peer.IsQuarantinedAsync(broken, token)).IsTrue();
+        await Assert.That(await peer.AcquireAsync(broken, Lease, 20, token)).IsNull();
+        var fix = (await peer.AcquireAsync("""{"version":2}""", Lease, 2, token))!;
+        await Assert.That(await peer.LoadDefinitionAsync(fix, ParseAsync, token)).IsTrue();
+        await Assert.That(await peer.LoadDefinitionAsync(good, ParseAsync, token)).IsFalse();
+        await Assert.That((await peer.ReadDefinitionAsync(token))!.Value.GetProperty("version").GetInt32()).IsEqualTo(2);
+        await Assert.That(await peer.IsQuarantinedAsync(broken, token)).IsTrue();
+    }
 
     [Test]
     [Property("Consumer", "114")]
@@ -108,15 +147,17 @@ public sealed class RecoveryPartitionTests
         await install.ExecuteNonQueryAsync(token);
         for (int cycle = 0; cycle < 2; cycle++)
         {
-            var lost = await LoseOwnerAsync(db.ConnectionString, "stalled", "revision", token);
-            var independent = (await other.AcquireAsync("revision", Lease, 2, token))!;
-            await Assert.That(await other.SettleAsync(independent, AdvanceAsync, token)).IsTrue();
-            await WaitForExpiryAsync(source, lost, token);
-            await using var replacement = NpgsqlDataSource.Create(db.ConnectionString);
-            var peer = new RecoveryPartition(replacement, "tenant", "stalled");
-            var successor = (await peer.AcquireAsync("revision", Lease, 2, token))!;
-            await Assert.That(await partition.SettleAsync(lost, AdvanceAsync, token)).IsFalse();
-            await Assert.That(await peer.SettleAsync(successor, AdvanceAsync, token)).IsTrue();
+            await LoseOwnerAsync(db.ConnectionString, "stalled", "revision", token, async lost =>
+            {
+                await using var replacement = NpgsqlDataSource.Create(db.ConnectionString);
+                var peer = new RecoveryPartition(replacement, "tenant", "stalled");
+                var waiting = peer.WaitForLeaseAsync("revision", Lease, 2, token);
+                var independent = (await other.AcquireAsync("revision", Lease, 2, token))!;
+                await Assert.That(await other.SettleAsync(independent, AdvanceAsync, token)).IsTrue();
+                var successor = (await waiting)!;
+                await Assert.That(successor.Generation).IsGreaterThan(lost.Generation);
+                await Assert.That(await peer.SettleAsync(successor, AdvanceAsync, token)).IsTrue();
+            });
             var returned = (await partition.AcquireAsync("revision", Lease, 2, token))!;
             await Assert.That(await partition.SettleAsync(returned, AdvanceAsync, token)).IsTrue();
         }
@@ -129,48 +170,6 @@ public sealed class RecoveryPartitionTests
             await using var sql = new NpgsqlCommand("INSERT INTO progress DEFAULT VALUES", tx.Connection, tx);
             await sql.ExecuteNonQueryAsync(ct);
         }
-    }
-
-    private static async Task VerifyQuarantineAsync(string name, string revision)
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        var token = timeout.Token;
-        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
-        var partition = new RecoveryPartition(source, "tenant", name);
-        await partition.InstallAsync(token);
-        await using var create = source.CreateCommand("CREATE TABLE active(name text PRIMARY KEY, version int); INSERT INTO active VALUES ('candidate',1)");
-        await create.ExecuteNonQueryAsync(token);
-        for (int i = 0; i < 2; i++)
-        {
-            var old = await LoseOwnerAsync(db.ConnectionString, name, revision, token);
-            await WaitForExpiryAsync(source, old, token);
-            await Assert.That(await partition.IsQuarantinedAsync(revision, token)).IsEqualTo(i == 1);
-        }
-
-        await using var reopened = NpgsqlDataSource.Create(db.ConnectionString);
-        var peer = new RecoveryPartition(reopened, "tenant", name);
-        await Assert.That(await peer.AcquireAsync(revision, Lease, 2, token)).IsNull();
-        await Assert.That(await peer.AcquireAsync(revision, Lease, 20, token)).IsNull();
-        var other = new RecoveryPartition(reopened, "tenant", "unrelated");
-        var healthy = (await other.AcquireAsync("healthy", Lease, 2, token))!;
-        await Assert.That(await other.SettleAsync(healthy, async (tx, ct) =>
-        {
-            await using var insert = new NpgsqlCommand("INSERT INTO active VALUES ('other',1)", tx.Connection, tx);
-            await insert.ExecuteNonQueryAsync(ct);
-        }, token)).IsTrue();
-        await using var check = source.CreateCommand("SELECT sum(version) FROM active");
-        await Assert.That(await check.ExecuteScalarAsync(token)).IsEqualTo(2L);
-        var fixedLease = (await peer.AcquireAsync("2", Lease, 2, token))!;
-        await Assert.That(await peer.IsQuarantinedAsync(revision, token)).IsTrue();
-        await Assert.That(await peer.SettleAsync(fixedLease, async (tx, ct) =>
-        {
-            using var definition = JsonDocument.Parse(fixedLease.Revision);
-            await using var update = new NpgsqlCommand("UPDATE active SET version=$1 WHERE name='candidate'", tx.Connection, tx);
-            update.Parameters.AddWithValue(definition.RootElement.GetInt32());
-            await update.ExecuteNonQueryAsync(ct);
-        }, token)).IsTrue();
-        await Assert.That(await check.ExecuteScalarAsync(token)).IsEqualTo(3L);
     }
 
     private static async Task WaitAsync(TaskCompletionSource blocked, TaskCompletionSource signal)
@@ -192,7 +191,7 @@ public sealed class RecoveryPartitionTests
         while (await expired.ExecuteScalarAsync(token) is not true) await Task.Delay(25, token);
     }
 
-    private static async Task<RecoveryLease> LoseOwnerAsync(string database, string name, string revision, CancellationToken token)
+    internal static async Task<RecoveryLease> LoseOwnerAsync(string database, string name, string revision, CancellationToken token, Func<RecoveryLease, Task>? replace = null)
     {
         var directory = Directory.CreateTempSubdirectory("bifrost-control-");
         var path = Path.Combine(directory.FullName, "owner");
@@ -215,9 +214,19 @@ public sealed class RecoveryPartitionTests
                 await Task.Delay(15, token);
             }
 
-            if (name != "definitions") worker.Kill(entireProcessTree: true);
+            if (replace is not null)
+            {
+                await replace(JsonSerializer.Deserialize<RecoveryLease>(await File.ReadAllTextAsync(path, token))!);
+                await File.WriteAllTextAsync(path + ".resume", "resume", token);
+            }
+            else if (name != "definitions")
+            {
+                worker.Kill(entireProcessTree: true);
+            }
+
             await worker.WaitForExitAsync(token);
-            if (name == "definitions") await Assert.That(worker.ExitCode).IsEqualTo(17);
+            if (replace is not null) await Assert.That(worker.ExitCode).IsEqualTo(0);
+            else if (name == "definitions") await Assert.That(worker.ExitCode).IsEqualTo(17);
             else await Assert.That(worker.ExitCode).IsNotEqualTo(0);
             return JsonSerializer.Deserialize<RecoveryLease>(await File.ReadAllTextAsync(path, token))!;
         }
@@ -230,4 +239,42 @@ public sealed class RecoveryPartitionTests
     }
 
     private sealed record Child(string Database, string Path, string Partition, string Revision);
+}
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    [Test]
+    [Property("Consumer", "111")]
+    public async Task EvictionLoopStops()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = timeout.Token;
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
+        await using var host = await Fixture.StartAsync();
+        var run = host.NewRun();
+        var intent = (await host.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), token))!;
+        var work = (await host.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!.WorkId;
+        var lease = (await host.ClaimAsync(run.Tenant, work, TimeSpan.FromMinutes(1)))!;
+        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        var visit = new RecoveryPartition(source, "tenant", "visit");
+        await visit.InstallAsync(token);
+        string key = intent.InvocationId.ToString();
+        var first = await RecoveryPartitionTests.LoseOwnerAsync(db.ConnectionString, "visit", key, token);
+        var last = await RecoveryPartitionTests.LoseOwnerAsync(db.ConnectionString, "visit", key, token);
+        await Assert.That(await visit.WaitForLeaseAsync(key, TimeSpan.FromSeconds(1), 2, token)).IsNull();
+        await Assert.That(await visit.IsQuarantinedAsync(key, token)).IsTrue();
+        var hold = await host.Writer.CompleteWithRecoveryAsync(intent.Address, work, lease.LeaseId,
+            new(AllocationOutcomeKind.ReviewRequired, Reason: "Deadlocked visit exhausted two attempts"), cancellationToken: token);
+        var suspended = await host.Coordinator.ResumeAsync(new(intent.Address, work, hold.Receipt!.Revision));
+        await Assert.That(suspended.Mutation!.After.Phase).IsEqualTo(DispatchPhase.AwaitingReview);
+        var other = (await host.Coordinator.StartAsync(host.NewRun(), Json(3), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), token))!;
+        await Assert.That((await host.Dispatcher.AdmitAsync(new(other.Address))).Receipt).IsNotNull();
+        await Assert.That(await visit.ReleaseQuarantineAsync(first, "operator", "stale", token)).IsFalse();
+        await Assert.That(await visit.ReleaseQuarantineAsync(last, "operator", "verified", token)).IsTrue();
+        await Assert.That(await visit.ReleaseQuarantineAsync(last, "operator", "duplicate", token)).IsFalse();
+        var approved = await host.Writer.DecideAsync(intent.Address, work,
+            new(Guid.NewGuid(), hold.Receipt.Revision, "operator", "reviewed", new(AllocationOutcomeKind.Succeeded)), new(Schema, Json(14)));
+        var resumed = await host.Coordinator.ResumeAsync(new(intent.Address, work, approved.Receipt!.Revision));
+        await Assert.That(resumed.Mutation!.NextIntent).IsNotNull();
+    }
 }

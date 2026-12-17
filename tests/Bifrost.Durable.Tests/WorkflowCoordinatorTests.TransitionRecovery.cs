@@ -1,3 +1,4 @@
+using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
@@ -46,7 +47,9 @@ public sealed partial class WorkflowCoordinatorTests
             var work = (await host.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!.WorkId;
             var lease = (await host.ClaimAsync(run.Tenant, work))!;
             var hold = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: reason);
-            var result = await host.Writer.CompleteWithRecoveryAsync(intent.Address, work, lease.LeaseId, hold, cancellationToken: token);
+            var result = await host.Writer.CompleteReconciledAsync(intent.Address, work, lease.LeaseId,
+                reason == "Corrupt transition" ? WorkerEffectDecision.SafeToRetry : WorkerEffectDecision.Unknown,
+                new(AllocationOutcomeKind.Succeeded), new(Schema, default), token);
             await Assert.That(result.Receipt!.Outcome).IsEqualTo(hold);
             await host.Coordinator.ResumeAsync(new(intent.Address, work, result.Receipt!.Revision), cancellationToken: token);
             await Assert.That(await host.ClaimAsync(run.Tenant, work)).IsNull();

@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Recovery;
@@ -38,6 +40,13 @@ public sealed class RecoveryPartition
                 tenant text NOT NULL, partition text NOT NULL, revision text NOT NULL,
                 attempts integer NOT NULL, ceiling integer NOT NULL, last_attempt timestamptz NOT NULL,
                 PRIMARY KEY(tenant, partition, revision));
+            CREATE TABLE IF NOT EXISTS bifrost_partition.definition(
+                tenant text NOT NULL, partition text NOT NULL, revision text NOT NULL, compiled jsonb NOT NULL,
+                PRIMARY KEY(tenant, partition));
+            CREATE TABLE IF NOT EXISTS bifrost_partition.release(
+                tenant text NOT NULL, partition text NOT NULL, revision text NOT NULL, generation bigint NOT NULL,
+                actor text NOT NULL, reason text NOT NULL, released_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                PRIMARY KEY(tenant, partition, generation));
             """);
         await install.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -98,6 +107,82 @@ public sealed class RecoveryPartition
         query.Parameters.AddWithValue(this.partition);
         query.Parameters.AddWithValue(revision);
         return await query.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    /// <summary>Waits for the previous owner to expire or finish. Returns null on quarantine.</summary>
+    /// <remarks>Use the same budget on every replica and a cancellation deadline for the wait.</remarks>
+    public async Task<RecoveryLease?> WaitForLeaseAsync(string revision, TimeSpan duration, int maxAttempts,
+        CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var lease = await this.AcquireAsync(revision, duration, maxAttempts, cancellationToken);
+            if (lease is not null || await this.IsQuarantinedAsync(revision, cancellationToken)) return lease;
+            await Task.Delay(Random.Shared.Next(50, 151), cancellationToken);
+        }
+    }
+
+    /// <summary>Reopens an exhausted revision once, with a trusted operator identity and the last failed lease.</summary>
+    public async Task<bool> ReleaseQuarantineAsync(RecoveryLease failed, string actor, string reason,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(failed);
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        if (failed.Tenant != this.tenant || failed.Partition != this.partition) return false;
+        await using var sql = this.source.CreateCommand("""
+            WITH locked AS (
+                SELECT * FROM bifrost_partition.owner WHERE tenant=$1 AND partition=$2 AND revision=$3
+                    AND generation=$4 AND token=$5 AND expires_at <= clock_timestamp() FOR UPDATE
+            ), cleared AS (
+                DELETE FROM bifrost_partition.revision r USING locked o
+                WHERE r.tenant=o.tenant AND r.partition=o.partition AND r.revision=o.revision AND r.attempts>=r.ceiling
+                RETURNING r.tenant,r.partition,r.revision
+            )
+            INSERT INTO bifrost_partition.release(tenant,partition,revision,generation,actor,reason)
+            SELECT tenant,partition,revision,$4,$6,$7 FROM cleared
+            """);
+        sql.Parameters.AddWithValue(this.tenant);
+        sql.Parameters.AddWithValue(this.partition);
+        sql.Parameters.AddWithValue(failed.Revision);
+        sql.Parameters.AddWithValue(failed.Generation);
+        sql.Parameters.AddWithValue(failed.Token);
+        sql.Parameters.AddWithValue(actor);
+        sql.Parameters.AddWithValue(reason);
+        return await sql.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    /// <summary>Compiles an immutable revision outside the transaction and promotes it only under a live fence.</summary>
+    /// <remarks>Run the compiler in the isolated loader. Exceptions leave the previous deployment intact.</remarks>
+    public async Task<bool> LoadDefinitionAsync(RecoveryLease lease, Func<string, CancellationToken, Task<JsonElement>> compile,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(lease);
+        ArgumentNullException.ThrowIfNull(compile);
+        if (lease.Tenant != this.tenant || lease.Partition != this.partition) return false;
+        var body = await compile(lease.Revision, cancellationToken);
+        if (body.ValueKind != JsonValueKind.Object) throw new JsonException("Expected a compiled definition.");
+        return await this.SettleAsync(lease, async (tx, ct) =>
+        {
+            await using var write = this.Command(tx, """
+                INSERT INTO bifrost_partition.definition(tenant,partition,revision,compiled) VALUES ($1,$2,$3,$4::jsonb)
+                ON CONFLICT(tenant,partition) DO UPDATE SET revision=excluded.revision,compiled=excluded.compiled
+                """);
+            write.Parameters.AddWithValue(lease.Revision);
+            write.Parameters.AddWithValue(body.GetRawText());
+            await write.ExecuteNonQueryAsync(ct);
+        }, cancellationToken);
+    }
+
+    /// <summary>Reads the last successfully promoted definition during rollout or quarantine.</summary>
+    public async Task<JsonElement?> ReadDefinitionAsync(CancellationToken cancellationToken = default)
+    {
+        await using var read = this.source.CreateCommand("""
+            SELECT compiled::text FROM bifrost_partition.definition WHERE tenant=$1 AND partition=$2
+            """);
+        read.Parameters.AddWithValue(this.tenant);
+        read.Parameters.AddWithValue(this.partition);
+        return await read.ExecuteScalarAsync(cancellationToken) is string body ? JsonSerializer.Deserialize<JsonElement>(body) : null;
     }
 
     /// <summary>Commits the decisions and releases the lease together. Stale writes are rolled back.</summary>
