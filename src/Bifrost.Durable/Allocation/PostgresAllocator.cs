@@ -808,6 +808,16 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             throw new ArgumentException("Configured queue ordering requires a recorded workflow reservation.", nameof(limits));
         }
 
+        if (!workflow)
+        {
+            ValidateFairnessPolicyInputs(request, limits.FairnessKey);
+            if (await TryLockConfiguredPoolAsync(transaction, request, limits, topology, cancellationToken, skipLocked: true) is { } direct)
+            {
+                return await this.GrantUnderLocksAsync(transaction, new GrantTarget(request), limits, AdmissionTurn.Direct,
+                    allowNewAllocation, topology, direct, cancellationToken);
+            }
+        }
+
         if (await TryDeferWithoutPoolLockAsync(transaction, request, limits, topology, allowNewAllocation, cancellationToken) is { } deferred)
         {
             return deferred;
@@ -829,11 +839,13 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             workflow ? AdmissionTurn.NamedWorkflow : AdmissionTurn.Direct, allowNewAllocation, topology, cursor, cancellationToken);
     }
 
+    // A direct grant checks every capacity limit and deadline under the configured pool lock.
+    // Avoid a duplicate count on uncontended pools. Under contention retain the nonblocking full-pool probe.
     private static async Task<PoolRotationCursor?> TryLockConfiguredPoolAsync(
         NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits, RelaxedDispatchTopology? topology,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool skipLocked = false)
     {
-        await using var check = Command(transaction, TryLockConfiguredPoolSql);
+        await using var check = Command(transaction, skipLocked ? TryLockConfiguredPoolSql + " SKIP LOCKED" : TryLockConfiguredPoolSql);
         AddTextParam(check, request.Pool);
         AddIntParam(check, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion);
         AddIntParam(check, topology?.SizingInput ?? 0);
