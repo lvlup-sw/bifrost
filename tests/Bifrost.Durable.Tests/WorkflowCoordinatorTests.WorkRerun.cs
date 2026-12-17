@@ -262,10 +262,12 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    public async Task ReviewedExternalRerunRetainsCaseAndRejectsASecondSendWithoutFreshProof()
+    [Property("Consumer", "277")]
+    public async Task ReviewedResetReusesOriginalKey()
     {
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(40)));
         var ct = timeout.Token;
+        await using var provider = await EffectReceiver.StartAsync(ct);
         var runner = new SupervisorRunner { LoseResponse = false };
         var compiled = Compile(terminalFirst: true);
         await using var fixture = await Fixture.StartAsync(service: compiled, supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
@@ -278,6 +280,7 @@ public sealed partial class WorkflowCoordinatorTests
         var occurrence = runner.EffectIdFor(launch.LaunchId!.Value);
         var intent = SupervisorEffectPlan.Create(occurrence, "invoice");
         var original = (await fixture.Effects.AuthorizeExternalAsync(new(parent.Address, parent.WorkId, parent.LeaseId), intent, ct)).Case!;
+        await provider.SendAsync(original.Id, ct, "reject");
         runner.Succeed(launch.LaunchId.Value, 13);
         await supervisor.AdvanceAsync(parent, ct);
         await fixture.Coordinator.ResumeAsync(new(parent.Address, parent.WorkId, 1), cancellationToken: ct);
@@ -308,7 +311,14 @@ public sealed partial class WorkflowCoordinatorTests
                 new EffectReviewTarget { Job = job, WorkId = parent.WorkId, CaseId = original.Id, DecisionId = decisionId }, revision, request, ct);
 
         await Assert.That((await IssueAsync(original.Revision)).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Ineligible);
-        var proof = await fixture.Effects.DecideAsync(parent.Address, original.Id, Decision(original, Exclude(original)), cancellationToken: ct);
+        var exclusion = Decision(original, Exclude(original));
+        var proof = await fixture.Effects.DecideAsync(parent.Address, original.Id, exclusion, cancellationToken: ct);
+        var audit = await fixture.Effects.FindDecisionAuditAsync(parent.Address, original.Id, exclusion.DecisionId, ct);
+        await Assert.That(audit!.Observation).IsEqualTo(exclusion.Observation);
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
+        await Assert.That((await IssueAsync(proof.CaseRevision!.Value)).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "operator-fixture");
+        await Assert.That((await IssueAsync(original.Revision)).Status).IsNotEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
         var issued = await IssueAsync(proof.CaseRevision!.Value);
         await Assert.That(issued.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
         await Assert.That(await IssueAsync(proof.CaseRevision.Value)).IsEqualTo(issued);
@@ -327,8 +337,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(send.Case!.Id).IsEqualTo(original.Id);
         await Assert.That(send.Case.ReplayUntil).IsEqualTo(original.ReplayUntil);
         await Assert.That((await fixture.Effects.AuthorizeExternalAsync(authority, intent, ct)).Disposition).IsEqualTo(WorkflowEffectDisposition.Existing);
-        await Assert.That((await fixture.Effects.ObserveAsync(authority, original.Id, send.Case.Revision, Applied(send.Case), ct)).Disposition)
-            .IsEqualTo(WorkflowEffectDisposition.Recorded);
+        var accepted = await provider.SendAsync(send.Case.Id, ct);
+        await Assert.That((await fixture.Effects.ObserveAsync(authority, original.Id, send.Case.Revision,
+            new WorkflowEffectObservation.Applied(accepted), ct)).Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
+        await Assert.That(provider.Requests.SequenceEqual(new[] { original.Id, original.Id })).IsTrue();
+        await Assert.That(await provider.CountAsync(ct)).IsEqualTo(1L);
+        await Assert.That(await fixture.Effects.FindDecisionAuditAsync(parent.Address, original.Id, exclusion.DecisionId, ct)).IsEqualTo(audit);
     }
 
     private sealed class SingleEffectPlan : IWorkerEffectPlan

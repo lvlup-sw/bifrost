@@ -48,7 +48,7 @@ public sealed partial class ProducerTests
     }
 
     internal static async Task RecoverDeliveryAsync(string database, NpgsqlDataSource source, Func<string, Task>? stage,
-        Func<Task>? restart, Func<NpgsqlTransaction, ProducerDelivery, Task> apply, CancellationToken token)
+        Func<Task>? restart, Func<NpgsqlTransaction, ProducerDelivery, Task> apply, CancellationToken token, Func<Task>? beforeSettlement = null)
     {
         var queue = "cuts-" + Guid.NewGuid().ToString("N");
         await using var connection = await BrokerAsync();
@@ -82,6 +82,7 @@ public sealed partial class ProducerTests
             await confirm.Task.WaitAsync(token);
             await WaitForAsync(worker, async () => await receiver.MessageCountAsync(queue, token) == 1, token);
             await Assert.That(await StatesAsync(source)).IsEqualTo("inflight");
+            if (beforeSettlement is not null) await beforeSettlement();
             worker.Kill(entireProcessTree: true);
             await worker.WaitForExitAsync(token);
             await Assert.That(worker.ExitCode).IsNotEqualTo(0);

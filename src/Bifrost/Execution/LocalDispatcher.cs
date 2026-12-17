@@ -94,7 +94,8 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             }
 
             if (job.Batch != handler.Batch || (job.Batch is not null &&
-                (!manifest.Header.RequiredCapabilities.Contains(BatchPolicy.Capability) || this.fairness.ContainsKey(job.Pool))))
+                (!manifest.Header.RequiredCapabilities.Contains(BatchPolicy.Capability) || this.fairness.ContainsKey(job.Pool) ||
+                 (job.Batch.FlushBeforeDeadline > TimeSpan.Zero && !manifest.Header.RequiredCapabilities.Contains(BatchPolicy.DeadlineCapability)))))
                 throw new ArgumentException("Batch jobs require matching roles and a pool without an item-level fairness key.", nameof(manifest));
 
             if (job.OperationDependencies.IsDefault != handler.OperationDependencies.IsDefault ||

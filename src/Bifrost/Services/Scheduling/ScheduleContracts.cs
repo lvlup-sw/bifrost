@@ -91,6 +91,14 @@ public sealed record WorkflowSchedule(
     /// <summary>Settles a definitive full-pool rejection instead of retrying until the admission deadline.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool RejectOnFull { get; init; }
+
+    /// <summary>Attempt timeout for single-owner durable job schedules, bounded by the supervisor limit.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TimeSpan? ExecutionTimeout { get; init; }
+
+    /// <summary>Retry budget for single-owner durable job schedules within the compiled standalone ceiling.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RetryPolicy? AttemptRetry { get; init; }
 }
 
 /// <summary>A provider-neutral wake hint for one persisted cursor.</summary>
@@ -151,6 +159,14 @@ public sealed record WorkflowOccurrence(
     /// <summary>The delivery policy captured from the installed generation.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool RejectOnFull { get; init; }
+
+    /// <summary>Attempt timeout for single-owner durable job schedules, bounded by the supervisor limit.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TimeSpan? ExecutionTimeout { get; init; }
+
+    /// <summary>Retry budget for single-owner durable job schedules within the compiled standalone ceiling.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RetryPolicy? AttemptRetry { get; init; }
 
     /// <summary>The control revision that authorized the manual occurrence.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

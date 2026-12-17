@@ -6,6 +6,7 @@
 
 using System.Buffers;
 using System.Data.Common;
+using System.Globalization;
 using System.IO.Pipelines;
 using System.Net;
 using System.Text;
@@ -16,6 +17,7 @@ using Bifrost.Client;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Server.Sdk;
@@ -125,6 +127,7 @@ public static class BifrostServerRegistration
             configure);
     }
 
+    // A distinct route fails closed on older hosts that do not enforce admission deadlines.
     /// <summary>
     /// Maps the stateless <c>Bifrost.Server</c> ingress, workflow query/attach/signal, and fenced handler callback HTTP/2 routes
     /// beneath <paramref name="prefix"/> (defaults to <c>/bifrost/v1</c>).
@@ -140,7 +143,18 @@ public static class BifrostServerRegistration
         ArgumentException.ThrowIfNullOrWhiteSpace(prefix);
 
         string normalizedPrefix = "/" + prefix.Trim('/');
-        var group = endpoints.MapGroup(normalizedPrefix);
+        var root = endpoints.MapGroup(normalizedPrefix);
+        var group = root;
+        var options = endpoints.ServiceProvider.GetRequiredService<BifrostServerOptions>();
+        if (endpoints.ServiceProvider.GetKeyedService<DeferredPoolStartup>(options.DefaultPool) is { } startup)
+        {
+            root.MapGet("/health/live", () => Results.Ok());
+            root.MapGet("/health/ready", () => startup.Ready ? Results.Ok() : Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
+            group = root.MapGroup("");
+            group.AddEndpointFilter((context, next) => startup.Ready
+                ? next(context)
+                : ValueTask.FromResult<object?>(Results.StatusCode(StatusCodes.Status503ServiceUnavailable)));
+        }
 
         group.MapPost("/jobs:start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
@@ -235,6 +249,62 @@ public static class BifrostServerRegistration
             return status is null
                 ? Results.NotFound()
                 : Results.Json(status, WireOptions);
+        });
+
+        group.MapPost("/workflows:start-with-deadline", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
+        {
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
+            {
+                return authFailure;
+            }
+
+            if (!DateTimeOffset.TryParseExact(http.Request.Headers["Bifrost-Call-Deadline"].ToString(), "O",
+                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var deadline))
+            {
+                return Results.BadRequest();
+            }
+
+            ServerWorkflowStartRequest? request;
+            try
+            {
+                request = await ReadWorkflowStartRequestAsync(http, cancellationToken);
+            }
+            catch (JsonException)
+            {
+                return Results.BadRequest();
+            }
+
+            if (request is null)
+            {
+                return Results.BadRequest();
+            }
+
+            var remaining = deadline - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                return Results.StatusCode(StatusCodes.Status408RequestTimeout);
+            }
+
+            if (remaining.TotalMilliseconds > uint.MaxValue - 1d)
+            {
+                return Results.BadRequest();
+            }
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(remaining);
+            try
+            {
+                return new WorkflowSnapshotCreatedResult(await runtime.StartWithDeadlineAsync(tenant, request, deadline, timeout.Token));
+            }
+            catch (DeploymentConflictException conflict)
+            {
+                return Results.Conflict(new { error = conflict.Message });
+            }
+            catch (Exception error) when (error is TimeoutException || (error is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+            {
+                return Results.StatusCode(StatusCodes.Status408RequestTimeout);
+            }
         });
 
         group.MapPost("/workflows:start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
@@ -890,7 +960,7 @@ public static class BifrostServerRegistration
             return status is null ? Results.NotFound() : Results.Json(status, WireOptions);
         });
 
-        return group;
+        return root;
     }
 
     private static IServiceCollection RegisterCore(
@@ -956,11 +1026,17 @@ public static class BifrostServerRegistration
                 options.HandlerUnaryTimeout);
         });
 
-        services.AddSingleton<IHostedService>(provider => new ServerSchemaInitializerHostedService(
-            provider,
-            dataSourceResolver(provider),
-            options,
-            provider.GetRequiredService<ServerDeploymentRegistry>()));
+        services.AddSingleton(provider => new ServerSchemaInitializerHostedService(
+            provider, dataSourceResolver(provider), options, provider.GetRequiredService<ServerDeploymentRegistry>()));
+        services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<ServerSchemaInitializerHostedService>());
+        if (options.DeferredStartupSystemIdentifier is { } systemId)
+        {
+            if (!ulong.TryParse(systemId, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var id) || id == 0)
+                throw new ArgumentException("A numeric PostgreSQL system identifier is required.", nameof(configure));
+            services.AddKeyedSingleton<DeferredPoolStartup>(options.DefaultPool, (provider, _) =>
+                new(provider.GetRequiredService<ServerSchemaInitializerHostedService>().InitializeAsync));
+        }
 
         services.TryAddSingleton(_ => new BifrostServerSharedDatabaseAdmission(options.DefaultPool));
 
@@ -1006,6 +1082,7 @@ public static class BifrostServerRegistration
             services.AddSingleton<IHostedService>(provider => new ServerRecoverySweeperHostedService(
                 provider.GetRequiredService<ServerWorkflowRuntime>(),
                 options,
+                provider.GetKeyedService<DeferredPoolStartup>(options.DefaultPool),
                 provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.Recovery") ?? NullLogger.Instance));
         }
 
@@ -1552,9 +1629,14 @@ public static class BifrostServerRegistration
         BifrostServerOptions options,
         ServerDeploymentRegistry deploymentRegistry) : IHostedLifecycleService
     {
-        public async Task StartingAsync(CancellationToken cancellationToken)
+        public Task StartingAsync(CancellationToken cancellationToken)
         {
             _ = ResolveValidatedSigningKey(provider, options);
+            return options.DeferredStartupSystemIdentifier is null ? this.InitializeAsync(cancellationToken) : Task.CompletedTask;
+        }
+
+        internal async Task InitializeAsync(CancellationToken cancellationToken)
+        {
             int cap = options.DefaultPoolCapacity;
             int pendingCap = Math.Max(131_072, cap * 1024);
             await ServerWorkflowRuntime.InitializeStorageAsync(
@@ -1562,7 +1644,8 @@ public static class BifrostServerRegistration
                 cancellationToken,
                 options.DefaultPool,
                 pendingCap,
-                pendingCap);
+                pendingCap,
+                options.DeferredStartupSystemIdentifier);
             await deploymentRegistry.HydrateFromDatabaseAsync(cancellationToken);
         }
 
@@ -1580,6 +1663,7 @@ public static class BifrostServerRegistration
     private sealed class ServerRecoverySweeperHostedService(
         ServerWorkflowRuntime runtime,
         BifrostServerOptions options,
+        DeferredPoolStartup? startup,
         ILogger logger) : BackgroundService
     {
         private static readonly Action<ILogger, Exception?> SweepFailed = LoggerMessage.Define(
@@ -1598,7 +1682,8 @@ public static class BifrostServerRegistration
                 {
                     try
                     {
-                        await runtime.RecoverInFlightWorkflowsAsync(stoppingToken);
+                        if (startup is null || startup.Ready)
+                            await runtime.RecoverInFlightWorkflowsAsync(stoppingToken);
                     }
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                     {

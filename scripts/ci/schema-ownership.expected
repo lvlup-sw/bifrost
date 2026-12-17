@@ -1,3 +1,10 @@
+src/Bifrost.Durable.EntityFrameworkCore/ProducerStore.cs:            CREATE INDEX IF NOT EXISTS producer_pending_key ON bifrost_producer.delivery (tenant, ordering_key, sequence)
+src/Bifrost.Durable.EntityFrameworkCore/ProducerStore.cs:            CREATE SCHEMA IF NOT EXISTS bifrost_producer;
+src/Bifrost.Durable.EntityFrameworkCore/ProducerStore.cs:            CREATE TABLE IF NOT EXISTS bifrost_producer.command (
+src/Bifrost.Durable.EntityFrameworkCore/ProducerStore.cs:            CREATE TABLE IF NOT EXISTS bifrost_producer.delivery (
+src/Bifrost.Durable.RabbitMQ/DeliveryWorker.cs:            CREATE INDEX IF NOT EXISTS producer_delivered_retention
+src/Bifrost.Durable.RabbitMQ/DeliveryWorker.cs:            CREATE TABLE IF NOT EXISTS bifrost_producer.inbox (
+src/Bifrost.Durable.RabbitMQ/DeliveryWorker.cs:            CREATE TABLE IF NOT EXISTS bifrost_producer.release (
 src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs:             ALTER TABLE IF EXISTS {schema}.mt_doc_workflowrundocument SET (fillfactor = 45);
 src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs:             ALTER TABLE {schema}.workflow_run_cursor
 src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs:             CREATE SCHEMA IF NOT EXISTS {schema};
@@ -17,3 +24,20 @@ src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                CREATE T
 src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                ALTER TABLE {name} ENABLE ALWAYS TRIGGER bifrost_quartz_epoch;
 src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                CREATE OR REPLACE TRIGGER bifrost_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {name}
 src/Bifrost.Quartz/QuartzStorageMigration.cs:        await using var create = new NpgsqlCommand($"CREATE SCHEMA IF NOT EXISTS {QuoteIdentifier(schema)}", connection);
+src/Bifrost.Server/Operations/EventReceipts.cs:            ALTER TABLE {this.schema}.operations_event_v1 ADD COLUMN IF NOT EXISTS current_receipt jsonb,
+src/Bifrost.Server/Operations/EventReceipts.cs:            CREATE INDEX IF NOT EXISTS operations_event_due ON {this.schema}.operations_event_v1(tenant,retry_at,event_id)
+src/Bifrost.Server/Operations/EventReceipts.cs:            CREATE TABLE IF NOT EXISTS {this.schema}.operations_event_v1 (
+src/Bifrost.Server/Operations/JobIndex.cs:            CREATE INDEX IF NOT EXISTS operations_job_start ON {this.schema}.operations_job_v1(tenant,started_at,run_id);
+src/Bifrost.Server/Operations/JobIndex.cs:            CREATE INDEX IF NOT EXISTS operations_job_tags ON {this.schema}.operations_job_v1 USING gin(tags);
+src/Bifrost.Server/Operations/JobIndex.cs:            CREATE TABLE IF NOT EXISTS {this.schema}.operations_job_v1 (
+src/Bifrost.Server/Operations/RunIndex.cs:            CREATE INDEX IF NOT EXISTS operations_cleanup ON {{this.schema}}.operations_run_v1 (retired_at) WHERE retired_at IS NOT NULL;
+src/Bifrost.Server/Operations/RunIndex.cs:            CREATE INDEX IF NOT EXISTS operations_definition ON {{this.schema}}.operations_run_v1 (tenant,definition,status,started_at,run_id);
+src/Bifrost.Server/Operations/RunIndex.cs:            CREATE INDEX IF NOT EXISTS operations_end ON {{this.schema}}.operations_run_v1 (tenant,completed_at,run_id);
+src/Bifrost.Server/Operations/RunIndex.cs:            CREATE INDEX IF NOT EXISTS operations_start ON {{this.schema}}.operations_run_v1 (tenant,started_at,run_id);
+src/Bifrost.Server/Operations/RunIndex.cs:            CREATE INDEX IF NOT EXISTS operations_status ON {{this.schema}}.operations_run_v1 (tenant,status,started_at,run_id);
+src/Bifrost.Server/Operations/RunIndex.cs:            CREATE INDEX IF NOT EXISTS operations_tags ON {{this.schema}}.operations_run_v1 USING gin(tags);
+src/Bifrost.Server/Operations/RunIndex.cs:            CREATE OR REPLACE FUNCTION {{this.schema}}.operations_capture_v1() RETURNS trigger LANGUAGE plpgsql AS $capture$
+src/Bifrost.Server/Operations/RunIndex.cs:            CREATE OR REPLACE FUNCTION {{this.schema}}.operations_project_v1(identity_id uuid, doc jsonb, historical boolean)
+src/Bifrost.Server/Operations/RunIndex.cs:            CREATE OR REPLACE TRIGGER operations_capture_v1 AFTER INSERT OR UPDATE OR DELETE
+src/Bifrost.Server/Operations/RunIndex.cs:            CREATE TABLE IF NOT EXISTS {{this.schema}}.operations_run_v1 (
+src/Bifrost.Server/Operations/RunIndex.cs:            CREATE UNIQUE INDEX IF NOT EXISTS operations_current ON {{this.schema}}.operations_run_v1 (tenant,run_id) WHERE retired IS NULL;

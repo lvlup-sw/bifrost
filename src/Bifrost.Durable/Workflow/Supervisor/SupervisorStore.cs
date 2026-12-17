@@ -278,7 +278,10 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     throw new InvalidOperationException("Isolated execution requires the original workflow generation.");
                 }
 
-                var executionDeadline = now!.Value.Add(intent.ExecutionTimeout ?? limits.ExecutionTimeout);
+                var timeout = intent.ExecutionTimeout ?? limits.ExecutionTimeout;
+                if (visit.Origin?.Schedule is not null && timeout > limits.ExecutionTimeout)
+                    timeout = limits.ExecutionTimeout;
+                var executionDeadline = now!.Value.Add(timeout);
                 var inherited = last?.ExternalDeadline ?? visit.ExternalDeadline;
                 if (inherited is { } originalDeadline && executionDeadline > originalDeadline)
                 {

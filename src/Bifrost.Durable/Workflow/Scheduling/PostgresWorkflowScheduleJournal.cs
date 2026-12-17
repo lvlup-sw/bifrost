@@ -94,6 +94,12 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         CancellationToken cancellationToken, ScheduleImport? import = null, bool createOnly = false)
     {
         var proposed = cadences?.Initialize(schedule) ?? ScheduleOccurrenceCalculator.Initialize(schedule);
+        if (proposed.Schedule.ExecutionTimeout is not null || proposed.Schedule.AttemptRetry is not null)
+        {
+            (VisitIssuer ?? throw new NotSupportedException("Calendar attempt policies require supervised durable jobs."))
+                .ValidatePolicy(proposed.Schedule);
+        }
+
         this.limits.ValidateInterval(proposed.Schedule.Definition.Cadence);
         var scope = proposed.Schedule.Scope;
         long generation = proposed.Schedule.Definition.Generation;

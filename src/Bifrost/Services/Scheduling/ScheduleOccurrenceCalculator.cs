@@ -111,6 +111,14 @@ public static class ScheduleOccurrenceCalculator
             throw new ArgumentException("The schedule, scope and original deployment settings must form a valid compiled generation.", nameof(schedule), e);
         }
 
+        if ((schedule.ExecutionTimeout is not null || schedule.AttemptRetry is not null) &&
+            (definition.Target != ScheduleTargetKind.Job || schedule.Overlap == ScheduleOverlapPolicy.QueueAll ||
+             schedule.ExecutionTimeout is { } timeout && (timeout.Ticks < PortablePlatform.TicksPerMicrosecond || timeout.Ticks > Retry.MaximumDelayTicks) ||
+             schedule.AttemptRetry is { } retry && Retry.Error(retry.MaxAttempts, retry.Delay) is not null))
+        {
+            throw new ArgumentException("Use a bounded timeout and retry budget on a job schedule with SkipIfActive or KeepOnePending.", nameof(schedule));
+        }
+
         if (schedule.Overlap is < ScheduleOverlapPolicy.QueueAll or > ScheduleOverlapPolicy.KeepOnePending ||
             !HasValidMetadata(definition) || definition.Job is null || definition.Input is null ||
             (schedule.PortableIntervalSeed is { } seed && (seed == Guid.Empty || definition.Cadence.Kind != CadenceKind.Interval)) ||
@@ -843,6 +851,8 @@ public static class ScheduleOccurrenceCalculator
             RuntimeTemplate = schedule.Runtime?.Template,
             RuntimeInput = schedule.Runtime?.Select(TimeZoneInfo.ConvertTime(nominal, ResolveTimeZone(definition)).DayOfWeek),
             RejectOnFull = schedule.RejectOnFull,
+            ExecutionTimeout = schedule.ExecutionTimeout,
+            AttemptRetry = schedule.AttemptRetry,
             JitteredDueAt = due == nominal ? null : due,
         };
     }

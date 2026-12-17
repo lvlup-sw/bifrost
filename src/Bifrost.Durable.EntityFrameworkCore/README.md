@@ -33,3 +33,13 @@ Use `SagaMapping.UseSagaVersion(entity.Property(row => row.Version))` on an appl
 Use `ExecuteOrderedAsync` for transfers. Supply both account keys and all outbox ordering keys before touching rows. Every participating writer must use the same tenant and resource naming convention. The store locks distinct keys in database order, then invokes the callback. Unrelated locks or uncoordinated SQL can still deadlock. Keep retries bounded and put external effects in the outbox.
 
 Use `ExecuteInScopeAsync` inside an async-flow-enabled, read-committed `TransactionScope` for a workflow start or lease completion. The adapter enlists one explicit PostgreSQL transaction as the single resource and refuses promotion. Inside the callback ambient auto-enlistment is suppressed. Use only `session.Connection` and enlist all contexts through the session. An independent connection can commit outside this scope. Let failures escape. Dispose the outer scope without calling `Complete` to roll back. A true return means staged until the outer scope commits. Use short scopes and nonthrowing post-commit callbacks. Reconcile uncertain outcomes by command ID.
+
+## Bounded creation and connection budgets
+
+Register one long-lived `ProducerAdmission` per pooled, non-multiplexed data source and use it for every writer on that pool. With six pooled connections, `reservedConnections: 2` and `queueLimit: 16`, up to four writers execute and sixteen wait. Two connections remain available to other users such as lease renewal and recovery. Unbounded writers or other consumers can use those connections. Budget them separately. Dispose the admission object only after draining producers.
+
+Call `ValidateDeployment(peakReplicas, otherConnections, databaseLimit)` before accepting work. Include overlapping replicas during rollouts. Count other database pools, dedicated listeners, administration and PostgreSQL reserved slots in `otherConnections`. Use the server connection limit for `databaseLimit`.
+
+Use `ExecuteBoundedAsync` outside an ambient transaction. `Overloaded` means the callback did not run. Retry later with the same ID. `Duplicate` means the command has a receipt. A connection failure during commit requires reconciliation by the original ID. Supply an overall cancellation token to bound time spent waiting for a writer.
+
+Subscribe to activity source `Bifrost.Durable.Producer`. The four spans measure writer admission, connection checkout and opening, callback execution, and commit. An acquisition timeout points to busy writers. A slow connect can include Npgsql pool checkout when other users share the source. The execution span records a backend process ID and PostgreSQL errors include SQLSTATE. Spans omit statements, connection strings and request payloads.

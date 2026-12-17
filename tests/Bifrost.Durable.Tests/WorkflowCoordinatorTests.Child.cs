@@ -223,7 +223,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
-    private static CompiledService CompileChildWorkflow(bool approval = false)
+    private static CompiledService CompileChildWorkflow(bool approval = false, TimeSpan? delay = null)
     {
         var definition = Service.Create("durable-child-proof");
         var number = new Schema<int>(Schema);
@@ -240,8 +240,13 @@ public sealed partial class WorkflowCoordinatorTests
                 .Deadline("durable.deadline", Deadline).OnSuccess("durable.reduce", Reduce));
         }
 
-        definition.Workflow("flow", 1, number)
-            .Subworkflow("call-child", child, "durable.child.input", ChildInput,
+        var parent = definition.Workflow("flow", 1, number);
+        if (delay is { } duration)
+        {
+            parent.Sleep("defer-child", duration, "call-child");
+        }
+
+        parent.Subworkflow("call-child", child, "durable.child.input", ChildInput,
                 "durable.child.completion", ChildCompletion, "after-child")
             .Dispatch("after-child", job, dispatch => dispatch.Request("durable.request", Project)
                 .Deadline("durable.deadline", Deadline).OnSuccess("durable.reduce", Reduce));

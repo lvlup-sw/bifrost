@@ -35,6 +35,9 @@ internal sealed partial record WorkflowBatchGroup(Guid Id, string Budget, string
     WorkflowVisitDocument Template, ImmutableArray<Guid> Members, int Bytes, DateTimeOffset Due)
 {
     public bool Open { get; init; } = true;
+    public bool DeadlineTimer { get; init; }
+
+    internal BatchFlushReason TimerReason => DeadlineTimer ? BatchFlushReason.Deadline : BatchFlushReason.Age;
     public BatchFlushReason? Reason { get; init; }
     public DateTimeOffset? CheckAt { get; init; }
     public DateTimeOffset? CleanupAt { get; init; }
@@ -139,7 +142,7 @@ public sealed partial class DurableStandaloneJobStore
         var open = await db.Query<WorkflowBatchGroup>().SingleOrDefaultAsync(group => group.Partition == partition && group.Open, token);
         if (open is not null && BatchRules.Before(policy, open.Due, now, open.Bytes, payload.Length) is { } before)
         {
-            db.Store(open.Seal(before, now));
+            db.Store(open.Seal(before == BatchFlushReason.Age ? open.TimerReason : before, now));
             open = null;
         }
 
@@ -155,7 +158,17 @@ public sealed partial class DurableStandaloneJobStore
         var member = new WorkflowBatchItem(visit.Id, intent.Run.Tenant, origin.Actor, budget, partition, open.Id, receipt,
             intent.InputSchema, intent.ResultSchema, payload);
         var updated = open with { Members = open.Members.Add(member.Id), Bytes = checked(open.Bytes + payload.Length) };
-        if (BatchRules.After(policy, updated.Members.Length, updated.Bytes) is { } after) updated = updated.Seal(after, now);
+        if (BatchRules.After(policy, updated.Members.Length, updated.Bytes) is { } after)
+        {
+            updated = updated.Seal(after, now);
+        }
+        else
+        {
+            var next = BatchRules.FlushAt(policy, open.Due, receipt.AdmissionDeadline, now);
+            if (next < open.Due) updated = updated with { Due = next, CheckAt = next, DeadlineTimer = true };
+            if (next <= now) updated = updated.Seal(updated.TimerReason, now);
+        }
+
         db.Store(updated);
         db.Insert(member);
         if (effect is not null && await effect(context.Transaction, receipt, token) is { } rejected)
@@ -219,7 +232,7 @@ public sealed partial class DurableStandaloneJobStore
                     var group = await context.Documents.LoadAsync<WorkflowBatchGroup>(candidate.Id, ct);
                     var now = await DurableCoordinator.DatabaseNowAsync(context, ct);
                     if (group?.CheckAt is not { } check || check > now) return false;
-                    if (group.Open) group = group.Seal(BatchFlushReason.Age, now);
+                    if (group.Open) group = group.Seal(group.TimerReason, now);
                     var visit = group.Template;
                     var generation = await allocator.AdvanceGenerationAsync(context.Transaction, intent.Run.Tenant, intent.Run.Scope, 1, ct);
                     if (!generation.Active) throw new InvalidOperationException("A batch dispatch generation was superseded.");

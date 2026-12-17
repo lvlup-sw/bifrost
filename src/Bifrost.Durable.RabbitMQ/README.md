@@ -18,3 +18,9 @@ A lost acknowledgment may cause duplicate delivery. Deserialize `ProducerDeliver
 ## Integration tests
 
 Use a disposable PostgreSQL database with create-database permission and a private disposable RabbitMQ instance. Set `BIFROST_ALLOCATION_TEST_CONN` and `BIFROST_RABBITMQ_TEST_URI`. The acknowledgment-loss test requires a loopback AMQP endpoint without TLS so its test relay can withhold a confirmation. Run `dotnet run -c Release --project tests/Bifrost.Durable.Tests -- --treenode-filter '/*/*/ProducerTests/*'`. Check the summary for skipped tests.
+
+## Retaining confirmed payloads
+
+Run `DeliveryWorker.InstallAsync` during store setup or upgrade to add the partial retention index. Schedule this operation outside busy periods because building the index can block writes. Existing workers continue to work. After confirming receiver recovery requirements, call `PruneDeliveredAsync(retention, batchSize)` in bounded batches. It deletes only the worker tenant's confirmed payloads, starting the interval at settlement plus the retry delay. Use a positive interval in production. Keep a separate archive if operators need historical payloads. Turning off the cleanup job preserves remaining rows. Deleted payloads require a backup to restore.
+
+The command receipt, inbox and release audit survive cleanup. A lost broker confirmation leaves an in-flight row recoverable even during PostgreSQL vacuum and analysis. Keep the receiver inbox through the broker redelivery window.

@@ -141,7 +141,7 @@ public sealed partial class DurableCoordinator(
         }
 
         var id = WorkflowRunDocument.Key(run);
-        if (allowKernel &&
+        if (allowKernel && inputs.ExecutionDeadline is null &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
             transactions.FastPathEnabled &&
             !transactions.RecordHistoryEnabled &&
@@ -272,6 +272,10 @@ public sealed partial class DurableCoordinator(
                 transactions.DocumentStore.Options.DatabaseSchemaName,
                 cancellationToken);
         }
+
+        if (inputs.ExecutionDeadline is { } cutoff && (cutoff.Offset != TimeSpan.Zero ||
+            cutoff <= await DatabaseNowAsync(context, cancellationToken)))
+            throw new ArgumentException("The execution cutoff must be a future UTC instant.", nameof(inputs));
 
         var activation = activations.Current;
         if (activation.Manifest.GraphDigest != requested.GraphDigest ||

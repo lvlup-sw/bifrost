@@ -129,17 +129,25 @@ public sealed partial class ServerWorkflowRuntime
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when server storage is ready.</returns>
     public Task InitializeAsync(CancellationToken cancellationToken = default) =>
-        InitializeStorageAsync(this.dataSource, cancellationToken, this.options.DefaultPool, this.pendingLimits.Pool, this.pendingLimits.PerTenant);
+        InitializeStorageAsync(this.dataSource, cancellationToken, this.options.DefaultPool, this.pendingLimits.Pool, this.pendingLimits.PerTenant, this.options.DeferredStartupSystemIdentifier);
 
     internal static async Task InitializeStorageAsync(
         NpgsqlDataSource dataSource,
         CancellationToken cancellationToken = default,
         string? defaultPool = null,
         int pendingCapacity = 65_536,
-        int tenantPendingCapacity = 65_536)
+        int tenantPendingCapacity = 65_536,
+        string? expectedSystem = null)
     {
         var allocator = new PostgresAllocator();
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        if (expectedSystem is not null)
+        {
+            await using var identity = new NpgsqlCommand("SELECT system_identifier::text FROM pg_control_system()", connection);
+            if (!string.Equals(await identity.ExecuteScalarAsync(cancellationToken) as string, expectedSystem, StringComparison.Ordinal))
+                throw new InvalidOperationException("PostgreSQL workload identity mismatch.");
+        }
+
         await using (var allocatorTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             await allocator.InitializeAsync(allocatorTx, cancellationToken);
@@ -707,7 +715,30 @@ public sealed partial class ServerWorkflowRuntime
             continuation,
             validatedNext,
             initialSignal: null,
+            request.AdmissionDeadline,
             cancellationToken);
+    }
+
+    // Bind this endpoint's key to the immutable input as well as the unique tenant/workflow/scope.
+    // The caller can choose a fresh transport deadline when reconciling an ambiguous result.
+    internal async ValueTask<ServerWorkflowSnapshot> StartWithDeadlineAsync(
+        string tenant, ServerWorkflowStartRequest request, DateTimeOffset deadline, CancellationToken cancellationToken)
+    {
+        string identity = "start-v1:" + Convert.ToHexStringLower(
+            SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request, WireOptions)));
+        var snapshot = await this.StartWorkflowAsync(
+            tenant, request with { OperationKey = identity, AdmissionDeadline = deadline }, cancellationToken);
+        await using var command = this.dataSource.CreateCommand("""
+            SELECT operation_key FROM bifrost_server.workflow_run WHERE tenant = $1 AND run_id = $2
+            """);
+        command.Parameters.AddWithValue(tenant);
+        command.Parameters.AddWithValue(snapshot.RunId);
+        if (!string.Equals(await command.ExecuteScalarAsync(cancellationToken) as string, identity, StringComparison.Ordinal))
+        {
+            throw new DeploymentConflictException("Workflow scope already belongs to another start request.");
+        }
+
+        return snapshot;
     }
 
     /// <summary>
@@ -833,6 +864,7 @@ public sealed partial class ServerWorkflowRuntime
                 startContinuation,
                 validatedStartNext,
                 signal,
+                admissionDeadline: null,
                 cancellationToken);
             if (created.Status == ServerWorkflowRunStatus.Waiting)
             {
@@ -2039,6 +2071,7 @@ public sealed partial class ServerWorkflowRuntime
         SpeculativeContinuationV1 continuation,
         ValidatedStateEnvelope validatedNext,
         ServerWorkflowSignalRequest? initialSignal,
+        DateTimeOffset? admissionDeadline,
         CancellationToken cancellationToken)
     {
         if (initialSignal is null)
@@ -2047,7 +2080,7 @@ public sealed partial class ServerWorkflowRuntime
                 tenant,
                 new WorkflowKernel.Run(workflowName, workflowVersion, scope, binding.DeploymentId, binding.GraphDigest, 1),
                 operationKey,
-                new ServerTransition(this, continuation, validatedNext),
+                new ServerTransition(this, continuation, validatedNext) { AdmissionDeadline = admissionDeadline },
                 cancellationToken);
         }
 

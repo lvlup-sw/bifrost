@@ -727,7 +727,8 @@ public sealed partial class WorkflowCoordinatorTests
             bool productionFastPath = false, Func<int, JobAttemptContext, CancellationToken, ValueTask<int>>? inProcessWorker = null,
             Func<DurableJobRoute, DurableJobRoute>? configureRoute = null, CompiledService? retainedService = null,
             bool useWorkflowKernel = false, bool validateScopes = false, string? operationPolicy = null,
-            Action<DurableWorkerHandlerBuilder, JobHandle<int, int>, string>? remoteOperations = null)
+            Action<DurableWorkerHandlerBuilder, JobHandle<int, int>, string>? remoteOperations = null,
+            DurableSubmissionBinding? submission = null)
         {
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
@@ -844,7 +845,7 @@ public sealed partial class WorkflowCoordinatorTests
                             new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, fairnessKey)],
                     externalWork is null ? [] : [DurableExternalWorkBinding.Create(compiled.Digest,
                         new JobHandle<int, int>(new(compiled.Dispatcher.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema),
-                        FixtureFairnessJson.Default.Int32, externalWork)]));
+                        FixtureFairnessJson.Default.Int32, externalWork)], [], submission is null ? [] : [submission]));
                 if (supervisedRunner is not null || inProcessWorker is not null || remoteOperations is not null)
                 {
                     if (inProcessWorker is not null || remoteOperations is not null)

@@ -110,6 +110,11 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
             }
         }
 
+        if (schedule?.ExecutionTimeout is not null || schedule?.AttemptRetry is not null)
+        {
+            throw new NotSupportedException("Calendar attempt policies require supervised durable jobs.");
+        }
+
         var proposed = this.cadences?.Initialize(schedule!) ?? ScheduleOccurrenceCalculator.Initialize(schedule!);
         this.limits.ValidateInterval(proposed.Schedule.Definition.Cadence);
         string? computedFingerprint = null;

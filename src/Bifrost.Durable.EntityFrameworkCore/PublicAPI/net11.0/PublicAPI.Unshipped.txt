@@ -36,3 +36,12 @@ Bifrost.Durable.EntityFrameworkCore.ProducerStore.ExecuteInScopeAsync(string! au
 Bifrost.Durable.EntityFrameworkCore.ProducerStore.ExecuteOrderedAsync(string! authenticatedTenant, System.Guid commandId, System.Collections.Generic.IReadOnlyCollection<string!>! keys, int maxAttempts, System.Func<Bifrost.Durable.EntityFrameworkCore.ProducerSession!, System.Threading.Tasks.Task!>! write, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 Bifrost.Durable.EntityFrameworkCore.SagaMapping
 static Bifrost.Durable.EntityFrameworkCore.SagaMapping.UseSagaVersion(Microsoft.EntityFrameworkCore.Metadata.Builders.PropertyBuilder<uint>! property) -> Microsoft.EntityFrameworkCore.Metadata.Builders.PropertyBuilder<uint>!
+Bifrost.Durable.EntityFrameworkCore.ProducerAdmission
+Bifrost.Durable.EntityFrameworkCore.ProducerAdmission.Dispose() -> void
+Bifrost.Durable.EntityFrameworkCore.ProducerAdmission.ProducerAdmission(Npgsql.NpgsqlDataSource! source, int reservedConnections, int queueLimit) -> void
+Bifrost.Durable.EntityFrameworkCore.ProducerAdmission.ValidateDeployment(int peakReplicas, int otherConnections, int databaseLimit) -> void
+Bifrost.Durable.EntityFrameworkCore.ProducerAdmissionResult
+Bifrost.Durable.EntityFrameworkCore.ProducerAdmissionResult.Committed = 0 -> Bifrost.Durable.EntityFrameworkCore.ProducerAdmissionResult
+Bifrost.Durable.EntityFrameworkCore.ProducerAdmissionResult.Duplicate = 1 -> Bifrost.Durable.EntityFrameworkCore.ProducerAdmissionResult
+Bifrost.Durable.EntityFrameworkCore.ProducerAdmissionResult.Overloaded = 2 -> Bifrost.Durable.EntityFrameworkCore.ProducerAdmissionResult
+Bifrost.Durable.EntityFrameworkCore.ProducerStore.ExecuteBoundedAsync(Bifrost.Durable.EntityFrameworkCore.ProducerAdmission! admission, string! authenticatedTenant, System.Guid commandId, System.Func<Bifrost.Durable.EntityFrameworkCore.ProducerSession!, System.Threading.Tasks.Task!>! write, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.EntityFrameworkCore.ProducerAdmissionResult>!

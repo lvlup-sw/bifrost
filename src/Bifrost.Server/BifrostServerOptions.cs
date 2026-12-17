@@ -39,6 +39,10 @@ public sealed class BifrostServerOptions
     {
     }
 
+    /// <summary>When set, serve HTTP during startup and require this PostgreSQL system identifier before provisioning or dispatch.</summary>
+    /// <remarks>Read it from pg_control_system() on the intended workload cluster. Null preserves synchronous startup.</remarks>
+    public string? DeferredStartupSystemIdentifier { get; set; }
+
     /// <summary>Gets or sets the default handler base URI used when a job or deployment has no specific endpoint override.</summary>
     public Uri? DefaultHandlerBaseUri { get; set; }
 

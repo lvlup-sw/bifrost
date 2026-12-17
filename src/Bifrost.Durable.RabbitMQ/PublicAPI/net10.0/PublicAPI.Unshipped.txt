@@ -9,6 +9,7 @@ Bifrost.Durable.RabbitMQ.DeliveryWorker
 Bifrost.Durable.RabbitMQ.DeliveryWorker.DeliveryWorker(Npgsql.NpgsqlDataSource! source, string! tenant, Bifrost.Durable.RabbitMQ.ConfirmedPublisher! publisher, int maxAttempts, System.TimeSpan retryDelay, System.TimeSpan leaseDuration) -> void
 Bifrost.Durable.RabbitMQ.DeliveryWorker.DispatchOneAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 Bifrost.Durable.RabbitMQ.DeliveryWorker.InstallAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.RabbitMQ.DeliveryWorker.PruneDeliveredAsync(System.TimeSpan retention, int batchSize, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<int>!
 Bifrost.Durable.RabbitMQ.DeliveryWorker.ReleaseAsync(System.Security.Claims.ClaimsPrincipal! actor, System.Guid deliveryId, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Bifrost.Durable.RabbitMQ.ProducerDelivery
 Bifrost.Durable.RabbitMQ.ProducerDelivery.CommandId.get -> System.Guid

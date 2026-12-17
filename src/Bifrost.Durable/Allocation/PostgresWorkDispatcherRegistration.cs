@@ -108,6 +108,7 @@ public static partial class PostgresWorkDispatcherRegistration
                 warmerKey,
                 provider.GetRequiredKeyedService<PostgresWorkDispatcher>(pool),
                 resolved.PollDelay,
+                provider.GetKeyedService<DeferredPoolStartup>(pool),
                 provider.GetRequiredService<DurableStartupReadiness>(),
                 provider.GetRequiredService<ILoggerFactory>().CreateLogger<PostgresWorkDispatcher>()));
         return services;
@@ -123,12 +124,16 @@ public static partial class PostgresWorkDispatcherRegistration
         string warmerKey,
         PostgresWorkDispatcher dispatcher,
         TimeSpan retryDelay,
+        DeferredPoolStartup? deferred,
         DurableStartupReadiness readiness,
         ILogger<PostgresWorkDispatcher> logger) : BackgroundService, IHostedLifecycleService
     {
         private IAsyncDisposable? wakeScope;
 
-        public async Task StartingAsync(CancellationToken cancellationToken)
+        public Task StartingAsync(CancellationToken cancellationToken) =>
+            deferred is null ? this.WarmAsync(cancellationToken) : Task.CompletedTask;
+
+        private async Task WarmAsync(CancellationToken cancellationToken)
         {
             this.wakeScope ??= dispatcher.ActiveWakeNotifier?.AcquireScope();
             try
@@ -160,7 +165,11 @@ public static partial class PostgresWorkDispatcherRegistration
 
         public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-        public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StoppingAsync(CancellationToken cancellationToken)
+        {
+            deferred?.Stop();
+            return Task.CompletedTask;
+        }
 
         public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
@@ -186,6 +195,14 @@ public static partial class PostgresWorkDispatcherRegistration
             {
                 try
                 {
+                    if (deferred is not null)
+                    {
+                        await deferred.InitializeAsync(stoppingToken);
+                        await this.WarmAsync(stoppingToken);
+                        stoppingToken.ThrowIfCancellationRequested();
+                        if (!deferred.TryOpen()) return;
+                    }
+
                     await dispatcher.RunAsync(stoppingToken);
                     return;
                 }
@@ -195,8 +212,17 @@ public static partial class PostgresWorkDispatcherRegistration
                 }
                 catch (Exception error)
                 {
+                    deferred?.Close();
                     LogDispatcherFault(logger, pool, error);
                     await Task.Delay(backoff, stoppingToken);
+                    if (deferred is not null)
+                    {
+                        backoff = TimeSpan.FromMilliseconds(Math.Min(5000, backoff.TotalMilliseconds * 2));
+                    }
+                }
+                finally
+                {
+                    deferred?.Close();
                 }
             }
         }

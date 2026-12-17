@@ -38,6 +38,8 @@ public sealed class DeliveryWorker
     {
         await using var command = this.source.CreateCommand("""
             SELECT pg_advisory_xact_lock(581001);
+            CREATE INDEX IF NOT EXISTS producer_delivered_retention
+                ON bifrost_producer.delivery (tenant, eligible_at, sequence) WHERE state = 'delivered';
             CREATE TABLE IF NOT EXISTS bifrost_producer.release (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, tenant text NOT NULL, delivery_id uuid NOT NULL,
                 actor text NOT NULL, reason text NOT NULL, attempts integer NOT NULL, released_at timestamptz NOT NULL DEFAULT clock_timestamp());
@@ -83,6 +85,27 @@ public sealed class DeliveryWorker
         settle.Parameters.AddWithValue(message.DeliveryId);
         await settle.ExecuteNonQueryAsync(cancellationToken);
         return true;
+    }
+
+    /// <summary>Removes at most one batch of confirmed payloads. Keeps command, inbox and operator evidence.</summary>
+    /// <remarks>The retention interval starts after settlement plus the worker retry delay.</remarks>
+    public async Task<int> PruneDeliveredAsync(TimeSpan retention, int batchSize, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(retention, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
+        await using var command = this.source.CreateCommand("""
+            WITH expired AS (
+                SELECT sequence FROM bifrost_producer.delivery
+                WHERE tenant = $1 AND state = 'delivered' AND eligible_at <= statement_timestamp() - $2
+                ORDER BY eligible_at, sequence LIMIT $3 FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM bifrost_producer.delivery d USING expired
+            WHERE d.sequence = expired.sequence AND d.tenant = $1 AND d.state = 'delivered'
+            """);
+        command.Parameters.AddWithValue(this.tenant);
+        command.Parameters.AddWithValue(retention);
+        command.Parameters.AddWithValue(batchSize);
+        return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>Returns a quarantined head to the eligible set and records the actor and reason atomically.</summary>

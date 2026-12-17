@@ -120,6 +120,8 @@ public sealed record WorkflowVisitDocument(
     {
         DateTimeOffset? deadline = ExternalWork is { } policy
             ? receipt.AdmittedAt.AddTicks(policy.Lifetime.Ticks - (policy.Lifetime.Ticks % TimeSpan.TicksPerMicrosecond)) : null;
+        if (Visit.Intent.ExecutionDeadline is { } cutoff && (!inheritedDeadline.HasValue || cutoff < inheritedDeadline))
+            inheritedDeadline = cutoff;
         return this with
         {
             Visit = Visit with { Phase = DispatchPhase.AwaitingOutcome, WorkId = receipt.WorkId },

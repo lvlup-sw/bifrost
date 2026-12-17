@@ -156,3 +156,123 @@ Bifrost.Durable.Workflow.Scheduling.CalendarReceipt.CalendarReceipt(Bifrost.Serv
 Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.RuntimeCalendarCommand(System.Guid RequestId, string! Key, string! Template, Bifrost.Services.Scheduling.ScheduleVersion? Expected, Bifrost.Services.CadenceDefinition! Cadence, string! TimeZone, System.DateTimeOffset EffectiveAt, string! Input) -> void
 Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Overlap.get -> Bifrost.Services.Scheduling.ScheduleOverlapPolicy
 Bifrost.Durable.Workflow.Scheduling.RuntimeCalendarCommand.Overlap.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommand
+Bifrost.Durable.Workflow.Effects.SharedCommand.AttemptLimit.get -> int
+Bifrost.Durable.Workflow.Effects.SharedCommand.AttemptLimit.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommand.BusinessKey.get -> string!
+Bifrost.Durable.Workflow.Effects.SharedCommand.BusinessKey.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommand.Deployment.get -> string!
+Bifrost.Durable.Workflow.Effects.SharedCommand.Deployment.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommand.Partition.get -> string!
+Bifrost.Durable.Workflow.Effects.SharedCommand.Partition.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommand.Queue.get -> string!
+Bifrost.Durable.Workflow.Effects.SharedCommand.Queue.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommand.Retention.get -> System.TimeSpan
+Bifrost.Durable.Workflow.Effects.SharedCommand.Retention.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandFailure
+Bifrost.Durable.Workflow.Effects.SharedCommandFailure.ConfirmedNotApplied = 1 -> Bifrost.Durable.Workflow.Effects.SharedCommandFailure
+Bifrost.Durable.Workflow.Effects.SharedCommandFailure.Permanent = 2 -> Bifrost.Durable.Workflow.Effects.SharedCommandFailure
+Bifrost.Durable.Workflow.Effects.SharedCommandFailure.Unknown = 0 -> Bifrost.Durable.Workflow.Effects.SharedCommandFailure
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.Attempts.get -> int
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.Attempts.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.CommandId.get -> System.Guid
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.CommandId.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.Deployment.get -> string!
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.Deployment.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.EligibleAt.get -> System.DateTimeOffset
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.EligibleAt.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.Owner.get -> System.Guid?
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.Owner.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.Partition.get -> string!
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.Partition.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.ResultDigest.get -> string?
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.ResultDigest.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.Revision.get -> long
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.Revision.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.Status.get -> Bifrost.Durable.Workflow.Effects.SharedCommandStatus
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.Status.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandStatus
+Bifrost.Durable.Workflow.Effects.SharedCommandStatus.Failed = 4 -> Bifrost.Durable.Workflow.Effects.SharedCommandStatus
+Bifrost.Durable.Workflow.Effects.SharedCommandStatus.Ready = 0 -> Bifrost.Durable.Workflow.Effects.SharedCommandStatus
+Bifrost.Durable.Workflow.Effects.SharedCommandStatus.Review = 2 -> Bifrost.Durable.Workflow.Effects.SharedCommandStatus
+Bifrost.Durable.Workflow.Effects.SharedCommandStatus.Sending = 1 -> Bifrost.Durable.Workflow.Effects.SharedCommandStatus
+Bifrost.Durable.Workflow.Effects.SharedCommandStatus.Succeeded = 3 -> Bifrost.Durable.Workflow.Effects.SharedCommandStatus
+Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.ClaimSharedAsync(System.Security.Claims.ClaimsPrincipal! principal, string! queue, System.Guid commandId, System.TimeSpan lease, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Effects.SharedCommandReceipt!>!
+Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.CompleteSharedAsync(System.Security.Claims.ClaimsPrincipal! principal, string! queue, Bifrost.Durable.Workflow.Effects.SharedCommandReceipt! receipt, System.ReadOnlyMemory<byte> result, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Effects.SharedCommandReceipt!>!
+Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.FailSharedAsync(System.Security.Claims.ClaimsPrincipal! principal, string! queue, Bifrost.Durable.Workflow.Effects.SharedCommandReceipt! receipt, Bifrost.Durable.Workflow.Effects.SharedCommandFailure failure, System.TimeSpan delay, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Effects.SharedCommandReceipt!>!
+Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.PruneSharedAsync(System.Security.Claims.ClaimsPrincipal! principal, string! queue, int limit, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<int>!
+Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.ReadSharedResultAsync(System.Security.Claims.ClaimsPrincipal! principal, string! queue, System.Guid commandId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]?>!
+Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.SubmitSharedAsync(System.Security.Claims.ClaimsPrincipal! principal, Bifrost.Durable.Workflow.Effects.SharedCommand! command, System.ReadOnlyMemory<byte> request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Effects.SharedCommandReceipt!>!
+Bifrost.Durable.Workflow.Effects.SharedCommand.SharedCommand(string! Queue, string! BusinessKey, string! Partition, string! Deployment, int AttemptLimit, System.TimeSpan Retention) -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.SharedCommandReceipt(System.Guid CommandId, string! Partition, string! Deployment, Bifrost.Durable.Workflow.Effects.SharedCommandStatus Status, int Attempts, long Revision, System.DateTimeOffset EligibleAt, System.Guid? Owner, string? ResultDigest) -> void
+Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.WaitForSharedAsync(System.Security.Claims.ClaimsPrincipal! principal, string! queue, System.Guid commandId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Effects.SharedCommandReceipt!>!
+override Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.ToString() -> string!
+Bifrost.Durable.Workflow.Effects.CommandTiming
+Bifrost.Durable.Workflow.Effects.CommandTiming.EligibleAt.get -> System.DateTimeOffset?
+Bifrost.Durable.Workflow.Effects.CommandTiming.EligibleAt.init -> void
+Bifrost.Durable.Workflow.Effects.CommandTiming.ExecutionCutoff.get -> System.DateTimeOffset?
+Bifrost.Durable.Workflow.Effects.CommandTiming.ExecutionCutoff.init -> void
+Bifrost.Durable.Workflow.Effects.CommandTiming.InitialBackoff.get -> System.TimeSpan
+Bifrost.Durable.Workflow.Effects.CommandTiming.InitialBackoff.init -> void
+Bifrost.Durable.Workflow.Effects.CommandTiming.LatestStart.get -> System.DateTimeOffset?
+Bifrost.Durable.Workflow.Effects.CommandTiming.LatestStart.init -> void
+Bifrost.Durable.Workflow.Effects.CommandTiming.MaximumBackoff.get -> System.TimeSpan
+Bifrost.Durable.Workflow.Effects.CommandTiming.MaximumBackoff.init -> void
+Bifrost.Durable.Workflow.Effects.CommandTiming.Revision.get -> long
+Bifrost.Durable.Workflow.Effects.CommandTiming.Revision.init -> void
+Bifrost.Durable.Workflow.Effects.DeploymentAttemptPolicy
+Bifrost.Durable.Workflow.Effects.DeploymentAttemptPolicy.Defaults.get -> Bifrost.Services.RetryPolicy!
+Bifrost.Durable.Workflow.Effects.DeploymentAttemptPolicy.Defaults.init -> void
+Bifrost.Durable.Workflow.Effects.DeploymentAttemptPolicy.MaximumBackoff.get -> System.TimeSpan
+Bifrost.Durable.Workflow.Effects.DeploymentAttemptPolicy.MaximumBackoff.init -> void
+Bifrost.Durable.Workflow.Effects.DeploymentAttemptPolicy.Resolve(Bifrost.Durable.Workflow.Effects.SharedCommand! command, Bifrost.Services.RetryPolicy? task = null, System.DateTimeOffset? eligibleAt = null, System.DateTimeOffset? latestStart = null, System.DateTimeOffset? executionCutoff = null) -> Bifrost.Durable.Workflow.Effects.SharedCommand!
+Bifrost.Durable.Workflow.Effects.DeploymentAttemptPolicy.Revision.get -> long
+Bifrost.Durable.Workflow.Effects.DeploymentAttemptPolicy.Revision.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommand.Timing.get -> Bifrost.Durable.Workflow.Effects.CommandTiming?
+Bifrost.Durable.Workflow.Effects.SharedCommand.Timing.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.AttemptLimit.get -> int
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.AttemptLimit.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.ExecutionCutoff.get -> System.DateTimeOffset?
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.ExecutionCutoff.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.LatestStart.get -> System.DateTimeOffset?
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.LatestStart.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.PolicyRevision.get -> long
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.PolicyRevision.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.StopReason.get -> string?
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.StopReason.init -> void
+Bifrost.Durable.Workflow.Effects.CommandTiming.CommandTiming(long Revision, System.TimeSpan InitialBackoff, System.TimeSpan MaximumBackoff, System.DateTimeOffset? EligibleAt, System.DateTimeOffset? LatestStart, System.DateTimeOffset? ExecutionCutoff) -> void
+Bifrost.Durable.Workflow.Effects.DeploymentAttemptPolicy.DeploymentAttemptPolicy(long Revision, Bifrost.Services.RetryPolicy! Defaults, System.TimeSpan MaximumBackoff) -> void
+Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.CancelPendingSharedAsync(System.Security.Claims.ClaimsPrincipal! principal, string! queue, System.Guid commandId, long expectedRevision, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Effects.SharedCommandReceipt!>!
+Bifrost.Durable.Workflow.Effects.GroupInvocation
+Bifrost.Durable.Workflow.Effects.GroupInvocation.Attempt.get -> int
+Bifrost.Durable.Workflow.Effects.GroupInvocation.Attempt.init -> void
+Bifrost.Durable.Workflow.Effects.GroupInvocation.Deployment.get -> string!
+Bifrost.Durable.Workflow.Effects.GroupInvocation.Deployment.init -> void
+Bifrost.Durable.Workflow.Effects.GroupInvocation.EffectKey.get -> string!
+Bifrost.Durable.Workflow.Effects.GroupInvocation.EffectKey.init -> void
+Bifrost.Durable.Workflow.Effects.GroupInvocation.GroupId.get -> System.Guid
+Bifrost.Durable.Workflow.Effects.GroupInvocation.GroupId.init -> void
+Bifrost.Durable.Workflow.Effects.GroupInvocation.Member.get -> string!
+Bifrost.Durable.Workflow.Effects.GroupInvocation.Member.init -> void
+Bifrost.Durable.Workflow.Effects.GroupMemberResult
+Bifrost.Durable.Workflow.Effects.GroupMemberResult.Failure.get -> Bifrost.Durable.Workflow.Effects.SharedCommandFailure?
+Bifrost.Durable.Workflow.Effects.GroupMemberResult.Failure.init -> void
+Bifrost.Durable.Workflow.Effects.GroupMemberResult.RetryAfter.get -> System.TimeSpan
+Bifrost.Durable.Workflow.Effects.GroupMemberResult.RetryAfter.init -> void
+Bifrost.Durable.Workflow.Effects.RetryGroupMember
+Bifrost.Durable.Workflow.Effects.RetryGroupMember.Key.get -> string!
+Bifrost.Durable.Workflow.Effects.RetryGroupMember.Key.init -> void
+Bifrost.Durable.Workflow.Effects.RetryGroupMember.Recovery.get -> Bifrost.Services.JobRecovery
+Bifrost.Durable.Workflow.Effects.RetryGroupMember.Recovery.init -> void
+Bifrost.Durable.Workflow.Effects.RetryGroupResult
+Bifrost.Durable.Workflow.Effects.RetryGroupResult.Group.get -> Bifrost.Durable.Workflow.Effects.SharedCommandReceipt!
+Bifrost.Durable.Workflow.Effects.RetryGroupResult.Group.init -> void
+Bifrost.Durable.Workflow.Effects.RetryGroupResult.Successor.get -> System.Guid?
+Bifrost.Durable.Workflow.Effects.RetryGroupResult.Successor.init -> void
+Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.RunGroupAttemptAsync(System.Security.Claims.ClaimsPrincipal! principal, Bifrost.Durable.Workflow.Effects.SharedCommand! group, System.Collections.Generic.IReadOnlyList<Bifrost.Durable.Workflow.Effects.RetryGroupMember!>! members, System.ReadOnlyMemory<byte> input, System.TimeSpan lease, System.Func<Bifrost.Durable.Workflow.Effects.GroupInvocation!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Effects.GroupMemberResult!>>! execute, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Effects.RetryGroupResult!>!
+Bifrost.Durable.Workflow.Effects.GroupInvocation.GroupInvocation(System.Guid GroupId, string! Member, string! Deployment, int Attempt, string! EffectKey) -> void
+Bifrost.Durable.Workflow.Effects.GroupMemberResult.GroupMemberResult(Bifrost.Durable.Workflow.Effects.SharedCommandFailure? Failure = null, System.TimeSpan RetryAfter = default(System.TimeSpan)) -> void
+Bifrost.Durable.Workflow.Effects.RetryGroupMember.RetryGroupMember(string! Key, Bifrost.Services.JobRecovery Recovery) -> void
+Bifrost.Durable.Workflow.Effects.RetryGroupResult.RetryGroupResult(Bifrost.Durable.Workflow.Effects.SharedCommandReceipt! Group, System.Guid? Successor) -> void
+Bifrost.Durable.Workflow.DurableSleepOutcome.Expired = 1 -> Bifrost.Durable.Workflow.DurableSleepOutcome

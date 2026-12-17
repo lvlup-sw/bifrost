@@ -39,6 +39,10 @@ public sealed record DispatchIntent(
     /// <summary>The exact worker executable and schema readers selected by this activation.</summary>
     public ActivatedJobExecutable? Executable { get; init; }
 
+    /// <summary>Absolute UTC cutoff for durable work, inherited unchanged by child runs.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? ExecutionDeadline { get; init; }
+
     /// <summary>The original per-attempt execution timeout, or null for an unbounded attempt.</summary>
     public TimeSpan? ExecutionTimeout { get; init; }
 

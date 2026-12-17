@@ -1,0 +1,104 @@
+using System.Collections.Concurrent;
+using System.Net;
+
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+
+namespace Bifrost.Durable.Tests;
+
+// A separate database survives a sender process dying between provider commit and HTTP response.
+internal sealed class EffectReceiver : IAsyncDisposable
+{
+    private readonly WebApplication app;
+    private readonly WorkflowTransactionTests.OwnedDatabase database;
+    private readonly NpgsqlDataSource source;
+    private readonly ConcurrentQueue<Guid> requests = new();
+    private readonly TaskCompletionSource committed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private EffectReceiver(WorkflowTransactionTests.OwnedDatabase database)
+    {
+        this.database = database;
+        this.source = NpgsqlDataSource.Create(database.ConnectionString);
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
+        this.app = builder.Build();
+        this.app.MapPost("/{key:guid}", this.ReceiveAsync);
+    }
+
+    internal Uri Address => new(this.app.Urls.Single());
+    internal Task Committed => this.committed.Task;
+    internal Guid[] Requests => this.requests.ToArray();
+
+    internal static async Task<EffectReceiver> StartAsync(CancellationToken token)
+    {
+        var receiver = new EffectReceiver(await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token));
+        try
+        {
+            await using var setup = receiver.source.CreateCommand("CREATE TABLE writes(id uuid PRIMARY KEY)");
+            await setup.ExecuteNonQueryAsync(token);
+            await receiver.app.StartAsync(token);
+            return receiver;
+        }
+        catch
+        {
+            await receiver.DisposeAsync();
+            throw;
+        }
+    }
+
+    internal async Task<long> CountAsync(CancellationToken token)
+    {
+        await using var query = this.source.CreateCommand("SELECT count(*) FROM writes");
+        return (long)(await query.ExecuteScalarAsync(token))!;
+    }
+
+    internal async Task<string> SendAsync(Guid key, CancellationToken token, string action = "keyed")
+    {
+        using var http = new HttpClient { BaseAddress = this.Address };
+        using var response = await http.PostAsync(new Uri($"/{key:D}?action={action}", UriKind.Relative), null, token);
+        if (action == "reject")
+        {
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+        }
+        else
+        {
+            response.EnsureSuccessStatusCode();
+        }
+
+        return await response.Content.ReadAsStringAsync(token);
+    }
+
+    internal async Task<byte[]> SendLargeAsync(Guid key, CancellationToken token)
+    {
+        using var http = new HttpClient { BaseAddress = this.Address };
+        using var response = await http.PostAsync(new Uri($"/{key:D}?action=large", UriKind.Relative), null, token);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsByteArrayAsync(token);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        this.reply.TrySetResult();
+        await this.app.DisposeAsync();
+        await this.source.DisposeAsync();
+        await this.database.DisposeAsync();
+    }
+
+    private async Task<IResult> ReceiveAsync(Guid key, string action, CancellationToken token)
+    {
+        this.requests.Enqueue(key);
+        if (action == "reject") return Results.Conflict();
+        await using var insert = this.source.CreateCommand("INSERT INTO writes VALUES ($1) ON CONFLICT DO NOTHING");
+        insert.Parameters.AddWithValue(action == "unkeyed" ? Guid.NewGuid() : key);
+        await insert.ExecuteNonQueryAsync(token);
+        this.committed.TrySetResult();
+        if (action == "large") return Results.Bytes(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4 * 1024 * 1024));
+        if (action is "hold" or "unkeyed") await this.reply.Task.WaitAsync(token);
+        return Results.Text("accepted:" + key.ToString("N"));
+    }
+}

@@ -116,7 +116,7 @@ public sealed partial class DurableCoordinator
                 }
                 else if (execution.Table.Nodes[node] is { Kind: NodeKind.Sleep } sleep)
                 {
-                    await StageSleepAsync(context, execution, run, id, sleep, cursor.State, cancellationToken);
+                    await StageSleepAsync(context, execution, run, id, sleep, cursor.State, revision, cancellationToken);
                 }
 
                 return new CursorEntry(cursor, id, intent, intent, armTerminals.ToImmutable());

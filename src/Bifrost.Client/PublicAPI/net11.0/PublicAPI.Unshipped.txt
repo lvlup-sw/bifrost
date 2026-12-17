@@ -19,3 +19,31 @@ Bifrost.Client.WorkDecisionTarget.WorkId.init -> void
 Bifrost.Client.BifrostClient.ObserveAsync(Bifrost.Contracts.Generated.OperationsQueryV1! query, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Contracts.Generated.OperationsObservationV1!>!
 Bifrost.Client.BifrostClient.SearchRunsAsync(Bifrost.Contracts.Generated.RunSearchV1! query, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Contracts.Generated.RunSearchPageV1!>!
 Bifrost.Client.BifrostClient.SearchJobsAsync(Bifrost.Contracts.Generated.RunSearchV1! query, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Contracts.Generated.RunSearchPageV1!>!
+Bifrost.Client.BifrostClient.AttachWithDeadlineAsync(string! workflowName, int workflowVersion, string! scope, Bifrost.Client.WorkflowCallPolicy! policy, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Client.ClientWorkflowSnapshot?>!
+Bifrost.Client.BifrostClient.StartWorkflowAsync(Bifrost.Client.ClientWorkflowStart! start, Bifrost.Client.WorkflowCallPolicy! policy, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Client.ClientWorkflowSnapshot!>!
+Bifrost.Client.ClientWorkflowStart
+Bifrost.Client.ClientWorkflowStart.DeploymentId.get -> string?
+Bifrost.Client.ClientWorkflowStart.DeploymentId.init -> void
+Bifrost.Client.ClientWorkflowStart.InitialState.get -> Bifrost.Contracts.Generated.StateEnvelopeV1!
+Bifrost.Client.ClientWorkflowStart.InitialState.init -> void
+Bifrost.Client.ClientWorkflowStart.OperationKey.get -> string?
+Bifrost.Client.ClientWorkflowStart.OperationKey.init -> void
+Bifrost.Client.ClientWorkflowStart.Scope.get -> string!
+Bifrost.Client.ClientWorkflowStart.Scope.init -> void
+Bifrost.Client.ClientWorkflowStart.WorkflowName.get -> string!
+Bifrost.Client.ClientWorkflowStart.WorkflowName.init -> void
+Bifrost.Client.ClientWorkflowStart.WorkflowVersion.get -> int
+Bifrost.Client.ClientWorkflowStart.WorkflowVersion.init -> void
+Bifrost.Client.WorkflowCallPolicy
+Bifrost.Client.WorkflowCallPolicy.Clock.get -> System.TimeProvider!
+Bifrost.Client.WorkflowCallPolicy.Clock.init -> void
+Bifrost.Client.WorkflowCallPolicy.DeadlineUtc.get -> System.DateTimeOffset
+Bifrost.Client.WorkflowCallPolicy.DeadlineUtc.init -> void
+Bifrost.Client.WorkflowCallPolicy.InitialBackoff.get -> System.TimeSpan
+Bifrost.Client.WorkflowCallPolicy.InitialBackoff.init -> void
+Bifrost.Client.WorkflowCallPolicy.MaxAttempts.get -> int
+Bifrost.Client.WorkflowCallPolicy.MaxAttempts.init -> void
+Bifrost.Client.WorkflowCallPolicy.MaximumBackoff.get -> System.TimeSpan
+Bifrost.Client.WorkflowCallPolicy.MaximumBackoff.init -> void
+Bifrost.Client.ClientWorkflowStart.ClientWorkflowStart(string! WorkflowName, int WorkflowVersion, string! Scope, Bifrost.Contracts.Generated.StateEnvelopeV1! InitialState, string? OperationKey = null, string? DeploymentId = null) -> void
+Bifrost.Client.WorkflowCallPolicy.WorkflowCallPolicy(System.DateTimeOffset DeadlineUtc) -> void

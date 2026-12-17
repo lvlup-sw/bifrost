@@ -155,6 +155,9 @@ public sealed partial class PostgresWorkflowScheduleJournal
             throw new ArgumentException("The allocation route does not match the pinned schedule and job.", nameof(route));
         }
 
+        if (VisitIssuer is null && (occurrence.ExecutionTimeout is not null || occurrence.AttemptRetry is not null))
+            return new(AdmissionStatus.InvalidPolicy);
+
         if (VisitIssuer is not null && binding is null)
         {
             binding = VisitIssuer.Find(occurrence);

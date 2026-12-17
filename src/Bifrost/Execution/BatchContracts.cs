@@ -45,6 +45,8 @@ public enum BatchFlushReason
     Retry,
     /// <summary>The host requested an early flush.</summary>
     Drain,
+    /// <summary>A member reached its reserved dispatch window.</summary>
+    Deadline,
 }
 
 /// <summary>Host-owned typed key projection, codec and backpressure limits for a single job.</summary>
@@ -79,6 +81,13 @@ internal static class BatchRules
 {
     internal static bool IsKey(string? key) =>
         !string.IsNullOrWhiteSpace(key) && !key!.Contains('\0') && Encoding.UTF8.GetByteCount(key) <= 512;
+
+    internal static DateTimeOffset FlushAt(BatchPolicy policy, DateTimeOffset due, DateTimeOffset deadline, DateTimeOffset now)
+    {
+        if (policy.FlushBeforeDeadline == TimeSpan.Zero) return due;
+        var candidate = deadline - now <= policy.FlushBeforeDeadline ? now : deadline - policy.FlushBeforeDeadline;
+        return candidate < due ? candidate : due;
+    }
 
     internal static BatchFlushReason? Before(BatchPolicy policy, DateTimeOffset due, DateTimeOffset now, int bytes, int incoming) =>
         now >= due ? BatchFlushReason.Age : incoming > policy.MaxBytes - bytes ? BatchFlushReason.Bytes : null;
