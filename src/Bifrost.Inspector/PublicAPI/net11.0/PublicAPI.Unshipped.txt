@@ -1,1 +1,3 @@
 #nullable enable
+Bifrost.Inspector.BifrostInspectorOptions.EnableOperations.get -> bool
+Bifrost.Inspector.BifrostInspectorOptions.EnableOperations.set -> void

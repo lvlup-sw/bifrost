@@ -256,6 +256,7 @@ internal sealed partial class DeclarationInterpreter
                     {
                         KeySelector = batch.TryGetValue("KeySelector", out var projection) ? this.Value<string>(projection) : string.Empty,
                         MaxItems = batch.TryGetValue("MaxItems", out var items) ? this.Value<int>(items) : 0,
+                        FlushBeforeDeadline = batch.TryGetValue("FlushBeforeDeadline", out var margin) ? this.Value<TimeSpan>(margin) : default,
                         MaxAge = batch.TryGetValue("MaxAge", out var age) ? this.Value<TimeSpan>(age) : default,
                         MaxBytes = batch.TryGetValue("MaxBytes", out var bytes) ? this.Value<int>(bytes) : 0,
                         MaxAttempts = batch.TryGetValue("MaxAttempts", out var attempts) ? this.Value<int>(attempts) : 0,

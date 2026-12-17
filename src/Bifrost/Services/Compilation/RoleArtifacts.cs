@@ -658,6 +658,13 @@ public static class RoleArtifacts
             capabilities = capabilities.Add(BatchPolicy.Capability).Sort(StringComparer.Ordinal);
         }
 
+        if (role is ServiceRole.Worker or ServiceRole.Dispatcher &&
+            graph.Jobs.Any(job => job.Batch?.FlushBeforeDeadline > TimeSpan.Zero) &&
+            !capabilities.Contains(BatchPolicy.DeadlineCapability))
+        {
+            capabilities = capabilities.Add(BatchPolicy.DeadlineCapability).Sort(StringComparer.Ordinal);
+        }
+
         if (role == ServiceRole.Coordinator && graph.Workflows.Any(w => w.Nodes.Any(n => n.Subworkflow?.MaxOutstanding is not null)) &&
             !capabilities.Contains(SubworkflowDefinition.Capability))
         {

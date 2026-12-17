@@ -47,6 +47,8 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("kind");
 
+                    b.Property<string>("Replica").HasColumnType("text").HasColumnName("replica");
+
                     b.Property<byte[]>("LeaseFingerprint")
                         .HasColumnType("bytea")
                         .HasColumnName("lease_fingerprint");
@@ -150,6 +152,7 @@ namespace Bifrost.Schema.Allocator.Migrations
 
             modelBuilder.Entity("Bifrost.Schema.Allocator.Intent", b =>
                 {
+                    b.Property<bool>("IsContinuation").HasColumnType("boolean").HasColumnName("is_continuation");
                     b.Property<string>("Tenant")
                         .HasColumnType("text")
                         .HasColumnName("tenant")
@@ -209,6 +212,14 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.Property<long>("Generation")
                         .HasColumnType("bigint")
                         .HasColumnName("generation");
+
+                    b.Property<DateTime?>("LastClaimAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_claim_at");
+
+                    b.Property<string>("LastClaimReplica")
+                        .HasColumnType("text")
+                        .HasColumnName("last_claim_replica");
 
                     b.Property<DateTime?>("LeaseExpiresAt")
                         .HasColumnType("timestamp with time zone")
@@ -681,6 +692,7 @@ namespace Bifrost.Schema.Allocator.Migrations
 
             modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowKeyTurn", b =>
                 {
+                    b.Property<int>("ContinuationStreak").HasColumnType("integer").HasColumnName("continuation_streak");
                     b.Property<string>("Pool").HasColumnType("text").HasColumnName("pool").UseCollation("C");
                     b.Property<string>("Tenant").HasColumnType("text").HasColumnName("tenant").UseCollation("C");
                     b.Property<string>("Key").HasColumnType("text").HasColumnName("key").UseCollation("C");

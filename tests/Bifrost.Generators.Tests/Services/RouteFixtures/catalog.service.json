@@ -85,7 +85,7 @@
       "resultSchema": "import.result.v1",
       "recovery": "Reconcile",
       "handler": { "id": "import", "inputSchemas": ["import.input.v1"], "outputSchema": "import.result.v1" },
-      "batch": { "keySelector": "account.v1", "maxItems": 3, "maxAge": "00:00:05", "maxBytes": 1024, "maxAttempts": 2 }
+      "batch": { "keySelector": "account.v1", "maxItems": 3, "maxAge": "00:00:05", "flushBeforeDeadline": "00:00:01", "maxBytes": 1024, "maxAttempts": 2 }
     },
     {
       "key": {

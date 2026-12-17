@@ -1,0 +1,23 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "FailureCauseV1.json",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "maxLength": 128
+        },
+        "frames": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 8
+        }
+    },
+    "required": [
+        "type",
+        "frames"
+    ],
+    "description": "A bounded exception type and original stack symbols excluding file paths."
+}

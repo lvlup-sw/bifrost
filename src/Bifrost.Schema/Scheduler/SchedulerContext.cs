@@ -29,6 +29,18 @@ internal partial class SchedulerContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<CalendarRequest>(entity =>
+        {
+            entity.ToTable("calendar_request", "bifrost_schedule");
+            entity.HasKey(e => new { e.Service, e.Tenant, e.ScheduleKey, e.RequestId }).HasName("calendar_request_pkey");
+            entity.Property(e => e.Service).HasColumnName("service").UseCollation("C");
+            entity.Property(e => e.Tenant).HasColumnName("tenant").UseCollation("C");
+            entity.Property(e => e.ScheduleKey).HasColumnName("schedule_key").UseCollation("C");
+            entity.Property(e => e.RequestId).HasColumnName("request_id");
+            entity.Property(e => e.Fingerprint).HasColumnName("fingerprint");
+            entity.Property(e => e.Receipt).HasColumnName("receipt").HasColumnType("jsonb");
+        });
+
         modelBuilder.Entity<CalendarChange>(entity =>
         {
             entity.ToTable("calendar_change", "bifrost_schedule", table =>
@@ -162,6 +174,14 @@ internal partial class SchedulerContext : DbContext
             entity.Property(e => e.Tenant)
                 .UseCollation("C")
                 .HasColumnName("tenant");
+            entity.Property(e => e.ObservedAt).HasColumnName("observed_at");
+            entity.Property(e => e.Scheduler).HasColumnName("scheduler");
+            entity.Property(e => e.Publisher).HasColumnName("publisher");
+            entity.Property(e => e.WorkflowOwner).HasColumnName("workflow_owner");
+            entity.HasIndex(e => new { e.Service, e.Tenant, e.ScheduleKey }, "occurrence_owner")
+                .IsUnique().HasFilter("(workflow_owner IS NOT NULL)");
+            entity.HasIndex(e => new { e.Service, e.Tenant, e.ScheduleKey }, "occurrence_successor")
+                .IsUnique().HasFilter("((disposition = 0) AND (reason = 'OverlapPending'::text))");
             entity.Property(e => e.Reason).HasColumnName("reason");
             entity.Property(e => e.WorkId).HasColumnName("work_id");
 

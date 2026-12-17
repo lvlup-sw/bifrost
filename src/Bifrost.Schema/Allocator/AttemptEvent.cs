@@ -11,6 +11,8 @@ internal partial class AttemptEvent
 
     public Guid WorkId { get; set; }
 
+    public string? Replica { get; set; }
+
     public long Sequence { get; set; }
 
     public long Attempt { get; set; }

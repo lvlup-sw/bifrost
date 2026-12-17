@@ -1,1 +1,25 @@
 #nullable enable
+Bifrost.Services.Scheduling.ScheduleOverlapPolicy
+Bifrost.Services.Scheduling.ScheduleOverlapPolicy.KeepOnePending = 2 -> Bifrost.Services.Scheduling.ScheduleOverlapPolicy
+Bifrost.Services.Scheduling.ScheduleOverlapPolicy.QueueAll = 0 -> Bifrost.Services.Scheduling.ScheduleOverlapPolicy
+Bifrost.Services.Scheduling.ScheduleOverlapPolicy.SkipIfActive = 1 -> Bifrost.Services.Scheduling.ScheduleOverlapPolicy
+Bifrost.Services.Scheduling.WorkflowSchedule.Overlap.get -> Bifrost.Services.Scheduling.ScheduleOverlapPolicy
+Bifrost.Services.Scheduling.WorkflowSchedule.Overlap.init -> void
+Bifrost.Execution.BatchFlushReason.Deadline = 5 -> Bifrost.Execution.BatchFlushReason
+Bifrost.Services.BatchPolicy.FlushBeforeDeadline.get -> System.TimeSpan
+Bifrost.Services.BatchPolicy.FlushBeforeDeadline.init -> void
+const Bifrost.Services.BatchPolicy.DeadlineCapability = "batch-deadline.v1" -> string!
+Bifrost.Services.Scheduling.WorkflowOccurrence.AttemptRetry.get -> Bifrost.Services.RetryPolicy?
+Bifrost.Services.Scheduling.WorkflowOccurrence.AttemptRetry.init -> void
+Bifrost.Services.Scheduling.WorkflowOccurrence.ExecutionTimeout.get -> System.TimeSpan?
+Bifrost.Services.Scheduling.WorkflowOccurrence.ExecutionTimeout.init -> void
+Bifrost.Services.Scheduling.WorkflowSchedule.AttemptRetry.get -> Bifrost.Services.RetryPolicy?
+Bifrost.Services.Scheduling.WorkflowSchedule.AttemptRetry.init -> void
+Bifrost.Services.Scheduling.WorkflowSchedule.ExecutionTimeout.get -> System.TimeSpan?
+Bifrost.Services.Scheduling.WorkflowSchedule.ExecutionTimeout.init -> void
+Bifrost.Execution.Continuation.DispatchIntent.ExecutionDeadline.get -> System.DateTimeOffset?
+Bifrost.Execution.Continuation.DispatchIntent.ExecutionDeadline.init -> void
+Bifrost.Execution.Continuation.WorkflowActivationInputs.ExecutionDeadline.get -> System.DateTimeOffset?
+Bifrost.Execution.Continuation.WorkflowActivationInputs.ExecutionDeadline.init -> void
+Bifrost.Execution.LocalWorkflowJobs.FailureObserver.get -> System.Func<string!, System.Guid, System.Exception!, System.Threading.Tasks.Task!>?
+Bifrost.Execution.LocalWorkflowJobs.FailureObserver.init -> void

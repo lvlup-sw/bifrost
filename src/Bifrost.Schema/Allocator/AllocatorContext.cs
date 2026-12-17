@@ -91,6 +91,7 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.Sequence).HasColumnName("sequence");
             entity.Property(e => e.Attempt).HasColumnName("attempt");
             entity.Property(e => e.Kind).HasColumnName("kind");
+            entity.Property(e => e.Replica).HasColumnName("replica");
             entity.Property(e => e.LeaseFingerprint).HasColumnName("lease_fingerprint");
             entity.Property(e => e.OutcomeRevision).HasColumnName("outcome_revision");
             entity.Property(e => e.RecordedAt).HasColumnName("recorded_at");
@@ -177,6 +178,7 @@ internal partial class AllocatorContext : DbContext
 
             entity.HasIndex(e => new { e.Tenant, e.WorkId }, "intent_tenant_work_id_key").IsUnique();
 
+            entity.Property(e => e.IsContinuation).HasColumnName("is_continuation");
             entity.Property(e => e.Tenant)
                 .UseCollation("C")
                 .HasColumnName("tenant");
@@ -203,6 +205,8 @@ internal partial class AllocatorContext : DbContext
                 .UseCollation("C")
                 .HasColumnName("fairness_key");
             entity.Property(e => e.Generation).HasColumnName("generation");
+            entity.Property(e => e.LastClaimAt).HasColumnName("last_claim_at");
+            entity.Property(e => e.LastClaimReplica).HasColumnName("last_claim_replica");
             entity.Property(e => e.LeaseExpiresAt).HasColumnName("lease_expires_at");
             entity.Property(e => e.LeaseId).HasColumnName("lease_id");
             entity.Property(e => e.OperationKey)
@@ -420,6 +424,7 @@ internal partial class AllocatorContext : DbContext
                 table.HasCheckConstraint("workflow_key_turn_last_turn_check", "(last_turn >= 0)");
             });
             entity.HasKey(e => new { e.Pool, e.Tenant, e.Key }).HasName("workflow_key_turn_pkey");
+            entity.Property(e => e.ContinuationStreak).HasColumnName("continuation_streak");
             entity.Property(e => e.Pool).HasColumnName("pool").UseCollation("C");
             entity.Property(e => e.Tenant).HasColumnName("tenant").UseCollation("C");
             entity.Property(e => e.Key).HasColumnName("key").UseCollation("C");

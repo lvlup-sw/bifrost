@@ -110,6 +110,11 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
             }
         }
 
+        if (schedule?.ExecutionTimeout is not null || schedule?.AttemptRetry is not null)
+        {
+            throw new NotSupportedException("Calendar attempt policies require supervised durable jobs.");
+        }
+
         var proposed = this.cadences?.Initialize(schedule!) ?? ScheduleOccurrenceCalculator.Initialize(schedule!);
         this.limits.ValidateInterval(proposed.Schedule.Definition.Cadence);
         string? computedFingerprint = null;
@@ -348,8 +353,13 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
                 };
                 if (!this.archive.ContainsKey(occurrence.Id) && this.deliveries.TryAdd(occurrence.Id, delivery))
                 {
+                    this.ReserveOccurrence(current.State, delivery, canonicalNow);
                     this.NotifyDelivery(delivery, now);
-                    --capacity;
+                    if (delivery.Pending)
+                    {
+                        --capacity;
+                    }
+
                     ++recorded;
                 }
             }
@@ -377,10 +387,15 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
         ScheduleDeliveryClaim? claim = null;
         lock (this.gate)
         {
+            foreach (var scope in this.owners.Keys.Where(key => key.Service == service).ToArray())
+            {
+                this.RefreshOwner(this.schedules[scope].State, now);
+            }
+
             Delivery? best = null;
             foreach (var delivery in this.deliveries.Values)
             {
-                if (!delivery.Pending
+                if (!delivery.Pending || delivery.Reason == "OverlapPending"
                     || !string.Equals(delivery.Occurrence.Scope.Service, service, StringComparison.Ordinal))
                 {
                     continue;
@@ -560,6 +575,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
             {
                 var updated = result.State!;
                 this.schedules[scope] = new ScheduleEntry(updated, current.Fingerprint, current.InstalledInput, updated.Wake);
+                this.RefreshOwner(updated, this.archiveClock.GetUtcNow());
                 _ = this.cadences?.IsFaulted(updated);
                 var change = control switch
                 {
@@ -609,7 +625,9 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
             }
 
             var occurrence = ScheduleOccurrenceCalculator.ManualOccurrence(current.State, requestId, now);
-            this.deliveries.Add(id, new Delivery(occurrence, occurrence.NominalAt) { IsManual = true });
+            var delivery = new Delivery(occurrence, occurrence.NominalAt) { IsManual = true };
+            this.ReserveOccurrence(current.State, delivery, occurrence.NominalAt);
+            this.deliveries.Add(id, delivery);
             this.events?.Record(new(LocalScheduleChange.Triggered, now, scope.Service, scope, expected.Generation, expected.Revision)
             { OccurrenceId = id });
             return ValueTask.FromResult(new ManualScheduleResult(ManualScheduleOutcome.Accepted, id));
@@ -899,6 +917,8 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
     private sealed class Delivery(WorkflowOccurrence occurrence, DateTimeOffset availableAt)
     {
         internal WorkflowOccurrence Occurrence { get; set; } = occurrence;
+
+        internal Task? Execution { get; set; }
 
         internal DateTimeOffset AvailableAt { get; set; } = availableAt;
 

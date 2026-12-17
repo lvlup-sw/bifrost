@@ -119,7 +119,7 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
             if (this.open.TryGetValue(partition, out var group) &&
                 BatchRules.Before(this.policy, group.Due, now, group.Bytes, payload.Length) is { } reason)
             {
-                this.Seal(group, reason);
+                this.Seal(group, reason == BatchFlushReason.Age ? group.TimerReason : reason);
                 group = null;
             }
 
@@ -130,7 +130,16 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
             this.counts[partition] = count + 1;
             group.Items.Add(member);
             group.Bytes += payload.Length;
-            if (BatchRules.After(this.policy, group.Items.Count, group.Bytes) is { } full) this.Seal(group, full);
+            if (BatchRules.After(this.policy, group.Items.Count, group.Bytes) is { } full)
+            {
+                this.Seal(group, full);
+            }
+            else
+            {
+                group.Due = BatchRules.FlushAt(this.policy, group.Due, deadline, now);
+                if (group.Due <= now) this.Seal(group, group.TimerReason);
+            }
+
             this.Arm(now);
             return member.Receipt;
         }
@@ -208,7 +217,7 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
         {
             if (this.closed) return;
             var now = this.clock.GetUtcNow();
-            foreach (var due in this.open.Values.Where(group => group.Due <= now).ToArray()) this.Seal(due, BatchFlushReason.Age);
+            foreach (var due in this.open.Values.Where(group => group.Due <= now).ToArray()) this.Seal(due, due.TimerReason);
             this.Arm(now);
         }
     }
@@ -336,7 +345,9 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
     {
         internal Guid Id { get; } = Guid.NewGuid();
         internal Partition Partition => partition;
-        internal DateTimeOffset Due => due;
+        private readonly DateTimeOffset age = due;
+        internal DateTimeOffset Due { get; set; } = due;
+        internal BatchFlushReason TimerReason => this.Due < this.age ? BatchFlushReason.Deadline : BatchFlushReason.Age;
         internal int Bytes { get; set; }
         internal List<Entry> Items { get; } = [];
         internal Entry[]? Started { get; set; }

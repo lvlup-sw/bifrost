@@ -179,7 +179,7 @@ public static class BifrostInspectorExtensions
             }
         });
 
-        group.MapGet(string.Empty, () => ReadHtmlAsset(normalizedPrefix));
+        group.MapGet(string.Empty, (HttpRequest request) => ReadHtmlAsset(normalizedPrefix, options.EnableOperations, request.PathBase));
         group.MapGet("/assets/inspector.css", () => ReadEmbeddedAsset("inspector.css", "text/css; charset=utf-8"));
         group.MapGet("/assets/inspector.js", () => ReadEmbeddedAsset("inspector.js", "text/javascript; charset=utf-8"));
 
@@ -471,15 +471,18 @@ public static class BifrostInspectorExtensions
         response.Headers.XContentTypeOptions = "nosniff";
     }
 
-    private static IResult ReadHtmlAsset(string normalizedPrefix)
+    private static IResult ReadHtmlAsset(string normalizedPrefix, bool operations, PathString pathBase)
     {
         var assembly = typeof(BifrostInspectorExtensions).Assembly;
         using var stream = assembly.GetManifestResourceStream("Bifrost.Inspector.Assets.inspector.html")
             ?? throw new InvalidOperationException("Missing embedded Inspector asset 'inspector.html'.");
         using var reader = new StreamReader(stream);
         var template = reader.ReadToEnd();
-        var basePath = normalizedPrefix == "/" ? string.Empty : normalizedPrefix;
-        var html = template.Replace("{{BASE_PATH}}", basePath, StringComparison.Ordinal);
+        var root = pathBase.ToUriComponent();
+        var basePath = root + (normalizedPrefix == "/" ? string.Empty : normalizedPrefix);
+        var html = template.Replace("{{BASE_PATH}}", System.Text.Encodings.Web.HtmlEncoder.Default.Encode(basePath), StringComparison.Ordinal)
+            .Replace("{{APP_ROOT}}", System.Text.Encodings.Web.HtmlEncoder.Default.Encode(root), StringComparison.Ordinal)
+            .Replace("{{OPERATIONS}}", operations ? "enabled" : "disabled", StringComparison.Ordinal);
         return Results.Content(html, "text/html; charset=utf-8");
     }
 

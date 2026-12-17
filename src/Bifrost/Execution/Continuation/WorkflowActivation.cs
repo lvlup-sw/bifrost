@@ -8,6 +8,7 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -16,6 +17,10 @@ namespace Bifrost.Execution.Continuation;
 /// <summary>The facts and trusted time recorded before running the first binding of an activation.</summary>
 public sealed record WorkflowActivationInputs(DateTimeOffset CapturedAt, string FactsJson)
 {
+    /// <summary>Absolute UTC cutoff for durable work, inherited unchanged by child runs.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? ExecutionDeadline { get; init; }
+
     /// <summary>Records the exact JSON evidence without depending on the storage provider's JSON normalization.</summary>
     public static WorkflowActivationInputs Capture(DateTimeOffset capturedAt, JsonElement facts) =>
         new(capturedAt.ToUniversalTime(), facts.GetRawText());

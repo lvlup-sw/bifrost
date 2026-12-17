@@ -1,0 +1,43 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "RunObservationV1.json",
+    "type": "object",
+    "properties": {
+        "runId": {
+            "type": "string"
+        },
+        "definition": {
+            "type": "string"
+        },
+        "status": {
+            "type": "string"
+        },
+        "startedAt": {
+            "type": "string"
+        },
+        "completedAt": {
+            "type": "string"
+        },
+        "origin": {
+            "type": "string"
+        },
+        "source": {
+            "type": "string"
+        },
+        "tags": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "runId",
+        "definition",
+        "status",
+        "startedAt",
+        "origin",
+        "tags"
+    ],
+    "description": "Workflow metadata without state, inputs, facts or credentials."
+}

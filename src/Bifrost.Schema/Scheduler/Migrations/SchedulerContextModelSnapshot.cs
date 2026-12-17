@@ -24,6 +24,21 @@ namespace Bifrost.Schema.Scheduler.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Bifrost.Schema.Scheduler.CalendarRequest", b =>
+                {
+                    b.Property<string>("Service").IsRequired()
+                        .HasColumnType("text").HasColumnName("service").UseCollation("C");
+                    b.Property<string>("Tenant").IsRequired()
+                        .HasColumnType("text").HasColumnName("tenant").UseCollation("C");
+                    b.Property<string>("ScheduleKey").IsRequired()
+                        .HasColumnType("text").HasColumnName("schedule_key").UseCollation("C");
+                    b.Property<Guid>("RequestId").HasColumnType("uuid").HasColumnName("request_id");
+                    b.Property<string>("Fingerprint").IsRequired().HasColumnType("text").HasColumnName("fingerprint");
+                    b.Property<string>("Receipt").IsRequired().HasColumnType("jsonb").HasColumnName("receipt");
+                    b.HasKey("Service", "Tenant", "ScheduleKey", "RequestId").HasName("calendar_request_pkey");
+                    b.ToTable("calendar_request", "bifrost_schedule");
+                });
+
             modelBuilder.Entity("Bifrost.Schema.Scheduler.CalendarChange", b =>
                 {
                     b.Property<string>("Service").IsRequired()
@@ -203,6 +218,14 @@ namespace Bifrost.Schema.Scheduler.Migrations
                         .HasColumnName("tenant")
                         .UseCollation("C");
 
+                    b.Property<DateTime?>("ObservedAt").HasColumnType("timestamp with time zone").HasColumnName("observed_at");
+                    b.Property<string>("Scheduler").HasColumnType("text").HasColumnName("scheduler");
+                    b.Property<string>("Publisher").HasColumnType("text").HasColumnName("publisher");
+                    b.Property<bool?>("WorkflowOwner").HasColumnType("boolean").HasColumnName("workflow_owner");
+                    b.HasIndex(new[] { "Service", "Tenant", "ScheduleKey" }, "occurrence_owner")
+                        .IsUnique().HasFilter("(workflow_owner IS NOT NULL)");
+                    b.HasIndex(new[] { "Service", "Tenant", "ScheduleKey" }, "occurrence_successor")
+                        .IsUnique().HasFilter("((disposition = 0) AND (reason = 'OverlapPending'::text))");
                     b.Property<string>("Reason")
                         .HasColumnType("text")
                         .HasColumnName("reason");

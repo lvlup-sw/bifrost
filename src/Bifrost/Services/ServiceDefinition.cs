@@ -98,6 +98,10 @@ public sealed record BatchPolicy
     /// <summary>Time from the oldest acceptance to eligibility.</summary>
     public TimeSpan MaxAge { get; init; }
 
+    /// <summary>Time to reserve for dispatch before the earliest member deadline. Zero preserves age-only timers.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public TimeSpan FlushBeforeDeadline { get; init; }
+
     /// <summary>Maximum sum of serialized UTF-8 item payload sizes.</summary>
     public int MaxBytes { get; init; }
 
@@ -107,7 +111,11 @@ public sealed record BatchPolicy
     /// <summary>Capability required for the batch envelope and independent producer receipts.</summary>
     public const string Capability = "keyed-batch.v1";
 
-    internal bool IsValid => MaxItems is > 0 and <= 10000 && MaxBytes > 0 && MaxAttempts is > 0 and <= 1000 &&
+    /// <summary>Capability for per-member deadline driven sealing.</summary>
+    public const string DeadlineCapability = "batch-deadline.v1";
+
+    internal bool IsValid => FlushBeforeDeadline >= TimeSpan.Zero && FlushBeforeDeadline <= TimeSpan.FromDays(365) &&
+        FlushBeforeDeadline.Ticks % TimeSpan.TicksPerMillisecond == 0 && MaxItems is > 0 and <= 10000 && MaxBytes > 0 && MaxAttempts is > 0 and <= 1000 &&
         MaxAge >= TimeSpan.FromMilliseconds(1) && MaxAge <= TimeSpan.FromDays(365);
 }
 
