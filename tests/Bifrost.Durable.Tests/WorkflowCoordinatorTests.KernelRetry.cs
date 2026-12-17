@@ -17,7 +17,6 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -374,12 +373,31 @@ public sealed partial class WorkflowCoordinatorTests
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
         var ct = timeout.Token;
         string prefix = "p" + Guid.NewGuid().ToString("N");
+        string fallbackPrefix = "f" + Guid.NewGuid().ToString("N");
         string tenant = "tenant-test";
         string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
         var service = KernelRetryCatalog.CompiledService;
         var handle = SelectHandle(imperative);
         var attemptCounts = new ConcurrentDictionary<(string Scope, int Input), int>();
         var effectIds = new ConcurrentDictionary<(string Scope, int Input), Guid>();
+        Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> retryHandler = (_, input, ctx, _) =>
+        {
+            string keyScope = ctx.EffectId.ToString("N");
+            int attempt = attemptCounts.AddOrUpdate((keyScope, input), 1, static (_, c) => c + 1);
+            Guid recorded = effectIds.GetOrAdd((keyScope, input), ctx.EffectId);
+            if (recorded != ctx.EffectId)
+            {
+                throw new InvalidOperationException("EffectId drifted across retry.");
+            }
+
+            int requiredAttempts = input < 50 ? 3 : 2;
+            if (attempt < requiredAttempts)
+            {
+                throw new InvalidOperationException($"transient-{attempt}");
+            }
+
+            return ValueTask.FromResult(input + 40);
+        };
 
         try
         {
@@ -390,24 +408,7 @@ public sealed partial class WorkflowCoordinatorTests
                 tenant,
                 useWorkflowKernel: true,
                 effectPlan: new FixtureRerunEffectPlan(),
-                handler: (_, input, ctx, _) =>
-                {
-                    string keyScope = ctx.EffectId.ToString("N");
-                    int attempt = attemptCounts.AddOrUpdate((keyScope, input), 1, static (_, c) => c + 1);
-                    Guid recorded = effectIds.GetOrAdd((keyScope, input), ctx.EffectId);
-                    if (recorded != ctx.EffectId)
-                    {
-                        throw new InvalidOperationException("EffectId drifted across retry.");
-                    }
-
-                    int requiredAttempts = input < 50 ? 3 : 2;
-                    if (attempt < requiredAttempts)
-                    {
-                        throw new InvalidOperationException($"transient-{attempt}");
-                    }
-
-                    return ValueTask.FromResult(input + 40);
-                });
+                handler: retryHandler);
 
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await host.StartAsync(ct);
@@ -425,8 +426,89 @@ public sealed partial class WorkflowCoordinatorTests
                     ct);
             }
 
-            WorkflowRunIdentity txRunIdentity;
+            WorkflowRunIdentity kernelTxIdentity;
             await using (var txScope = host.Services.CreateAsyncScope())
+            await using (var conn = await source.OpenConnectionAsync(ct))
+            {
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                var rawClient = txScope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
+                var (startRes, postCommit) = await rawClient.StartWorkflowAsync(
+                    handle,
+                    initial,
+                    "kernel-caller-tx-" + Guid.NewGuid().ToString("N"),
+                    tx,
+                    ct);
+                var accepted = (WorkflowStartResult.Accepted)startRes;
+                kernelTxIdentity = new WorkflowRunIdentity(
+                    accepted.Receipt.Tenant,
+                    accepted.Receipt.Scope,
+                    accepted.Receipt.Generation,
+                    new VersionedKey(accepted.Receipt.Workflow, accepted.Receipt.Version),
+                    accepted.Receipt.GraphDigest)
+                {
+                    ActivationId = accepted.Receipt.ActivationId,
+                };
+                await tx.CommitAsync(ct);
+                await postCommit.AfterCommitAsync();
+            }
+
+            var kernelCompletion = await kernelAccepted.Run.WaitForCompletionAsync(ct);
+            var kernelSucceeded = kernelCompletion as WorkflowCompletion<KernelRetryOrder>.Succeeded;
+            await Assert.That(kernelSucceeded).IsNotNull();
+
+            WorkflowRunDocument? settledKernelTxSnap = null;
+            while (settledKernelTxSnap?.TerminalOutcome is null)
+            {
+                ct.ThrowIfCancellationRequested();
+                var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+                    source,
+                    tenant,
+                    kernelTxIdentity.Workflow.Name,
+                    kernelTxIdentity.Workflow.Version,
+                    kernelTxIdentity.Scope,
+                    ct);
+                if (kernelRow is not null)
+                {
+                    settledKernelTxSnap = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+                }
+
+                if (settledKernelTxSnap?.TerminalOutcome is null)
+                {
+                    await Task.Delay(15, ct);
+                }
+            }
+
+            var settledKernelTxState = settledKernelTxSnap.State.Deserialize<KernelRetryOrder>(JsonSerializerOptions.Web)!;
+            await Assert.That(settledKernelTxSnap.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That(settledKernelTxSnap.Revision).IsEqualTo(3);
+            await Assert.That(settledKernelTxState).IsEqualTo(kernelSucceeded!.State);
+
+            var store = host.Services.GetRequiredService<DurableRecordStore>();
+            await using (var verifyQuery = store.QuerySession())
+            {
+                int supervisorLaunches = await SqlSupervisorAndBatchStore.CountAllLaunchesAsync(store, ct);
+                await Assert.That(supervisorLaunches).IsEqualTo(0);
+                int kernelDocCount = await verifyQuery.Query<WorkflowRunDocument>()
+                    .Where(d => d.Run.Scope == kernelAccepted.Receipt.Scope || d.Run.Scope == kernelTxIdentity.Scope)
+                    .CountAsync(ct);
+                await Assert.That(kernelDocCount).IsEqualTo(0);
+            }
+
+            await host.StopAsync(ct);
+
+            using var fallbackHost = BuildKernelRetryHost(
+                source,
+                fallbackPrefix,
+                tenant,
+                useWorkflowKernel: false,
+                effectPlan: new FixtureRerunEffectPlan(),
+                handler: retryHandler);
+
+            await fallbackHost.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await fallbackHost.StartAsync(ct);
+
+            WorkflowRunIdentity txRunIdentity;
+            await using (var txScope = fallbackHost.Services.CreateAsyncScope())
             await using (var conn = await source.OpenConnectionAsync(ct))
             {
                 await using var tx = await conn.BeginTransactionAsync(ct);
@@ -451,17 +533,13 @@ public sealed partial class WorkflowCoordinatorTests
                 await postCommit.AfterCommitAsync();
             }
 
-            var kernelCompletion = await kernelAccepted.Run.WaitForCompletionAsync(ct);
-            var kernelSucceeded = kernelCompletion as WorkflowCompletion<KernelRetryOrder>.Succeeded;
-            await Assert.That(kernelSucceeded).IsNotNull();
-
-            var store = host.Services.GetRequiredService<IDocumentStore>();
+            var fallbackStore = fallbackHost.Services.GetRequiredService<DurableRecordStore>();
             WorkflowRunDocument? settledTxDoc = null;
             var docKey = WorkflowRunDocument.Key(txRunIdentity);
             while (settledTxDoc?.TerminalOutcome is null)
             {
                 ct.ThrowIfCancellationRequested();
-                await using var query = store.QuerySession();
+                await using var query = fallbackStore.QuerySession();
                 settledTxDoc = await query.LoadAsync<WorkflowRunDocument>(docKey, ct);
                 if (settledTxDoc?.TerminalOutcome is null)
                 {
@@ -472,18 +550,11 @@ public sealed partial class WorkflowCoordinatorTests
             var txFinalState = settledTxDoc.State.Deserialize<KernelRetryOrder>(JsonSerializerOptions.Web)!;
             await Assert.That(settledTxDoc.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settledTxDoc.Revision).IsEqualTo(3);
-            await Assert.That(txFinalState).IsEqualTo(kernelSucceeded!.State);
+            await Assert.That(txFinalState).IsEqualTo(kernelSucceeded.State);
 
-            await using (var verifyQuery = store.QuerySession())
-            {
-                int supervisorLaunches = await SqlSupervisorAndBatchStore.CountAllLaunchesAsync(store, ct);
-                await Assert.That(supervisorLaunches).IsEqualTo(0)
-                    .Because("caller-transaction retries run in-place on DirectStepExecutionService while SupervisorPollingService remains dormant");
-                int kernelDocCount = await verifyQuery.Query<WorkflowRunDocument>()
-                    .Where(d => d.Run.Scope == kernelAccepted.Receipt.Scope)
-                    .CountAsync(ct);
-                await Assert.That(kernelDocCount).IsEqualTo(0);
-            }
+            int fallbackLaunches = await SqlSupervisorAndBatchStore.CountAllLaunchesAsync(fallbackStore, ct);
+            await Assert.That(fallbackLaunches).IsEqualTo(0)
+                .Because("caller-transaction fallback retries run in-place on DirectStepExecutionService while SupervisorPollingService remains dormant");
 
             await using (var checkConn = await source.OpenConnectionAsync(ct))
             {
@@ -495,11 +566,12 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That((long)(await txKernelCmd.ExecuteScalarAsync(ct))!).IsEqualTo(0L);
             }
 
-            await host.StopAsync(ct);
+            await fallbackHost.StopAsync(ct);
         }
         finally
         {
             await DropCarrierSchemasAsync(prefix);
+            await DropCarrierSchemasAsync(fallbackPrefix);
         }
     }
 
@@ -1257,7 +1329,7 @@ public sealed partial class WorkflowCoordinatorTests
         bool useWorkflowKernel,
         CancellationToken ct)
     {
-        var store = host.Services.GetRequiredService<IDocumentStore>();
+        var store = host.Services.GetRequiredService<DurableRecordStore>();
         int martenDocs = 0;
         await using (var query = store.QuerySession())
         {
@@ -1580,7 +1652,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             int martenRunDocs = 0;
             int martenVisitDocs = 0;
-            var docStore = host.Services.GetRequiredService<IDocumentStore>();
+            var docStore = host.Services.GetRequiredService<DurableRecordStore>();
             await using (var query = docStore.QuerySession())
             {
                 martenRunDocs = await query.Query<WorkflowRunDocument>().CountAsync(ct);
@@ -1714,22 +1786,18 @@ public sealed partial class WorkflowCoordinatorTests
                     + (SELECT count(*)::integer FROM bifrost_server.workflow_queue WHERE pool = $1)) = 0
                  AND (SELECT count(*)::integer FROM bifrost_server.workflow_run WHERE service_schema = $2 AND status = 'Succeeded') = $3
               """
-            : $"""
+            : """
                /* bench_settled_probe */
                SELECT (COALESCE((SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1), 0)
                      + (SELECT count(*)::integer FROM bifrost_allocation.open_work WHERE pool = $1)) = 0
-                  AND (SELECT count(*)::integer FROM {docSchema}.mt_doc_workflowrundocument) = $2
+                  AND (SELECT count(*)::integer FROM bifrost_allocation.coordinator_record WHERE service_schema = $2 AND record_kind = 'run') = $3
                """;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
             await using var cmd = new NpgsqlCommand(probeSql, probeConn);
             cmd.Parameters.AddWithValue(pool);
-            if (useWorkflowKernel)
-            {
-                cmd.Parameters.AddWithValue(docSchema);
-            }
-
+            cmd.Parameters.AddWithValue(docSchema);
             cmd.Parameters.AddWithValue(expectedTotalSettled);
             if (await cmd.ExecuteScalarAsync(ct) is true)
             {

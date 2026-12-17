@@ -5,8 +5,6 @@ using System.Text.Json;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
-using Marten;
-
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Supervisor;

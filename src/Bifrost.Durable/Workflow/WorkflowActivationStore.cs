@@ -6,13 +6,13 @@
 
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services.Compilation;
-using Marten;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -30,7 +30,7 @@ internal readonly record struct FencedCursorCasEntry(
     WorkflowRunDocument AdvancedRun);
 
 /// <summary>
-/// One sequential direct step handed to its successor under the run's carrier allocator row. The cursor records the
+/// One sequential direct step handed to its successor under the run's carrier allocator row. The record tracks the
 /// successor's own identity and input so a host that reclaims the expired carrier lease resumes the current step.
 /// </summary>
 internal readonly record struct CarriedCursorEntry(
@@ -49,20 +49,16 @@ internal readonly record struct CarriedCursorEntry(
 
 /// <summary>
 /// Persists immutable <see cref="WorkflowActivationDocument"/> rows once per <c>(Database, Schema, ActivationId)</c>,
-/// maintains the HOT-updated <c>workflow_run_cursor</c> side table for intermediate W3 step transitions, and reconstructs
+/// applies fenced compare-and-swap transitions directly on <c>bifrost_allocation.coordinator_record</c>, and reconstructs
 /// elided direct-leased <see cref="WorkflowVisitDocument"/> instances on crash recovery.
 /// </summary>
 internal static class WorkflowActivationStore
 {
     private const int MaxResidentEntriesPerStore = 65_536;
-    private static readonly string ActivationDotNetType = typeof(WorkflowActivationDocument).FullName!;
     private static readonly ConditionalWeakTable<NpgsqlDataSource, ConcurrentDictionary<(string Schema, string ActivationId), byte>> Confirmed = new();
-    private static readonly ConditionalWeakTable<NpgsqlDataSource, ConcurrentDictionary<string, byte>> CursorTablesReady = new();
-    private static readonly ConditionalWeakTable<NpgsqlDataSource, ConcurrentDictionary<string, bool>> CarrierCursorSchemas = new();
-    private static readonly ConditionalWeakTable<IDocumentStore, object> ReadyDocumentStores = new();
-    private static readonly ConditionalWeakTable<IDocumentStore, ConcurrentDictionary<Guid, ResidentContinuationSnapshot>> ResidentContinuations = new();
-    private static readonly ConditionalWeakTable<IDocumentStore, ConcurrentDictionary<Guid, byte>> DirectStartElidedVisits = new();
-    private static readonly ConditionalWeakTable<IDocumentStore, ConcurrentDictionary<Guid, byte>> ReconstructedElidedVisits = new();
+    private static readonly ConditionalWeakTable<DurableRecordStore, ConcurrentDictionary<Guid, ResidentContinuationSnapshot>> ResidentContinuations = new();
+    private static readonly ConditionalWeakTable<DurableRecordStore, ConcurrentDictionary<Guid, byte>> DirectStartElidedVisits = new();
+    private static readonly ConditionalWeakTable<DurableRecordStore, ConcurrentDictionary<Guid, byte>> ReconstructedElidedVisits = new();
 
     private static long loadVisitsSelectCount;
     private static long loadRunsWithCursorSelectCount;
@@ -79,7 +75,7 @@ internal static class WorkflowActivationStore
     internal static void RecordCursorCasMissFallback() => Interlocked.Increment(ref cursorCasMissFallbackCount);
 
     internal static void StageResidentContinuation(
-        IDocumentStore? store,
+        DurableRecordStore? store,
         Guid invocationId,
         ResidentContinuationSnapshot snapshot)
     {
@@ -97,7 +93,7 @@ internal static class WorkflowActivationStore
         map[invocationId] = snapshot;
     }
 
-    internal static bool IsResidentContinuationVisitElided(IDocumentStore? store, Guid invocationId) =>
+    internal static bool IsResidentContinuationVisitElided(DurableRecordStore? store, Guid invocationId) =>
         store is not null &&
         invocationId != Guid.Empty &&
         ResidentContinuations.TryGetValue(store, out var map) &&
@@ -105,7 +101,7 @@ internal static class WorkflowActivationStore
         existing.CurrentVisitElided;
 
     internal static bool TryTakeResidentContinuation(
-        IDocumentStore? store,
+        DurableRecordStore? store,
         Guid invocationId,
         out ResidentContinuationSnapshot snapshot)
     {
@@ -121,7 +117,7 @@ internal static class WorkflowActivationStore
         return false;
     }
 
-    internal static void MarkDirectStartVisitElided(IDocumentStore? store, Guid invocationId)
+    internal static void MarkDirectStartVisitElided(DurableRecordStore? store, Guid invocationId)
     {
         if (store is null || invocationId == Guid.Empty)
         {
@@ -137,13 +133,13 @@ internal static class WorkflowActivationStore
         map[invocationId] = 1;
     }
 
-    internal static bool TryConsumeDirectStartVisitElided(IDocumentStore? store, Guid invocationId) =>
+    internal static bool TryConsumeDirectStartVisitElided(DurableRecordStore? store, Guid invocationId) =>
         store is not null &&
         invocationId != Guid.Empty &&
         DirectStartElidedVisits.TryGetValue(store, out var map) &&
         map.TryRemove(invocationId, out _);
 
-    internal static void MarkReconstructedElidedVisit(IDocumentStore? store, Guid invocationId)
+    internal static void MarkReconstructedElidedVisit(DurableRecordStore? store, Guid invocationId)
     {
         if (store is null || invocationId == Guid.Empty)
         {
@@ -159,80 +155,24 @@ internal static class WorkflowActivationStore
         map[invocationId] = 1;
     }
 
-    internal static bool TryConsumeReconstructedElidedVisit(IDocumentStore? store, Guid invocationId) =>
+    internal static bool TryConsumeReconstructedElidedVisit(DurableRecordStore? store, Guid invocationId) =>
         store is not null &&
         invocationId != Guid.Empty &&
         ReconstructedElidedVisits.TryGetValue(store, out var map) &&
         map.TryRemove(invocationId, out _);
 
     internal static bool IsCursorTableReady(NpgsqlDataSource dataSource, string schema) =>
-        CursorTablesReady.TryGetValue(dataSource, out var schemas) && schemas.ContainsKey(schema);
+        dataSource is not null && !string.IsNullOrEmpty(schema);
 
-    internal static bool IsCursorTableReady(IDocumentStore? store) =>
-        store is not null && ReadyDocumentStores.TryGetValue(store, out _);
+    internal static bool IsCursorTableReady(DurableRecordStore? store) =>
+        store is not null && !string.IsNullOrEmpty(store.SchemaName) && store.TestOverride is null;
 
-    internal static void MarkCursorTableReady(NpgsqlDataSource dataSource, IDocumentStore? store, string schema)
-    {
-        CursorTablesReady
-            .GetValue(dataSource, static _ => new ConcurrentDictionary<string, byte>(StringComparer.Ordinal))
-            .TryAdd(schema, 1);
-        if (store is not null)
-        {
-            ReadyDocumentStores.GetValue(store, static _ => new object());
-        }
-    }
-
-    internal static ValueTask<bool> EnsureCursorTableReadyAsync(
-        NpgsqlDataSource? dataSource,
-        IDocumentStore? store,
-        NpgsqlConnection connection,
-        NpgsqlTransaction? transaction,
+    internal static ValueTask<bool> EnsureCarrierCursorReadyAsync(
+        NpgsqlDataSource dataSource,
+        NpgsqlTransaction transaction,
         string schema,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrEmpty(schema))
-        {
-            return ValueTask.FromResult(false);
-        }
-
-        if ((dataSource is not null && IsCursorTableReady(dataSource, schema)) || IsCursorTableReady(store))
-        {
-            if (store?.Options is { } storeOptions && string.Equals(storeOptions.DatabaseSchemaName, schema, StringComparison.Ordinal))
-            {
-                ReadyDocumentStores.GetValue(store, static _ => new object());
-            }
-
-            return ValueTask.FromResult(true);
-        }
-
-        return ProbeCursorTableCoreAsync(dataSource, store, connection, transaction, schema, cancellationToken);
-    }
-
-    private static async ValueTask<bool> ProbeCursorTableCoreAsync(
-        NpgsqlDataSource? dataSource,
-        IDocumentStore? store,
-        NpgsqlConnection connection,
-        NpgsqlTransaction? transaction,
-        string schema,
-        CancellationToken cancellationToken)
-    {
-        await using var cmd = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection, transaction);
-        cmd.Parameters.AddWithValue($"{schema}.workflow_run_cursor");
-        bool exists = await cmd.ExecuteScalarAsync(cancellationToken) is true;
-        if (exists)
-        {
-            if (dataSource is not null)
-            {
-                MarkCursorTableReady(dataSource, store, schema);
-            }
-            else if (store is not null)
-            {
-                ReadyDocumentStores.GetValue(store, static _ => new object());
-            }
-        }
-
-        return exists;
-    }
+        CancellationToken cancellationToken) =>
+        ValueTask.FromResult(dataSource is not null && transaction is not null && !string.IsNullOrEmpty(schema) && !cancellationToken.IsCancellationRequested);
 
     internal static async Task<HashSet<Guid>> TryApplyFencedCursorBatchAsync(
         NpgsqlTransaction transaction,
@@ -247,125 +187,58 @@ internal static class WorkflowActivationStore
         }
 
         int count = entries.Count;
-        var ids = new Guid[count];
+        var recordIds = new string[count];
         var gens = new long[count];
         var expectedRevs = new long[count];
         var nextRevs = new long[count];
-        var states = new string[count];
-        var currentInvocations = new Guid?[count];
-        var nextNodes = new string?[count];
-        var cursorIds = new Guid?[count];
-        var loopJsons = new string?[count];
+        var payloads = new string[count];
 
         for (int i = 0; i < count; i++)
         {
             var e = entries[i];
-            var doc = e.AdvancedRun;
-            ids[i] = e.RunId;
+            recordIds[i] = e.RunId.ToString("N", CultureInfo.InvariantCulture);
             gens[i] = e.ExpectedGeneration;
             expectedRevs[i] = e.ExpectedRevision;
-            nextRevs[i] = doc.Revision;
-            states[i] = doc.State.GetRawText();
-            currentInvocations[i] = doc.CurrentInvocation;
-            nextNodes[i] = doc.NextNode;
-            cursorIds[i] = doc.CursorId;
-            loopJsons[i] = doc.LoopIterations.IsEmpty ? null : JsonSerializer.Serialize(doc.LoopIterations);
+            nextRevs[i] = e.AdvancedRun.Revision;
+            payloads[i] = JsonSerializer.Serialize(e.AdvancedRun, DurableDefaultJsonContext.Default.WorkflowRunDocument);
         }
 
-        await using var batch = new NpgsqlBatch(transaction.Connection, transaction);
-        batch.BatchCommands.Add(new NpgsqlBatchCommand("SET LOCAL enable_seqscan = off;"));
-        batch.BatchCommands.Add(new NpgsqlBatchCommand("SET LOCAL jit = off;"));
-        var cmd = new NpgsqlBatchCommand(
-            $"""
-             UPDATE {schema}.workflow_run_cursor AS c
-             SET generation = u.gen,
-                 revision = u.next_rev,
-                 state = u.state::jsonb,
-                 current_invocation = u.cur_inv,
-                 next_node = u.next_node,
-                 cursor_id = u.cur_id,
-                 loop_iterations = u.loops::jsonb
-             FROM unnest($1::uuid[], $2::bigint[], $3::bigint[], $4::bigint[], $5::text[], $6::uuid[], $7::text[], $8::uuid[], $9::text[])
-                 AS u(id, gen, expected_rev, next_rev, state, cur_inv, next_node, cur_id, loops)
-             WHERE c.id = u.id
-               AND c.generation = u.gen
-               AND c.revision = u.expected_rev
-             RETURNING c.id
-             """);
-        cmd.Parameters.AddWithValue(ids);
+        await using var cmd = new NpgsqlCommand(
+            """
+            UPDATE bifrost_allocation.coordinator_record AS c
+            SET sequence = u.next_rev,
+                payload = u.payload::jsonb,
+                updated_at = clock_timestamp()
+            FROM unnest($2::text[], $3::bigint[], $4::bigint[], $5::bigint[], $6::text[])
+                AS u(record_id, gen, expected_rev, next_rev, payload)
+            WHERE c.service_schema = $1
+              AND c.record_kind = 'run'
+              AND c.record_id = u.record_id
+              AND c.sequence = u.expected_rev
+              AND (c.payload->'Run'->>'Generation')::bigint = u.gen
+            RETURNING c.run_id
+            """,
+            transaction.Connection,
+            transaction);
+        cmd.Parameters.AddWithValue(schema);
+        cmd.Parameters.AddWithValue(recordIds);
         cmd.Parameters.AddWithValue(gens);
         cmd.Parameters.AddWithValue(expectedRevs);
         cmd.Parameters.AddWithValue(nextRevs);
-        cmd.Parameters.AddWithValue(states);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = currentInvocations });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = nextNodes });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = cursorIds });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = loopJsons });
-        batch.BatchCommands.Add(cmd);
+        cmd.Parameters.AddWithValue(payloads);
 
-        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
-        do
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            while (await reader.ReadAsync(cancellationToken))
+            if (!await reader.IsDBNullAsync(0, cancellationToken))
             {
                 confirmed.Add(reader.GetGuid(0));
             }
         }
-        while (await reader.NextResultAsync(cancellationToken));
 
         return confirmed;
     }
 
-    internal static ValueTask<bool> EnsureCarrierCursorReadyAsync(
-        NpgsqlDataSource dataSource,
-        NpgsqlTransaction transaction,
-        string schema,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrEmpty(schema))
-        {
-            return ValueTask.FromResult(false);
-        }
-
-        if (CarrierCursorSchemas.TryGetValue(dataSource, out var known) && known.TryGetValue(schema, out bool ready) && ready)
-        {
-            return ValueTask.FromResult(true);
-        }
-
-        return ProbeCarrierCursorAsync(dataSource, transaction, schema, cancellationToken);
-    }
-
-    private static async ValueTask<bool> ProbeCarrierCursorAsync(
-        NpgsqlDataSource dataSource,
-        NpgsqlTransaction transaction,
-        string schema,
-        CancellationToken cancellationToken)
-    {
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT count(*) = 6
-            FROM pg_catalog.pg_attribute
-            WHERE attrelid = to_regclass($1)
-              AND NOT attisdropped
-              AND attname IN ('carrier_work_id', 'step_work_id', 'step_payload', 'step_operation_key', 'step_deadline', 'step_attempt')
-            """,
-            transaction.Connection,
-            transaction);
-        cmd.Parameters.AddWithValue($"{schema}.workflow_run_cursor");
-        bool ready = await cmd.ExecuteScalarAsync(cancellationToken) is true;
-        if (ready)
-        {
-            CarrierCursorSchemas.GetValue(dataSource, static _ => new ConcurrentDictionary<string, bool>(StringComparer.Ordinal))[schema] = true;
-        }
-
-        return ready;
-    }
-
-    /// <summary>
-    /// Advances each carried run's cursor in one statement and returns the runs it moved. A run moves only when its cursor
-    /// is still at the expected generation and revision, its scope generation is locked and still current, and the carrier
-    /// row is locked and still open under the caller's unexpired lease, so a superseded run or a reclaimed lease refuses the hand-off.
-    /// </summary>
     internal static async Task<HashSet<Guid>> TryApplyCarriedCursorBatchAsync(
         NpgsqlTransaction transaction,
         string schema,
@@ -379,162 +252,185 @@ internal static class WorkflowActivationStore
         }
 
         int count = entries.Count;
-        var ids = new Guid[count];
+        var runIds = new Guid[count];
+        var recordIds = new string[count];
         var tenants = new string[count];
         var scopes = new string[count];
         var gens = new long[count];
         var expectedRevs = new long[count];
         var nextRevs = new long[count];
-        var states = new string[count];
-        var currentInvocations = new Guid?[count];
-        var nextNodes = new string?[count];
-        var cursorIds = new Guid?[count];
-        var loopJsons = new string?[count];
+        var runPayloads = new string[count];
         var carrierWorkIds = new Guid[count];
         var leaseIds = new Guid[count];
-        var stepWorkIds = new Guid?[count];
-        var stepPayloads = new string?[count];
-        var stepOperationKeys = new string?[count];
-        var stepDeadlines = new DateTimeOffset?[count];
+        var carrierPayloads = new string[count];
 
         for (int i = 0; i < count; i++)
         {
             var e = entries[i];
             var doc = e.AdvancedRun;
-            ids[i] = e.RunId;
+            runIds[i] = e.RunId;
+            recordIds[i] = e.RunId.ToString("N", CultureInfo.InvariantCulture);
             tenants[i] = e.Tenant;
             scopes[i] = e.Scope;
             gens[i] = e.ExpectedGeneration;
             expectedRevs[i] = e.ExpectedRevision;
             nextRevs[i] = doc.Revision;
-            states[i] = doc.State.GetRawText();
-            currentInvocations[i] = doc.CurrentInvocation;
-            nextNodes[i] = doc.NextNode;
-            cursorIds[i] = doc.CursorId;
-            loopJsons[i] = doc.LoopIterations.IsEmpty ? null : JsonSerializer.Serialize(doc.LoopIterations);
+            runPayloads[i] = JsonSerializer.Serialize(doc, DurableDefaultJsonContext.Default.WorkflowRunDocument);
             carrierWorkIds[i] = e.CarrierWorkId;
             leaseIds[i] = e.LeaseId;
-            stepWorkIds[i] = e.StepWorkId;
-            stepPayloads[i] = e.StepPayload;
-            stepOperationKeys[i] = e.StepOperationKey;
-            stepDeadlines[i] = e.StepDeadline;
+            var carrierRecord = new CarrierCursorRecord(
+                e.ExpectedGeneration,
+                doc.CurrentInvocation,
+                e.CarrierWorkId,
+                e.StepWorkId,
+                e.StepPayload,
+                e.StepOperationKey,
+                e.StepDeadline);
+            carrierPayloads[i] = JsonSerializer.Serialize(carrierRecord, DurableDefaultJsonContext.Default.CarrierCursorRecord);
         }
 
-        await using var batch = new NpgsqlBatch(transaction.Connection, transaction);
-        batch.BatchCommands.Add(new NpgsqlBatchCommand("SELECT set_config('enable_seqscan', 'off', true), set_config('jit', 'off', true)"));
-        var cmd = new NpgsqlBatchCommand(
-            $"""
-             WITH input AS (
-                 SELECT u.id, u.tenant, u.scope, u.gen, u.expected_rev, u.next_rev, u.state, u.cur_inv, u.next_node,
-                        u.cur_id, u.loops, u.carrier_work, u.lease_id, u.step_work, u.step_payload, u.step_op, u.step_deadline
-                 FROM unnest($1::uuid[], $2::text[], $3::text[], $4::bigint[], $5::bigint[], $6::bigint[], $7::text[], $8::uuid[],
-                             $9::text[], $10::uuid[], $11::text[], $12::uuid[], $13::uuid[], $14::uuid[], $15::text[], $16::text[],
-                             $17::timestamptz[])
-                     AS u(id, tenant, scope, gen, expected_rev, next_rev, state, cur_inv, next_node, cur_id, loops, carrier_work,
-                          lease_id, step_work, step_payload, step_op, step_deadline)
-             ),
-             locked_gen AS MATERIALIZED (
-                 SELECT g.tenant, g.scope, g.generation
-                 FROM bifrost_allocation.generation AS g
-                 JOIN (SELECT DISTINCT inp.tenant, inp.scope FROM input AS inp) AS dg
-                   ON g.tenant = dg.tenant AND g.scope = dg.scope
-                 ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
-                 FOR SHARE OF g
-             ),
-             locked_intent AS MATERIALIZED (
-                 SELECT i.tenant, i.work_id, i.outcome_kind, i.lease_id, i.lease_expires_at
-                 FROM bifrost_allocation.intent AS i
-                 JOIN (
-                     SELECT DISTINCT inp.tenant, inp.carrier_work
-                     FROM input AS inp
-                     JOIN locked_gen AS lg
-                       ON lg.tenant = inp.tenant
-                      AND lg.scope = inp.scope
-                      AND lg.generation = inp.gen
-                 ) AS di
-                   ON i.tenant = di.tenant AND i.work_id = di.carrier_work
-                 ORDER BY i.tenant COLLATE "C", i.work_id
-                 FOR SHARE OF i
-             )
-             UPDATE {schema}.workflow_run_cursor AS c
-             SET revision = u.next_rev,
-                 state = u.state::jsonb,
-                 current_invocation = u.cur_inv,
-                 next_node = u.next_node,
-                 cursor_id = u.cur_id,
-                 loop_iterations = u.loops::jsonb,
-                 carrier_work_id = u.carrier_work,
-                 step_work_id = u.step_work,
-                 step_payload = u.step_payload,
-                 step_operation_key = u.step_op,
-                 step_deadline = u.step_deadline,
-                 step_attempt = 0
-             FROM input AS u
-             JOIN locked_gen AS lg
-               ON lg.tenant = u.tenant
-              AND lg.scope = u.scope
-              AND lg.generation = u.gen
-             JOIN locked_intent AS li
-               ON li.tenant = u.tenant
-              AND li.work_id = u.carrier_work
-              AND li.outcome_kind IS NULL
-              AND li.lease_id = u.lease_id
-              AND li.lease_expires_at > clock_timestamp()
-             WHERE c.id = u.id
-               AND c.generation = u.gen
-               AND c.revision = u.expected_rev
-             RETURNING c.id
-             """);
-        cmd.Parameters.AddWithValue(ids);
+        await using var cmd = new NpgsqlCommand(
+            """
+            WITH input AS (
+                SELECT u.run_id, u.record_id, u.tenant, u.scope, u.gen, u.expected_rev, u.next_rev,
+                       u.run_payload, u.carrier_work, u.lease_id, u.carrier_payload
+                FROM unnest($2::uuid[], $3::text[], $4::text[], $5::text[], $6::bigint[], $7::bigint[], $8::bigint[],
+                            $9::text[], $10::uuid[], $11::uuid[], $12::text[])
+                    AS u(run_id, record_id, tenant, scope, gen, expected_rev, next_rev, run_payload, carrier_work, lease_id, carrier_payload)
+            ),
+            locked_gen AS MATERIALIZED (
+                SELECT g.tenant, g.scope, g.generation
+                FROM bifrost_allocation.generation AS g
+                JOIN (SELECT DISTINCT inp.tenant, inp.scope FROM input AS inp) AS dg
+                  ON g.tenant = dg.tenant AND g.scope = dg.scope
+                ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
+                FOR SHARE OF g
+            ),
+            locked_intent AS MATERIALIZED (
+                SELECT i.tenant, i.work_id, i.outcome_kind, i.lease_id, i.lease_expires_at
+                FROM bifrost_allocation.intent AS i
+                JOIN (
+                    SELECT DISTINCT inp.tenant, inp.carrier_work
+                    FROM input AS inp
+                    JOIN locked_gen AS lg
+                      ON lg.tenant = inp.tenant
+                     AND lg.scope = inp.scope
+                     AND lg.generation = inp.gen
+                ) AS di
+                  ON i.tenant = di.tenant AND i.work_id = di.carrier_work
+                ORDER BY i.tenant COLLATE "C", i.work_id
+                FOR SHARE OF i
+            ),
+            moved AS MATERIALIZED (
+                UPDATE bifrost_allocation.coordinator_record AS c
+                SET sequence = u.next_rev,
+                    payload = u.run_payload::jsonb,
+                    updated_at = clock_timestamp()
+                FROM input AS u
+                JOIN locked_gen AS lg
+                  ON lg.tenant = u.tenant
+                 AND lg.scope = u.scope
+                 AND lg.generation = u.gen
+                JOIN locked_intent AS li
+                  ON li.tenant = u.tenant
+                 AND li.work_id = u.carrier_work
+                 AND li.outcome_kind IS NULL
+                 AND li.lease_id = u.lease_id
+                 AND li.lease_expires_at > clock_timestamp()
+                WHERE c.service_schema = $1
+                  AND c.record_kind = 'run'
+                  AND c.record_id = u.record_id
+                  AND c.sequence = u.expected_rev
+                  AND (c.payload->'Run'->>'Generation')::bigint = u.gen
+                RETURNING u.run_id, u.record_id, u.tenant, u.scope, u.carrier_payload
+            ),
+            upsert_carrier AS (
+                INSERT INTO bifrost_allocation.coordinator_record
+                    (service_schema, record_kind, record_id, tenant, scope, run_id, sequence, payload, updated_at)
+                SELECT $1, 'carrier', m.record_id, m.tenant, m.scope, m.run_id, 0, m.carrier_payload::jsonb, clock_timestamp()
+                FROM moved AS m
+                ON CONFLICT (service_schema, record_kind, record_id) DO UPDATE
+                SET tenant = EXCLUDED.tenant,
+                    scope = EXCLUDED.scope,
+                    run_id = EXCLUDED.run_id,
+                    sequence = 0,
+                    payload = EXCLUDED.payload,
+                    updated_at = clock_timestamp()
+            )
+            SELECT m.run_id
+            FROM moved AS m
+            """,
+            transaction.Connection,
+            transaction);
+        cmd.Parameters.AddWithValue(schema);
+        cmd.Parameters.AddWithValue(runIds);
+        cmd.Parameters.AddWithValue(recordIds);
         cmd.Parameters.AddWithValue(tenants);
         cmd.Parameters.AddWithValue(scopes);
         cmd.Parameters.AddWithValue(gens);
         cmd.Parameters.AddWithValue(expectedRevs);
         cmd.Parameters.AddWithValue(nextRevs);
-        cmd.Parameters.AddWithValue(states);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = currentInvocations });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = nextNodes });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = cursorIds });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = loopJsons });
+        cmd.Parameters.AddWithValue(runPayloads);
         cmd.Parameters.AddWithValue(carrierWorkIds);
         cmd.Parameters.AddWithValue(leaseIds);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = stepWorkIds });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = stepPayloads });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = stepOperationKeys });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, Value = stepDeadlines });
-        batch.BatchCommands.Add(cmd);
+        cmd.Parameters.AddWithValue(carrierPayloads);
 
-        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
-        do
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                if (reader.GetFieldType(0) == typeof(Guid))
-                {
-                    confirmed.Add(reader.GetGuid(0));
-                }
-            }
+            confirmed.Add(reader.GetGuid(0));
         }
-        while (await reader.NextResultAsync(cancellationToken));
 
         return confirmed;
+    }
+
+    internal static async Task<int?> TryAdvanceCarrierStepAttemptAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        string schema,
+        Guid runId,
+        Guid currentInvocationId,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(schema))
+        {
+            return null;
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            UPDATE bifrost_allocation.coordinator_record
+            SET sequence = COALESCE(sequence, 0) + 1,
+                updated_at = clock_timestamp()
+            WHERE service_schema = $1
+              AND record_kind = 'carrier'
+              AND record_id = $2
+              AND payload->>'CurrentInvocation' = $3
+            RETURNING sequence::int
+            """,
+            connection,
+            transaction);
+        cmd.Parameters.AddWithValue(schema);
+        cmd.Parameters.AddWithValue(runId.ToString("N", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue(currentInvocationId.ToString("D", CultureInfo.InvariantCulture));
+        return await cmd.ExecuteScalarAsync(cancellationToken) is int stepAttempt ? stepAttempt : null;
     }
 
     internal static async ValueTask EnsureActivationRecordedAsync(
         WorkflowTransactionContext context,
         NpgsqlDataSource dataSource,
-        IDocumentStore? store,
+        DurableRecordStore? store,
         ActivationManifest manifest,
         CancellationToken cancellationToken)
     {
         string activationId = manifest.Identity;
-        if (store?.Options is not { } storeOptions)
+        if (store is null || string.IsNullOrEmpty(store.SchemaName) || store.TestOverride is not null)
         {
             context.Documents.Store(new WorkflowActivationDocument(activationId, manifest.GraphDigest, manifest.Service, manifest.CanonicalJson));
             return;
         }
 
-        string schema = storeOptions.DatabaseSchemaName;
+        string schema = store.SchemaName;
         var map = Confirmed.GetValue(dataSource, static _ => new ConcurrentDictionary<(string Schema, string ActivationId), byte>());
         if (map.ContainsKey((schema, activationId)))
         {
@@ -542,19 +438,19 @@ internal static class WorkflowActivationStore
         }
 
         var doc = new WorkflowActivationDocument(activationId, manifest.GraphDigest, manifest.Service, manifest.CanonicalJson);
-        string json = storeOptions.Serializer().ToJson(doc);
+        string json = JsonSerializer.Serialize(doc, DurableDefaultJsonContext.Default.WorkflowActivationDocument);
         await using var cmd = new NpgsqlCommand(
-            $"""
-             INSERT INTO {schema}.mt_doc_workflowactivationdocument (id, data, "mt_version", "mt_dotnet_type", "mt_last_modified")
-             VALUES ($1, $2::jsonb, $3, $4, transaction_timestamp())
-             ON CONFLICT (id) DO NOTHING
-             """,
+            """
+            INSERT INTO bifrost_allocation.coordinator_record
+                (service_schema, record_kind, record_id, payload, updated_at)
+            VALUES ($1, 'activation', $2, $3::jsonb, clock_timestamp())
+            ON CONFLICT (service_schema, record_kind, record_id) DO NOTHING
+            """,
             context.Transaction.Connection,
             context.Transaction);
+        cmd.Parameters.AddWithValue(schema);
         cmd.Parameters.AddWithValue(activationId);
         cmd.Parameters.AddWithValue(json);
-        cmd.Parameters.AddWithValue(Guid.CreateVersion7());
-        cmd.Parameters.AddWithValue(ActivationDotNetType);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
         context.StageActivationConfirmed(dataSource, schema, activationId);
     }
@@ -567,210 +463,77 @@ internal static class WorkflowActivationStore
 
     internal static async Task PreseedCatalogAsync(
         NpgsqlDataSource dataSource,
-        IDocumentStore store,
+        DurableRecordStore store,
         WorkflowActivationCatalog? catalog,
         CancellationToken cancellationToken)
     {
-        string schema = store.Options.DatabaseSchemaName;
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using (var tune = new NpgsqlCommand(
-            $"""
-             CREATE SCHEMA IF NOT EXISTS {schema};
-             ALTER TABLE IF EXISTS {schema}.mt_doc_workflowrundocument SET (fillfactor = 45);
-             CREATE TABLE IF NOT EXISTS {schema}.workflow_run_cursor (
-                 id uuid PRIMARY KEY,
-                 generation bigint NOT NULL DEFAULT 1,
-                 revision bigint NOT NULL,
-                 state jsonb NOT NULL,
-                 current_invocation uuid NULL,
-                 next_node text NULL,
-                 cursor_id uuid NULL,
-                 loop_iterations jsonb NULL
-             ) WITH (fillfactor = 45);
-             ALTER TABLE {schema}.workflow_run_cursor
-                 ADD COLUMN IF NOT EXISTS generation bigint NOT NULL DEFAULT 1,
-                 ADD COLUMN IF NOT EXISTS carrier_work_id uuid NULL,
-                 ADD COLUMN IF NOT EXISTS step_work_id uuid NULL,
-                 ADD COLUMN IF NOT EXISTS step_payload text NULL,
-                 ADD COLUMN IF NOT EXISTS step_operation_key text NULL,
-                 ADD COLUMN IF NOT EXISTS step_deadline timestamptz NULL,
-                 ADD COLUMN IF NOT EXISTS step_attempt integer NOT NULL DEFAULT 0;
-             """,
-            connection))
-        {
-            await tune.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        MarkCursorTableReady(dataSource, store, schema);
-        CarrierCursorSchemas.GetValue(dataSource, static _ => new ConcurrentDictionary<string, bool>(StringComparer.Ordinal))[schema] = true;
-
-        if (catalog is null)
+        if (catalog is null || string.IsNullOrEmpty(store.SchemaName))
         {
             return;
         }
 
-        await using (var checkActivationTable = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection))
+        string schema = store.SchemaName;
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using (var checkTable = new NpgsqlCommand("SELECT to_regclass('bifrost_allocation.coordinator_record') IS NOT NULL", connection))
         {
-            checkActivationTable.Parameters.AddWithValue($"{schema}.mt_doc_workflowactivationdocument");
-            if (await checkActivationTable.ExecuteScalarAsync(cancellationToken) is not true)
+            if (await checkTable.ExecuteScalarAsync(cancellationToken) is not true)
             {
                 return;
             }
         }
 
-        var serializer = store.Options.Serializer();
         foreach (var activation in catalog.Activations)
         {
             var manifest = activation.Manifest;
             string activationId = manifest.Identity;
             var doc = new WorkflowActivationDocument(activationId, manifest.GraphDigest, manifest.Service, manifest.CanonicalJson);
+            string json = JsonSerializer.Serialize(doc, DurableDefaultJsonContext.Default.WorkflowActivationDocument);
             await using var cmd = new NpgsqlCommand(
-                $"""
-                 INSERT INTO {schema}.mt_doc_workflowactivationdocument (id, data, "mt_version", "mt_dotnet_type", "mt_last_modified")
-                 VALUES ($1, $2::jsonb, $3, $4, transaction_timestamp())
-                 ON CONFLICT (id) DO NOTHING
-                 """,
+                """
+                INSERT INTO bifrost_allocation.coordinator_record
+                    (service_schema, record_kind, record_id, payload, updated_at)
+                VALUES ($1, 'activation', $2, $3::jsonb, clock_timestamp())
+                ON CONFLICT (service_schema, record_kind, record_id) DO NOTHING
+                """,
                 connection);
+            cmd.Parameters.AddWithValue(schema);
             cmd.Parameters.AddWithValue(activationId);
-            cmd.Parameters.AddWithValue(serializer.ToJson(doc));
-            cmd.Parameters.AddWithValue(Guid.CreateVersion7());
-            cmd.Parameters.AddWithValue(ActivationDotNetType);
+            cmd.Parameters.AddWithValue(json);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
             MarkConfirmed(dataSource, schema, activationId);
         }
     }
 
-    internal static ValueTask<WorkflowRunDocument?> LoadRunWithCursorAsync(
+    internal static async ValueTask<WorkflowRunDocument?> LoadRunWithCursorAsync(
         WorkflowTransactionContext context,
         Guid runId,
         CancellationToken cancellationToken)
     {
-        var store = context.Documents.DocumentStore;
-        return LoadRunWithCursorCoreAsync(
-            context,
-            dataSource: null,
-            store,
-            store?.Options?.DatabaseSchemaName ?? string.Empty,
-            runId,
-            cancellationToken);
+        Interlocked.Increment(ref loadRunsWithCursorSelectCount);
+        return await context.Documents.LoadAsync<WorkflowRunDocument>(runId, cancellationToken);
     }
 
     internal static ValueTask<WorkflowRunDocument?> LoadRunWithCursorAsync(
         WorkflowTransactionContext context,
         NpgsqlDataSource dataSource,
-        IDocumentStore? store,
+        DurableRecordStore? store,
         Guid runId,
         CancellationToken cancellationToken)
     {
-        string? schema = store?.Options?.DatabaseSchemaName;
-        return LoadRunWithCursorCoreAsync(
-            context,
-            dataSource,
-            store,
-            schema ?? string.Empty,
-            runId,
-            cancellationToken);
-    }
-
-    private static async ValueTask<WorkflowRunDocument?> LoadRunWithCursorCoreAsync(
-        WorkflowTransactionContext context,
-        NpgsqlDataSource? dataSource,
-        IDocumentStore? store,
-        string schema,
-        Guid runId,
-        CancellationToken cancellationToken)
-    {
-        Interlocked.Increment(ref loadRunsWithCursorSelectCount);
-        var doc = await context.Documents.LoadAsync<WorkflowRunDocument>(runId, cancellationToken);
-        if (doc is null)
-        {
-            return null;
-        }
-
-        return await OverlayRunCursorOnConnectionAsync(
-            dataSource,
-            store,
-            context.Transaction.Connection!,
-            context.Transaction,
-            schema,
-            doc,
-            cancellationToken);
-    }
-
-    internal static ValueTask<WorkflowRunDocument> OverlayRunCursorOnConnectionAsync(
-        NpgsqlDataSource? dataSource,
-        IDocumentStore? store,
-        NpgsqlConnection connection,
-        NpgsqlTransaction? transaction,
-        WorkflowRunDocument doc,
-        CancellationToken cancellationToken) =>
-        OverlayRunCursorOnConnectionAsync(
-            dataSource,
-            store,
-            connection,
-            transaction,
-            store?.Options?.DatabaseSchemaName ?? string.Empty,
-            doc,
-            cancellationToken);
-
-    private static async ValueTask<WorkflowRunDocument> OverlayRunCursorOnConnectionAsync(
-        NpgsqlDataSource? dataSource,
-        IDocumentStore? store,
-        NpgsqlConnection connection,
-        NpgsqlTransaction? transaction,
-        string schema,
-        WorkflowRunDocument doc,
-        CancellationToken cancellationToken)
-    {
-        if (doc.TerminalOutcome is not null || string.IsNullOrEmpty(schema))
-        {
-            return doc;
-        }
-
-        bool cursorTableReady = await EnsureCursorTableReadyAsync(
-            dataSource,
-            store,
-            connection,
-            transaction,
-            schema,
-            cancellationToken);
-        if (!cursorTableReady)
-        {
-            return doc;
-        }
-
-        await using var cmd = new NpgsqlCommand(
-            $"""
-             SELECT revision, state::text, current_invocation, next_node, cursor_id, loop_iterations::text
-             FROM {schema}.workflow_run_cursor
-             WHERE id = $1 AND generation = $2
-             """,
-            connection,
-            transaction);
-        cmd.Parameters.AddWithValue(doc.Id);
-        cmd.Parameters.AddWithValue(doc.Run.Generation);
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            return doc;
-        }
-
-        long cursorRevision = reader.GetInt64(0);
-        if (cursorRevision <= doc.Revision)
-        {
-            return doc;
-        }
-
-        return ApplyCursorRow(doc, cursorRevision, reader, 1);
+        _ = dataSource;
+        _ = store;
+        return LoadRunWithCursorAsync(context, runId, cancellationToken);
     }
 
     internal static async Task<Dictionary<Guid, WorkflowRunDocument>> LoadRunsWithCursorBatchAsync(
         WorkflowTransactionContext context,
         NpgsqlDataSource dataSource,
-        IDocumentStore store,
+        DurableRecordStore store,
         IReadOnlyCollection<Guid> runIds,
         CancellationToken cancellationToken)
     {
+        _ = dataSource;
+        _ = store;
         if (runIds.Count > 0)
         {
             Interlocked.Increment(ref loadRunsWithCursorSelectCount);
@@ -787,111 +550,21 @@ internal static class WorkflowActivationStore
         }
         else if (runIds.Count > 1)
         {
-            var loadedRuns = await context.Documents.LoadManyAsync<WorkflowRunDocument>(cancellationToken, runIds);
+            var loadedRuns = await context.Documents.LoadManyAsync<WorkflowRunDocument>(runIds, cancellationToken);
             foreach (var runDoc in loadedRuns)
             {
                 runById[runDoc.Id] = runDoc;
             }
         }
 
-        string? schema = store?.Options?.DatabaseSchemaName;
-        if (runById.Count == 0 || schema is null)
-        {
-            return runById;
-        }
-
-        if (!await EnsureCursorTableReadyAsync(dataSource, store, context.Transaction.Connection!, context.Transaction, schema, cancellationToken))
-        {
-            return runById;
-        }
-
-        var ids = runById.Keys.ToArray();
-        await using var cmd = new NpgsqlCommand(
-            $"""
-             SELECT id, generation, revision, state::text, current_invocation, next_node, cursor_id, loop_iterations::text
-             FROM {schema}.workflow_run_cursor
-             WHERE id = ANY($1)
-             """,
-            context.Transaction.Connection,
-            context.Transaction);
-        cmd.Parameters.AddWithValue(ids);
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            Guid id = reader.GetGuid(0);
-            long cursorGeneration = reader.GetInt64(1);
-            long cursorRevision = reader.GetInt64(2);
-            if (runById.TryGetValue(id, out var existing) &&
-                existing.TerminalOutcome is null &&
-                existing.Run.Generation == cursorGeneration &&
-                cursorRevision > existing.Revision)
-            {
-                runById[id] = ApplyCursorRow(existing, cursorRevision, reader, 3);
-            }
-        }
-
         return runById;
     }
 
-    internal static async Task OverlayOpenRunCursorsAsync(
-        NpgsqlDataSource dataSource,
-        string schema,
-        List<WorkflowRunDocument> runs,
-        CancellationToken cancellationToken)
-    {
-        if (runs.Count == 0)
-        {
-            return;
-        }
-
-        var openIndicesById = new Dictionary<Guid, int>();
-        for (int i = 0; i < runs.Count; i++)
-        {
-            if (runs[i].TerminalOutcome is null)
-            {
-                openIndicesById[runs[i].Id] = i;
-            }
-        }
-
-        if (openIndicesById.Count == 0)
-        {
-            return;
-        }
-
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        if (!await EnsureCursorTableReadyAsync(dataSource, store: null, connection, transaction: null, schema, cancellationToken))
-        {
-            return;
-        }
-
-        await using var cmd = new NpgsqlCommand(
-            $"""
-             SELECT id, generation, revision, state::text, current_invocation, next_node, cursor_id, loop_iterations::text
-             FROM {schema}.workflow_run_cursor
-             WHERE id = ANY($1)
-             """,
-            connection);
-        cmd.Parameters.AddWithValue(openIndicesById.Keys.ToArray());
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            Guid id = reader.GetGuid(0);
-            long cursorGeneration = reader.GetInt64(1);
-            long cursorRevision = reader.GetInt64(2);
-            if (openIndicesById.TryGetValue(id, out int idx) &&
-                runs[idx].Run.Generation == cursorGeneration &&
-                cursorRevision > runs[idx].Revision)
-            {
-                runs[idx] = ApplyCursorRow(runs[idx], cursorRevision, reader, 3);
-            }
-        }
-    }
-
-    /// <remarks>An expired carrier may belong to a settled run or a later step. The cursor distinguishes those cases.</remarks>
+    /// <remarks>An expired carrier may belong to a settled run or a later step. The carrier record distinguishes those cases.</remarks>
     internal static async Task<(WorkflowVisitDocument? Visit, AllocatorCarrier? Carrier, bool RunSettled)> TryReconstructDirectVisitAsync(
         NpgsqlDataSource dataSource,
         NpgsqlTransaction transaction,
-        IQuerySession query,
+        DurableRecordSession query,
         string schema,
         DispatchAddress address,
         Guid workId,
@@ -900,6 +573,7 @@ internal static class WorkflowActivationStore
         CancellationToken cancellationToken,
         bool carrierOnly = false)
     {
+        _ = dataSource;
         if (catalog is null || routes is null)
         {
             return default;
@@ -945,7 +619,7 @@ internal static class WorkflowActivationStore
             }
         }
 
-        var runs = await query.LoadManyAsync<WorkflowRunDocument>(cancellationToken, candidateRunIds.Distinct());
+        var runs = await query.LoadManyAsync<WorkflowRunDocument>(candidateRunIds.Distinct(), cancellationToken);
         var scopedRuns = new List<WorkflowRunDocument>();
         foreach (var candidateRun in runs)
         {
@@ -966,36 +640,46 @@ internal static class WorkflowActivationStore
         Guid stepInvocation = address.InvocationId;
         Guid stepWorkId = workId;
         AllocatorCarrier? carrier = null;
-        if (await EnsureCursorTableReadyAsync(dataSource, query.DocumentStore, transaction.Connection!, transaction, schema, cancellationToken))
+        if (!string.IsNullOrEmpty(schema))
         {
-            bool carrierColumns = await EnsureCarrierCursorReadyAsync(dataSource, transaction, schema, cancellationToken);
-            await using var cursorCmd = new NpgsqlCommand(
-                carrierColumns
-                    ? $"""
-                       SELECT revision, state::text, current_invocation, next_node, cursor_id, loop_iterations::text,
-                              carrier_work_id, step_work_id, step_payload, step_operation_key, step_deadline, id
-                       FROM {schema}.workflow_run_cursor
-                       WHERE id = ANY($1) AND generation = $2
-                       """
-                    : $"""
-                       SELECT revision, state::text, current_invocation, next_node, cursor_id, loop_iterations::text, id
-                       FROM {schema}.workflow_run_cursor
-                       WHERE id = ANY($1) AND generation = $2
-                       """,
+            string[] runRecordIds = scopedRuns.Select(static run => run.Id.ToString("N", CultureInfo.InvariantCulture)).ToArray();
+            await using var carrierCmd = new NpgsqlCommand(
+                """
+                SELECT run_id, payload::text
+                FROM bifrost_allocation.coordinator_record
+                WHERE service_schema = $1
+                  AND record_kind = 'carrier'
+                  AND record_id = ANY($2::text[])
+                """,
                 transaction.Connection,
                 transaction);
-            cursorCmd.Parameters.AddWithValue(scopedRuns.Select(run => run.Id).ToArray());
-            cursorCmd.Parameters.AddWithValue(address.Generation);
-            await using var cursorReader = await cursorCmd.ExecuteReaderAsync(cancellationToken);
-            while (await cursorReader.ReadAsync(cancellationToken))
+            carrierCmd.Parameters.AddWithValue(schema);
+            carrierCmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = runRecordIds });
+            await using var carrierReader = await carrierCmd.ExecuteReaderAsync(cancellationToken);
+            while (await carrierReader.ReadAsync(cancellationToken))
             {
-                var runId = cursorReader.GetGuid(carrierColumns ? 11 : 6);
-                int index = scopedRuns.FindIndex(run => run.Id == runId);
-                matchedRun = scopedRuns[index];
-                bool carriedByThisRow = carrierColumns &&
-                    !await cursorReader.IsDBNullAsync(6, cancellationToken) &&
-                    cursorReader.GetGuid(6) == workId;
+                if (await carrierReader.IsDBNullAsync(0, cancellationToken))
+                {
+                    continue;
+                }
 
+                Guid runId = carrierReader.GetGuid(0);
+                var carrierRec = JsonSerializer.Deserialize(
+                    carrierReader.GetString(1),
+                    DurableDefaultJsonContext.Default.CarrierCursorRecord);
+                if (carrierRec is null || carrierRec.Generation != address.Generation)
+                {
+                    continue;
+                }
+
+                int index = scopedRuns.FindIndex(run => run.Id == runId);
+                if (index < 0)
+                {
+                    continue;
+                }
+
+                matchedRun = scopedRuns[index];
+                bool carriedByThisRow = carrierRec.CarrierWorkId == workId;
                 if (matchedRun.TerminalOutcome is not null)
                 {
                     if (carriedByThisRow)
@@ -1006,15 +690,6 @@ internal static class WorkflowActivationStore
                     continue;
                 }
 
-                long cursorRev = cursorReader.GetInt64(0);
-                Guid? cursorActiveInvocation = await cursorReader.IsDBNullAsync(2, cancellationToken)
-                    ? null
-                    : cursorReader.GetGuid(2);
-                if (cursorRev > matchedRun.Revision)
-                {
-                    scopedRuns[index] = matchedRun = ApplyCursorRow(matchedRun, cursorRev, cursorReader, 1);
-                }
-
                 if (carriedByThisRow &&
                     matchedRun.CurrentInvocation is null &&
                     matchedRun.NextNode is null)
@@ -1023,20 +698,19 @@ internal static class WorkflowActivationStore
                 }
 
                 if (carriedByThisRow &&
-                    cursorRev >= matchedRun.Revision &&
                     matchedRun.CurrentInvocation is { } current &&
-                    cursorActiveInvocation == current &&
+                    carrierRec.CurrentInvocation == current &&
                     current != address.InvocationId &&
-                    !await cursorReader.IsDBNullAsync(7, cancellationToken) &&
-                    !await cursorReader.IsDBNullAsync(8, cancellationToken) &&
-                    !await cursorReader.IsDBNullAsync(9, cancellationToken) &&
-                    !await cursorReader.IsDBNullAsync(10, cancellationToken))
+                    carrierRec.StepWorkId is { } recordedStepWork &&
+                    carrierRec.StepPayload is { } recordedPayload &&
+                    carrierRec.StepOperationKey is { } recordedOp &&
+                    carrierRec.StepDeadline is { } recordedDeadline)
                 {
                     stepInvocation = current;
-                    stepWorkId = cursorReader.GetGuid(7);
-                    payloadText = cursorReader.GetString(8);
-                    operationKey = cursorReader.GetString(9);
-                    deadline = await cursorReader.GetFieldValueAsync<DateTimeOffset>(10, cancellationToken);
+                    stepWorkId = recordedStepWork;
+                    payloadText = recordedPayload;
+                    operationKey = recordedOp;
+                    deadline = recordedDeadline;
                     carrier = new AllocatorCarrier(address.InvocationId, workId);
                 }
             }
@@ -1096,7 +770,7 @@ internal static class WorkflowActivationStore
     }
 
     internal static async ValueTask<string?> ReadManifestJsonAsync(
-        IQuerySession session,
+        DurableRecordSession session,
         WorkflowRunDocument run,
         WorkflowActivationCatalog? catalog,
         CancellationToken cancellationToken)
@@ -1120,12 +794,8 @@ internal static class WorkflowActivationStore
         return stored?.CanonicalJson;
     }
 
-    /// <summary>
-    /// Compares a repeated start's state with the run's first state. A producer-started run keeps no seed document, so
-    /// its first state is read from the producer delivery that started it, found from <paramref name="service"/>.
-    /// </summary>
     internal static async ValueTask<bool> MatchesInitialStateAsync(
-        IQuerySession session,
+        DurableRecordSession session,
         WorkflowRunDocument existing,
         JsonElement candidateState,
         CancellationToken cancellationToken,
@@ -1204,36 +874,13 @@ internal static class WorkflowActivationStore
 
         return document;
     }
-
-    private static WorkflowRunDocument ApplyCursorRow(
-        WorkflowRunDocument doc,
-        long cursorRevision,
-        NpgsqlDataReader reader,
-        int stateColOffset)
-    {
-        using var parsedState = JsonDocument.Parse(reader.GetString(stateColOffset));
-        JsonElement state = parsedState.RootElement.Clone();
-        Guid? curInvocation = reader.IsDBNull(stateColOffset + 1) ? null : reader.GetGuid(stateColOffset + 1);
-        string? nextNode = reader.IsDBNull(stateColOffset + 2) ? null : reader.GetString(stateColOffset + 2);
-        Guid? cursorId = reader.IsDBNull(stateColOffset + 3) ? null : reader.GetGuid(stateColOffset + 3);
-        ImmutableDictionary<string, int> loops = ImmutableDictionary<string, int>.Empty;
-        if (!reader.IsDBNull(stateColOffset + 4))
-        {
-            string loopsText = reader.GetString(stateColOffset + 4);
-            if (loopsText.Length > 2)
-            {
-                loops = JsonSerializer.Deserialize<ImmutableDictionary<string, int>>(loopsText) ?? ImmutableDictionary<string, int>.Empty;
-            }
-        }
-
-        return doc with
-        {
-            Revision = cursorRevision,
-            State = state,
-            CurrentInvocation = curInvocation,
-            NextNode = nextNode,
-            CursorId = cursorId,
-            LoopIterations = loops,
-        };
-    }
 }
+
+internal sealed record CarrierCursorRecord(
+    long Generation,
+    Guid? CurrentInvocation,
+    Guid CarrierWorkId,
+    Guid? StepWorkId,
+    string? StepPayload,
+    string? StepOperationKey,
+    DateTimeOffset? StepDeadline);

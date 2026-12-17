@@ -1,6 +1,4 @@
 using Bifrost.Contracts;
-using Marten;
-using Marten.Services;
 
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
@@ -46,7 +44,7 @@ internal sealed partial class DurableRemoteJobAdmission : IDurableExternalWaitHi
 
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var tx = await BeginLegacyWorkReadAsync(connection, cancellationToken);
-        await using var session = documents.LightweightSession(SessionOptions.ForTransaction(tx, shouldAutoCommit: false));
+        await using var session = documents.LightweightSession(tx);
         var visit = await this.ReadLineageVisitAsync(tx, session, principal, job, workId, cancellationToken);
         if (visit is null)
         {

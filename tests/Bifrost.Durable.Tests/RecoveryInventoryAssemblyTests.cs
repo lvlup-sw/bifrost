@@ -71,26 +71,26 @@ public sealed class RecoveryInventoryAssemblyTests
         authority.RedirectRetention = false;
 
         await using var resultRedirect = source.CreateCommand("""
-            UPDATE fixture_documents.mt_doc_workflowresultdocument SET data = jsonb_set(data, '{Schema}', '"other.schema.v1"')
+            UPDATE bifrost_allocation.work_result SET payload = jsonb_set(payload, '{Schema}', '"other.schema.v1"') WHERE service_schema = 'fixture_documents'
             """);
         await resultRedirect.ExecuteNonQueryAsync();
         var wrongResultReader = await assembly.SealAsync(target);
         await Assert.That(wrongResultReader.Failures.Single().Code).IsEqualTo("result-activation-uncovered");
         await using var resetResult = source.CreateCommand("""
-            UPDATE fixture_documents.mt_doc_workflowresultdocument SET data = jsonb_set(data, '{Schema}', '"fixture.result.v1"')
+            UPDATE bifrost_allocation.work_result SET payload = jsonb_set(payload, '{Schema}', '"fixture.result.v1"') WHERE service_schema = 'fixture_documents'
             """);
         await resetResult.ExecuteNonQueryAsync();
 
-        await using var readResult = source.CreateCommand("SELECT data::text FROM fixture_documents.mt_doc_workflowresultdocument");
+        await using var readResult = source.CreateCommand("SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = 'fixture_documents'");
         var originalResult = (string)(await readResult.ExecuteScalarAsync())!;
-        await RejectResultAsync("jsonb_set(data, '{Address,Scope}', '\"wrong-scope\"')", "result-activation-uncovered");
-        await RejectResultAsync("jsonb_set(data, '{Json}', '\"43\"')", "result-digest-mismatch");
-        await RejectResultAsync("data || jsonb_build_object('Json', '43', 'Digest', $1)", "result-outcome-uncovered",
+        await RejectResultAsync("jsonb_set(payload, '{Address,Scope}', '\"wrong-scope\"')", "result-activation-uncovered");
+        await RejectResultAsync("jsonb_set(payload, '{Json}', '\"43\"')", "result-digest-mismatch");
+        await RejectResultAsync("payload || jsonb_build_object('Json', '43', 'Digest', $1)", "result-outcome-uncovered",
             Convert.ToHexStringLower(SHA256.HashData("43"u8)));
 
         async Task RejectResultAsync(string update, string diagnostic, string? digest = null)
         {
-            await using var change = source.CreateCommand("UPDATE fixture_documents.mt_doc_workflowresultdocument SET data = " + update);
+            await using var change = source.CreateCommand("UPDATE bifrost_allocation.work_result SET payload = " + update + " WHERE service_schema = 'fixture_documents'");
             if (digest is not null)
             {
                 change.Parameters.AddWithValue(digest);
@@ -99,7 +99,7 @@ public sealed class RecoveryInventoryAssemblyTests
             await change.ExecuteNonQueryAsync();
             var rejected = await assembly.SealAsync(target);
             await Assert.That(rejected.Failures.Single().Code).IsEqualTo(diagnostic);
-            await using var restore = source.CreateCommand("UPDATE fixture_documents.mt_doc_workflowresultdocument SET data = $1::jsonb");
+            await using var restore = source.CreateCommand("UPDATE bifrost_allocation.work_result SET payload = $1::jsonb WHERE service_schema = 'fixture_documents'");
             restore.Parameters.AddWithValue(originalResult);
             await restore.ExecuteNonQueryAsync();
         }

@@ -6,8 +6,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 
-using Marten;
-using Marten.Services;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
@@ -52,7 +50,7 @@ internal sealed record RunPosition(WorkflowRunDocument Document, WorkflowRunStat
     }
 }
 
-internal sealed class WorkflowRunAccess(IDocumentStore documents, WorkflowTransactions transactions,
+internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTransactions transactions,
     WorkflowActivationCatalog catalog, RemoteJobPrincipal principal, AuthorizeRun authorize)
 {
     internal RemoteJobPrincipal Principal => principal;
@@ -150,7 +148,7 @@ internal sealed class WorkflowRunAccess(IDocumentStore documents, WorkflowTransa
         await this.DemandAsync(run, RunOperation.Read, cancellationToken);
         await using var connection = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-        await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
+        await using var session = documents.LightweightSession(transaction);
         await using var generation = new NpgsqlCommand(
             "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2", connection, transaction);
         generation.Parameters.AddWithValue(run.Tenant);
@@ -160,20 +158,13 @@ internal sealed class WorkflowRunAccess(IDocumentStore documents, WorkflowTransa
             throw new UnauthorizedAccessException("Workflow unavailable.");
         }
 
-        if (await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken) is { } loaded)
+        if (await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken) is { } document)
         {
-            if (loaded.Run != run)
+            if (document.Run != run)
             {
                 throw new UnauthorizedAccessException("Workflow unavailable.");
             }
 
-            var document = await WorkflowActivationStore.OverlayRunCursorOnConnectionAsync(
-                transactions.DataSource,
-                documents,
-                connection,
-                transaction,
-                loaded,
-                cancellationToken);
             var reviewing = await WorkflowRunStatus.AwaitingReviewAsync(session, document.CurrentInvocation, cancellationToken);
             return new(document, RunPosition.Classify(document, active, reviewing));
         }

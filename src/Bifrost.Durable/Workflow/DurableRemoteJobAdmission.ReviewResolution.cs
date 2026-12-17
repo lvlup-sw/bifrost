@@ -1,7 +1,5 @@
 using System.Text;
 
-using Marten;
-
 using Bifrost.Contracts;
 
 using Microsoft.Extensions.DependencyInjection;

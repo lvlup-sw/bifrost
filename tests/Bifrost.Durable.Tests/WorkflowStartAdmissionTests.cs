@@ -8,8 +8,6 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;

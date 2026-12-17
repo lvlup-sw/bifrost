@@ -52,11 +52,11 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                 SELECT i.tenant, i.fairness_key, coalesce(i.lease_expires_at > statement_timestamp(), false) AS active,
                     CASE WHEN l.work_id IS NOT NULL AND (l.key IS NULL OR (l.held AND
                         (l.wake_until IS NULL OR l.wake_until > statement_timestamp()))) THEN NULL
-                        ELSE v.data->'Route'->>'Dependency' END AS key, v.data->'Route'->'DependencyQuota' AS declared
+                        ELSE v.payload->'Route'->>'Dependency' END AS key, v.payload->'Route'->'DependencyQuota' AS declared
                 FROM candidates AS cand
                 JOIN bifrost_allocation.intent i ON i.tenant = cand.tenant AND i.invocation_id = cand.invocation_id
                 JOIN bifrost_allocation.generation g ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
-                JOIN "{documentSchema}".mt_doc_workflowvisitdocument v ON v.id=i.invocation_id
+                JOIN bifrost_allocation.visit_record v ON v.service_schema = $4 AND v.invocation_id = i.invocation_id
                 LEFT JOIN launched l ON l.work_id=i.work_id
                 WHERE i.pool=$1 AND i.outcome_kind IS NULL
                     AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= statement_timestamp())

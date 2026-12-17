@@ -4,8 +4,6 @@ using System.Globalization;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
-using Marten;
-using Marten.Services;
 using Npgsql;
 using Wolverine.RDBMS;
 using Wolverine.Runtime;
@@ -77,8 +75,7 @@ public sealed partial class WorkflowTransactions
         List<OutcomeNotification>? stagedOutcomeResumes;
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
         List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
-        await using (var session = this.documents.LightweightSession(
-            SessionOptions.ForTransaction(transaction, shouldAutoCommit: false)))
+        await using (var session = this.documents.LightweightSession(transaction))
         {
             await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
             await using var context = new WorkflowTransactionContext(
@@ -92,11 +89,6 @@ public sealed partial class WorkflowTransactions
             {
                 result = await work(context, cancellationToken);
                 await context.WriteHistoryAsync(cancellationToken);
-                if (this.FastPathEnabled)
-                {
-                    await MartenBatchDocumentWriter.FlushAsync(this.documents, session, transaction, context.TakeStagedRunCursors(), cancellationToken);
-                }
-
                 await session.SaveChangesAsync(cancellationToken);
                 await context.ObserveWriteAsync("documents", cancellationToken);
                 await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken);

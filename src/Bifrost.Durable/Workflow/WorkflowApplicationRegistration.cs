@@ -8,8 +8,6 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Wolverine;
@@ -214,7 +212,7 @@ public sealed class PostgresWorkflowBuilder
             var principal = provider.GetRequiredService<RemoteJobPrincipal>();
             var policy = provider.GetRequiredService<IWorkflowRunAccess>();
             var coordinator = provider.GetRequiredService<DurableCoordinator>();
-            var access = new WorkflowRunAccess(provider.GetRequiredService<IDocumentStore>(),
+            var access = new WorkflowRunAccess(provider.GetRequiredService<DurableRecordStore>(),
                 provider.GetRequiredService<WorkflowTransactions>(), activations, principal,
                 (caller, run, operation, token) => policy.AuthorizeAsync(caller, run, Map(operation), token));
             return new DurableWorkflowRuns(provider.GetRequiredService<DurableWorkflowClient>(), access, coordinator,

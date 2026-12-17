@@ -92,7 +92,7 @@ public sealed class DmlOnlySchemaHostTests
         options.Discovery.DisableConventionalDiscovery();
         options.Durability.Mode = DurabilityMode.Solo;
         options.UseBifrostWorkflowPostgresql(connection, new DurableWorkflowSchemas { Documents = "schema_test_docs", Messages = "schema_test_messages", Queues = "schema_test_queues" },
-            documents => documents.Schema.For<WorkflowTransactionVisit>());
+            documents => documents.RegisterTestRecord<WorkflowTransactionVisit>(static v => v.Id.ToString("N")));
         options.ListenToPostgresqlQueue("schema_test_ingress").UseDurableInbox();
     }).Build();
 

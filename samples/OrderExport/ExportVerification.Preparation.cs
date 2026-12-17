@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Bifrost.Contracts;
-using Marten;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution.Continuation;
@@ -11,7 +10,7 @@ namespace Bifrost.Samples.OrderExport;
 internal static partial class ExportVerification
 {
     private static async Task VerifyPreparationPathsAsync(CompiledService graph, string suffix, DurableCoordinator coordinator,
-        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, IDocumentStore documents,
+        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, DurableRecordStore documents,
         string sourcePath, string candidates, string destination, CancellationToken ct)
     {
         var source = await CaptureSourceAsync(sourcePath, "warehouse/ready",
@@ -32,7 +31,7 @@ internal static partial class ExportVerification
                 "The join, grouping child and paging loop must finish before the first dispatch.");
             await using (var read = documents.QuerySession())
             {
-                var call = await read.Query<WorkflowChildCallDocument>().SingleAsync(x => x.Parent.Scope == run.Scope, ct);
+                var call = (await read.ListAllAsync<WorkflowChildCallDocument>(ct)).Single(x => x.Parent.Scope == run.Scope);
                 var terminal = await read.LoadAsync<WorkflowChildTerminalDocument>(call.Id, ct);
                 Require(call.Parent == first.Run && call.Child.Workflow.Name == "group-orders" && terminal?.Child == call.Child &&
                     terminal.State.Deserialize(ExportJson.Default.GroupingState)?.Count == 3, "Grouping must return its persisted child result.");
@@ -74,8 +73,9 @@ internal static partial class ExportVerification
                 {
                     var closed = await WaitForCursorAsync(documents, run, null, ct);
                     await using var read = documents.QuerySession();
+                    var allVisits = await read.ListAllAsync<WorkflowVisitDocument>(ct);
                     Require(decided.NextIntent is null && closed.State.Deserialize(ExportJson.Default.PrepareExportState)!.Export.Result is null &&
-                        !await read.Query<WorkflowVisitDocument>().AnyAsync(x => x.Visit.Intent.Run.Scope == run.Scope && x.Visit.Intent.Node == "write", ct) &&
+                        !allVisits.Any(x => x.Visit.Intent.Run.Scope == run.Scope && x.Visit.Intent.Node == "write") &&
                         (await publisher.PublishAsync(run, false, false, ct)).Disposition == PublicationDisposition.Waiting &&
                         !Directory.Exists(publishedDirectory) && runner.Starts == before + 1, "Rejection must close without a write visit or publication.");
                     Console.WriteLine("Preview rejected. One preview handler ran. No write job or published CSV.");
@@ -114,7 +114,7 @@ internal static partial class ExportVerification
         }
     }
 
-    private static async Task<WorkflowRunDocument> WaitForCursorAsync(IDocumentStore documents, WorkflowRunIdentity run,
+    private static async Task<WorkflowRunDocument> WaitForCursorAsync(DurableRecordStore documents, WorkflowRunIdentity run,
         string? node, CancellationToken ct)
     {
         while (true)

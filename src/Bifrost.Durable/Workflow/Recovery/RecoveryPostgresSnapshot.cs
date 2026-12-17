@@ -45,13 +45,13 @@ internal static partial class RecoveryPostgresSnapshot
         await using var snapshot = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await InitializeReadOnlyAndCheckPositionAsync(connection, snapshot, witness, cancellationToken);
         var definitions = await ReadComponentsAsync(snapshot, witness, cancellationToken);
-        var schema = QuoteIdentifier(witness.Enrollment.DocumentSchema);
-        var visits = await ReadPinnedVisitsAsync(snapshot, schema, definitions, cancellationToken);
+        var visits = await ReadPinnedVisitsAsync(snapshot, witness.Enrollment.DocumentSchema, definitions, cancellationToken);
         var resultSchemas = ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal);
         var receipts = new List<ResultReceipt>();
-        await using (var readResults = Command(snapshot, $"SELECT data::text FROM {schema}.mt_doc_workflowresultdocument"))
-        await using (var results = await readResults.ExecuteReaderAsync(cancellationToken))
+        await using (var readResults = Command(snapshot, "SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = $1"))
         {
+            readResults.Parameters.AddWithValue(witness.Enrollment.DocumentSchema);
+            await using var results = await readResults.ExecuteReaderAsync(cancellationToken);
             while (await results.ReadAsync(cancellationToken))
             {
                 using var payload = Parse(results.GetString(0), "result-document-invalid");
@@ -98,7 +98,7 @@ internal static partial class RecoveryPostgresSnapshot
         await VerifyResultReceiptsAsync(snapshot, receipts, cancellationToken);
 
         var registrations = ImmutableArray.CreateBuilder<RecoveryArtifactRegistration>();
-        await ReadSupervisorArtifactsAsync(snapshot, schema, witness.Enrollment.DocumentSchema, registrations, cancellationToken);
+        await ReadSupervisorArtifactsAsync(snapshot, witness.Enrollment.DocumentSchema, registrations, cancellationToken);
         var coveredSchemas = new HashSet<string>(StringComparer.Ordinal);
         var context = new RecoveryApplicationReferenceContext(witness, snapshot, [.. resultSchemas.Order(StringComparer.Ordinal)]);
         foreach (var domain in witness.Enrollment.ApplicationReferenceDomains.Order(StringComparer.Ordinal))

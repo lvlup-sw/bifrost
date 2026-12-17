@@ -16,7 +16,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Wolverine.Postgresql;

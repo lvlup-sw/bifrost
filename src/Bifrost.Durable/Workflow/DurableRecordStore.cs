@@ -24,6 +24,15 @@ public sealed record DurableRecordStoreOptions(string DatabaseSchemaName);
 /// </summary>
 public sealed class DurableRecordStore
 {
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Type, CustomRecordCodec> customCodecs = new();
+
+    internal interface ITestRecordOverride
+    {
+        T? TryLoad<T>(string key, Guid guidId) where T : class;
+
+        void Store(string kind, string key, Guid guidId, object? entity, bool deleted);
+    }
+
     /// <summary>Initializes a new instance of the <see cref="DurableRecordStore"/> class.</summary>
     /// <param name="dataSource">Shared PostgreSQL data source.</param>
     /// <param name="schemaName">Logical service schema partition key.</param>
@@ -36,6 +45,48 @@ public sealed class DurableRecordStore
         this.Options = new DurableRecordStoreOptions(schemaName);
     }
 
+    internal DurableRecordStore(string schemaName, ITestRecordOverride testOverride)
+    {
+        this.DataSource = null!;
+        this.SchemaName = schemaName;
+        this.Options = new DurableRecordStoreOptions(schemaName);
+        this.TestOverride = testOverride;
+    }
+
+    internal ITestRecordOverride? TestOverride { get; }
+
+    internal static async Task PrepareHotStatementsAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        string[] statements =
+        [
+            "SELECT payload::text FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind = $2 AND record_id = $3",
+            "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND invocation_id = $2",
+            "SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = $1 AND result_id = $2",
+        ];
+        for (int i = 0; i < statements.Length; i++)
+        {
+            await using var cmd = new NpgsqlCommand(statements[i], connection);
+            if (i == 1)
+            {
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text });
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid });
+            }
+            else if (i == 2)
+            {
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text });
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text });
+            }
+            else
+            {
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text });
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text });
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text });
+            }
+
+            await cmd.PrepareAsync(cancellationToken);
+        }
+    }
+
     /// <summary>Gets the PostgreSQL data source.</summary>
     public NpgsqlDataSource DataSource { get; }
 
@@ -44,6 +95,29 @@ public sealed class DurableRecordStore
 
     /// <summary>Gets the store options.</summary>
     public DurableRecordStoreOptions Options { get; }
+
+    /// <summary>Registers a typed JSON codec and key selector for an application-owned record type.</summary>
+    public void RegisterCustomRecord<T>(Func<T, string> keySelector, JsonTypeInfo<T> jsonTypeInfo) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(keySelector);
+        ArgumentNullException.ThrowIfNull(jsonTypeInfo);
+        string kind = "custom:" + (typeof(T).FullName ?? typeof(T).Name);
+        this.customCodecs[typeof(T)] = new CustomRecordCodec(
+            kind,
+            obj => keySelector((T)obj),
+            obj => JsonSerializer.Serialize((T)obj, jsonTypeInfo),
+            json => JsonSerializer.Deserialize(json, jsonTypeInfo)
+                ?? throw new InvalidDataException($"Deserialized null custom record for '{typeof(T).Name}'."));
+    }
+
+    internal bool TryGetCustomCodec(Type type, out CustomRecordCodec codec) =>
+        this.customCodecs.TryGetValue(type, out codec!);
+
+    internal sealed record CustomRecordCodec(
+        string Kind,
+        Func<object, string> KeyOf,
+        Func<object, string> Serialize,
+        Func<string, object> Deserialize);
 
     /// <summary>Opens a unit-of-work session optionally bound to an active <see cref="NpgsqlTransaction"/>.</summary>
     public DurableRecordSession LightweightSession(NpgsqlTransaction? transaction = null) =>
@@ -96,7 +170,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
     public async Task<IReadOnlyList<T>> LoadManyAsync<T>(IEnumerable<Guid> ids, CancellationToken cancellationToken = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(ids);
-        string kind = KindOf<T>();
+        string kind = this.KindOf<T>();
         var results = new List<T>();
         List<Guid>? dbGuids = null;
         List<string>? dbKeys = null;
@@ -132,30 +206,57 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
 
         if (dbGuids is { Count: > 0 })
         {
-            await this.WithConnectionAsync(
-                async (conn, tx, ct) =>
+            if (this.DocumentStore.TestOverride is { } testGuids)
+            {
+                foreach (Guid g in dbGuids)
                 {
-                    await using var cmd = new NpgsqlCommand(
-                        "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND invocation_id = ANY($2::uuid[])",
-                        conn,
-                        tx);
-                    cmd.Parameters.AddWithValue(this.DocumentStore.SchemaName);
-                    cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [.. dbGuids] });
-                    await using var reader = await cmd.ExecuteReaderAsync(ct);
-                    while (await reader.ReadAsync(ct))
+                    if (testGuids.TryLoad<T>(FormatGuidKey<T>(g), g) is { } found)
                     {
-                        results.Add(DeserializeRecord<T>(reader.GetString(0)));
+                        results.Add(found);
                     }
+                }
+            }
+            else
+            {
+                await this.WithConnectionAsync(
+                    async (conn, tx, ct) =>
+                    {
+                        await using var cmd = new NpgsqlCommand(
+                            "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND invocation_id = ANY($2::uuid[])",
+                            conn,
+                            tx);
+                        cmd.Parameters.AddWithValue(this.DocumentStore.SchemaName);
+                        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [.. dbGuids] });
+                        await using var reader = await cmd.ExecuteReaderAsync(ct);
+                        while (await reader.ReadAsync(ct))
+                        {
+                            results.Add(this.DeserializeRecord<T>(reader.GetString(0)));
+                        }
 
-                    return 0;
-                },
-                cancellationToken);
+                        return 0;
+                    },
+                    cancellationToken);
+            }
         }
 
         if (dbKeys is { Count: > 0 })
         {
-            var fetched = await this.LoadCoordinatorOrResultBatchAsync<T>(kind, dbKeys, cancellationToken);
-            results.AddRange(fetched);
+            if (this.DocumentStore.TestOverride is { } testKeys)
+            {
+                foreach (string k in dbKeys)
+                {
+                    Guid g = Guid.TryParse(k, out Guid parsed) ? parsed : Guid.Empty;
+                    if (testKeys.TryLoad<T>(k, g) is { } found)
+                    {
+                        results.Add(found);
+                    }
+                }
+            }
+            else
+            {
+                var fetched = await this.LoadCoordinatorOrResultBatchAsync<T>(kind, dbKeys, cancellationToken);
+                results.AddRange(fetched);
+            }
         }
 
         return results;
@@ -168,7 +269,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
     public async Task<IReadOnlyList<T>> LoadManyAsync<T>(IEnumerable<string> ids, CancellationToken cancellationToken = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(ids);
-        string kind = KindOf<T>();
+        string kind = this.KindOf<T>();
         var results = new List<T>();
         List<string>? dbKeys = null;
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -196,8 +297,22 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
 
         if (dbKeys is { Count: > 0 })
         {
-            var fetched = await this.LoadCoordinatorOrResultBatchAsync<T>(kind, dbKeys, cancellationToken);
-            results.AddRange(fetched);
+            if (this.DocumentStore.TestOverride is { } testKeys)
+            {
+                foreach (string k in dbKeys)
+                {
+                    Guid g = Guid.TryParse(k, out Guid parsed) ? parsed : Guid.Empty;
+                    if (testKeys.TryLoad<T>(k, g) is { } found)
+                    {
+                        results.Add(found);
+                    }
+                }
+            }
+            else
+            {
+                var fetched = await this.LoadCoordinatorOrResultBatchAsync<T>(kind, dbKeys, cancellationToken);
+                results.AddRange(fetched);
+            }
         }
 
         return results;
@@ -225,21 +340,21 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
 
     /// <summary>Stages deletion of a record by <see cref="Guid"/> key.</summary>
     public void Delete<T>(Guid id) where T : class =>
-        this.StageDelete(typeof(T), KindOf<T>(), FormatGuidKey<T>(id), id);
+        this.StageDelete(typeof(T), this.KindOf<T>(), FormatGuidKey<T>(id), id);
 
     /// <summary>Stages deletion of a record by string key.</summary>
     public void Delete<T>(string id) where T : class
     {
         ArgumentNullException.ThrowIfNull(id);
         Guid parsed = typeof(T) == typeof(WorkflowVisitDocument) && Guid.TryParse(id, out Guid g) ? g : Guid.Empty;
-        this.StageDelete(typeof(T), KindOf<T>(), NormalizeStringKey<T>(id), parsed);
+        this.StageDelete(typeof(T), this.KindOf<T>(), NormalizeStringKey<T>(id), parsed);
     }
 
     /// <summary>Stages deletion of a record instance.</summary>
     public void DeleteEntity<T>(T entity) where T : class
     {
         ArgumentNullException.ThrowIfNull(entity);
-        var meta = ExtractMetadata(entity);
+        var meta = this.ExtractMetadata(entity);
         this.StageDelete(typeof(T), meta.Kind, meta.Key, meta.GuidId);
     }
 
@@ -258,6 +373,18 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
             return;
         }
 
+        if (this.DocumentStore.TestOverride is { } testOverride)
+        {
+            for (int i = 0; i < this.mutations.Count; i++)
+            {
+                var m = this.mutations[i];
+                testOverride.Store(m.Meta.Kind, m.Meta.Key, m.Meta.GuidId, m.Entity, m.Deleted);
+            }
+
+            this.EjectAllPendingChanges();
+            return;
+        }
+
         if (this.ambientTransaction is { } tx)
         {
             await this.FlushToTransactionAsync(tx.Connection!, tx, cancellationToken);
@@ -273,9 +400,16 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         this.EjectAllPendingChanges();
     }
 
-    /// <summary>Lists all committed records of type <typeparamref name="T"/> in this service schema.</summary>
-    public Task<IReadOnlyList<T>> ListAllAsync<T>(CancellationToken cancellationToken = default) where T : class =>
-        this.WithConnectionAsync<IReadOnlyList<T>>(
+    /// <summary>Lists all records of type <typeparamref name="T"/> in this service schema, including staged session changes.</summary>
+    public async Task<IReadOnlyList<T>> ListAllAsync<T>(CancellationToken cancellationToken = default) where T : class
+    {
+        if (typeof(T) == typeof(WorkflowEmissionReceipt))
+        {
+            var emissions = await SqlDeliveryAndEmissionStore.ListEmissionsAsync(this.DocumentStore, cancellationToken);
+            return (IReadOnlyList<T>)(object)emissions;
+        }
+
+        var committed = await this.WithConnectionAsync<List<T>>(
             async (conn, tx, ct) =>
             {
                 string sql = typeof(T) == typeof(WorkflowVisitDocument)
@@ -287,23 +421,37 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
                 cmd.Parameters.AddWithValue(this.DocumentStore.SchemaName);
                 if (typeof(T) != typeof(WorkflowVisitDocument) && typeof(T) != typeof(WorkflowResultDocument))
                 {
-                    cmd.Parameters.AddWithValue(KindOf<T>());
+                    cmd.Parameters.AddWithValue(this.KindOf<T>());
                 }
 
                 var list = new List<T>();
                 await using var reader = await cmd.ExecuteReaderAsync(ct);
                 while (await reader.ReadAsync(ct))
                 {
-                    list.Add(DeserializeRecord<T>(reader.GetString(0)));
+                    list.Add(this.DeserializeRecord<T>(reader.GetString(0)));
                 }
 
                 return list;
             },
             cancellationToken);
 
-    /// <summary>Counts all committed records of type <typeparamref name="T"/> in this service schema.</summary>
-    public Task<int> CountAllAsync<T>(CancellationToken cancellationToken = default) where T : class =>
-        this.WithConnectionAsync(
+        return this.OverlayStaged(committed);
+    }
+
+    /// <summary>Counts all records of type <typeparamref name="T"/> in this service schema, including staged session changes.</summary>
+    public async Task<int> CountAllAsync<T>(CancellationToken cancellationToken = default) where T : class
+    {
+        if (typeof(T) == typeof(WorkflowEmissionReceipt))
+        {
+            return await SqlDeliveryAndEmissionStore.CountEmissionsAsync(this.DocumentStore, cancellationToken);
+        }
+
+        if (this.mutations.Count > 0)
+        {
+            return (await this.ListAllAsync<T>(cancellationToken)).Count;
+        }
+
+        return await this.WithConnectionAsync(
             async (conn, tx, ct) =>
             {
                 string sql = typeof(T) == typeof(WorkflowVisitDocument)
@@ -315,12 +463,57 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
                 cmd.Parameters.AddWithValue(this.DocumentStore.SchemaName);
                 if (typeof(T) != typeof(WorkflowVisitDocument) && typeof(T) != typeof(WorkflowResultDocument))
                 {
-                    cmd.Parameters.AddWithValue(KindOf<T>());
+                    cmd.Parameters.AddWithValue(this.KindOf<T>());
                 }
 
                 return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
             },
             cancellationToken);
+    }
+
+    internal T? TryPeekStaged<T>(Guid id) where T : class
+    {
+        string kind = this.KindOf<T>();
+        string key = FormatGuidKey<T>(id);
+        return this.indexByKey.TryGetValue((kind, key), out var staged) && !staged.Deleted
+            ? staged.Entity as T
+            : null;
+    }
+
+    internal Task<IReadOnlyList<WorkflowHistoryDocument>> QueryHistoryForRunsAsync(
+        IReadOnlyCollection<Guid> runIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (runIds.Count == 0)
+        {
+            return Task.FromResult<IReadOnlyList<WorkflowHistoryDocument>>([]);
+        }
+
+        return this.WithConnectionAsync<IReadOnlyList<WorkflowHistoryDocument>>(
+            async (conn, tx, ct) =>
+            {
+                await using var cmd = new NpgsqlCommand(
+                    """
+                    SELECT payload::text
+                    FROM bifrost_allocation.coordinator_record
+                    WHERE service_schema = $1 AND record_kind = 'history' AND run_id = ANY($2::uuid[])
+                    ORDER BY run_id ASC, sequence ASC
+                    """,
+                    conn,
+                    tx);
+                cmd.Parameters.AddWithValue(this.DocumentStore.SchemaName);
+                cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [.. runIds] });
+                var list = new List<WorkflowHistoryDocument>();
+                await using var reader = await cmd.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    list.Add(this.DeserializeRecord<WorkflowHistoryDocument>(reader.GetString(0)));
+                }
+
+                return list;
+            },
+            cancellationToken);
+    }
 
     internal Task<WorkflowVisitDocument?> FindVisitByWorkIdAsync(Guid workId, CancellationToken cancellationToken = default)
     {
@@ -535,8 +728,18 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
             },
             cancellationToken);
 
-    internal Task<long> ReadMaxHistorySequenceAsync(Guid runId, CancellationToken cancellationToken = default) =>
-        this.WithConnectionAsync(
+    internal async Task<long> ReadMaxHistorySequenceAsync(Guid runId, CancellationToken cancellationToken = default)
+    {
+        long stagedMax = 0;
+        foreach (var m in this.mutations)
+        {
+            if (!m.Deleted && m.Entity is WorkflowHistoryDocument staged && staged.RunId == runId && staged.Entry.Sequence > stagedMax)
+            {
+                stagedMax = staged.Entry.Sequence;
+            }
+        }
+
+        long dbMax = await this.WithConnectionAsync(
             async (conn, tx, ct) =>
             {
                 await using var cmd = new NpgsqlCommand(
@@ -552,6 +755,84 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
                 return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
             },
             cancellationToken);
+
+        return Math.Max(stagedMax, dbMax);
+    }
+
+    private IReadOnlyList<T> OverlayStaged<T>(List<T> committed) where T : class
+    {
+        if (this.mutations.Count == 0)
+        {
+            return committed;
+        }
+
+        string kind = this.KindOf<T>();
+        bool anyForKind = false;
+        for (int i = 0; i < this.mutations.Count; i++)
+        {
+            if (string.Equals(this.mutations[i].Meta.Kind, kind, StringComparison.Ordinal))
+            {
+                anyForKind = true;
+                break;
+            }
+        }
+
+        if (!anyForKind)
+        {
+            return committed;
+        }
+
+        var byKey = new Dictionary<string, T>(committed.Count, StringComparer.Ordinal);
+        var orderedKeys = new List<string>(committed.Count);
+        for (int i = 0; i < committed.Count; i++)
+        {
+            string key = this.ExtractMetadata(committed[i]).Key;
+            if (byKey.TryAdd(key, committed[i]))
+            {
+                orderedKeys.Add(key);
+            }
+            else
+            {
+                byKey[key] = committed[i];
+            }
+        }
+
+        for (int i = 0; i < this.mutations.Count; i++)
+        {
+            var m = this.mutations[i];
+            if (!string.Equals(m.Meta.Kind, kind, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (m.Deleted)
+            {
+                byKey.Remove(m.Meta.Key);
+            }
+            else if (m.Entity is T typed)
+            {
+                if (byKey.TryAdd(m.Meta.Key, typed))
+                {
+                    orderedKeys.Add(m.Meta.Key);
+                }
+                else
+                {
+                    byKey[m.Meta.Key] = typed;
+                }
+            }
+        }
+
+        var merged = new List<T>(byKey.Count);
+        for (int i = 0; i < orderedKeys.Count; i++)
+        {
+            if (byKey.TryGetValue(orderedKeys[i], out var entity))
+            {
+                merged.Add(entity);
+            }
+        }
+
+        return merged;
+    }
 
     internal Task<IReadOnlyList<WorkflowChildWait>> QueryChildWaitsByParentAsync(Guid parentId, CancellationToken cancellationToken = default)
     {
@@ -663,10 +944,29 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
 
     private async Task<T?> LoadByKeyAsync<T>(string key, Guid guidId, CancellationToken cancellationToken) where T : class
     {
-        string kind = KindOf<T>();
+        if (typeof(T) == typeof(WorkflowEmissionReceipt))
+        {
+            Guid emissionId = guidId != Guid.Empty ? guidId : (Guid.TryParse(key, out Guid parsedId) ? parsedId : Guid.Empty);
+            if (emissionId == Guid.Empty)
+            {
+                return null;
+            }
+
+            var emission = this.ambientTransaction is { } tx
+                ? await SqlDeliveryAndEmissionStore.LoadEmissionAsync(tx.Connection!, tx, this.DocumentStore.SchemaName, emissionId, cancellationToken)
+                : await SqlDeliveryAndEmissionStore.LoadEmissionAsync(this.DocumentStore, emissionId, cancellationToken);
+            return emission as T;
+        }
+
+        string kind = this.KindOf<T>();
         if (this.indexByKey.TryGetValue((kind, key), out var staged))
         {
             return staged.Deleted ? null : staged.Entity as T;
+        }
+
+        if (this.DocumentStore.TestOverride is { } testOverride)
+        {
+            return testOverride.TryLoad<T>(key, guidId);
         }
 
         return await this.WithConnectionAsync(
@@ -680,7 +980,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
                         tx);
                     visitCmd.Parameters.AddWithValue(this.DocumentStore.SchemaName);
                     visitCmd.Parameters.AddWithValue(guidId);
-                    return await visitCmd.ExecuteScalarAsync(ct) is string vJson ? DeserializeRecord<T>(vJson) : null;
+                    return await visitCmd.ExecuteScalarAsync(ct) is string vJson ? this.DeserializeRecord<T>(vJson) : null;
                 }
 
                 if (typeof(T) == typeof(WorkflowResultDocument))
@@ -691,7 +991,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
                         tx);
                     resCmd.Parameters.AddWithValue(this.DocumentStore.SchemaName);
                     resCmd.Parameters.AddWithValue(key);
-                    return await resCmd.ExecuteScalarAsync(ct) is string rJson ? DeserializeRecord<T>(rJson) : null;
+                    return await resCmd.ExecuteScalarAsync(ct) is string rJson ? this.DeserializeRecord<T>(rJson) : null;
                 }
 
                 await using var coordCmd = new NpgsqlCommand(
@@ -701,7 +1001,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
                 coordCmd.Parameters.AddWithValue(this.DocumentStore.SchemaName);
                 coordCmd.Parameters.AddWithValue(kind);
                 coordCmd.Parameters.AddWithValue(key);
-                return await coordCmd.ExecuteScalarAsync(ct) is string cJson ? DeserializeRecord<T>(cJson) : null;
+                return await coordCmd.ExecuteScalarAsync(ct) is string cJson ? this.DeserializeRecord<T>(cJson) : null;
             },
             cancellationToken);
     }
@@ -729,7 +1029,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
                 await using var reader = await cmd.ExecuteReaderAsync(ct);
                 while (await reader.ReadAsync(ct))
                 {
-                    list.Add(DeserializeRecord<T>(reader.GetString(0)));
+                    list.Add(this.DeserializeRecord<T>(reader.GetString(0)));
                 }
 
                 return list;
@@ -739,7 +1039,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
     private void StageWrite<T>(T entity, bool insertOnly) where T : class
     {
         ArgumentNullException.ThrowIfNull(entity);
-        var meta = ExtractMetadata(entity);
+        var meta = this.ExtractMetadata(entity);
         if (this.indexByKey.TryGetValue((meta.Kind, meta.Key), out var existing))
         {
             bool effectiveInsertOnly = !existing.Deleted && existing.InsertOnly && insertOnly
@@ -787,7 +1087,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
             }
             else
             {
-                await FlushCoordinatorMutationAsync(conn, tx, schema, mutation, cancellationToken);
+                await this.FlushCoordinatorMutationAsync(conn, tx, schema, mutation, cancellationToken);
             }
         }
     }
@@ -897,7 +1197,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static async Task FlushCoordinatorMutationAsync(
+    private async Task FlushCoordinatorMutationAsync(
         NpgsqlConnection conn,
         NpgsqlTransaction tx,
         string schema,
@@ -917,7 +1217,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
             return;
         }
 
-        string json = SerializeCoordinatorEntity(mutation.Entity!);
+        string json = this.SerializeCoordinatorEntity(mutation.Entity!);
         string sql = mutation.InsertOnly
             ? """
               INSERT INTO bifrost_allocation.coordinator_record
@@ -950,6 +1250,22 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)mutation.Meta.SignalName ?? DBNull.Value });
         cmd.Parameters.AddWithValue(json);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
+
+        if (mutation.Entity is WorkflowRunDocument startedRun &&
+            startedRun.TerminalOutcome is null &&
+            startedRun.Revision == 1 &&
+            startedRun.CurrentInvocation is { } firstInvId)
+        {
+            bool firstVisitElided = WorkflowActivationStore.TryConsumeDirectStartVisitElided(this.DocumentStore, firstInvId) ||
+                WorkflowActivationStore.IsResidentContinuationVisitElided(this.DocumentStore, firstInvId);
+            WorkflowActivationStore.StageResidentContinuation(
+                this.DocumentStore,
+                firstInvId,
+                new ResidentContinuationSnapshot(
+                    startedRun,
+                    System.Collections.Immutable.ImmutableArray<WorkflowVisitDocument>.Empty,
+                    CurrentVisitElided: firstVisitElided));
+        }
     }
 
     private async Task<TResult> WithConnectionAsync<TResult>(
@@ -988,7 +1304,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
             ? g.ToString("N", CultureInfo.InvariantCulture)
             : id;
 
-    private static string KindOf<T>()
+    private string KindOf<T>()
     {
         Type t = typeof(T);
         if (t == typeof(WorkflowVisitDocument)) return "visit";
@@ -1010,10 +1326,11 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         if (t == typeof(WorkflowSignalMailboxDocument)) return "signal_mailbox";
         if (t == typeof(WorkflowCompensationDocument)) return "compensation";
         if (t == typeof(WorkflowCompensationDecisionDocument)) return "compensation_decision";
+        if (this.DocumentStore.TryGetCustomCodec(t, out var custom)) return custom.Kind;
         throw new NotSupportedException($"Unsupported durable record type '{t.FullName}'.");
     }
 
-    private static RecordMetadata ExtractMetadata(object entity) => entity switch
+    private RecordMetadata ExtractMetadata(object entity) => entity switch
     {
         WorkflowVisitDocument v => new("visit", v.Id.ToString("N"), v.Id, v.Visit.Intent.Run.Tenant, v.Visit.Intent.Run.Scope, null, null, null, null),
         WorkflowResultDocument r => new("result", r.Id, Guid.Empty, null, null, null, null, null, null),
@@ -1034,10 +1351,15 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         WorkflowSignalMailboxDocument sm => new("signal_mailbox", sm.Id.ToString("N"), sm.Id, sm.Run.Tenant, sm.Run.Scope, null, sm.NextSequence, null, sm.SignalName),
         WorkflowCompensationDocument co => new("compensation", co.Id.ToString("N"), co.Id, co.Run.Tenant, co.Run.Scope, null, null, null, null),
         WorkflowCompensationDecisionDocument cd => new("compensation_decision", cd.Id.ToString("N"), cd.Id, null, null, null, null, cd.CompensationId, null),
+        _ when this.DocumentStore.TryGetCustomCodec(entity.GetType(), out var custom) =>
+            new(custom.Kind, NormalizeCustomKey(custom.KeyOf(entity)), Guid.Empty, null, null, null, null, null, null),
         _ => throw new NotSupportedException($"Unsupported durable record type '{entity.GetType().FullName}'."),
     };
 
-    private static string SerializeCoordinatorEntity(object entity) => entity switch
+    private static string NormalizeCustomKey(string rawKey) =>
+        Guid.TryParse(rawKey, out Guid g) ? g.ToString("N", CultureInfo.InvariantCulture) : rawKey;
+
+    private string SerializeCoordinatorEntity(object entity) => entity switch
     {
         WorkflowRunDocument r => JsonSerializer.Serialize(r, DurableDefaultJsonContext.Default.WorkflowRunDocument),
         WorkflowActivationDocument a => JsonSerializer.Serialize(a, DurableDefaultJsonContext.Default.WorkflowActivationDocument),
@@ -1056,12 +1378,20 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         WorkflowSignalMailboxDocument sm => JsonSerializer.Serialize(sm, DurableDefaultJsonContext.Default.WorkflowSignalMailboxDocument),
         WorkflowCompensationDocument co => JsonSerializer.Serialize(co, DurableDefaultJsonContext.Default.WorkflowCompensationDocument),
         WorkflowCompensationDecisionDocument cd => JsonSerializer.Serialize(cd, DurableDefaultJsonContext.Default.WorkflowCompensationDecisionDocument),
+        _ when this.DocumentStore.TryGetCustomCodec(entity.GetType(), out var custom) => custom.Serialize(entity),
         _ => throw new NotSupportedException($"Unsupported coordinator record type '{entity.GetType().FullName}'."),
     };
 
-    private static T DeserializeRecord<T>(string json) where T : class =>
-        JsonSerializer.Deserialize(json, ResolveTypeInfo<T>())
-        ?? throw new InvalidDataException($"Deserialized null record for '{typeof(T).Name}'.");
+    private T DeserializeRecord<T>(string json) where T : class
+    {
+        if (this.DocumentStore.TryGetCustomCodec(typeof(T), out var custom))
+        {
+            return (T)custom.Deserialize(json);
+        }
+
+        return JsonSerializer.Deserialize(json, ResolveTypeInfo<T>())
+            ?? throw new InvalidDataException($"Deserialized null record for '{typeof(T).Name}'.");
+    }
 
     private static JsonTypeInfo<T> ResolveTypeInfo<T>()
     {

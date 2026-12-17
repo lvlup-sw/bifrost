@@ -197,8 +197,7 @@ public sealed partial class DurableOutcomeWriter
             {
                 var directCollector = new List<PendingDirectSuccessor>(fusable.Count);
                 string schema = transactions.DocumentStore.Options.DatabaseSchemaName;
-                bool cursorReady = WorkflowActivationStore.IsCursorTableReady(transactions.DataSource, schema) ||
-                    WorkflowActivationStore.IsCursorTableReady(transactions.DocumentStore);
+                bool cursorReady = WorkflowActivationStore.IsCursorTableReady(transactions.DocumentStore);
 
                 List<(int FusableIndex, ResidentContinuationSnapshot Resident, ResidentFastPlanResult Plan)>? plannedResidents = null;
                 List<FencedCursorCasEntry>? casEntries = null;
@@ -391,7 +390,7 @@ public sealed partial class DurableOutcomeWriter
 
         var store = transactions.DocumentStore;
         string schema = store.Options.DatabaseSchemaName;
-        if (!(WorkflowActivationStore.IsCursorTableReady(transactions.DataSource, schema) || WorkflowActivationStore.IsCursorTableReady(store)) ||
+        if (!WorkflowActivationStore.IsCursorTableReady(store) ||
             !await WorkflowActivationStore.EnsureCarrierCursorReadyAsync(transactions.DataSource, context.Transaction, schema, cancellationToken))
         {
             return;

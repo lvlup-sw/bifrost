@@ -17,7 +17,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -359,7 +358,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
-            var documents = host.Services.GetRequiredService<IDocumentStore>();
+            var documents = host.Services.GetRequiredService<DurableRecordStore>();
             var history = new WorkflowHistoryReader(documents);
             var handle = new WorkflowHandle<int>("kernel-firstchild-proof", "parent-set", 1, Schema);
 
@@ -1359,7 +1358,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         if (!useWorkflowKernel)
         {
-            var store = host.Services.GetRequiredService<IDocumentStore>();
+            var store = host.Services.GetRequiredService<DurableRecordStore>();
             await using var session = store.QuerySession();
             var doc = await session.Query<WorkflowRunDocument>()
                 .FirstOrDefaultAsync(x => x.Run.Tenant == tenant && x.Run.Scope == receipt.Scope, ct);
@@ -1387,33 +1386,15 @@ public sealed partial class WorkflowCoordinatorTests
         CancellationToken ct)
     {
         await using var conn = await source.OpenConnectionAsync(ct);
-        await using var tablesCmd = new NpgsqlCommand(
+        await using var cmd = new NpgsqlCommand(
             """
-            SELECT table_name
-            FROM information_schema.tables
-            WHERE table_schema = $1
-              AND table_name LIKE 'mt_doc_%'
-              AND table_name NOT IN ('mt_doc_workflowsupervisorbudget', 'mt_doc_workflowactivationdocument')
+            SELECT (SELECT count(*)::int FROM bifrost_allocation.visit_record WHERE service_schema = $1)
+                 + (SELECT count(*)::int FROM bifrost_allocation.work_result WHERE service_schema = $1)
+                 + (SELECT count(*)::int FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind <> 'activation')
             """,
             conn);
-        tablesCmd.Parameters.AddWithValue(documentSchema);
-        var tables = new List<string>();
-        await using (var reader = await tablesCmd.ExecuteReaderAsync(ct))
-        {
-            while (await reader.ReadAsync(ct))
-            {
-                tables.Add(reader.GetString(0));
-            }
-        }
-
-        int total = 0;
-        foreach (string tbl in tables)
-        {
-            await using var cntCmd = new NpgsqlCommand($"SELECT count(*)::int FROM \"{documentSchema}\".\"{tbl}\"", conn);
-            total += Convert.ToInt32(await cntCmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
-        }
-
-        return total;
+        cmd.Parameters.AddWithValue(documentSchema);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static void UpdateMax(ref int target, int candidate)

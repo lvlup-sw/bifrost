@@ -17,7 +17,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -184,7 +183,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private string? controlPoolName;
 
     private NpgsqlDataSource? dataSource;
-    private IDocumentStore? documentStore;
+    private DurableRecordStore? documentStore;
     private WorkflowActivationCatalog? activations;
     private DurableDispatchRoutes? routes;
     private IStepExecutor? stepExecutor;
@@ -247,7 +246,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             (rootServices.GetService<ITransactionObserver>() is not null && !workflowOptions.ExplicitUseWorkflowKernel) ||
             (rootServices.GetService<WorkflowHistoryRecorder>() is not null && !workflowOptions.ExplicitUseWorkflowKernel) ||
             rootServices.GetService<WorkflowActivationCatalog>() is not { } resolvedActivations ||
-            rootServices.GetService<IDocumentStore>() is not { Options: not null } resolvedDocuments)
+            rootServices.GetService<DurableRecordStore>() is not { Options: not null, TestOverride: null } resolvedDocuments)
         {
             return;
         }

@@ -73,6 +73,7 @@ internal sealed partial class DurableWebJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(DurableApprovalTimeout))]
 [JsonSerializable(typeof(DurableSleepWake))]
 [JsonSerializable(typeof(DurableSignalTimeout))]
+[JsonSerializable(typeof(CarrierCursorRecord))]
 internal sealed partial class DurableDefaultJsonContext : JsonSerializerContext;
 
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]

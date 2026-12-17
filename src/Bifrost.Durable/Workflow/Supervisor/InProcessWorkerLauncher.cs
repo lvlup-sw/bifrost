@@ -6,8 +6,6 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -57,7 +55,7 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     private readonly DurableWorkerHandlers handlers;
     private readonly IServiceScopeFactory scopes;
     private readonly TimeProvider clock;
-    private readonly IDocumentStore? outputs;
+    private readonly DurableRecordStore? outputs;
     private readonly ILogger<InProcessWorkerLauncher> logger;
     private readonly ConcurrentDictionary<Guid, Launch> launches = new();
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> stopped = new();
@@ -70,7 +68,7 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     /// <param name="outputs">The durable workflow document store, or null to keep outputs in memory only.</param>
     /// <param name="clock">The clock for execution deadlines, or the system clock.</param>
     /// <param name="logger">Logs handler failures, or null to discard them.</param>
-    public InProcessWorkerLauncher(DurableWorkerHandlers handlers, IServiceScopeFactory scopes, IDocumentStore? outputs = null,
+    public InProcessWorkerLauncher(DurableWorkerHandlers handlers, IServiceScopeFactory scopes, DurableRecordStore? outputs = null,
         TimeProvider? clock = null, ILogger<InProcessWorkerLauncher>? logger = null)
     {
         this.handlers = handlers ?? throw new ArgumentNullException(nameof(handlers));
@@ -250,7 +248,7 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
             return;
         }
 
-        await using var conn = this.outputs.Storage.Database.CreateConnection();
+        await using var conn = this.outputs.DataSource.CreateConnection();
         await conn.OpenAsync(CancellationToken.None);
         await SqlSupervisorAndBatchStore.StoreLaunchOutputAsync(
             conn,
@@ -285,7 +283,7 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
         }
 
         Interlocked.Exchange(ref this.nextSweep, (now + SweepInterval).UtcTicks);
-        await using var conn = this.outputs.Storage.Database.CreateConnection();
+        await using var conn = this.outputs.DataSource.CreateConnection();
         await conn.OpenAsync(this.disposal.Token);
         await SqlSupervisorAndBatchStore.DeleteExpiredLaunchOutputsAsync(
             conn,
@@ -456,7 +454,7 @@ public static class InProcessWorkerRegistration
         }
 
         services.AddSingleton(provider => new InProcessWorkerLauncher(provider.GetRequiredService<DurableWorkerHandlers>(),
-            provider.GetRequiredService<IServiceScopeFactory>(), provider.GetService<IDocumentStore>(), provider.GetService<TimeProvider>(),
+            provider.GetRequiredService<IServiceScopeFactory>(), provider.GetService<DurableRecordStore>(), provider.GetService<TimeProvider>(),
             provider.GetService<ILogger<InProcessWorkerLauncher>>()));
         services.AddSingleton<IIsolatedWorkerLauncher>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
         services.TryAddSingleton<IWorkerArtifactVerifier>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
