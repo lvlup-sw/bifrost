@@ -61,6 +61,13 @@ public sealed partial class WorkflowTransactions
         this.scopedCompensationEvidence ??= new ScopedCompensationEvidenceProvider(this.runtime.Services);
 
     private ScopedCompensationEvidenceProvider? scopedCompensationEvidence;
+    private IDurableInboxTransaction? inboxTransaction;
+
+    internal IDurableInboxTransaction InboxTransaction =>
+        this.inboxTransaction ??= this.runtime.Services.GetService<IDurableInboxTransaction>()
+            ?? new WolverineDurableInboxTransaction(this.runtime);
+
+    internal ITransactionObserver? Observer => this.observer;
 
     internal bool CanFuseWithObserver =>
         this.recovery is null && (this.observer is null || this.EagerBridge?.Options.AllowObserverOnFusedContinuation == true);
@@ -70,6 +77,14 @@ public sealed partial class WorkflowTransactions
         ?? this.runtime.Services.GetService<PostgresWakeNotifier>();
 
     internal bool FastPathEnabled => this.observer is null && this.recovery is null;
+
+    internal bool ExplicitKernelEnabled =>
+        this.runtime.Services.GetService<DurableWorkflowOptions>()?.ExplicitUseWorkflowKernel == true;
+
+    internal bool KernelPathEnabled =>
+        this.recovery is null &&
+        this.EmbeddedKernel is { IsReady: true } &&
+        (this.observer is null || this.ExplicitKernelEnabled);
 
     // Batched grants enlist no per-scope recovery permit, so a host with a recovery session keeps the per-visit path. Unset,
     // the option follows supervisor polling: outcomes on a batch pool no longer refill, so only a polling host may batch.
@@ -204,7 +219,8 @@ public sealed partial class WorkflowTransactions
             throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
         }
 
-        if (incoming is not null && (!incoming.WasPersistedInInbox || incoming.Destination is null))
+        var inbox = this.InboxTransaction;
+        if (incoming is not null && !inbox.IsValidIncoming(incoming))
         {
             throw new InvalidOperationException("An inbound workflow envelope must already belong to this durable inbox.");
         }
@@ -256,9 +272,8 @@ public sealed partial class WorkflowTransactions
             await context.ObserveWriteAsync("documents", cancellationToken);
             if (incoming is not null)
             {
-                var keepUntil = this.clock.GetUtcNow().Add(this.runtime.Options.Durability.KeepAfterMessageHandling);
-                await database.MarkIncomingEnvelopeAsHandledInTransactionAsync(
-                    connection, transaction, incoming, keepUntil, cancellationToken);
+                var keepUntil = this.clock.GetUtcNow().Add(inbox.KeepAfterHandling);
+                await inbox.MarkHandledAsync(connection, transaction, incoming, keepUntil, cancellationToken);
                 await context.ObserveWriteAsync("inbox", cancellationToken);
             }
 
@@ -285,7 +300,7 @@ public sealed partial class WorkflowTransactions
             await context.RecordChildScopesCommittedAsync();
             if (incoming is not null)
             {
-                incoming.Status = EnvelopeStatus.Handled;
+                inbox.ConfirmCommitted(incoming);
             }
 
             await context.ObserveAsync(TransactionMoment.AfterCommit, cancellationToken);

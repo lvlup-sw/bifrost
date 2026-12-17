@@ -104,17 +104,6 @@ internal static class MartenBatchDocumentWriter
                 minOps,
                 idempotentInsert: cursorTableReady,
                 static d => d.Id);
-            StageGuidTable<WorkflowDeliveryDocument>(
-                ref batch,
-                storeOptions,
-                serializer,
-                session,
-                transaction,
-                schema,
-                "mt_doc_workflowdeliverydocument",
-                minOps,
-                idempotentInsert: false,
-                static d => d.Id);
             StageStringTable<WorkflowResultDocument>(
                 ref batch,
                 storeOptions,

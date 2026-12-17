@@ -1152,7 +1152,7 @@ internal static class WorkflowActivationStore
 
         var job = new Bifrost.Contracts.JobKeyV1(service, existing.Run.Workflow.Name, existing.Run.Workflow.Version);
         var deliveryId = DurableStandaloneJobStore.DeliveryId(existing.Run.Tenant, "workflow", job, origin.DeliveryKey);
-        var delivery = await session.LoadAsync<WorkflowDeliveryDocument>(deliveryId, cancellationToken);
+        var delivery = await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(session.DocumentStore, deliveryId, cancellationToken);
         return delivery is not null && delivery.Run == existing.Run &&
             delivery.InitialState is { } initial && JsonElement.DeepEquals(initial, candidateState);
     }

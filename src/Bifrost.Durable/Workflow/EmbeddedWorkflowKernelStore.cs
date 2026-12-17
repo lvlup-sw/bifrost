@@ -115,7 +115,9 @@ internal static partial class EmbeddedWorkflowKernelStore
             (SELECT wc.state_envelope::text
              FROM bifrost_server.workflow_checkpoint AS wc
              WHERE wc.run_id = wr.run_id
-               AND wc.revision = 1),
+               AND wc.revision IN (0, 1)
+             ORDER BY wc.revision ASC
+             LIMIT 1),
             '{}'),
         COALESCE(
             (SELECT cur_cp.loop_iterations::text

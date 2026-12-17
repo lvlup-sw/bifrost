@@ -1,0 +1,426 @@
+// =============================================================================
+// <copyright file="SqlDeliveryAndEmissionStore.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Text.Json;
+using Marten;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace Bifrost.Durable.Workflow;
+
+internal static class SqlDeliveryAndEmissionStore
+{
+    internal static string SchemaOf(WorkflowTransactionContext context) =>
+        context.Documents.DocumentStore.Options.DatabaseSchemaName ?? string.Empty;
+
+    internal static string SchemaOf(IDocumentStore documents) =>
+        documents.Options.DatabaseSchemaName ?? string.Empty;
+
+    internal static Task<WorkflowDeliveryDocument?> LoadDeliveryAsync(
+        WorkflowTransactionContext context, Guid deliveryId, CancellationToken cancellationToken) =>
+        LoadDeliveryAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), deliveryId, cancellationToken);
+
+    internal static async Task<WorkflowDeliveryDocument?> LoadDeliveryAsync(
+        NpgsqlDataSource dataSource, string serviceSchema, Guid deliveryId, CancellationToken cancellationToken)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        return await LoadDeliveryAsync(conn, null, serviceSchema, deliveryId, cancellationToken);
+    }
+
+    internal static async Task<WorkflowDeliveryDocument?> LoadDeliveryAsync(
+        IDocumentStore documents, Guid deliveryId, CancellationToken cancellationToken = default)
+    {
+        await using var conn = documents.Storage.Database.CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        return await LoadDeliveryAsync(conn, null, SchemaOf(documents), deliveryId, cancellationToken);
+    }
+
+    internal static async Task<WorkflowDeliveryDocument?> LoadDeliveryAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, string serviceSchema, Guid deliveryId,
+        CancellationToken cancellationToken)
+    {
+        await using var check = new NpgsqlCommand(
+            "SELECT to_regclass('bifrost_server.workflow_delivery_receipt') IS NOT NULL",
+            connection,
+            transaction);
+        if (await check.ExecuteScalarAsync(cancellationToken) is not true)
+        {
+            return null;
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT payload::text
+            FROM bifrost_server.workflow_delivery_receipt
+            WHERE service_schema = $1 AND delivery_id = $2
+            """,
+            connection,
+            transaction);
+        cmd.Parameters.AddWithValue(serviceSchema);
+        cmd.Parameters.AddWithValue(deliveryId);
+        return await cmd.ExecuteScalarAsync(cancellationToken) is string json
+            ? DeserializeDelivery(json)
+            : null;
+    }
+
+    internal static Task InsertDeliveryAsync(
+        WorkflowTransactionContext context, WorkflowDeliveryDocument document, CancellationToken cancellationToken) =>
+        WriteDeliveryAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), document, upsert: false, cancellationToken);
+
+    internal static Task InsertDeliveryAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, string serviceSchema,
+        WorkflowDeliveryDocument document, CancellationToken cancellationToken) =>
+        WriteDeliveryAsync(connection, transaction, serviceSchema, document, upsert: false, cancellationToken);
+
+    internal static async Task StoreDeliveryAsync(
+        IDocumentStore documents, WorkflowDeliveryDocument document, CancellationToken cancellationToken = default)
+    {
+        await using var conn = documents.Storage.Database.CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        await WriteDeliveryAsync(conn, null, SchemaOf(documents), document, upsert: true, cancellationToken);
+    }
+
+    internal static async Task<IReadOnlyList<WorkflowDeliveryDocument>> ListDeliveriesAsync(
+        IDocumentStore documents, CancellationToken cancellationToken = default)
+    {
+        await using var conn = documents.Storage.Database.CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        await using var check = new NpgsqlCommand(
+            "SELECT to_regclass('bifrost_server.workflow_delivery_receipt') IS NOT NULL",
+            conn);
+        if (await check.ExecuteScalarAsync(cancellationToken) is not true)
+        {
+            return [];
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT payload::text
+            FROM bifrost_server.workflow_delivery_receipt
+            WHERE service_schema = $1
+            ORDER BY recorded_at ASC
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(SchemaOf(documents));
+        var list = new List<WorkflowDeliveryDocument>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            list.Add(DeserializeDelivery(reader.GetString(0)));
+        }
+
+        return list;
+    }
+
+    private static async Task WriteDeliveryAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, string serviceSchema,
+        WorkflowDeliveryDocument document, bool upsert, CancellationToken cancellationToken)
+    {
+        string payloadJson = JsonSerializer.Serialize(document, DurableDefaultJsonContext.Default.WorkflowDeliveryDocument);
+        string sql = upsert
+            ? """
+              INSERT INTO bifrost_server.workflow_delivery_receipt (
+                  service_schema, delivery_id, tenant, workflow_name, workflow_version,
+                  scope, generation, delivery_key, state_schema, service_name, payload
+              )
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
+              ON CONFLICT (service_schema, delivery_id) DO UPDATE SET
+                  tenant = EXCLUDED.tenant,
+                  workflow_name = EXCLUDED.workflow_name,
+                  workflow_version = EXCLUDED.workflow_version,
+                  scope = EXCLUDED.scope,
+                  generation = EXCLUDED.generation,
+                  delivery_key = EXCLUDED.delivery_key,
+                  state_schema = EXCLUDED.state_schema,
+                  service_name = EXCLUDED.service_name,
+                  payload = EXCLUDED.payload
+              """
+            : """
+              INSERT INTO bifrost_server.workflow_delivery_receipt (
+                  service_schema, delivery_id, tenant, workflow_name, workflow_version,
+                  scope, generation, delivery_key, state_schema, service_name, payload
+              )
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
+              """;
+        await using var cmd = new NpgsqlCommand(sql, connection, transaction);
+        cmd.Parameters.AddWithValue(serviceSchema);
+        cmd.Parameters.AddWithValue(document.Id);
+        cmd.Parameters.AddWithValue(document.Run.Tenant);
+        cmd.Parameters.AddWithValue(document.Run.Workflow.Name);
+        cmd.Parameters.AddWithValue(document.Run.Workflow.Version);
+        cmd.Parameters.AddWithValue(document.Run.Scope);
+        cmd.Parameters.AddWithValue(document.Run.Generation);
+        cmd.Parameters.AddWithValue(document.DeliveryKey);
+        cmd.Parameters.AddWithValue(document.StateSchema);
+        cmd.Parameters.AddWithValue(document.Service);
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, payloadJson);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    internal static async Task InsertDeliveriesBatchAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, string serviceSchema,
+        IReadOnlyList<WorkflowDeliveryDocument> documents, CancellationToken cancellationToken)
+    {
+        if (documents.Count == 0)
+        {
+            return;
+        }
+
+        if (documents.Count == 1)
+        {
+            await InsertDeliveryAsync(connection, transaction, serviceSchema, documents[0], cancellationToken);
+            return;
+        }
+
+        int count = documents.Count;
+        var ids = new Guid[count];
+        var tenants = new string[count];
+        var names = new string[count];
+        var versions = new int[count];
+        var scopes = new string[count];
+        var generations = new long[count];
+        var deliveryKeys = new string[count];
+        var stateSchemas = new string[count];
+        var services = new string[count];
+        var payloads = new string[count];
+        for (int i = 0; i < count; i++)
+        {
+            var doc = documents[i];
+            ids[i] = doc.Id;
+            tenants[i] = doc.Run.Tenant;
+            names[i] = doc.Run.Workflow.Name;
+            versions[i] = doc.Run.Workflow.Version;
+            scopes[i] = doc.Run.Scope;
+            generations[i] = doc.Run.Generation;
+            deliveryKeys[i] = doc.DeliveryKey;
+            stateSchemas[i] = doc.StateSchema;
+            services[i] = doc.Service;
+            payloads[i] = JsonSerializer.Serialize(doc, DurableDefaultJsonContext.Default.WorkflowDeliveryDocument);
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_server.workflow_delivery_receipt (
+                service_schema, delivery_id, tenant, workflow_name, workflow_version,
+                scope, generation, delivery_key, state_schema, service_name, payload
+            )
+            SELECT $1, u.id, u.tenant, u.wname, u.wver, u.scope, u.gen, u.dkey, u.sschema, u.svc, u.payload::jsonb
+            FROM unnest(
+                $2::uuid[], $3::text[], $4::text[], $5::integer[], $6::text[],
+                $7::bigint[], $8::text[], $9::text[], $10::text[], $11::text[]
+            ) AS u(id, tenant, wname, wver, scope, gen, dkey, sschema, svc, payload)
+            """,
+            connection,
+            transaction);
+        cmd.Parameters.AddWithValue(serviceSchema);
+        cmd.Parameters.AddWithValue(ids);
+        cmd.Parameters.AddWithValue(tenants);
+        cmd.Parameters.AddWithValue(names);
+        cmd.Parameters.AddWithValue(versions);
+        cmd.Parameters.AddWithValue(scopes);
+        cmd.Parameters.AddWithValue(generations);
+        cmd.Parameters.AddWithValue(deliveryKeys);
+        cmd.Parameters.AddWithValue(stateSchemas);
+        cmd.Parameters.AddWithValue(services);
+        cmd.Parameters.AddWithValue(payloads);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    internal static async Task<int> CountDeliveriesAsync(
+        IDocumentStore documents, CancellationToken cancellationToken = default)
+    {
+        await using var conn = documents.Storage.Database.CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        return await CountDeliveriesOnConnectionAsync(conn, SchemaOf(documents), cancellationToken);
+    }
+
+    internal static async Task<int> CountDeliveriesAsync(
+        NpgsqlDataSource dataSource, string serviceSchema, CancellationToken cancellationToken = default)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        return await CountDeliveriesOnConnectionAsync(conn, serviceSchema, cancellationToken);
+    }
+
+    private static async Task<int> CountDeliveriesOnConnectionAsync(
+        NpgsqlConnection conn, string serviceSchema, CancellationToken cancellationToken)
+    {
+        await using var check = new NpgsqlCommand(
+            "SELECT to_regclass('bifrost_server.workflow_delivery_receipt') IS NOT NULL",
+            conn);
+        if (await check.ExecuteScalarAsync(cancellationToken) is not true)
+        {
+            return 0;
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT (
+                SELECT count(*)::int FROM bifrost_server.workflow_delivery_receipt WHERE service_schema = $1
+            ) + (
+                SELECT CASE
+                    WHEN to_regclass('bifrost_server.workflow_run') IS NULL THEN 0
+                    ELSE (
+                        SELECT count(*)::int
+                        FROM bifrost_server.workflow_run AS wr
+                        WHERE wr.service_schema = $1
+                          AND wr.run_origin->>'d' IS NOT NULL
+                          AND NOT EXISTS (
+                              SELECT 1
+                              FROM bifrost_server.workflow_delivery_receipt AS dr
+                              WHERE dr.service_schema = $1 AND dr.delivery_id::text = wr.run_origin->>'d'
+                          )
+                    )
+                END
+            )
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(serviceSchema);
+        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    internal static Task<WorkflowEmissionReceipt?> LoadEmissionAsync(
+        WorkflowTransactionContext context, Guid emissionId, CancellationToken cancellationToken) =>
+        LoadEmissionAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), emissionId, cancellationToken);
+
+    internal static async Task<WorkflowEmissionReceipt?> LoadEmissionAsync(
+        NpgsqlDataSource dataSource, string serviceSchema, Guid emissionId, CancellationToken cancellationToken = default)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        return await LoadEmissionAsync(conn, null, serviceSchema, emissionId, cancellationToken);
+    }
+
+    internal static async Task<WorkflowEmissionReceipt?> LoadEmissionAsync(
+        IDocumentStore documents, Guid emissionId, CancellationToken cancellationToken = default)
+    {
+        await using var conn = documents.Storage.Database.CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        return await LoadEmissionAsync(conn, null, SchemaOf(documents), emissionId, cancellationToken);
+    }
+
+    internal static async Task<WorkflowEmissionReceipt?> LoadEmissionAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, string serviceSchema, Guid emissionId,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT payload::text
+            FROM bifrost_server.workflow_emission_receipt
+            WHERE service_schema = $1 AND emission_id = $2
+            """,
+            connection,
+            transaction);
+        cmd.Parameters.AddWithValue(serviceSchema);
+        cmd.Parameters.AddWithValue(emissionId);
+        return await cmd.ExecuteScalarAsync(cancellationToken) is string json
+            ? DeserializeEmission(json)
+            : null;
+    }
+
+    internal static Task InsertEmissionAsync(
+        WorkflowTransactionContext context, WorkflowEmissionReceipt receipt, CancellationToken cancellationToken) =>
+        WriteEmissionAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), receipt, upsert: false, cancellationToken);
+
+    internal static Task InsertEmissionAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, string serviceSchema,
+        WorkflowEmissionReceipt receipt, CancellationToken cancellationToken) =>
+        WriteEmissionAsync(connection, transaction, serviceSchema, receipt, upsert: false, cancellationToken);
+
+    internal static async Task StoreEmissionAsync(
+        IDocumentStore documents, WorkflowEmissionReceipt receipt, CancellationToken cancellationToken = default)
+    {
+        await using var conn = documents.Storage.Database.CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        await WriteEmissionAsync(conn, null, SchemaOf(documents), receipt, upsert: true, cancellationToken);
+    }
+
+    private static async Task WriteEmissionAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, string serviceSchema,
+        WorkflowEmissionReceipt receipt, bool upsert, CancellationToken cancellationToken)
+    {
+        string payloadJson = JsonSerializer.Serialize(receipt, DurableWebJsonContext.Default.WorkflowEmissionReceipt);
+        var c = receipt.Completion;
+        string sql = upsert
+            ? """
+              INSERT INTO bifrost_server.workflow_emission_receipt (
+                  service_schema, emission_id, tenant, scope, generation,
+                  workflow_name, workflow_version, end_node, revision,
+                  message_schema, message_version, codec_digest, payload_digest, payload
+              )
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
+              ON CONFLICT (service_schema, emission_id) DO UPDATE SET
+                  payload_digest = EXCLUDED.payload_digest,
+                  payload = EXCLUDED.payload
+              """
+            : """
+              INSERT INTO bifrost_server.workflow_emission_receipt (
+                  service_schema, emission_id, tenant, scope, generation,
+                  workflow_name, workflow_version, end_node, revision,
+                  message_schema, message_version, codec_digest, payload_digest, payload
+              )
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
+              """;
+        await using var cmd = new NpgsqlCommand(sql, connection, transaction);
+        cmd.Parameters.AddWithValue(serviceSchema);
+        cmd.Parameters.AddWithValue(receipt.Id);
+        cmd.Parameters.AddWithValue(c.Tenant);
+        cmd.Parameters.AddWithValue(c.Scope);
+        cmd.Parameters.AddWithValue(c.Generation);
+        cmd.Parameters.AddWithValue(c.Workflow.Name);
+        cmd.Parameters.AddWithValue(c.Workflow.Version);
+        cmd.Parameters.AddWithValue(c.End);
+        cmd.Parameters.AddWithValue(c.Revision);
+        cmd.Parameters.AddWithValue(receipt.Schema);
+        cmd.Parameters.AddWithValue(receipt.MessageVersion);
+        cmd.Parameters.AddWithValue(receipt.CodecDigest);
+        cmd.Parameters.AddWithValue(receipt.PayloadDigest);
+        cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, payloadJson);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    internal static async Task<IReadOnlyList<WorkflowEmissionReceipt>> ListEmissionsAsync(
+        IDocumentStore documents, CancellationToken cancellationToken = default)
+    {
+        await using var conn = documents.Storage.Database.CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT payload::text
+            FROM bifrost_server.workflow_emission_receipt
+            WHERE service_schema = $1
+            ORDER BY recorded_at ASC
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(SchemaOf(documents));
+        var list = new List<WorkflowEmissionReceipt>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            list.Add(DeserializeEmission(reader.GetString(0)));
+        }
+
+        return list;
+    }
+
+    internal static async Task<int> CountEmissionsAsync(
+        IDocumentStore documents, CancellationToken cancellationToken = default)
+    {
+        await using var conn = documents.Storage.Database.CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            "SELECT count(*)::int FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1",
+            conn);
+        cmd.Parameters.AddWithValue(SchemaOf(documents));
+        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    private static WorkflowDeliveryDocument DeserializeDelivery(string json) =>
+        JsonSerializer.Deserialize(json, DurableDefaultJsonContext.Default.WorkflowDeliveryDocument)
+        ?? throw new InvalidOperationException("Corrupt workflow delivery receipt payload.");
+
+    private static WorkflowEmissionReceipt DeserializeEmission(string json) =>
+        JsonSerializer.Deserialize(json, DurableWebJsonContext.Default.WorkflowEmissionReceipt)
+        ?? throw new InvalidOperationException("Corrupt workflow emission receipt payload.");
+}

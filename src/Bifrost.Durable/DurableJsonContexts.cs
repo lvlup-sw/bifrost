@@ -47,6 +47,7 @@ internal sealed partial class DurableWebJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(WorkflowBatchGroup))]
 [JsonSerializable(typeof(WorkflowBatchItem))]
 [JsonSerializable(typeof(WorkflowInferenceEvidenceDocument))]
+[JsonSerializable(typeof(WorkflowDeliveryDocument))]
 internal sealed partial class DurableDefaultJsonContext : JsonSerializerContext;
 
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]

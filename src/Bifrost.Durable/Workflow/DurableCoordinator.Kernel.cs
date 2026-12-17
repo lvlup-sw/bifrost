@@ -14,6 +14,7 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -43,7 +44,8 @@ public sealed partial class DurableCoordinator
         CancellationToken cancellationToken)
     {
         var currentActivation = activations.Current;
-        if (!transactions.FastPathEnabled ||
+        if (!transactions.KernelPathEnabled ||
+            (transactions.RecordHistoryEnabled && !transactions.ExplicitKernelEnabled) ||
             !kernelService.IsReady ||
             grant.Generation != 1 ||
             job.Service != currentActivation.Manifest.Service ||
@@ -169,7 +171,8 @@ public sealed partial class DurableCoordinator
             signalName: startSignalName,
             signalPayloadSchema: startSignalSchema,
             approvalRequiredGrant: startApprovalGrant,
-            wakeToken: startWakeToken);
+            wakeToken: startWakeToken,
+            terminalEndNode: cursor.End);
         var kernelRun = new WorkflowKernel.Run(
             key.Name,
             key.Version,
@@ -177,8 +180,14 @@ public sealed partial class DurableCoordinator
             currentActivation.Manifest.Identity,
             currentActivation.Manifest.GraphDigest,
             run.Generation);
+        bool hasImmediateEmission = cursor.Node is null &&
+            cursor.End is { } immediateEnd &&
+            execution.Table.Nodes.TryGetValue(immediateEnd, out var immediateEndDef) &&
+            immediateEndDef.Emit is not null;
 
-        if (startWaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval or KernelWaitKind.Subworkflow or KernelWaitKind.Fork)
+        if (hasImmediateEmission ||
+            transactions.RecordHistoryEnabled ||
+            startWaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval or KernelWaitKind.Subworkflow or KernelWaitKind.Fork)
         {
             var insertedOutcome = await EmbeddedWorkflowKernelStore.TryInsertWaitingOrComposedKernelStartAsync(
                 transactions,
@@ -191,7 +200,9 @@ public sealed partial class DurableCoordinator
                 kernelRun,
                 deliveryKey,
                 transition,
-                cancellationToken);
+                cancellationToken,
+                initialStateJsonOverride: state.GetRawText(),
+                deliveryIdForHistory: origin.DeliveryId);
             if (!insertedOutcome.Applied)
             {
                 return null;
@@ -260,8 +271,8 @@ public sealed partial class DurableCoordinator
         CancellationToken cancellationToken)
     {
         var currentActivation = activations.Current;
-        if (!transactions.FastPathEnabled ||
-            transactions.RecordHistoryEnabled ||
+        if (!transactions.KernelPathEnabled ||
+            (transactions.RecordHistoryEnabled && !transactions.ExplicitKernelEnabled) ||
             !kernelService.IsReady ||
             requested.Generation != 1 ||
             currentActivation.Manifest.GraphDigest != requested.GraphDigest ||
@@ -386,7 +397,8 @@ public sealed partial class DurableCoordinator
             signalName: startSignalName,
             signalPayloadSchema: startSignalSchema,
             approvalRequiredGrant: startApprovalGrant,
-            wakeToken: startWakeToken);
+            wakeToken: startWakeToken,
+            terminalEndNode: cursor.End);
         var kernelRun = new WorkflowKernel.Run(
             run.Workflow.Name,
             run.Workflow.Version,
@@ -394,8 +406,14 @@ public sealed partial class DurableCoordinator
             currentActivation.Manifest.Identity,
             currentActivation.Manifest.GraphDigest,
             run.Generation);
+        bool hasImmediateCoordEmission = cursor.Node is null &&
+            cursor.End is { } immediateCoordEnd &&
+            execution.Table.Nodes.TryGetValue(immediateCoordEnd, out var immediateCoordEndDef) &&
+            immediateCoordEndDef.Emit is not null;
 
-        if (startWaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval or KernelWaitKind.Subworkflow or KernelWaitKind.Fork)
+        if (hasImmediateCoordEmission ||
+            transactions.RecordHistoryEnabled ||
+            startWaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval or KernelWaitKind.Subworkflow or KernelWaitKind.Fork)
         {
             var insertedOutcome = await EmbeddedWorkflowKernelStore.TryInsertWaitingOrComposedKernelStartAsync(
                 transactions,
@@ -408,7 +426,9 @@ public sealed partial class DurableCoordinator
                 kernelRun,
                 operationKey: null,
                 transition,
-                cancellationToken);
+                cancellationToken,
+                initialStateJsonOverride: initialState.GetRawText(),
+                deliveryIdForHistory: runDocumentId);
             if (!insertedOutcome.Applied)
             {
                 return (false, null);
@@ -439,8 +459,388 @@ public sealed partial class DurableCoordinator
         }
     }
 
-    internal async ValueTask<WorkflowStartResult?> TryResolveExistingKernelProducerStartAsync(
+    internal async Task<(WorkflowStartResult Result, CallerTransactionCommit Commit)?> TryStartProducerOnKernelInCallerTransactionAsync(
+        EmbeddedWorkflowKernelService kernelService,
+        NpgsqlTransaction transaction,
+        RemoteJobPrincipal principal,
+        JobKeyV1 job,
+        VersionedKey key,
+        string stateSchema,
+        JsonElement state,
+        string deliveryKey,
+        DurableWorkflowStartGrant grant,
+        Guid deliveryId,
+        Guid runDocumentId,
+        WorkflowRunIdentity run,
+        CancellationToken cancellationToken)
+    {
+        var currentActivation = activations.Current;
+        if (transactions.RecoveryEnabled ||
+            !transactions.KernelPathEnabled ||
+            (transactions.RecordHistoryEnabled && !transactions.ExplicitKernelEnabled) ||
+            !kernelService.IsReady ||
+            grant.Generation != 1 ||
+            job.Service != currentActivation.Manifest.Service ||
+            !HasMatchingWorkflow(currentActivation.Coordinator.Workflows, key, stateSchema))
+        {
+            return null;
+        }
+
+        var eligibility = kernelService.EvaluateGraphEligibility(currentActivation, key);
+        if (!eligibility.Eligible)
+        {
+            return null;
+        }
+
+        transactions.ValidateCallerTransaction(transaction);
+        var conn = transaction.Connection!;
+        string serviceSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
+        if (transactions.Observer is { } observer)
+        {
+            await observer.ReachAsync(
+                new TransactionCheckpoint(ExecutionTransaction.Request, TransactionMoment.BeforeBegin, deliveryId.ToString("N")),
+                cancellationToken);
+        }
+
+        const string callerKernelSavepoint = "bifrost_caller_kernel_start";
+        await transaction.SaveAsync(callerKernelSavepoint, cancellationToken);
+        try
+        {
+            await using (var lockCmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", conn, transaction))
+            {
+                lockCmd.Parameters.AddWithValue($"workflow-delivery-{deliveryId:N}");
+                await lockCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            var saved = await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(conn, transaction, serviceSchema, deliveryId, cancellationToken);
+            if (saved is not null)
+            {
+                var kernelPrior = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+                    transactions.DataSource,
+                    conn,
+                    transaction,
+                    saved.Run.Tenant,
+                    saved.Run.Workflow.Name,
+                    saved.Run.Workflow.Version,
+                    saved.Run.Scope,
+                    cancellationToken);
+                bool stateMatches = saved.InitialState is { ValueKind: not JsonValueKind.Undefined } savedInitial
+                    ? JsonElement.DeepEquals(savedInitial, state)
+                    : (kernelPrior is not null && JsonElement.DeepEquals(ParseSingleJsonValue(System.Text.Encoding.UTF8.GetBytes(kernelPrior.InitialStateJson)), state));
+                bool validReplay = saved.AdmissionVersion == 1 &&
+                    saved.AdmissionReceipt is { } original &&
+                    original == Receipt(saved.Run, saved.Service, original.FirstInvocation) &&
+                    saved.Id == deliveryId &&
+                    saved.DeliveryKey == deliveryKey &&
+                    saved.StateSchema == stateSchema &&
+                    saved.Run.Tenant == principal.TenantId &&
+                    saved.Run.Workflow == key &&
+                    saved.Run.Scope == run.Scope &&
+                    saved.Run.Generation == grant.Generation &&
+                    saved.Service == job.Service &&
+                    (kernelPrior is null || (kernelPrior.Generation == saved.Run.Generation && string.Equals(kernelPrior.ServiceSchema, serviceSchema, StringComparison.Ordinal))) &&
+                    stateMatches;
+                await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
+                return validReplay
+                    ? (new WorkflowStartResult.Accepted(saved.AdmissionReceipt!, true), CallerTransactionCommit.None)
+                    : (new WorkflowStartResult.Rejected(JobStartFailure.Conflict), CallerTransactionCommit.None);
+            }
+
+            var existingKernelResult = await this.TryResolveExistingKernelProducerStartOnConnectionAsync(
+                conn, transaction, principal, job, key, stateSchema, state, deliveryKey, grant, run.Scope, cancellationToken);
+            if (existingKernelResult is not null)
+            {
+                await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
+                return (existingKernelResult, CallerTransactionCommit.None);
+            }
+
+            var existingByDelivery = await EmbeddedWorkflowKernelStore.TryReadKernelRunByDeliveryIdOnConnectionAsync(
+                transactions.DataSource,
+                conn,
+                transaction,
+                serviceSchema,
+                principal.TenantId,
+                key.Name,
+                key.Version,
+                deliveryId,
+                cancellationToken);
+            if (existingByDelivery is not null)
+            {
+                await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
+                return (new WorkflowStartResult.Rejected(JobStartFailure.Conflict), CallerTransactionCommit.None);
+            }
+
+            DateTimeOffset now;
+            await using (var genCmd = new NpgsqlCommand(
+                """
+                INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+                VALUES ($1, $2, 1)
+                ON CONFLICT (tenant, scope) DO NOTHING
+                RETURNING clock_timestamp()
+                """,
+                conn,
+                transaction))
+            {
+                genCmd.Parameters.AddWithValue(principal.TenantId);
+                genCmd.Parameters.AddWithValue(run.Scope);
+                if (await genCmd.ExecuteScalarAsync(cancellationToken) is not DateTime nowUtc)
+                {
+                    await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
+                    return (new WorkflowStartResult.Rejected(JobStartFailure.Conflict), CallerTransactionCommit.None);
+                }
+
+                now = new DateTimeOffset(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc));
+            }
+
+            var inputs = WorkflowActivationInputs.Capture(now, grant.Facts);
+            var execution = this.GetExecution(currentActivation, run, inputs, ingressActor: principal.ActorId, workClass: grant.WorkClass);
+            var cursor = ResolveCursor(execution, execution.Table.Entry, state, ImmutableDictionary<string, int>.Empty);
+            DispatchIntent? firstIntent = null;
+            Guid? firstCursorId = null;
+            KernelWaitKind startWaitKind = KernelWaitKind.None;
+            string? startWaitNode = null;
+            TimeSpan? startSleepDuration = null;
+            DateTimeOffset? startWaitWakeAt = null;
+            string? startSignalName = null;
+            string? startSignalSchema = null;
+            string? startApprovalGrant = null;
+            Guid? startWakeToken = null;
+            string startPoolName = eligibility.Pool;
+
+            if (cursor.Node is not null)
+            {
+                firstCursorId = Guid.CreateVersion7();
+                var startNode = execution.Table.Nodes[cursor.Node];
+                if (startNode.Kind == NodeKind.Sleep)
+                {
+                    (TimeSpan dur, DateTimeOffset wakeAt) = ComputeSleepDurationAndWake(execution, startNode, cursor.State, now);
+                    startWaitKind = KernelWaitKind.Sleep;
+                    startWaitNode = cursor.Node;
+                    startSleepDuration = dur;
+                    startWaitWakeAt = wakeAt;
+                }
+                else if (startNode.Kind == NodeKind.Signal && startNode.Signal is { } sigDef)
+                {
+                    startWaitKind = KernelWaitKind.Signal;
+                    startWaitNode = cursor.Node;
+                    startSignalName = sigDef.SignalName;
+                    startSignalSchema = sigDef.PayloadSchema;
+                    if (startNode.Timeout is { } sigTimeout)
+                    {
+                        startWaitWakeAt = sigTimeout < DateTimeOffset.MaxValue - now ? now + sigTimeout : DateTimeOffset.MaxValue;
+                        startWakeToken = Guid.CreateVersion7();
+                    }
+                }
+                else if (startNode.Kind == NodeKind.Approval)
+                {
+                    startWaitKind = KernelWaitKind.Approval;
+                    startWaitNode = cursor.Node;
+                    startApprovalGrant = startNode.ApprovalGrant ?? string.Empty;
+                    if (startNode.Timeout is { } appTimeout)
+                    {
+                        startWaitWakeAt = appTimeout < DateTimeOffset.MaxValue - now ? now + appTimeout : DateTimeOffset.MaxValue;
+                        startWakeToken = Guid.CreateVersion7();
+                    }
+                }
+                else if (startNode.Kind == NodeKind.Subworkflow)
+                {
+                    startWaitKind = KernelWaitKind.Subworkflow;
+                    startWaitNode = cursor.Node;
+                }
+                else if (startNode.Kind == NodeKind.Fork)
+                {
+                    startWaitKind = KernelWaitKind.Fork;
+                    startWaitNode = cursor.Node;
+                }
+                else
+                {
+                    firstIntent = Prepare(execution, run, cursor, firstCursorId);
+                    if (firstIntent is null || firstIntent.AdmissionDeadline <= now)
+                    {
+                        await transaction.RollbackAsync(callerKernelSavepoint, CancellationToken.None);
+                        await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
+                        return null;
+                    }
+
+                    startPoolName = routes.Find(currentActivation.Manifest.GraphDigest, firstIntent.Job)?.Pool ?? eligibility.Pool;
+                }
+            }
+
+            if (!kernelService.TryGetPoolKernel(startPoolName, out var poolKernel))
+            {
+                await transaction.RollbackAsync(callerKernelSavepoint, CancellationToken.None);
+                await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
+                return null;
+            }
+
+            if (firstIntent is not null)
+            {
+                await using var capCmd = new NpgsqlCommand(
+                    """
+                    SELECT (
+                        SELECT count(*)::int
+                        FROM bifrost_server.workflow_queue AS wq
+                        WHERE wq.pool = $1 AND wq.queue_kind IN (0, 1, 3)
+                    ) < $3
+                    AND (
+                        SELECT count(*)::int
+                        FROM bifrost_server.workflow_queue AS wq
+                        WHERE wq.pool = $1 AND wq.tenant = $2 AND wq.queue_kind IN (0, 1, 3)
+                    ) < $4
+                    """,
+                    conn,
+                    transaction);
+                capCmd.Parameters.AddWithValue(startPoolName);
+                capCmd.Parameters.AddWithValue(principal.TenantId);
+                capCmd.Parameters.AddWithValue(poolKernel.ConfiguredPendingLimits.Pool);
+                capCmd.Parameters.AddWithValue(poolKernel.ConfiguredPendingLimits.PerTenant);
+                if (await capCmd.ExecuteScalarAsync(cancellationToken) is not true)
+                {
+                    await transaction.RollbackAsync(callerKernelSavepoint, CancellationToken.None);
+                    await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
+                    return (new WorkflowStartResult.Rejected(JobStartFailure.Full), CallerTransactionCommit.None);
+                }
+            }
+
+            var origin = new EmbeddedKernelRunOrigin(
+                inputs.CapturedAt,
+                inputs.FactsJson,
+                principal.ActorId,
+                grant.WorkClass is { } wc ? (int)wc : null,
+                stateSchema,
+                job.Service,
+                firstIntent?.InvocationId,
+                firstCursorId,
+                firstIntent?.OperationKey,
+                deliveryId);
+            string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+
+            var transition = new EmbeddedKernelTransition(
+                expectedRunRevision: 0,
+                run,
+                inputs,
+                principal.ActorId,
+                grant.WorkClass,
+                cursor.Node is null ? "Succeeded" : (startWaitNode is not null ? "Waiting" : "Running"),
+                cursor.State,
+                cursor.Iterations,
+                firstCursorId,
+                firstIntent,
+                deterministicRunId: runDocumentId,
+                originJson: originJson,
+                sleepNode: startWaitNode,
+                sleepDuration: startSleepDuration,
+                sleepWakeAt: startWaitWakeAt,
+                targetPool: firstIntent is not null ? startPoolName : null,
+                waitKind: startWaitKind,
+                signalName: startSignalName,
+                signalPayloadSchema: startSignalSchema,
+                approvalRequiredGrant: startApprovalGrant,
+                wakeToken: startWakeToken,
+                terminalEndNode: cursor.End);
+            var kernelRun = new WorkflowKernel.Run(
+                key.Name,
+                key.Version,
+                run.Scope,
+                currentActivation.Manifest.Identity,
+                currentActivation.Manifest.GraphDigest,
+                run.Generation);
+
+            var (applied, emissionCtx) = await EmbeddedWorkflowKernelStore.TryStageKernelStartOnExistingTransactionAsync(
+                transactions,
+                activations,
+                routes,
+                conn,
+                transaction,
+                serviceSchema,
+                poolKernel.PoolName,
+                principal.TenantId,
+                kernelRun,
+                deliveryKey,
+                transition,
+                state.GetRawText(),
+                deliveryId,
+                now,
+                cancellationToken);
+            if (!applied.Applied)
+            {
+                await transaction.RollbackAsync(callerKernelSavepoint, CancellationToken.None);
+                await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
+                return (new WorkflowStartResult.Rejected(JobStartFailure.Conflict), CallerTransactionCommit.None);
+            }
+
+            var receipt = Receipt(run, job.Service, applied.FirstIntent?.InvocationId);
+            await SqlDeliveryAndEmissionStore.InsertDeliveryAsync(
+                conn,
+                transaction,
+                serviceSchema,
+                new WorkflowDeliveryDocument(deliveryId, run, deliveryKey, stateSchema, job.Service)
+                {
+                    InitialState = state.Clone(),
+                    AdmissionVersion = 1,
+                    AdmissionReceipt = receipt,
+                },
+                cancellationToken);
+
+            if (transactions.Observer is { } obs)
+            {
+                await obs.ReachAsync(
+                    new TransactionCheckpoint(ExecutionTransaction.Request, TransactionMoment.AfterWrite, deliveryId.ToString("N"), "documents"),
+                    cancellationToken);
+                await obs.ReachAsync(
+                    new TransactionCheckpoint(ExecutionTransaction.Request, TransactionMoment.BeforeCommit, deliveryId.ToString("N")),
+                    cancellationToken);
+            }
+
+            await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
+            var commit = new CallerTransactionCommit(async () =>
+            {
+                await emissionCtx.FlushAllAsync();
+                EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
+            });
+            return (new WorkflowStartResult.Accepted(receipt, false), commit);
+        }
+        catch (Exception) when (transaction.Connection is not null)
+        {
+            try
+            {
+                await transaction.RollbackAsync(callerKernelSavepoint, CancellationToken.None);
+            }
+            catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException)
+            {
+            }
+
+            throw;
+        }
+    }
+
+    internal ValueTask<WorkflowStartResult?> TryResolveExistingKernelProducerStartAsync(
         WorkflowTransactionContext context,
+        RemoteJobPrincipal principal,
+        JobKeyV1 job,
+        VersionedKey key,
+        string stateSchema,
+        JsonElement state,
+        string deliveryKey,
+        DurableWorkflowStartGrant grant,
+        string scope,
+        CancellationToken cancellationToken) =>
+        this.TryResolveExistingKernelProducerStartOnConnectionAsync(
+            context.Transaction.Connection!,
+            context.Transaction,
+            principal,
+            job,
+            key,
+            stateSchema,
+            state,
+            deliveryKey,
+            grant,
+            scope,
+            cancellationToken);
+
+    internal async ValueTask<WorkflowStartResult?> TryResolveExistingKernelProducerStartOnConnectionAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
         RemoteJobPrincipal principal,
         JobKeyV1 job,
         VersionedKey key,
@@ -453,8 +853,8 @@ public sealed partial class DurableCoordinator
     {
         var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
             transactions.DataSource,
-            context.Transaction.Connection!,
-            context.Transaction,
+            connection,
+            transaction,
             principal.TenantId,
             key.Name,
             key.Version,
@@ -510,8 +910,8 @@ public sealed partial class DurableCoordinator
 
         if (await EmbeddedWorkflowKernelStore.HasAnyKernelRunInScopeAsync(
             transactions.DataSource,
-            context.Transaction.Connection!,
-            context.Transaction,
+            connection,
+            transaction,
             principal.TenantId,
             scope,
             grant.Generation,
@@ -782,6 +1182,7 @@ public sealed partial class DurableCoordinator
                 AllocationOutcomeKind.ReviewRequired => "ReviewRequired",
                 _ => "Failed",
             };
+            bool emitOnEnd = cursor.Node is null && mutation.After.Phase != DispatchPhase.AwaitingReview;
             return new EmbeddedKernelTransition(
                 current.ExpectedRunRevision,
                 current.RunIdentity,
@@ -794,7 +1195,9 @@ public sealed partial class DurableCoordinator
                 nextCursorId: null,
                 nextIntent: null,
                 deterministicRunId: null,
-                originJson: null);
+                originJson: null,
+                terminalEndNode: emitOnEnd ? cursor.End : null,
+                terminalDispatch: emitOnEnd && cursor.End is not null ? notice : null);
         }
 
         Guid nextCursorId = mutation.NextCursorId ?? Guid.CreateVersion7();
@@ -890,7 +1293,8 @@ public sealed partial class DurableCoordinator
                 nextCursorId: null,
                 nextIntent: null,
                 deterministicRunId: null,
-                originJson: null);
+                originJson: null,
+                terminalEndNode: cursor.End);
         }
 
         return PlanResolvedKernelCursor(
@@ -1025,7 +1429,8 @@ public sealed partial class DurableCoordinator
                 nextCursorId: null,
                 nextIntent: null,
                 deterministicRunId: null,
-                originJson: null);
+                originJson: null,
+                terminalEndNode: cursor.End);
         }
 
         return PlanResolvedKernelCursor(
@@ -1118,7 +1523,8 @@ public sealed partial class DurableCoordinator
                 nextCursorId: null,
                 nextIntent: null,
                 deterministicRunId: null,
-                originJson: null);
+                originJson: null,
+                terminalEndNode: cursor.End);
         }
 
         return PlanResolvedKernelCursor(
@@ -1206,7 +1612,9 @@ public sealed partial class DurableCoordinator
                 nextCursorId: null,
                 nextIntent: null,
                 deterministicRunId: null,
-                originJson: null);
+                originJson: null,
+                terminalEndNode: cursor.End,
+                terminalApprovalGrant: node.ApprovalGrant);
         }
 
         return PlanResolvedKernelCursor(
@@ -1430,7 +1838,9 @@ public sealed partial class DurableCoordinator
         JsonElement state,
         ImmutableDictionary<string, int> iterations,
         DateTimeOffset now,
-        string terminalStatusWhenNull = "Succeeded")
+        string terminalStatusWhenNull = "Succeeded",
+        string? terminalEndNode = null,
+        Guid? terminalChildCall = null)
     {
         if (nodeKey is null)
         {
@@ -1446,7 +1856,9 @@ public sealed partial class DurableCoordinator
                 nextCursorId: null,
                 nextIntent: null,
                 deterministicRunId: null,
-                originJson: null);
+                originJson: null,
+                terminalEndNode: terminalEndNode,
+                terminalChildCall: terminalChildCall);
         }
 
         var cursor = new Cursor(nodeKey, state, iterations);
@@ -1629,6 +2041,11 @@ public sealed partial class DurableCoordinator
         private readonly string? approvalRequiredGrant;
         private readonly Guid? wakeToken;
         private readonly string? customStagedJson;
+        private readonly string? terminalEndNode;
+        private readonly WorkflowApprovalDocument? terminalApproval;
+        private readonly string? terminalApprovalGrant;
+        private readonly OutcomeNotification? terminalDispatch;
+        private readonly Guid? terminalChildCall;
         private string? cachedStateJson;
         private string? cachedLoopsJson;
         private string? cachedStagedJson;
@@ -1655,7 +2072,12 @@ public sealed partial class DurableCoordinator
             string? signalPayloadSchema = null,
             string? approvalRequiredGrant = null,
             Guid? wakeToken = null,
-            string? customStagedJson = null)
+            string? customStagedJson = null,
+            string? terminalEndNode = null,
+            WorkflowApprovalDocument? terminalApproval = null,
+            string? terminalApprovalGrant = null,
+            OutcomeNotification? terminalDispatch = null,
+            Guid? terminalChildCall = null)
         {
             this.expectedRunRevision = expectedRunRevision;
             this.runIdentity = runIdentity;
@@ -1679,7 +2101,52 @@ public sealed partial class DurableCoordinator
             this.approvalRequiredGrant = approvalRequiredGrant;
             this.wakeToken = wakeToken;
             this.customStagedJson = customStagedJson;
+            this.terminalEndNode = terminalEndNode;
+            this.terminalApproval = terminalApproval;
+            this.terminalApprovalGrant = terminalApprovalGrant;
+            this.terminalDispatch = terminalDispatch;
+            this.terminalChildCall = terminalChildCall;
         }
+
+        internal string? TerminalEndNode => this.terminalEndNode;
+
+        internal WorkflowApprovalDocument? TerminalApproval => this.terminalApproval;
+
+        internal string? TerminalApprovalGrant => this.terminalApprovalGrant;
+
+        internal OutcomeNotification? TerminalDispatch => this.terminalDispatch;
+
+        internal Guid? TerminalChildCall => this.terminalChildCall;
+
+        internal EmbeddedKernelTransition WithTerminalApproval(WorkflowApprovalDocument approval, string? grant) =>
+            new(
+                this.expectedRunRevision,
+                this.runIdentity,
+                this.inputs,
+                this.ingressActor,
+                this.workClass,
+                this.status,
+                this.state,
+                this.loopIterations,
+                this.nextCursorId,
+                this.nextIntent,
+                this.deterministicRunId,
+                this.originJson,
+                this.sleepNode,
+                this.sleepDuration,
+                this.sleepWakeAt,
+                this.targetPool,
+                this.waitKind,
+                this.signalName,
+                this.signalPayloadSchema,
+                this.approvalRequiredGrant,
+                this.wakeToken,
+                this.customStagedJson,
+                this.terminalEndNode,
+                approval,
+                grant ?? this.terminalApprovalGrant,
+                this.terminalDispatch,
+                this.terminalChildCall);
 
         internal WorkflowRunIdentity RunIdentity => this.runIdentity;
 

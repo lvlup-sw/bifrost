@@ -305,7 +305,6 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowActivationDocument>();
         options.Schema.For<WorkflowRunSeedDocument>();
         options.Schema.For<WorkflowHistoryDocument>().UniqueIndex(Marten.Schema.UniqueIndexType.Computed, row => row.RunId, row => row.Entry.Sequence);
-        options.Schema.For<WorkflowDeliveryDocument>();
         options.Schema.For<WorkflowVisitDocument>();
         options.Schema.For<WorkflowResultDocument>();
         options.Schema.For<WorkflowForkDocument>();
@@ -319,7 +318,6 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowSignalCursorDocument>();
         options.Schema.For<WorkflowBufferedSignalDocument>();
         options.Schema.For<WorkflowSignalMailboxDocument>();
-        options.Schema.For<WorkflowEmissionReceipt>();
         options.Schema.For<WorkflowCompensationDocument>();
         options.Schema.For<WorkflowCompensationDecisionDocument>();
     }

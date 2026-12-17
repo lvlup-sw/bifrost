@@ -216,9 +216,13 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowKernel.Run run,
         string? operationKey,
         DurableCoordinator.EmbeddedKernelTransition transition,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? initialStateJsonOverride = null,
+        Guid? deliveryIdForHistory = null)
     {
-        if (transition.WaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval)
+        if (!transactions.RecordHistoryEnabled &&
+            transition.TerminalEndNode is null &&
+            transition.WaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval)
         {
             bool inserted = await TryInsertWaitingKernelStartAsync(
                 dataSource,
@@ -245,13 +249,127 @@ internal static partial class EmbeddedWorkflowKernelStore
             runId,
             operationKey,
             transition.RunOriginJson,
-            transition.StateJson,
+            initialStateJsonOverride ?? transition.StateJson,
             transition.LoopsJson,
             cancellationToken);
         if (!seeded)
         {
             await tx.RollbackAsync(cancellationToken);
             return new KernelAppliedTransitionOutcome(false, null, null, null, false);
+        }
+
+        var nowUtc = transactions.Clock.GetUtcNow();
+        if (transactions.RecordHistoryEnabled)
+        {
+            await AppendKernelHistoryInTxAsync(
+                conn,
+                tx,
+                serviceSchema,
+                runId,
+                tenant,
+                run.Scope,
+                run.Generation,
+                "WorkflowStarted",
+                run.WorkflowName,
+                nowUtc,
+                deliveryIdForHistory ?? runId,
+                attempt: null,
+                detail: null,
+                cancellationToken);
+        }
+
+        var emissionCtx = KernelEmissionContext.Create(transactions);
+        var applied = await ApplyResolvedKernelTransitionInTxAsync(
+            conn,
+            tx,
+            serviceSchema,
+            poolName,
+            tenant,
+            run,
+            expectedRevision: 0,
+            sourceWorkId: Guid.Empty,
+            sourceLeaseId: Guid.Empty,
+            transition.RunOriginJson,
+            transition,
+            activations,
+            routes,
+            nowUtc,
+            cancellationToken,
+            emissionCtx);
+        if (!applied.Applied)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
+        }
+
+        await tx.CommitAsync(cancellationToken);
+        await emissionCtx.FlushAllAsync();
+        return applied;
+    }
+
+    internal static async Task<(KernelAppliedTransitionOutcome Outcome, KernelEmissionContext EmissionContext)> TryStageKernelStartOnExistingTransactionAsync(
+        WorkflowTransactions transactions,
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        string serviceSchema,
+        string poolName,
+        string tenant,
+        WorkflowKernel.Run run,
+        string? operationKey,
+        DurableCoordinator.EmbeddedKernelTransition transition,
+        string initialStateJson,
+        Guid deliveryId,
+        DateTimeOffset nowUtc,
+        CancellationToken cancellationToken)
+    {
+        Guid runId = transition.DeterministicRunId ?? Guid.CreateVersion7();
+        string invocationHex = deliveryId.ToString("N");
+        var observer = transactions.Observer;
+        var emissionCtx = KernelEmissionContext.Create(
+            transactions,
+            observer is null
+                ? null
+                : write => observer.ReachAsync(
+                    new TransactionCheckpoint(ExecutionTransaction.Request, TransactionMoment.AfterWrite, invocationHex, write),
+                    cancellationToken));
+
+        bool seeded = await SeedZeroRevisionKernelRunInTxAsync(
+            conn,
+            tx,
+            serviceSchema,
+            tenant,
+            run,
+            runId,
+            operationKey,
+            transition.RunOriginJson,
+            initialStateJson,
+            transition.LoopsJson,
+            cancellationToken,
+            generationAlreadyInserted: true);
+        if (!seeded)
+        {
+            return (new KernelAppliedTransitionOutcome(false, null, null, null, false), emissionCtx);
+        }
+
+        if (transactions.RecordHistoryEnabled)
+        {
+            await AppendKernelHistoryInTxAsync(
+                conn,
+                tx,
+                serviceSchema,
+                runId,
+                tenant,
+                run.Scope,
+                run.Generation,
+                "WorkflowStarted",
+                run.WorkflowName,
+                nowUtc,
+                deliveryId,
+                attempt: null,
+                detail: null,
+                cancellationToken);
         }
 
         var applied = await ApplyResolvedKernelTransitionInTxAsync(
@@ -268,16 +386,10 @@ internal static partial class EmbeddedWorkflowKernelStore
             transition,
             activations,
             routes,
-            transactions.Clock.GetUtcNow(),
-            cancellationToken);
-        if (!applied.Applied)
-        {
-            await tx.RollbackAsync(cancellationToken);
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        await tx.CommitAsync(cancellationToken);
-        return applied;
+            nowUtc,
+            cancellationToken,
+            emissionCtx);
+        return (applied, emissionCtx);
     }
 
     private static async Task<bool> SeedZeroRevisionKernelRunInTxAsync(
@@ -291,18 +403,20 @@ internal static partial class EmbeddedWorkflowKernelStore
         string? originJson,
         string initialStateJson,
         string initialLoopsJson,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool generationAlreadyInserted = false)
     {
-        await using (var genCmd = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
-            VALUES ($1, $2, $3)
-            ON CONFLICT (tenant, scope) DO NOTHING
-            RETURNING generation
-            """,
-            conn,
-            tx))
+        if (!generationAlreadyInserted)
         {
+            await using var genCmd = new NpgsqlCommand(
+                """
+                INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+                VALUES ($1, $2, $3)
+                ON CONFLICT (tenant, scope) DO NOTHING
+                RETURNING generation
+                """,
+                conn,
+                tx);
             genCmd.Parameters.AddWithValue(tenant);
             genCmd.Parameters.AddWithValue(run.Scope);
             genCmd.Parameters.AddWithValue(run.Generation);
@@ -372,7 +486,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        KernelEmissionContext? emissionContext = null)
     {
         if (transition.NextNode is not { } nodeKey)
         {
@@ -443,7 +558,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 routes,
                 nowUtc,
                 extraNotifications,
-                cancellationToken);
+                cancellationToken,
+                emissionContext);
         }
 
         Guid callId = DurableCoordinator.ChildCallId(transition.RunIdentity, nextParentRevision, nodeKey);
@@ -489,7 +605,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             activations,
             routes,
             nowUtc,
-            cancellationToken);
+            cancellationToken,
+            emissionContext);
         if (!spawned.Applied)
         {
             return new KernelAppliedTransitionOutcome(false, null, null, null, false);
@@ -523,7 +640,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         DurableDispatchRoutes? routes,
         DateTimeOffset nowUtc,
         List<KernelPoolNotification> extraNotifications,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        KernelEmissionContext? emissionContext = null)
     {
         await LockChildOrderInTxAsync(conn, tx, parentRunId, cancellationToken);
 
@@ -572,7 +690,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 resolved.Node,
                 resolved.State,
                 resolved.Iterations,
-                nowUtc);
+                nowUtc,
+                terminalEndNode: resolved.End);
             if (afterSetTransition is null)
             {
                 return new KernelAppliedTransitionOutcome(false, null, null, null, false);
@@ -593,7 +712,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 activations,
                 routes,
                 nowUtc,
-                cancellationToken);
+                cancellationToken,
+                emissionContext);
             AppendNotifications(extraNotifications, advanced);
             return advanced with { ExtraNotifications = extraNotifications };
         }
@@ -680,7 +800,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 activations,
                 routes,
                 nowUtc,
-                cancellationToken);
+                cancellationToken,
+                emissionContext);
             if (!spawned.Applied)
             {
                 return new KernelAppliedTransitionOutcome(false, null, null, null, false);
@@ -702,7 +823,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 activations,
                 routes,
                 nowUtc,
-                cancellationToken);
+                cancellationToken,
+                emissionContext);
             if (readyWinner is { Count: > 0 })
             {
                 extraNotifications.AddRange(readyWinner);
@@ -731,7 +853,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        KernelEmissionContext? emissionContext = null)
     {
         string childScope = $"{DurableCoordinator.ChildScopePrefix}{callId:N}";
         var childIdentity = parentIdentity with
@@ -820,7 +943,9 @@ internal static partial class EmbeddedWorkflowKernelStore
             initialResolved.Node,
             initialResolved.State,
             initialResolved.Iterations,
-            nowUtc);
+            nowUtc,
+            terminalEndNode: initialResolved.End,
+            terminalChildCall: callId);
         if (childStartTransition is null)
         {
             return new KernelAppliedTransitionOutcome(false, null, null, null, false);
@@ -841,7 +966,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             activations,
             routes,
             nowUtc,
-            cancellationToken);
+            cancellationToken,
+            emissionContext);
     }
 
     internal static async Task<KernelAppliedTransitionOutcome> EnterKernelForkInTxAsync(
@@ -859,7 +985,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        KernelEmissionContext? emissionContext = null)
     {
         if (transition.NextNode is not { } forkNodeKey)
         {
@@ -945,10 +1072,39 @@ internal static partial class EmbeddedWorkflowKernelStore
                 postJoinResolved.Node,
                 postJoinResolved.State,
                 postJoinResolved.Iterations,
-                nowUtc);
+                nowUtc,
+                terminalEndNode: postJoinResolved.End);
             if (postJoinTransition is null)
             {
                 return new KernelAppliedTransitionOutcome(false, null, null, null, false);
+            }
+
+            for (int armIdx = 0; armIdx < armRecords.Length; armIdx++)
+            {
+                if (armRecords[armIdx].EndNode is { } syncArmEnd &&
+                    parentExecution.Table.Nodes.TryGetValue(syncArmEnd, out var syncEndDef) &&
+                    syncEndDef.Emit is not null)
+                {
+                    using var syncArmDoc = JsonDocument.Parse(armRecords[armIdx].StateJson);
+                    await StageKernelTerminalEmissionIfNeededInTxAsync(
+                        conn,
+                        tx,
+                        serviceSchema,
+                        transition.RunIdentity,
+                        runOriginJson,
+                        expectedRevision + 1,
+                        syncArmDoc.RootElement.Clone(),
+                        transition.LoopIterations,
+                        syncArmEnd,
+                        terminalApproval: null,
+                        terminalApprovalGrant: null,
+                        terminalDispatch: null,
+                        terminalChildCall: null,
+                        activations,
+                        nowUtc,
+                        emissionContext,
+                        cancellationToken);
+                }
             }
 
             return await ApplyResolvedKernelTransitionInTxAsync(
@@ -966,7 +1122,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 activations,
                 routes,
                 nowUtc,
-                cancellationToken);
+                cancellationToken,
+                emissionContext);
         }
 
         if (sourceWorkId != Guid.Empty)
@@ -1042,6 +1199,35 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         var extraNotifications = new List<KernelPoolNotification>(pendingArmTransitions.Count);
         DispatchIntent? firstIntent = null;
+
+        for (int syncIdx = 0; syncIdx < armRecords.Length; syncIdx++)
+        {
+            if (armRecords[syncIdx].Terminal is not null &&
+                armRecords[syncIdx].EndNode is { } syncArmEnd &&
+                parentExecution.Table.Nodes.TryGetValue(syncArmEnd, out var syncEndDef) &&
+                syncEndDef.Emit is not null)
+            {
+                using var syncArmDoc = JsonDocument.Parse(armRecords[syncIdx].StateJson);
+                await StageKernelTerminalEmissionIfNeededInTxAsync(
+                    conn,
+                    tx,
+                    serviceSchema,
+                    transition.RunIdentity,
+                    runOriginJson,
+                    nextParentRevision,
+                    syncArmDoc.RootElement.Clone(),
+                    transition.LoopIterations,
+                    syncArmEnd,
+                    terminalApproval: null,
+                    terminalApprovalGrant: null,
+                    terminalDispatch: null,
+                    terminalChildCall: null,
+                    activations,
+                    nowUtc,
+                    emissionContext,
+                    cancellationToken);
+            }
+        }
 
         for (int p = 0; p < pendingArmTransitions.Count; p++)
         {
@@ -1120,7 +1306,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 activations,
                 routes,
                 nowUtc,
-                cancellationToken);
+                cancellationToken,
+                emissionContext);
             if (!armApplied.Applied)
             {
                 return new KernelAppliedTransitionOutcome(false, null, null, null, false);
@@ -1152,6 +1339,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             return;
         }
 
+        var emissionCtx = kernelService.CreateEmissionContext();
         await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         var notifications = await CascadeTerminalChildOrForkArmInTxAsync(
@@ -1166,8 +1354,10 @@ internal static partial class EmbeddedWorkflowKernelStore
             activations,
             routes,
             nowUtc,
-            cancellationToken);
+            cancellationToken,
+            emissionCtx);
         await tx.CommitAsync(cancellationToken);
+        await emissionCtx.FlushAllAsync();
 
         if (notifications.Count > 0)
         {
@@ -1189,7 +1379,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        KernelEmissionContext? emissionContext = null)
     {
         if (TryParseForkArmScope(settledRun.Scope, out _, out Guid barrierId, out int armIndex))
         {
@@ -1206,7 +1397,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 activations,
                 routes,
                 nowUtc,
-                cancellationToken);
+                cancellationToken,
+                emissionContext);
         }
 
         if (settledRun.Scope.StartsWith(DurableCoordinator.ChildScopePrefix, StringComparison.Ordinal) &&
@@ -1224,7 +1416,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 activations,
                 routes,
                 nowUtc,
-                cancellationToken);
+                cancellationToken,
+                emissionContext);
         }
 
         return [];
@@ -1242,7 +1435,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        KernelEmissionContext? emissionContext = null)
     {
         var notifications = new List<KernelPoolNotification>();
         Guid callId;
@@ -1343,7 +1537,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 activations,
                 routes,
                 nowUtc,
-                cancellationToken);
+                cancellationToken,
+                emissionContext);
             if (setNotifs is { Count: > 0 })
             {
                 notifications.AddRange(setNotifs);
@@ -1422,7 +1617,9 @@ internal static partial class EmbeddedWorkflowKernelStore
                 resolved.Node,
                 resolved.State,
                 resolved.Iterations,
-                nowUtc);
+                nowUtc,
+                terminalEndNode: resolved.End,
+                terminalChildCall: callId);
         }
         else
         {
@@ -1488,7 +1685,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             activations,
             routes,
             nowUtc,
-            cancellationToken);
+            cancellationToken,
+            emissionContext);
         AppendNotifications(notifications, parentApplied);
         return notifications;
     }
@@ -1503,7 +1701,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        KernelEmissionContext? emissionContext = null)
     {
         var notifications = new List<KernelPoolNotification>();
         await LockChildOrderInTxAsync(conn, tx, parentRunId, cancellationToken);
@@ -1726,7 +1925,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             routes,
             nowUtc,
             notifications,
-            cancellationToken);
+            cancellationToken,
+            emissionContext);
 
         Guid? successorCursorId = await ReadParentStagedCursorIdInTxAsync(conn, tx, parentRunId, cancellationToken);
         await using (var resolveWaitCmd = new NpgsqlCommand(
@@ -1767,7 +1967,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        KernelEmissionContext? emissionContext = null)
     {
         var notifications = new List<KernelPoolNotification>();
         Guid parentRunId;
@@ -1979,7 +2180,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             resolvedAfterJoin.Node,
             resolvedAfterJoin.State,
             resolvedAfterJoin.Iterations,
-            nowUtc);
+            nowUtc,
+            terminalEndNode: resolvedAfterJoin.End);
         if (afterJoinTransition is null)
         {
             return notifications;
@@ -2000,7 +2202,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             activations,
             routes,
             nowUtc,
-            cancellationToken);
+            cancellationToken,
+            emissionContext);
         AppendNotifications(notifications, appliedJoin);
         return notifications;
     }

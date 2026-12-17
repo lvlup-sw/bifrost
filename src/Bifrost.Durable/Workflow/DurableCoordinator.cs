@@ -143,8 +143,8 @@ public sealed partial class DurableCoordinator(
         var id = WorkflowRunDocument.Key(run);
         if (allowKernel &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
-            transactions.FastPathEnabled &&
-            !transactions.RecordHistoryEnabled &&
+            transactions.KernelPathEnabled &&
+            (!transactions.RecordHistoryEnabled || transactions.ExplicitKernelEnabled) &&
             run.Generation == 1)
         {
             return DurableTracing.TraceWorkflowStartAsync(

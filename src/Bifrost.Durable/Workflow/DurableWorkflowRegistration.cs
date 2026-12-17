@@ -206,8 +206,7 @@ public static class DurableWorkflowRegistration
 
         useStorage(options);
         bool useWorkflowKernel = configuredWorkflowOptions?.UseWorkflowKernel ?? true;
-        if (useWorkflowKernel
-            && roles.Any(role => role.Role == ServiceRole.Coordinator))
+        if (roles.Any(role => role.Role == ServiceRole.Coordinator))
         {
             DurableSchemaPreflight.Register(options.Services, "workflow");
         }
@@ -457,6 +456,8 @@ public static class DurableWorkflowRegistration
             return store;
         });
         options.Services.TryAddSingleton(TimeProvider.System);
+        options.Services.TryAddSingleton<ITerminalOutboxEmitter, WolverineTerminalOutboxEmitter>();
+        options.Services.TryAddSingleton<IDurableInboxTransaction, WolverineDurableInboxTransaction>();
         options.Services.TryAddSingleton<DurableTerminalMessages>();
         options.Services.TryAddSingleton<PostgresAttemptStepMemoizer>(services => new PostgresAttemptStepMemoizer(DataSource(services)));
         options.Services.TryAddSingleton<IAttemptStepMemoizer>(services => services.GetRequiredService<PostgresAttemptStepMemoizer>());
@@ -503,6 +504,7 @@ public static class DurableWorkflowRegistration
 
         if (activation.Role == ServiceRole.Coordinator)
         {
+            DurableSchemaPreflight.Register(options.Services, "workflow");
             options.Services.AddSingleton(new TerminalCoordinatorRole(activation.GraphDigest, activation.RoleSchemaVersion));
             options.Services.AddHostedService<TerminalMessagePreflight>();
         }

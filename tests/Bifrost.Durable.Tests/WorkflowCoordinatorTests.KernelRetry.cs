@@ -1264,7 +1264,6 @@ public sealed partial class WorkflowCoordinatorTests
             martenDocs += await query.Query<WorkflowRunDocument>().CountAsync(ct);
             martenDocs += await query.Query<WorkflowVisitDocument>().CountAsync(ct);
             martenDocs += await query.Query<WorkflowResultDocument>().CountAsync(ct);
-            martenDocs += await query.Query<WorkflowDeliveryDocument>().CountAsync(ct);
             martenDocs += await query.Query<WorkflowRunSeedDocument>().CountAsync(ct);
         }
 

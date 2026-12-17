@@ -202,6 +202,20 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     internal string? FallbackPoolName => this.controlPoolName ?? this.poolKernels.Keys.FirstOrDefault();
 
+    internal EmbeddedWorkflowKernelStore.KernelEmissionContext CreateEmissionContext(
+        Func<string, ValueTask>? observeWrite = null) =>
+        new(
+            rootServices.GetService<DurableTerminalMessages>(),
+            rootServices.GetService<WorkflowHistoryRecorder>() is not null,
+            observeWrite);
+
+    private bool HasEmittingTerminalEnd(string? activationId, string workflowName, int workflowVersion, string? endNode) =>
+        endNode is not null &&
+        this.activations?.Find(activationId ?? string.Empty) is { } act &&
+        act.FindWorkflow(new VersionedKey(workflowName, workflowVersion)) is { } tbl &&
+        tbl.Nodes.TryGetValue(endNode, out var endDef) &&
+        endDef.Emit is not null;
+
     internal void CancelActiveLease(Guid workId)
     {
         if (this.activeLeases.TryGetValue(workId, out var lease))
@@ -230,10 +244,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         if (workflowOptions?.UseWorkflowKernel != true ||
             (this.dispatcherRoles.Length == 0 && this.coordinatorRoles.Length == 0) ||
             rootServices.GetService<RecoveryRuntimeSession>() is not null ||
-            rootServices.GetService<ITransactionObserver>() is not null ||
+            (rootServices.GetService<ITransactionObserver>() is not null && !workflowOptions.ExplicitUseWorkflowKernel) ||
             (rootServices.GetService<WorkflowHistoryRecorder>() is not null && !workflowOptions.ExplicitUseWorkflowKernel) ||
             rootServices.GetService<WorkflowActivationCatalog>() is not { } resolvedActivations ||
-            rootServices.GetService<IDocumentStore>() is not { } resolvedDocuments)
+            rootServices.GetService<IDocumentStore>() is not { Options: not null } resolvedDocuments)
         {
             return;
         }
@@ -514,11 +528,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 switch (node.Kind)
                 {
                     case NodeKind.End:
-                        if (node.Emit is not null)
-                        {
-                            return ineligible;
-                        }
-
                         break;
 
                     case NodeKind.Step:
@@ -1134,6 +1143,21 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     continue;
                 }
 
+                if (this.HasEmittingTerminalEnd(due.Run.DeploymentId, due.Run.WorkflowName, due.Run.WorkflowVersion, transition.TerminalEndNode))
+                {
+                    _ = await this.TryEnterKernelSignalOrApprovalAsync(
+                        poolKernel,
+                        due.Tenant,
+                        due.Run,
+                        due.Revision,
+                        Guid.Empty,
+                        Guid.Empty,
+                        due.RunOriginJson,
+                        transition,
+                        cancellationToken);
+                    continue;
+                }
+
                 var settledOutcome = await poolKernel.AdvanceWaitingRunAsync(
                     due.Tenant,
                     due.Run,
@@ -1248,12 +1272,30 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         Guid sourceLeaseId,
         string? runOriginJson,
         DurableCoordinator.EmbeddedKernelTransition transition,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int settledAttempt = 0,
+        Guid? observeInvocationId = null)
     {
         if (this.dataSource is null || this.documentStore is null || this.activations is null)
         {
             return false;
         }
+
+        var observer = observeInvocationId.HasValue ? rootServices.GetService<ITransactionObserver>() : null;
+        string? invocationHex = observeInvocationId?.ToString("N");
+        if (observer is not null && invocationHex is not null)
+        {
+            await observer.ReachAsync(
+                new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.BeforeBegin, invocationHex),
+                cancellationToken);
+        }
+
+        var emissionCtx = this.CreateEmissionContext(
+            observer is null || invocationHex is null
+                ? null
+                : write => observer.ReachAsync(
+                    new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.AfterWrite, invocationHex, write),
+                    cancellationToken));
 
         await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
@@ -1272,14 +1314,34 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.activations,
             this.routes,
             clock.GetUtcNow(),
-            cancellationToken);
+            cancellationToken,
+            emissionCtx,
+            settledAttempt);
         if (!applied.Applied)
         {
             await tx.RollbackAsync(cancellationToken);
             return false;
         }
 
+        if (observer is not null && invocationHex is not null)
+        {
+            await observer.ReachAsync(
+                new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.AfterWrite, invocationHex, "documents"),
+                cancellationToken);
+            await observer.ReachAsync(
+                new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.BeforeCommit, invocationHex),
+                cancellationToken);
+        }
+
         await tx.CommitAsync(cancellationToken);
+        if (observer is not null && invocationHex is not null)
+        {
+            await observer.ReachAsync(
+                new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.AfterCommit, invocationHex),
+                cancellationToken);
+        }
+
+        await emissionCtx.FlushAllAsync();
         EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(this, applied);
         return true;
     }
@@ -1945,6 +2007,41 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     }
 
                     trackedLease.InTransition = false;
+                }
+
+                if (this.HasEmittingTerminalEnd(
+                    payload.RunIdentity.ActivationId,
+                    payload.RunIdentity.Workflow.Name,
+                    payload.RunIdentity.Workflow.Version,
+                    transition.TerminalEndNode))
+                {
+                    string emitOriginJson = JsonSerializer.Serialize(
+                        new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } ewc ? (int)ewc : null),
+                        DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+                    trackedLease.InTransition = true;
+                    bool emitApplied = await this.TryEnterKernelSignalOrApprovalAsync(
+                        poolKernel,
+                        currentGrant.Tenant,
+                        kernelRun,
+                        transition.ExpectedRunRevision,
+                        currentGrant.WorkId,
+                        currentLease.LeaseId,
+                        emitOriginJson,
+                        transition,
+                        CancellationToken.None,
+                        settledAttempt: Math.Max(0, executedAttempts - 1),
+                        observeInvocationId: payload.Intent.InvocationId);
+                    if (emitApplied)
+                    {
+                        localSlotOwned = false;
+                        poolKernel.SlotTracker.Release(1);
+                        this.TriggerTimedPoolSweep(poolKernel.PoolName);
+                        return;
+                    }
+
+                    trackedLease.InTransition = false;
+                    await this.HandleFencedKernelTransitionAsync(poolKernel, currentGrant, currentLease, kernelRun, stoppingToken);
+                    return;
                 }
 
                 trackedLease.InTransition = true;

@@ -87,7 +87,8 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
-        var assessment = await query.Query<WorkflowEmissionReceipt>().SingleAsync(item => item.Completion.End == "assessed");
+        var assessment = (await SqlDeliveryAndEmissionStore.ListEmissionsAsync(fixture.Documents))
+            .Single(item => item.Completion.End == "assessed");
         var review = JsonSerializer.Deserialize<ProbeReviewAssessed>(assessment.Payload, JsonSerializerOptions.Web)!;
         await Assert.That(assessment.Id).IsEqualTo(review.EmissionId);
         await Assert.That(assessment.PayloadDigest).IsEqualTo(Digest(assessment.Payload));
@@ -96,9 +97,9 @@ public sealed partial class WorkflowCoordinatorTests
 
         async Task<CompletionReceipt?> TraceAsync(WorkflowRunIdentity run)
         {
-            using var session = fixture.Documents.QuerySession();
             var key = WorkflowRunDocument.Key(run);
-            return (await session.Query<WorkflowEmissionReceipt>().SingleOrDefaultAsync(item => item.Completion.RunId == key))?.Completion;
+            var all = await SqlDeliveryAndEmissionStore.ListEmissionsAsync(fixture.Documents);
+            return all.SingleOrDefault(item => item.Completion.RunId == key)?.Completion;
         }
     }
 
@@ -124,11 +125,10 @@ public sealed partial class WorkflowCoordinatorTests
             var open = (await fixture.ReadRunAsync(race))!;
             var approve = fixture.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, decision);
             await Task.WhenAll(approve, fixture.Coordinator.StartAsync(race with { Generation = 2 }, candidate, inputs));
-            using var session = fixture.Documents.QuerySession();
             var id = TerminalEmissionProbe.EmissionId(open with { Revision = 2 }, TerminalEmissionProbe.PatchEnd);
-            var receipt = await session.LoadAsync<WorkflowEmissionReceipt>(id);
+            var receipt = await SqlDeliveryAndEmissionStore.LoadEmissionAsync(fixture.Documents, id);
             await Assert.That(receipt is not null).IsEqualTo((await approve).Receipt?.Outcome == DurableApprovalOutcome.Approved);
-            expectedDeliveries = await session.Query<WorkflowEmissionReceipt>().CountAsync();
+            expectedDeliveries = await SqlDeliveryAndEmissionStore.CountEmissionsAsync(fixture.Documents);
         }
 
         await using var consumer = await StartEmissionFixtureAsync(schema, consume: true);
@@ -174,7 +174,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(winner.Outcome).IsEqualTo(timeout ? DurableApprovalOutcome.TimedOut : DurableApprovalOutcome.Rejected);
             var id = TerminalEmissionProbe.EmissionId(open with { Revision = 2 }, TerminalEmissionProbe.ClosedEnd);
             using var query = fixture.Documents.QuerySession();
-            var receipt = (await query.LoadAsync<WorkflowEmissionReceipt>(id))!;
+            var receipt = (await SqlDeliveryAndEmissionStore.LoadEmissionAsync(fixture.Documents, id))!;
             var closed = JsonSerializer.Deserialize<ProbeRepairClosed>(receipt.Payload, JsonSerializerOptions.Web)!;
             await Assert.That(closed.Decision).IsEqualTo(winner.DecisionId!.Value);
             await Assert.That(closed.End).IsEqualTo(TerminalEmissionProbe.ClosedEnd);
@@ -195,11 +195,10 @@ public sealed partial class WorkflowCoordinatorTests
             var first = new WorkflowApprovalDecision(Guid.NewGuid(), "budget-owner", spend, new HashSet<string> { TerminalEmissionProbe.SpendGrant });
             await fixture.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, first);
             var afterSpend = (await fixture.ReadRunAsync(run))!;
-            using var documents = fixture.Documents.QuerySession();
             if (!spend)
             {
                 var id = TerminalEmissionProbe.EmissionId(afterSpend, TerminalEmissionProbe.ClosedEnd);
-                var receipt = (await documents.LoadAsync<WorkflowEmissionReceipt>(id))!;
+                var receipt = (await SqlDeliveryAndEmissionStore.LoadEmissionAsync(fixture.Documents, id))!;
                 var closed = JsonSerializer.Deserialize<ProbeRepairClosed>(receipt.Payload, JsonSerializerOptions.Web)!;
                 await Assert.That(closed.Grant).IsEqualTo(TerminalEmissionProbe.SpendGrant);
                 await Assert.That(closed.Decision).IsEqualTo(first.Id);
@@ -207,7 +206,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             await Assert.That(afterSpend.NextNode).IsEqualTo(TerminalEmissionProbe.PatchGate);
-            await Assert.That(await documents.LoadAsync<WorkflowEmissionReceipt>(TerminalEmissionProbe.EmissionId(afterSpend,
+            await Assert.That(await SqlDeliveryAndEmissionStore.LoadEmissionAsync(fixture.Documents, TerminalEmissionProbe.EmissionId(afterSpend,
                 TerminalEmissionProbe.PatchEnd))).IsNull();
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Coordinator.DecideApprovalAsync(open.Run,
                 afterSpend.CursorId!.Value, first with { Id = Guid.NewGuid() }));
@@ -237,8 +236,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<JsonException>(() => fixture.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, decision));
         await Assert.That((await ReadApprovalAsync(fixture, open.CursorId!.Value))!.Outcome).IsNull();
         await Assert.That((await fixture.ReadRunAsync(run))!.Revision).IsEqualTo(1L);
-        using var query = fixture.Documents.QuerySession();
-        await Assert.That(await query.Query<WorkflowEmissionReceipt>().CountAsync()).IsEqualTo(0);
+        await Assert.That(await SqlDeliveryAndEmissionStore.CountEmissionsAsync(fixture.Documents)).IsEqualTo(0);
     }
 
     private static ProbeReviewAssessed Assess(int state, CompletionReceipt receipt)

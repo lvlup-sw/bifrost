@@ -480,13 +480,13 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(compensatedCompletion).IsEqualTo(new WorkflowCompletion<int>.Succeeded(25));
 
                 var compensatedUpdates = await compensatedAdmitted.Run.ReadHistoryAsync(cancellationToken: ct).ToListAsync(ct);
-                await Assert.That(compensatedUpdates.First().Kind).IsEqualTo("WorkflowStarted");
+                await Assert.That(compensatedUpdates.First().Kind).IsEqualTo("StepDispatched");
 
                 var store = host.Services.GetRequiredService<IDocumentStore>();
                 await using (var query = store.QuerySession())
                 {
                     await Assert.That(await query.Query<WorkflowRunDocument>().Where(d => d.Run.Workflow.Name == "fused").CountAsync(ct)).IsEqualTo(0);
-                    await Assert.That(await query.Query<WorkflowRunDocument>().Where(d => d.Run.Workflow.Name == "compensated").CountAsync(ct)).IsEqualTo(1);
+                    await Assert.That(await query.Query<WorkflowRunDocument>().Where(d => d.Run.Workflow.Name == "compensated").CountAsync(ct)).IsEqualTo(0);
                 }
 
                 await using (var checkConn = new NpgsqlConnection(connectionString))
@@ -504,7 +504,7 @@ public sealed partial class WorkflowCoordinatorTests
                         checkConn);
                     compKernelCmd.Parameters.AddWithValue(schemas.Documents);
                     compKernelCmd.Parameters.AddWithValue(tenant);
-                    await Assert.That((long)(await compKernelCmd.ExecuteScalarAsync(ct))!).IsEqualTo(0L);
+                    await Assert.That((long)(await compKernelCmd.ExecuteScalarAsync(ct))!).IsEqualTo(1L);
                 }
 
                 await host.StopAsync(ct);

@@ -91,7 +91,8 @@ internal sealed class WorkflowRunAccess(IDocumentStore documents, WorkflowTransa
             return null;
         }
 
-        var delivery = await transactions.ReadDocumentAsync<WorkflowDeliveryDocument>(key, cancellationToken);
+        var delivery = await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(
+            transactions.DataSource, documents.Options.DatabaseSchemaName, key, cancellationToken);
         if (delivery is null)
         {
             var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunByDeliveryIdAsync(
@@ -127,6 +128,19 @@ internal sealed class WorkflowRunAccess(IDocumentStore documents, WorkflowTransa
 
         var run = delivery.Run;
         var document = await transactions.ReadDocumentAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken);
+        if (document is null)
+        {
+            var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+                transactions.DataSource, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken);
+            if (kernelRow is not null && string.Equals(kernelRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal))
+            {
+                document = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow) with
+                {
+                    ProducerOrigin = new WorkflowProducerOrigin(delivery.DeliveryKey, handle.StateSchema),
+                };
+            }
+        }
+
         return document?.Run == run && document.ProducerOrigin == new WorkflowProducerOrigin(delivery.DeliveryKey, handle.StateSchema) &&
             DurableWorkflowRuns.Identifier(run, handle, delivery.DeliveryKey) == id ? run : null;
     }
