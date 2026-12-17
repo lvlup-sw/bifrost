@@ -15,6 +15,7 @@
     <ProjectReference Include="../../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
     <ProjectReference Include="../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
     <ProjectReference Include="../../src/Bifrost.Durable.Redis/Bifrost.Durable.Redis.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj" />
     <ProjectReference Include="../../src/Bifrost.Quartz/Bifrost.Quartz.csproj" />
     <ProjectReference Include="../../src/Bifrost.Caching.Fusion/Bifrost.Caching.Fusion.csproj" />
     <ProjectReference Include="../../src/Bifrost.Inspector/Bifrost.Inspector.csproj" />

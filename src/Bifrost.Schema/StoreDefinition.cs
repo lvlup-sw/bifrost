@@ -57,6 +57,8 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000042_RemoteAdmissionCapacityLock", "ef3d4baf718e158fb624122f5a5fb8e57af74ca9d6d2dc48d523a971f4a1b7da"),
                 ("20261204000043_KeyedShardedFastTransitions", "666d40f6e871e2a94a385e16a70ea41ebbb2c77c5094be70d98eb324b5cff12b"),
                 ("20261204000044_BatchedStandalonePermitFenceAndCompactWal", "0ad2b107040f907704ced88020ef040f4d1ad159e09c59f8ff707f063e0066c4"),
+                ("20261204000045_SupervisorQuotasBatchesAndEvidence", "e47fe18c6bfdcbe98c1ea39debe232fcdc30804daf8635937fcca2134bb60515"),
+                ("20261204000046_StandaloneAndSupervisedVisits", "239c154f8b5ee38c4fd2100eb3ef540c73ba74c1dbd4edd10c3e57512aa75b4b"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
@@ -112,6 +114,10 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000001_WorkflowKernel", "ecf0d01d8a219ad7edf3eaf2ac89569091cad57fc78e629de30da640ec34fc4d"),
                 ("20261204000002_CompactKernelRows", "de231be3617e4f810c635ae93d3bb1c0da41a2e9cd50cc5738d4a9f6141291ec"),
                 ("20261204000003_IndexPinnedWorkflowRunPlans", "b9c10f7651afd831927691a9dc0ac4867ac45d8edb5d8c714d631f5b130fd7d4"),
+                ("20261204000004_KernelTimedWaits", "fcbceb7f621a8c4be26955f3eca3a0c344cc24ab8c7af8c2d2bb1c01ec2e0781"),
+                ("20261204000005_KernelSignalsAndApprovals", "972057e824d4dcf66c79e92ebc13049e17b9f62dee397db7a59d642bc0b7c07a"),
+                ("20261204000006_KernelCompositionAndCompensation", "0afc9d47725ea7425945cb2bcb9b249f50e465b67a7717f53b989ba57e727936"),
+                ("20261204000007_KernelEmissionAndDeliveryReceipts", "5e85dc798fab5823be893ec937ea9dea6869ccbbd15eacf19c799e1aea0b07b2"),
             ]),
         _ => throw new ArgumentException("Unknown schema store.", nameof(store)),
     };

@@ -11,7 +11,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -105,7 +104,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await store.FlushBatchesAsync(8, ct)).IsEqualTo(1);
             using (var snapshot = host.Documents.QuerySession())
             {
-                var group = (await snapshot.LoadAsync<WorkflowBatchItem>(tickets[^1].Id, ct))!.Group;
+                var group = (await SqlSupervisorAndBatchStore.LoadBatchItemAsync(host.Documents, tickets[^1].Id, ct))!.Group;
                 await Assert.That((await snapshot.LoadAsync<WorkflowVisitDocument>(group, ct))!.CapacityRetry).IsTrue();
             }
 
@@ -134,8 +133,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(sends.Count).IsEqualTo(5);
             await Assert.That(sends.SelectMany(row => row.Batch.Members).Select(m => m.Id).Distinct().Count()).IsEqualTo(8);
             await Assert.That(sends.Single(row => row.Batch.Members.Length == 1).Batch.Members[0].Input).IsEqualTo(2);
-            using var docs = host.Documents.QuerySession();
-            var charges = await docs.Query<WorkflowOperation>().ToListAsync(ct);
+            var charges = await SqlSupervisorAndBatchStore.ListOperationsAsync(host.Documents, cancellationToken: ct);
             await Assert.That(charges.Count).IsEqualTo(5);
             await Assert.That(charges.All(row => row.Phase == OperationPhase.Completed && !row.Holding)).IsTrue();
             await Assert.That(charges.Select(row => row.Grant).Distinct().Count()).IsEqualTo(5);

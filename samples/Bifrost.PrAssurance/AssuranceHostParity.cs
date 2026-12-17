@@ -1,5 +1,4 @@
 using System.Text.Json.Serialization.Metadata;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -32,10 +31,9 @@ internal static class AssuranceHostParity
         {
             var baseline = await ObserveAsync(role, ConfigureNative);
             var declared = await ObserveAsync(role, AssuranceHostDefinition.Apply);
-            if (baseline.Schema != declared.Schema || !declared.Schema.Contains("mt_doc_assurancecaseupdate", StringComparison.Ordinal) ||
-                !declared.Schema.Contains("mt_doc_patchpublicationintent", StringComparison.Ordinal))
+            if (baseline.Schema != declared.Schema || baseline.Schema != AssuranceHostDefinition.DocumentSchema)
             {
-                throw new InvalidOperationException($"Marten produced different document mappings for {role}.");
+                throw new InvalidOperationException($"DurableRecordStore produced different schema bindings for {role}.");
             }
 
             if (!baseline.Routes.SequenceEqual(declared.Routes))
@@ -48,7 +46,11 @@ internal static class AssuranceHostParity
         {
             await using var host = await AssuranceHost.StartAsync(database, service, role, new(), 1, runner, evidence, limits,
                 cancellationToken: ct, configureHost: configure);
-            return (host.Services.GetRequiredService<IDocumentStore>().Storage.ToDatabaseScript(), Routes(host, role).ToArray());
+            var store = host.Services.GetRequiredService<DurableRecordStore>();
+            await using var session = store.QuerySession();
+            _ = await session.ListAllAsync<AssuranceCaseUpdate>(ct);
+            _ = await session.ListAllAsync<PatchPublicationIntent>(ct);
+            return (store.Options.DatabaseSchemaName, Routes(host, role).ToArray());
         }
     }
 
@@ -85,12 +87,18 @@ internal static class AssuranceHostParity
 
     private static void ConfigureNative(WolverineOptions options, string database, AssuranceRole role)
     {
-        options.UseBifrostWorkflowPostgresql(database, new DurableWorkflowSchemas { Documents = "assurance_docs", Messages = "assurance_messages", Queues = "assurance_queue" }, store =>
-        {
-            DurableWorkflowDocuments.Configure(store);
-            store.Schema.For<AssuranceCaseUpdate>();
-            store.Schema.For<PatchPublicationIntent>();
-        });
+        options.UseBifrostWorkflowPostgresql(
+            database,
+            new DurableWorkflowSchemas { Documents = AssuranceHostDefinition.DocumentSchema, Messages = "assurance_messages", Queues = "assurance_queue" },
+            store =>
+            {
+                store.RegisterCustomRecord<AssuranceCaseUpdate>(
+                    static update => update.Id.ToString("N"),
+                    (JsonTypeInfo<AssuranceCaseUpdate>)AssuranceJson.Options.GetTypeInfo(typeof(AssuranceCaseUpdate)));
+                store.RegisterCustomRecord<PatchPublicationIntent>(
+                    static intent => intent.Id.ToString("N"),
+                    (JsonTypeInfo<PatchPublicationIntent>)AssuranceJson.Options.GetTypeInfo(typeof(PatchPublicationIntent)));
+            });
 
         options.PublishMessage<DurableAdmissionMessage>().ToPostgresqlQueue(DurableWorkflowRegistration.AdmissionQueue).UseDurableOutbox();
         options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableOutbox();

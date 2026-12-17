@@ -17,7 +17,7 @@ public static class DurableDependencyAdministration
         await using var scope = services.CreateAsyncScope();
         var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
         return await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, async (context, cancellationToken) =>
-            (await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, cancellationToken))?.Quota, cancellationToken);
+            (await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(context, key, cancellationToken))?.Quota, cancellationToken);
     }
 
     /// <summary>Changes a declared resource's limits without replenishing consumed permits or revoking running work.</summary>
@@ -61,22 +61,25 @@ public static class DurableDependencyAdministration
             await using var mutex = Mutex(context.Transaction, key, wait: true);
             await mutex.ExecuteNonQueryAsync(cancellationToken);
             var now = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken);
-            var current = await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, cancellationToken)
+            var current = await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(context, key, cancellationToken)
                 ?? new(key, replacement, replacement.Burst, now);
             if (expected is not null && current.Quota != replacement)
             {
                 current.RequireQuota(expected);
             }
 
-            context.Documents.Store(current with
-            {
-                Quota = replacement,
-                Tokens = Math.Min(replacement.Burst, current.TokensAt(now)),
-                RefilledAt = now > current.RefilledAt ? now : current.RefilledAt,
-                OperatorAdjusted = true,
-                PreviousQuota = current.Quota == replacement ? current.PreviousQuota : current.Quota,
-                AdjustedAt = now,
-            });
+            await SqlSupervisorAndBatchStore.StoreDependencyBucketAsync(
+                context,
+                current with
+                {
+                    Quota = replacement,
+                    Tokens = Math.Min(replacement.Burst, current.TokensAt(now)),
+                    RefilledAt = now > current.RefilledAt ? now : current.RefilledAt,
+                    OperatorAdjusted = true,
+                    PreviousQuota = current.Quota == replacement ? current.PreviousQuota : current.Quota,
+                    AdjustedAt = now,
+                },
+                cancellationToken);
             return true;
         }, cancellationToken);
     }

@@ -11,14 +11,9 @@ using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
-using Marten;
-using Marten.Services;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using Wolverine;
-using Wolverine.RDBMS;
-using Wolverine.Runtime;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -27,21 +22,23 @@ public sealed partial class WorkflowTransactions
 {
     private readonly NpgsqlDataSource dataSource;
 
-    internal DurableTerminalMessages TerminalMessages => this.runtime.Services.GetRequiredService<DurableTerminalMessages>();
+    internal IServiceProvider Services => this.services;
 
-    internal DurableCapacityWakes? CapacityWakes => this.runtime.Services.GetService<DurableCapacityWakes>();
+    internal DurableTerminalMessages TerminalMessages => this.services.GetRequiredService<DurableTerminalMessages>();
 
-    internal DurableDispatchRoutes? DispatchRoutes => this.runtime.Services.GetService<DurableDispatchRoutes>();
+    internal DurableCapacityWakes? CapacityWakes => this.services.GetService<DurableCapacityWakes>();
 
-    internal DurableCompletionBatch? CompletionBatch => this.runtime.Services.GetService<DurableCompletionBatch>();
+    internal DurableDispatchRoutes? DispatchRoutes => this.services.GetService<DurableDispatchRoutes>();
 
-    internal DurableStartBatch? StartBatch => this.runtime.Services.GetService<DurableStartBatch>();
+    internal DurableCompletionBatch? CompletionBatch => this.services.GetService<DurableCompletionBatch>();
+
+    internal DurableStartBatch? StartBatch => this.services.GetService<DurableStartBatch>();
 
     internal bool RecordHistoryEnabled => this.recordHistory;
 
-    internal DurableEagerCoordinatorBridge? EagerBridge => this.runtime.Services.GetService<DurableEagerCoordinatorBridge>();
+    internal DurableEagerCoordinatorBridge? EagerBridge => this.services.GetService<DurableEagerCoordinatorBridge>();
 
-    internal DirectStepExecutionHub? DirectStepHub => this.runtime.Services.GetService<DirectStepExecutionHub>();
+    internal DirectStepExecutionHub? DirectStepHub => this.services.GetService<DirectStepExecutionHub>();
 
     internal EmbeddedWorkflowKernelService? EmbeddedKernel
     {
@@ -49,7 +46,7 @@ public sealed partial class WorkflowTransactions
         {
             if (!this.embeddedKernelResolved)
             {
-                this.embeddedKernel = this.runtime.Services.GetService<EmbeddedWorkflowKernelService>();
+                this.embeddedKernel = this.services.GetService<EmbeddedWorkflowKernelService>();
                 this.embeddedKernelResolved = true;
             }
 
@@ -58,29 +55,49 @@ public sealed partial class WorkflowTransactions
     }
 
     internal IDurableCompensationEvidence ScopedCompensationEvidence =>
-        this.scopedCompensationEvidence ??= new ScopedCompensationEvidenceProvider(this.runtime.Services);
+        this.scopedCompensationEvidence ??= new ScopedCompensationEvidenceProvider(this.services);
 
     private ScopedCompensationEvidenceProvider? scopedCompensationEvidence;
+    private IDurableInboxTransaction? inboxTransaction;
+    private IDurableTransactionOutbox? transactionOutbox;
+
+    internal IDurableInboxTransaction InboxTransaction =>
+        this.inboxTransaction ??= this.services.GetService<IDurableInboxTransaction>()
+            ?? throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
+
+    internal IDurableTransactionOutbox TransactionOutbox =>
+        this.transactionOutbox ??= this.services.GetService<IDurableTransactionOutbox>()
+            ?? throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
+
+    internal ITransactionObserver? Observer => this.observer;
 
     internal bool CanFuseWithObserver =>
         this.recovery is null && (this.observer is null || this.EagerBridge?.Options.AllowObserverOnFusedContinuation == true);
 
     internal IPoolWakeNotifier? WakeNotifier =>
-        this.runtime.Services.GetService<IPoolWakeNotifier>()
-        ?? this.runtime.Services.GetService<PostgresWakeNotifier>();
+        this.services.GetService<IPoolWakeNotifier>()
+        ?? this.services.GetService<PostgresWakeNotifier>();
 
     internal bool FastPathEnabled => this.observer is null && this.recovery is null;
+
+    internal bool ExplicitKernelEnabled =>
+        this.services.GetService<DurableWorkflowOptions>()?.ExplicitUseWorkflowKernel == true;
+
+    internal bool KernelPathEnabled =>
+        this.recovery is null &&
+        this.EmbeddedKernel is { IsReady: true } &&
+        (this.observer is null || this.ExplicitKernelEnabled);
 
     // Batched grants enlist no per-scope recovery permit, so a host with a recovery session keeps the per-visit path. Unset,
     // the option follows supervisor polling: outcomes on a batch pool no longer refill, so only a polling host may batch.
     internal bool BatchDispatchAvailable =>
         this.recovery is null &&
         (this.EagerBridge?.Options.BatchDispatch
-            ?? (this.runtime.Services.GetService<Supervisor.SupervisorPollingPolicy>() is not null
-                || (this.runtime.Services.GetService<DirectStepExecutionActive>() is not null
-                    && this.runtime.Services.GetService<IStepExecutor>() is not null
-                    && (this.runtime.Services.GetService<StepExecutionOptions>() is not null
-                        || this.runtime.Services.GetService<ManualSupervisionMarker>() is null))));
+            ?? (this.services.GetService<Supervisor.SupervisorPollingPolicy>() is not null
+                || (this.services.GetService<DirectStepExecutionActive>() is not null
+                    && this.services.GetService<IStepExecutor>() is not null
+                    && (this.services.GetService<StepExecutionOptions>() is not null
+                        || this.services.GetService<ManualSupervisionMarker>() is null))));
 
     internal TimeProvider Clock => this.clock;
 
@@ -88,13 +105,13 @@ public sealed partial class WorkflowTransactions
 
     internal NpgsqlDataSource DataSource => this.dataSource;
 
-    internal IDocumentStore DocumentStore => this.documents;
+    internal DurableRecordStore DocumentStore => this.documents;
 
-    internal IDocumentSession OpenTransactionDocuments(NpgsqlTransaction transaction) =>
-        this.documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
-    private readonly IDocumentStore documents;
+    internal DurableRecordSession OpenTransactionDocuments(NpgsqlTransaction transaction) =>
+        this.documents.LightweightSession(transaction);
+    private readonly DurableRecordStore documents;
     private readonly bool recordHistory;
-    private readonly IWolverineRuntime runtime;
+    private readonly IServiceProvider services;
     private readonly ILogger<WorkflowTransactions> logger;
     private readonly TimeProvider clock;
     private readonly ITransactionObserver? observer;
@@ -103,17 +120,17 @@ public sealed partial class WorkflowTransactions
     private volatile bool embeddedKernelResolved;
 
     /// <summary>Initializes the workflow transaction owner for a private PostgreSQL database.</summary>
-    /// <param name="dataSource">The Bifrost data source for the same database as Marten and Wolverine.</param>
-    /// <param name="documents">The Marten document store with pre-provisioned schema.</param>
-    /// <param name="runtime">The Wolverine runtime with durable PostgreSQL storage and routes.</param>
+    /// <param name="dataSource">The Bifrost data source for the shared PostgreSQL database.</param>
+    /// <param name="documents">The durable record store for the service schema.</param>
+    /// <param name="services">The host service provider with durable PostgreSQL storage and routes.</param>
     /// <param name="logger">The logger for post-commit recovery diagnostics.</param>
     /// <param name="clock">The clock for retaining acknowledged inbox messages.</param>
     /// <param name="observer">The optional transaction checkpoint observer.</param>
     /// <param name="recovery">The independently issued recovery epoch, when configured.</param>
     public WorkflowTransactions(
         NpgsqlDataSource dataSource,
-        IDocumentStore documents,
-        IWolverineRuntime runtime,
+        DurableRecordStore documents,
+        IServiceProvider services,
         ILogger<WorkflowTransactions> logger,
         TimeProvider? clock = null,
         ITransactionObserver? observer = null,
@@ -121,12 +138,12 @@ public sealed partial class WorkflowTransactions
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(documents);
-        ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(logger);
         this.dataSource = dataSource;
         this.documents = documents;
-        this.runtime = runtime;
-        this.recordHistory = runtime.Services.GetService<WorkflowHistoryRecorder>() is not null;
+        this.services = services;
+        this.recordHistory = services.GetService<WorkflowHistoryRecorder>() is not null;
         this.logger = logger;
         this.clock = clock ?? TimeProvider.System;
         this.observer = observer;
@@ -137,25 +154,25 @@ public sealed partial class WorkflowTransactions
     /// <typeparam name="T">The result type of the domain writes.</typeparam>
     /// <param name="step">The named workflow transaction.</param>
     /// <param name="invocationId">The stable invocation identity.</param>
-    /// <param name="incoming">The persisted inbound Wolverine envelope, if this transition consumes a message.</param>
+    /// <param name="incoming">The persisted inbound durable envelope, if this transition consumes a message.</param>
     /// <param name="work">Stages immediate SQL, document operations and durable messages.</param>
     /// <param name="cancellationToken">Cancels work until the PostgreSQL commit begins.</param>
     /// <returns>The result produced by the committed transition.</returns>
     /// <remarks>
     /// The caller must retry an uncertain commit with the original identities. A post-commit interruption
-    /// can leave delivery pending. Committed envelopes remain recoverable by Wolverine.
+    /// can leave delivery pending. Committed messages remain recoverable by the durable outbox.
     /// </remarks>
     public Task<T> ExecuteAsync<T>(
         ExecutionTransaction step,
         Guid invocationId,
-        Envelope? incoming,
+        DurableMessageEnvelope? incoming,
         Func<WorkflowTransactionContext, CancellationToken, Task<T>> work,
         CancellationToken cancellationToken = default) =>
         this.ExecuteScopedAsync(step, invocationId, incoming, null, work, cancellationToken);
 
     internal bool SharesBoundary(WorkflowTransactions other) =>
         ReferenceEquals(this.dataSource, other.dataSource) && ReferenceEquals(this.documents, other.documents) &&
-        ReferenceEquals(this.runtime, other.runtime) && ReferenceEquals(this.recovery, other.recovery) &&
+        ReferenceEquals(this.services, other.services) && ReferenceEquals(this.recovery, other.recovery) &&
         ReferenceEquals(this.observer, other.observer);
 
     internal bool RecoveryEnabled => this.recovery is not null;
@@ -192,19 +209,16 @@ public sealed partial class WorkflowTransactions
     public async Task<T> ExecuteScopedAsync<T>(
         ExecutionTransaction step,
         Guid invocationId,
-        Envelope? incoming,
+        DurableMessageEnvelope? incoming,
         RecoveryScope? scope,
         Func<WorkflowTransactionContext, CancellationToken, Task<T>> work,
         CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(invocationId, Guid.Empty);
         ArgumentNullException.ThrowIfNull(work);
-        if (this.runtime.Storage is not MessageDatabase<NpgsqlConnection> database)
-        {
-            throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
-        }
-
-        if (incoming is not null && (!incoming.WasPersistedInInbox || incoming.Destination is null))
+        var outboxFactory = this.TransactionOutbox;
+        var inbox = this.InboxTransaction;
+        if (incoming is not null && !inbox.IsValidIncoming(incoming))
         {
             throw new InvalidOperationException("An inbound workflow envelope must already belong to this durable inbox.");
         }
@@ -224,20 +238,19 @@ public sealed partial class WorkflowTransactions
             _ => throw new ArgumentOutOfRangeException(nameof(step)),
         }, invocationId, cancellationToken);
         T result;
-        MessageContext outbox;
+        IDurableOutboxSession outbox;
         List<AdmissionResult>? stagedAdmissions;
         HashSet<string>? stagedPoolWakes;
         List<OutcomeNotification>? stagedOutcomeResumes;
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
         List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
         List<CarrierRelease>? stagedCarrierReleases;
+        List<IOutboxFlushHandle>? stagedFlushHandles;
         await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
-        await using (var session = this.documents.LightweightSession(
-            SessionOptions.ForTransaction(transaction, shouldAutoCommit: false)))
+        await using (var session = this.documents.LightweightSession(transaction))
         {
-            outbox = new MessageContext(this.runtime);
-            await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
+            outbox = await outboxFactory.EnlistAsync(transaction, cancellationToken);
             await using var context = new WorkflowTransactionContext(
                 transaction, session, outbox, step, invocationId, this.observer, this.recovery, this.recordHistory)
             {
@@ -247,18 +260,13 @@ public sealed partial class WorkflowTransactions
 
             result = await work(context, cancellationToken);
             await context.WriteHistoryAsync(cancellationToken);
-            if (this.FastPathEnabled)
-            {
-                await MartenBatchDocumentWriter.FlushAsync(this.documents, session, transaction, context.TakeStagedRunCursors(), cancellationToken);
-            }
 
             await session.SaveChangesAsync(cancellationToken);
             await context.ObserveWriteAsync("documents", cancellationToken);
             if (incoming is not null)
             {
-                var keepUntil = this.clock.GetUtcNow().Add(this.runtime.Options.Durability.KeepAfterMessageHandling);
-                await database.MarkIncomingEnvelopeAsHandledInTransactionAsync(
-                    connection, transaction, incoming, keepUntil, cancellationToken);
+                var keepUntil = this.clock.GetUtcNow().Add(inbox.KeepAfterHandling);
+                await inbox.MarkHandledAsync(connection, transaction, incoming, keepUntil, cancellationToken);
                 await context.ObserveWriteAsync("inbox", cancellationToken);
             }
 
@@ -285,7 +293,7 @@ public sealed partial class WorkflowTransactions
             await context.RecordChildScopesCommittedAsync();
             if (incoming is not null)
             {
-                incoming.Status = EnvelopeStatus.Handled;
+                inbox.ConfirmCommitted(incoming);
             }
 
             await context.ObserveAsync(TransactionMoment.AfterCommit, cancellationToken);
@@ -296,6 +304,7 @@ public sealed partial class WorkflowTransactions
             stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
             stagedActivations = context.TakeStagedActivations();
             stagedCarrierReleases = context.TakeStagedCarrierReleases();
+            stagedFlushHandles = TakePostCommitFlushHandles(context);
         }
 
         if (stagedCarrierReleases is { Count: > 0 } && this.StartBatch is { } startBatch)
@@ -303,14 +312,40 @@ public sealed partial class WorkflowTransactions
             startBatch.SubmitCarrierReleases(this, stagedCarrierReleases);
         }
 
-        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations);
+        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations, stagedFlushHandles);
         return result;
     }
 
-    private async Task CompleteCommittedAsync(ExecutionTransaction step, Guid invocationId, MessageContext outbox,
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorkflowTransactionContext, List<IOutboxFlushHandle>> PostCommitFlushHandles = new();
+
+    internal static void RegisterPostCommitFlushHandle(WorkflowTransactionContext context, IOutboxFlushHandle handle)
+    {
+        var list = PostCommitFlushHandles.GetOrCreateValue(context);
+        lock (list)
+        {
+            list.Add(handle);
+        }
+    }
+
+    internal static List<IOutboxFlushHandle>? TakePostCommitFlushHandles(WorkflowTransactionContext context)
+    {
+        if (!PostCommitFlushHandles.TryGetValue(context, out var list))
+        {
+            return null;
+        }
+
+        PostCommitFlushHandles.Remove(context);
+        lock (list)
+        {
+            return list.Count == 0 ? null : [.. list];
+        }
+    }
+
+    private async Task CompleteCommittedAsync(ExecutionTransaction step, Guid invocationId, IDurableOutboxSession outbox,
         List<AdmissionResult>? stagedAdmissions, HashSet<string>? stagedPoolWakes, List<OutcomeNotification>? stagedOutcomeResumes,
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims,
-        List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations = null)
+        List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations = null,
+        List<IOutboxFlushHandle>? stagedFlushHandles = null)
     {
         if (stagedActivations is not null)
         {
@@ -328,6 +363,21 @@ public sealed partial class WorkflowTransactions
         catch (Exception exception)
         {
             LogFlushFailure(this.logger, step, invocationId, exception);
+        }
+
+        if (stagedFlushHandles is not null)
+        {
+            for (int i = 0; i < stagedFlushHandles.Count; i++)
+            {
+                try
+                {
+                    await stagedFlushHandles[i].FlushAsync();
+                }
+                catch (Exception exception)
+                {
+                    LogFlushFailure(this.logger, step, invocationId, exception);
+                }
+            }
         }
 
         if (stagedAdmissions is not null)
@@ -368,6 +418,9 @@ public sealed partial class WorkflowTransactions
             await eagerBridge.ResumeOutcomesAsync(stagedOutcomeResumes);
         }
     }
+
+    internal void ReportOutboxFlushFailure(ExecutionTransaction step, Guid invocationId, Exception exception) =>
+        LogFlushFailure(this.logger, step, invocationId, exception);
 
     [LoggerMessage(EventId = 1201, Level = LogLevel.Warning,
         Message = "Delivery flush failed after {Step} committed for workflow invocation {InvocationId}")]

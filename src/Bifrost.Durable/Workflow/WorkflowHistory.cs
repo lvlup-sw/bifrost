@@ -1,6 +1,4 @@
 using System.Data;
-using Marten;
-using Marten.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
@@ -18,7 +16,7 @@ public sealed record WorkflowHistoryEntry(long Sequence, string Kind, string Nod
 public sealed record WorkflowHistoryPage(WorkflowRunIdentity Run, string? NextNode, IReadOnlyList<WorkflowHistoryEntry> Entries, bool HasMore);
 
 /// <summary>Reads durable history for a run in the tenant and scope authorized by the caller.</summary>
-public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
+public sealed partial class WorkflowHistoryReader(DurableRecordStore documents)
 {
     /// <summary>Returns entries after an exclusive sequence, or null when this scope does not contain the run.</summary>
     public async Task<WorkflowHistoryPage?> ReadAsync(string tenant, string scope, Guid runId, long after = 0,
@@ -29,32 +27,28 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
         ArgumentOutOfRangeException.ThrowIfNegative(after);
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 256);
-        await using (var session = documents.LightweightSession(IsolationLevel.RepeatableRead))
+
+        await using var conn = await documents.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        await using (var session = documents.LightweightSession(tx))
         {
-            await session.BeginTransactionAsync(cancellationToken);
             var loadedRun = await session.LoadAsync<WorkflowRunDocument>(runId, cancellationToken);
             if (loadedRun is not null && loadedRun.Run.Tenant == tenant && loadedRun.Run.Scope == scope)
             {
-                var currentRun = session.Connection is { } connForOverlay
-                    ? await WorkflowActivationStore.OverlayRunCursorOnConnectionAsync(
-                        dataSource: null,
-                        documents,
-                        connForOverlay,
-                        transaction: null,
-                        loadedRun,
-                        cancellationToken)
-                    : loadedRun;
-                var rows = await session.Query<WorkflowHistoryDocument>()
-                    .Where(row => row.RunId == runId && row.Entry.Sequence > after)
-                    .OrderBy(row => row.Entry.Sequence).Take(limit + 1)
-                    .Select(row => row.Entry).ToListAsync(cancellationToken);
-                return new(currentRun.Run, currentRun.NextNode, rows.Take(limit).ToArray(), rows.Count > limit);
+                var rows = await session.QueryHistoryAsync(
+                    runId,
+                    fromSequenceInclusive: after + 1,
+                    limit: limit + 1,
+                    descending: false,
+                    cancellationToken: cancellationToken);
+                return new(
+                    loadedRun.Run,
+                    loadedRun.NextNode,
+                    rows.Take(limit).Select(static row => row.Entry).ToArray(),
+                    rows.Count > limit);
             }
         }
 
-        await using var conn = documents.Storage.Database.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
-        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         var kernelRun = await EmbeddedWorkflowKernelStore.TryReadKernelRunByRunIdAsync(
             conn,
             tx,
@@ -68,6 +62,27 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
             return null;
         }
 
+        var runIdentity = new WorkflowRunIdentity(
+            kernelRun.Tenant,
+            kernelRun.Scope,
+            kernelRun.Generation,
+            new Services.VersionedKey(kernelRun.WorkflowName, kernelRun.WorkflowVersion),
+            kernelRun.GraphDigest)
+        {
+            ActivationId = kernelRun.ActivationId,
+        };
+        if (await EmbeddedWorkflowKernelStore.HasKernelHistoryEntriesAsync(conn, tx, runId, cancellationToken))
+        {
+            var explicitHistory = await EmbeddedWorkflowKernelStore.ReadKernelHistoryEntriesAsync(
+                conn,
+                tx,
+                runId,
+                after,
+                limit + 1,
+                cancellationToken);
+            return new(runIdentity, kernelRun.CurrentNode, explicitHistory.Take(limit).ToArray(), explicitHistory.Count > limit);
+        }
+
         var checkpoints = await EmbeddedWorkflowKernelStore.ReadKernelCheckpointsAsync(
             conn,
             tx,
@@ -78,18 +93,9 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
             after,
             limit + 1,
             cancellationToken);
-        var runIdentity = new WorkflowRunIdentity(
-            kernelRun.Tenant,
-            kernelRun.Scope,
-            kernelRun.Generation,
-            new Services.VersionedKey(kernelRun.WorkflowName, kernelRun.WorkflowVersion),
-            kernelRun.GraphDigest)
-        {
-            ActivationId = kernelRun.ActivationId,
-        };
         var entries = checkpoints
             .Take(limit)
-            .Select(cp => new WorkflowHistoryEntry(
+            .Select(static cp => new WorkflowHistoryEntry(
                 Sequence: cp.Revision,
                 Kind: "StepDispatched",
                 Node: cp.NodeKey,
@@ -101,16 +107,13 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
         return new(runIdentity, kernelRun.CurrentNode, entries, checkpoints.Count > limit);
     }
 
-    // Keep terminal detection and the final page on one committed generation. A separate
-    // terminal check after an empty page could skip a concurrent final transition.
     internal async Task<(IReadOnlyList<WorkflowUpdate> Updates, bool Terminal, bool HasMore)> ReadUpdatesAsync(
         WorkflowRunIdentity run, WorkflowRunId id, long after, int limit, CancellationToken cancellationToken)
     {
         var runId = WorkflowRunDocument.Key(run);
-        await using var connection = documents.Storage.Database.CreateConnection();
-        await connection.OpenAsync(cancellationToken);
+        await using var connection = await documents.DataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-        await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
+        await using var session = documents.LightweightSession(transaction);
 
         await using var generationCmd = new NpgsqlCommand(
             "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2",
@@ -123,32 +126,23 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
             throw new UnauthorizedAccessException("Workflow unavailable.");
         }
 
-        var loaded = await session.LoadAsync<WorkflowRunDocument>(runId, cancellationToken);
-        if (loaded is null)
+        var position = await session.LoadAsync<WorkflowRunDocument>(runId, cancellationToken);
+        if (position is null)
         {
-            return await ReadKernelUpdatesAsync(connection, transaction, run, id, runId, activeGeneration, after, limit, cancellationToken);
+            return await this.ReadKernelUpdatesAsync(connection, transaction, run, id, runId, activeGeneration, after, limit, cancellationToken);
         }
 
-        if (loaded.Run != run)
+        if (position.Run != run)
         {
             throw new UnauthorizedAccessException("Workflow unavailable.");
         }
-
-        var position = await WorkflowActivationStore.OverlayRunCursorOnConnectionAsync(
-            dataSource: null,
-            documents,
-            connection,
-            transaction,
-            loaded,
-            cancellationToken);
 
         var reviewing = await WorkflowRunStatus.AwaitingReviewAsync(session, position.CurrentInvocation, cancellationToken);
         bool terminal = WorkflowRunStatus.Classify(run.Generation, activeGeneration, position.NextNode, position.CurrentInvocation,
             position.TerminalOutcome, position.Rollback, reviewing) is WorkflowRunStatus.Terminal;
 
-        var history = session.Query<WorkflowHistoryDocument>().Where(row => row.RunId == runId);
-        var first = await history.OrderBy(row => row.Entry.Sequence)
-            .Select(row => new { row.Entry.Sequence, row.Entry.Kind }).FirstOrDefaultAsync(cancellationToken);
+        var firstRows = await session.QueryHistoryAsync(runId, fromSequenceInclusive: 0, limit: 1, descending: false, cancellationToken: cancellationToken);
+        var first = firstRows.Count > 0 ? firstRows[0].Entry : null;
         if (first is { Sequence: > 1 })
         {
             throw new WorkflowHistoryGapException();
@@ -160,10 +154,12 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
         }
 
         int anchor = after == 0 ? 0 : 1;
-        var rows = await history.Where(row => row.Entry.Sequence >= after).OrderBy(row => row.Entry.Sequence)
-            .Take(anchor + limit + 1)
-            .Select(row => new { row.Entry.Sequence, row.Entry.Kind, row.Entry.Node, row.Entry.OccurredAt })
-            .ToListAsync(cancellationToken);
+        var rows = await session.QueryHistoryAsync(
+            runId,
+            fromSequenceInclusive: after,
+            limit: anchor + limit + 1,
+            descending: false,
+            cancellationToken: cancellationToken);
         if (anchor != 0)
         {
             if (rows.Count == 0)
@@ -171,7 +167,7 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
                 throw new ArgumentOutOfRangeException(nameof(after), "The cursor is beyond the last committed entry.");
             }
 
-            if (rows[0].Sequence != after)
+            if (rows[0].Entry.Sequence != after)
             {
                 throw new WorkflowHistoryGapException();
             }
@@ -180,7 +176,7 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
         var updates = new WorkflowUpdate[Math.Min(limit, rows.Count - anchor)];
         for (int i = 0; i < updates.Length; i++)
         {
-            var row = rows[anchor + i];
+            var row = rows[anchor + i].Entry;
             if (row.Sequence != ++after)
             {
                 throw new WorkflowHistoryGapException();
@@ -272,7 +268,11 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
 
             string kind = row.NodeKey is not null
                 ? "StepDispatched"
-                : KernelTerminalUpdateKind(classified, kernelRow.Status);
+                : row.TerminalStatus is { Length: > 0 } recordedTerminal
+                    ? KernelTerminalUpdateKind(null, recordedTerminal)
+                    : row.Revision < kernelRow.Revision
+                        ? "WorkflowSucceeded"
+                        : KernelTerminalUpdateKind(classified, kernelRow.Status);
             string node = row.NodeKey ?? kernelRow.WorkflowName;
             updates[i] = new(new(id, row.Revision), kind, node, row.RecordedAt);
         }
@@ -280,7 +280,7 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
         return (updates, terminal, rows.Count > anchor + limit);
     }
 
-    private static string KernelTerminalUpdateKind(WorkflowRunStatus classified, string rawStatus)
+    private static string KernelTerminalUpdateKind(WorkflowRunStatus? classified, string rawStatus)
     {
         if (classified is WorkflowRunStatus.Terminal terminal)
         {
@@ -293,11 +293,17 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
             };
         }
 
+        if (classified is WorkflowRunStatus.Review)
+        {
+            return "WorkflowReviewRequired";
+        }
+
         return rawStatus switch
         {
             "Succeeded" => "WorkflowSucceeded",
             "Cancelled" or "Stopped" => "WorkflowCancelled",
             "Superseded" => "WorkflowSuperseded",
+            "ReviewRequired" => "WorkflowReviewRequired",
             _ => "WorkflowFailed",
         };
     }
@@ -324,27 +330,22 @@ public static class WorkflowHistoryRegistration
     }
 }
 
-/// <summary>One append-only Marten document in the indexed history of a run.</summary>
+/// <summary>One append-only record in the indexed history of a run.</summary>
 public sealed record WorkflowHistoryDocument(Guid Id, Guid RunId, WorkflowHistoryEntry Entry);
 
 internal sealed class WorkflowHistoryRecorder
 {
-    // Multiple transitions can be staged in a transaction (including parent/child workflows).
-    // Acquire run locks in stable order only after domain operations have finished. A reader can
-    // then advance past any committed sequence without skipping a concurrent, slower transaction.
     internal static async Task WriteAsync(WorkflowTransactionContext context,
         List<(Guid RunId, WorkflowHistoryEntry Entry)> entries, CancellationToken cancellationToken)
     {
-        foreach (var run in entries.GroupBy(row => row.RunId).OrderBy(group => group.Key))
+        foreach (var run in entries.GroupBy(static row => row.RunId).OrderBy(static group => group.Key))
         {
             await using var mutex = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 369481))",
                 context.Transaction.Connection, context.Transaction);
             mutex.Parameters.AddWithValue(run.Key);
             await mutex.ExecuteNonQueryAsync(cancellationToken);
             var runId = run.Key;
-            var sequence = await context.Documents.Query<WorkflowHistoryDocument>()
-                .Where(row => row.RunId == runId).OrderByDescending(row => row.Entry.Sequence)
-                .Select(row => row.Entry.Sequence).FirstOrDefaultAsync(cancellationToken);
+            var sequence = await context.Documents.ReadMaxHistorySequenceAsync(runId, cancellationToken);
             foreach (var item in run)
             {
                 context.Documents.Insert(new WorkflowHistoryDocument(Guid.NewGuid(), runId,

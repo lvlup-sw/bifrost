@@ -431,7 +431,7 @@ public sealed partial class DurableOutcomeWriter(
                     DurableDefaultJsonContext.Default.InferenceProofPayload));
             if (committed.Status == OutcomeStatus.Duplicate)
             {
-                var existing = await context.Documents.LoadAsync<WorkflowInferenceEvidenceDocument>(evidenceId, cancellationToken);
+                var existing = await Supervisor.SqlSupervisorAndBatchStore.LoadInferenceEvidenceAsync(context, evidenceId, cancellationToken);
                 return existing?.Address == address && existing.ActivationId == intent.Run.ActivationId &&
                     existing.Executable == intent.Executable && existing.Digest == proofDigest
                     ? committed
@@ -440,12 +440,15 @@ public sealed partial class DurableOutcomeWriter(
 
             if (committed.Status == OutcomeStatus.Applied)
             {
-                context.Documents.Insert(new WorkflowInferenceEvidenceDocument(
-                    evidenceId, address, intent.Run.ActivationId!, intent.Executable!, proofDigest, provenance)
-                {
-                    Artifact = artifact,
-                    IsolatedLaunchId = launchId,
-                });
+                await Supervisor.SqlSupervisorAndBatchStore.InsertInferenceEvidenceAsync(
+                    context,
+                    new WorkflowInferenceEvidenceDocument(
+                        evidenceId, address, intent.Run.ActivationId!, intent.Executable!, proofDigest, provenance)
+                    {
+                        Artifact = artifact,
+                        IsolatedLaunchId = launchId,
+                    },
+                    cancellationToken);
                 await context.ObserveWriteAsync("workflow-inference-evidence", cancellationToken);
             }
         }

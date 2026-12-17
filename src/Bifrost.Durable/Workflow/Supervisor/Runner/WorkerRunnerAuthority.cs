@@ -1,8 +1,5 @@
 using System.Text.Json;
 
-using Marten;
-using Marten.Services;
-
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -10,13 +7,10 @@ using Bifrost.Durable.Workflow.Recovery;
 
 namespace Bifrost.Durable.Workflow.Supervisor.Runner;
 
-internal sealed class WorkerRunnerAuthority(NpgsqlDataSource workload, IDocumentStore documents, PostgresAllocator allocator)
+internal sealed class WorkerRunnerAuthority(NpgsqlDataSource workload, DurableRecordStore documents, PostgresAllocator allocator)
 {
-    internal async ValueTask<WorkflowSupervisorLaunch?> ReadAsync(Guid launchId, CancellationToken cancellationToken)
-    {
-        await using var session = documents.QuerySession();
-        return await session.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
-    }
+    internal async ValueTask<WorkflowSupervisorLaunch?> ReadAsync(Guid launchId, CancellationToken cancellationToken) =>
+        await SqlSupervisorAndBatchStore.LoadLaunchAsync(workload, documents.Options.DatabaseSchemaName, launchId, cancellationToken);
 
     internal async ValueTask<bool> ValidateAsync(WorkflowSupervisorLaunch expected, SupervisedClaim? claim,
         bool start, RecoveryScope? retirementScope, CancellationToken cancellationToken)
@@ -50,8 +44,8 @@ internal sealed class WorkerRunnerAuthority(NpgsqlDataSource workload, IDocument
             return false;
         }
 
-        await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
-        var active = await session.LoadAsync<WorkflowSupervisorLaunch>(expected.Id, cancellationToken);
+        var active = await SqlSupervisorAndBatchStore.LoadLaunchAsync(
+            connection, transaction, documents.Options.DatabaseSchemaName, expected.Id, forUpdate: false, cancellationToken);
         if (active is null || active.WorkId != expected.WorkId || !EqualRequests(active.Request, expected.Request) ||
             active.Phase == SupervisorLaunchPhase.Closed || (start && active.Phase != SupervisorLaunchPhase.Reserved))
         {

@@ -2,8 +2,6 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 
-using Marten;
-
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
@@ -35,7 +33,7 @@ public sealed class AttemptSupervisor
     private readonly TimeSpan verificationTimeout;
 
     /// <summary>Composes a trusted supervisor with verified launch and result adapters.</summary>
-    public AttemptSupervisor(WorkflowTransactions transactions, PostgresAllocator allocator, IDocumentStore documents,
+    public AttemptSupervisor(WorkflowTransactions transactions, PostgresAllocator allocator, DurableRecordStore documents,
         DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher, IWorkerArtifactVerifier artifacts, IDurableResultReader readers,
         IWorkerEffectReconciler effects, SupervisorLimits limits, IWorkerEffectPlan? effectPlan = null, RecoveryRuntimeSession? recovery = null)
         : this(null, transactions, allocator, documents, outcomes, launcher, artifacts, readers, effects, limits, effectPlan, recovery)
@@ -44,7 +42,7 @@ public sealed class AttemptSupervisor
 
     /// <summary>Composes the supervisor with optional activation-pinned isolated inference completion.</summary>
     public AttemptSupervisor(WorkflowActivationCatalog? activations, WorkflowTransactions transactions, PostgresAllocator allocator,
-        IDocumentStore documents, DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher, IWorkerArtifactVerifier artifacts,
+        DurableRecordStore documents, DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher, IWorkerArtifactVerifier artifacts,
         IDurableResultReader readers, IWorkerEffectReconciler effects, SupervisorLimits limits, IWorkerEffectPlan? effectPlan = null,
         RecoveryRuntimeSession? recovery = null, DurableInferenceCompletion? inference = null, IIsolatedInferenceArtifactStore? inferenceStore = null,
         RecoveryWorkerArtifactRegistrar? recoveryArtifacts = null, IsolatedWorkerLaunchers? launchers = null)

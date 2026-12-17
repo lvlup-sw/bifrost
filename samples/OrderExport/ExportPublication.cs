@@ -2,7 +2,6 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
-using Marten;
 
 using Npgsql;
 
@@ -27,7 +26,7 @@ internal enum PublicationDisposition
 internal sealed record PublicationResult(PublicationDisposition Disposition, string? Path = null, string? Sha256 = null);
 
 internal sealed class ExportPublication(
-    ExportGenerationFence fence, IDocumentStore documents, string candidates,
+    ExportGenerationFence fence, DurableRecordStore documents, string candidates,
     ExportFileDestination destination, WorkflowEffectJournal effects, IServiceScopeFactory scopes)
 {
     internal Task<WorkflowStartResult> StartAsync(WorkflowRunIdentity run, ExportState initial, CancellationToken ct) =>

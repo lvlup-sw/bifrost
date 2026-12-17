@@ -272,10 +272,12 @@ internal static class NamedDependencies
         provider.BeforeLookup = null;
         await using var inspection = new NpgsqlConnection(database);
         await inspection.OpenAsync(ct);
-        await using var interrupted = new NpgsqlCommand($"""
-            SELECT data->>'DependencyWakeLease', (data->>'DependencyWakeUntil')::timestamptz
-            FROM {partition}doc.mt_doc_workflowsupervisorlaunch WHERE id=$1 AND (data->>'DependencyHeld')::boolean
+        await using var interrupted = new NpgsqlCommand("""
+            SELECT payload->>'DependencyWakeLease', dependency_wake_until
+            FROM bifrost_allocation.supervisor_launch
+            WHERE service_schema = $1 AND launch_id = $2 AND dependency_held
             """, inspection);
+        interrupted.Parameters.AddWithValue(partition + "doc");
         interrupted.Parameters.AddWithValue(interruptedLaunch);
         string previousLease;
         await using (var reader = await interrupted.ExecuteReaderAsync(ct))
@@ -317,7 +319,10 @@ internal static class NamedDependencies
             throw new InvalidOperationException("Restart replenished the dependency burst or released a retained permit.");
         }
 
-        await using var takeover = new NpgsqlCommand($"SELECT data->>'DependencyWakeLease' FROM {partition}doc.mt_doc_workflowsupervisorlaunch WHERE id=$1", inspection);
+        await using var takeover = new NpgsqlCommand(
+            "SELECT payload->>'DependencyWakeLease' FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1 AND launch_id = $2",
+            inspection);
+        takeover.Parameters.AddWithValue(partition + "doc");
         takeover.Parameters.AddWithValue(interruptedLaunch);
         while (await takeover.ExecuteScalarAsync(ct) as string == previousLease)
         {
@@ -350,12 +355,14 @@ internal static class NamedDependencies
                 throw new InvalidOperationException("A named dependency job lost its result.");
             }
         }
-        await using var debit = new NpgsqlCommand($"""
-            SELECT (b.data->>'RefilledAt')::timestamptz = (l.data->>'ReservedAt')::timestamptz
-            FROM {partition}doc.mt_doc_workflowdependencybucket AS b
-            JOIN {partition}doc.mt_doc_workflowsupervisorlaunch AS l ON (l.data->>'WorkId')::uuid = $1
-            WHERE b.id = 'renderer'
+        await using var debit = new NpgsqlCommand("""
+            SELECT b.refilled_at = (l.payload->>'ReservedAt')::timestamptz
+            FROM bifrost_allocation.dependency_bucket AS b
+            JOIN bifrost_allocation.supervisor_launch AS l
+              ON l.service_schema = b.service_schema AND l.work_id = $2
+            WHERE b.service_schema = $1 AND b.dependency_key = 'renderer'
             """, inspection);
+        debit.Parameters.AddWithValue(partition + "doc");
         debit.Parameters.AddWithValue(submitted.Single(row => row.Input == 8).Work);
         if (await debit.ExecuteScalarAsync(ct) is not true)
         {
@@ -525,7 +532,7 @@ internal static class NamedDependencies
             await history.ExecuteNonQueryAsync(ct);
         }
 
-        foreach (var table in new[] { partition + "doc.mt_doc_workflowdependencybucket", partition + "doc.mt_doc_workflowdependencytransition" })
+        foreach (var table in new[] { "bifrost_allocation.dependency_bucket", "bifrost_allocation.dependency_transition" })
         {
             await using (var remove = new NpgsqlCommand($"DROP TABLE {table}", admin))
             {
@@ -542,6 +549,29 @@ internal static class NamedDependencies
                 catch (Exception error) when (MissingTable(error))
                 {
                 }
+            }
+            await using (var rewind = new NpgsqlCommand("""
+                DROP TABLE IF EXISTS
+                    bifrost_allocation.supervisor_budget,
+                    bifrost_allocation.supervisor_launch,
+                    bifrost_allocation.launch_output,
+                    bifrost_allocation.dependency_bucket,
+                    bifrost_allocation.inline_operation,
+                    bifrost_allocation.dependency_transition,
+                    bifrost_allocation.batch_group,
+                    bifrost_allocation.batch_item,
+                    bifrost_allocation.reconciliation_case,
+                    bifrost_allocation.inference_evidence,
+                    bifrost_allocation.visit_record,
+                    bifrost_allocation.work_result,
+                    bifrost_allocation.coordinator_record,
+                    bifrost_allocation.internal_message,
+                    bifrost_allocation.handled_message;
+                DELETE FROM bifrost_allocation.migration WHERE version >= 45;
+                DELETE FROM bifrost_allocator_history.history WHERE "MigrationId" >= '20261204000045_';
+                """, admin))
+            {
+                await rewind.ExecuteNonQueryAsync(ct);
             }
             await owner.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await GrantAsync();

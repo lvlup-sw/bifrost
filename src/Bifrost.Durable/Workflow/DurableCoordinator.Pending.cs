@@ -59,8 +59,8 @@ public sealed partial class DurableCoordinator
                     return DurablePendingRecovery.Unavailable;
                 }
 
-                var reconciliation = await context.Documents.LoadAsync<WorkflowReconciliationDocument>(
-                    WorkflowReconciliationDocument.Key(address.InvocationId, 0), ct);
+                var reconciliation = await Supervisor.SqlSupervisorAndBatchStore.LoadReconciliationCaseAsync(
+                    context, WorkflowReconciliationDocument.Key(address.InvocationId, 0), ct);
                 if (reconciliation is null || reconciliation.Address != address || reconciliation.Reason != "pending-admission-overloaded")
                 {
                     return DurablePendingRecovery.Unavailable;
@@ -115,8 +115,8 @@ public sealed partial class DurableCoordinator
             }
 
             var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken);
-            var reconciliation = await context.Documents.LoadAsync<WorkflowReconciliationDocument>(
-                WorkflowReconciliationDocument.Key(invocation, 0), cancellationToken);
+            var reconciliation = await Supervisor.SqlSupervisorAndBatchStore.LoadReconciliationCaseAsync(
+                context, WorkflowReconciliationDocument.Key(invocation, 0), cancellationToken);
             if (visit?.ForkArm != new WorkflowForkArmAddress(frame.Id, index) || visit.Visit.Intent.Run != frame.Run ||
                 visit.Visit.Intent.CursorId != arm.Cursor || visit.Visit.Intent.Node != arm.Node || !visit.PendingOverloaded ||
                 visit.Visit is not { Phase: DispatchPhase.AwaitingReview, WorkId: null } ||
@@ -184,7 +184,8 @@ public sealed partial class DurableCoordinator
                 PendingReserved = true,
                 PendingOverloaded = false,
             });
-            context.Documents.Store(reconciliation with { RecoveredBy = actor, RecoveredAt = now });
+            await Supervisor.SqlSupervisorAndBatchStore.StoreReconciliationCaseAsync(
+                context, reconciliation with { RecoveredBy = actor, RecoveredAt = now }, cancellationToken);
             await context.SendTracedAsync(new DurableAdmissionMessage(visit.Visit.Intent.Address, WakeToken: token));
         }
 

@@ -5,8 +5,6 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -137,8 +135,7 @@ public sealed partial class WorkflowCoordinatorTests
         var visit = (await fixture.ReadVisitAsync(expired.InvocationId))!.Visit;
         await Assert.That(visit.Phase).IsEqualTo(DispatchPhase.AwaitingReview);
         await Assert.That(visit.WorkId).IsNull();
-        using var documents = fixture.Documents.QuerySession();
-        var review = await documents.Query<WorkflowReconciliationDocument>().SingleAsync();
+        var review = (await SqlSupervisorAndBatchStore.ListReconciliationCasesAsync(fixture.Documents)).Single();
         await Assert.That(review.Address).IsEqualTo(expired.Address);
         await Assert.That(review.Revision).IsEqualTo(0);
     }
@@ -568,7 +565,7 @@ public sealed partial class WorkflowCoordinatorTests
             await command.ExecuteNonQueryAsync();
         }
 
-        public IDocumentStore Documents => host.Services.GetRequiredService<IDocumentStore>();
+        public DurableRecordStore Documents => host.Services.GetRequiredService<DurableRecordStore>();
 
         public IServiceProvider Services => host.Services;
 
@@ -591,7 +588,10 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task<JsonElement> ReadSupervisorLaunchAsync(Guid launchId)
         {
             await using var connection = await inspector.OpenConnectionAsync();
-            await using var query = new NpgsqlCommand($"SELECT data::text FROM {documentSchema}.mt_doc_workflowsupervisorlaunch WHERE id = $1", connection);
+            await using var query = new NpgsqlCommand(
+                "SELECT payload::text FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1 AND launch_id = $2",
+                connection);
+            query.Parameters.AddWithValue(documentSchema);
             query.Parameters.AddWithValue(launchId);
             using var document = JsonDocument.Parse((string)(await query.ExecuteScalarAsync())!);
             return document.RootElement.Clone();
@@ -599,17 +599,18 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<bool> RemoveSupervisorLaunchTimestampsAsync(Guid launchId) =>
             await this.ExecuteEffectFixtureSqlAsync(
-                $"UPDATE {documentSchema}.mt_doc_workflowsupervisorlaunch SET data = data - 'ReservedAt' - 'ClosedAt' WHERE id = $1 RETURNING id",
-                launchId) is Guid;
+                "UPDATE bifrost_allocation.supervisor_launch SET payload = payload - 'ReservedAt' - 'ClosedAt' WHERE service_schema = $1 AND launch_id = $2 RETURNING launch_id",
+                documentSchema, launchId) is Guid;
 
         public async Task<bool> RemoveInheritedWaitDeadlineAsync(Guid launchId) =>
             await this.ExecuteEffectFixtureSqlAsync(
-                $"UPDATE {documentSchema}.mt_doc_workflowsupervisorlaunch SET data = data - 'InheritedWaitUntil' WHERE id = $1 RETURNING id",
-                launchId) is Guid;
+                "UPDATE bifrost_allocation.supervisor_launch SET payload = payload - 'InheritedWaitUntil' WHERE service_schema = $1 AND launch_id = $2 RETURNING launch_id",
+                documentSchema, launchId) is Guid;
 
         public async Task<bool> RemoveSupervisorLaunchAsync(Guid launchId) =>
             await this.ExecuteEffectFixtureSqlAsync(
-                $"DELETE FROM {documentSchema}.mt_doc_workflowsupervisorlaunch WHERE id = $1 RETURNING id", launchId) is Guid;
+                "DELETE FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1 AND launch_id = $2 RETURNING launch_id",
+                documentSchema, launchId) is Guid;
 
         public async Task<WorkflowVisitDocument?> ReadVisitAsync(Guid invocation)
         {
@@ -721,7 +722,7 @@ public sealed partial class WorkflowCoordinatorTests
             IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null, string? physicalPool = null, WorkflowWorkClass? workClass = null, IRemoteTenantCountAccess? countAccess = null, RemoteJobInput? typedInput = null, bool operatorParity = false,
             Action<IServiceCollection>? configureProducer = null, string? providerSchema = null,
             Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null,
-            Action<WolverineOptions>? configureHost = null, Action<StoreOptions>? configureDocuments = null, string? connectionString = null,
+            Action<WolverineOptions>? configureHost = null, Action<DurableRecordStore>? configureDocuments = null, string? connectionString = null,
             string? coordinatorArtifact = null, WorkflowActivation? retained = null,
             Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customBindings = null,
             bool productionFastPath = false, Func<int, JobAttemptContext, CancellationToken, ValueTask<int>>? inProcessWorker = null,
@@ -931,12 +932,10 @@ public sealed partial class WorkflowCoordinatorTests
                 }
                 else
                 {
-                    options.UseBifrostWorkflowPostgresql(connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
-                        store =>
-                        {
-                            DurableWorkflowDocuments.Configure(store);
-                            configureDocuments?.Invoke(store);
-                        });
+                    options.UseBifrostWorkflowPostgresql(
+                        connection,
+                        new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
+                        configureDocuments);
                     if (compiled.Coordinator.Header.RoleSchemaVersion == 2)
                     {
                         options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Coordinator)));

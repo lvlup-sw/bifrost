@@ -1,0 +1,1472 @@
+// =============================================================================
+// <copyright file="WorkflowCoordinatorTests.KernelCompositionAndCompensation.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
+using System.Text.Json;
+using Bifrost.Builders;
+using Bifrost.Contracts;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using Wolverine;
+
+namespace Bifrost.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task KernelSubworkflowCallDifferentialParityAsync(bool childFails)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var ct = timeout.Token;
+        var service = CompileKernelSubworkflowParityService();
+
+        var martenObs = await ExecuteSubworkflowParityArmAsync(service, useWorkflowKernel: false, childFails, ct);
+        var kernelObs = await ExecuteSubworkflowParityArmAsync(service, useWorkflowKernel: true, childFails, ct);
+
+        await Assert.That(kernelObs.Completion).IsEqualTo(martenObs.Completion);
+        await Assert.That(kernelObs.Snapshot.State).IsEqualTo(martenObs.Snapshot.State);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(martenObs.TerminalOutcome);
+        await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
+        await Assert.That(martenObs.MartenDocumentCount).IsGreaterThan(0);
+    }
+
+    [Test]
+    public async Task KernelFirstChildMaxOutstandingRefillAndSelectionHistoryParityAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var ct = timeout.Token;
+        var service = CompileKernelFirstChildParityService();
+
+        var martenObs = await ExecuteFirstChildParityArmAsync(service, useWorkflowKernel: false, ct);
+        var kernelObs = await ExecuteFirstChildParityArmAsync(service, useWorkflowKernel: true, ct);
+
+        await Assert.That(kernelObs.FinalState).IsEqualTo(martenObs.FinalState);
+        await Assert.That(kernelObs.FinalState).IsEqualTo(2134);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(martenObs.TerminalOutcome);
+        await Assert.That(kernelObs.MaxConcurrentObserved).IsLessThanOrEqualTo(2);
+        await Assert.That(kernelObs.FirstSelectionWinnerKey).IsEqualTo("B");
+        await Assert.That(kernelObs.FirstSelectionWinnerKey).IsEqualTo(martenObs.FirstSelectionWinnerKey);
+        await Assert.That(kernelObs.SelectionChainLength).IsEqualTo(4);
+        await Assert.That(kernelObs.SelectionChainLength).IsEqualTo(martenObs.SelectionChainLength);
+        await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task KernelTwoHostFourArmForkJoinConcurrencyRaceParityAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var ct = timeout.Token;
+        var service = CompileKernelFourArmForkJoinService();
+
+        var martenObs = await ExecuteFourArmForkJoinArmAsync(service, useWorkflowKernel: false, twoHosts: false, ct);
+        var kernelRaceObs = await ExecuteFourArmForkJoinArmAsync(service, useWorkflowKernel: true, twoHosts: true, ct);
+
+        await Assert.That(kernelRaceObs.Completion).IsEqualTo(martenObs.Completion);
+        await Assert.That(kernelRaceObs.FinalState).IsEqualTo(martenObs.FinalState);
+        await Assert.That(kernelRaceObs.FinalState).IsEqualTo(11_223_349);
+        await Assert.That(kernelRaceObs.PostJoinExecutionCount).IsEqualTo(1);
+        await Assert.That(kernelRaceObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(kernelRaceObs.AllocatorIntentCount).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task KernelReverseCompensationSagaDifferentialParityAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var ct = timeout.Token;
+        var service = CompileKernelSagaCompensationService();
+
+        var martenObs = await ExecuteReverseCompensationSagaArmAsync(service, useWorkflowKernel: false, ct);
+        var kernelObs = await ExecuteReverseCompensationSagaArmAsync(service, useWorkflowKernel: true, ct);
+
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(EdgeKind.Failure);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(martenObs.TerminalOutcome);
+        await Assert.That(kernelObs.FinalState).IsEqualTo(martenObs.FinalState);
+        await Assert.That(kernelObs.UnwindOrders).IsEquivalentTo([3, 1]);
+        await Assert.That(kernelObs.UnwindOrders.SequenceEqual(martenObs.UnwindOrders)).IsTrue();
+        await Assert.That(kernelObs.RollbackCompleted).IsTrue();
+        await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task KernelOperatorRollbackAndTwoHostMidCompensationCrashRecoveryAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        var service = CompileKernelSagaCompensationService();
+
+        var operatorObs = await ExecuteOperatorSignalRollbackOnKernelAsync(service, ct);
+        await Assert.That(operatorObs.TerminalOutcome).IsEqualTo(EdgeKind.Cancelled);
+        await Assert.That(operatorObs.RollbackCompleted).IsTrue();
+        await Assert.That(operatorObs.UnwindOrders.SequenceEqual([1])).IsTrue();
+        await Assert.That(operatorObs.FinalState).IsEqualTo(4521);
+        await Assert.That(operatorObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(operatorObs.AllocatorIntentCount).IsEqualTo(0L);
+
+        var crashObs = await ExecuteTwoHostMidCompensationCrashRecoveryAsync(service, ct);
+        await Assert.That(crashObs.TerminalOutcome).IsEqualTo(EdgeKind.Failure);
+        await Assert.That(crashObs.RollbackCompleted).IsTrue();
+        await Assert.That(crashObs.FinalState).IsEqualTo(65_321);
+        await Assert.That(crashObs.UndoStep3Attempts).IsGreaterThanOrEqualTo(2);
+        await Assert.That(crashObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(crashObs.AllocatorIntentCount).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task KernelWorkRerunEffectFreeReviewReplacesVisitWithInheritedEffectIdAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var ct = timeout.Token;
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string prefix = "krr" + Guid.NewGuid().ToString("N")[..12];
+        string tenant = "tenant-" + prefix;
+        string poolName = "rerun-pool-" + prefix;
+        var service = CompileThreeStepWorkflow();
+        var effectPlan = new ToggleEffectFreePlan { AllowEffectFree = false };
+        var seenEffects = new ConcurrentQueue<Guid>();
+        int step2Calls = 0;
+
+        await using var source = NpgsqlDataSource.Create(baseConn);
+        using var host = BuildKernelCompositionHost(
+            source,
+            service,
+            prefix,
+            tenant,
+            poolName,
+            useWorkflowKernel: true,
+            InvokeStandardBindings,
+            [
+                ("execute", (_, input, attemptCtx, _) =>
+                {
+                    if (input == 15)
+                    {
+                        int n = Interlocked.Increment(ref step2Calls);
+                        seenEffects.Enqueue(attemptCtx.EffectId);
+                        if (n == 1)
+                        {
+                            throw new InvalidOperationException("transient-unproven-failure");
+                        }
+                    }
+
+                    return ValueTask.FromResult(input + 10);
+                }),
+            ],
+            effectPlan: effectPlan,
+            enableEffectFreeReruns: true);
+        try
+        {
+            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await host.StartAsync(ct);
+
+            await using var scope = host.Services.CreateAsyncScope();
+            var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+            var reruns = scope.ServiceProvider.GetRequiredService<DurableWorkReruns>();
+            var handle = new WorkflowHandle<int>("durable-proof", "flow", 1, Schema);
+
+            var started = (WorkflowStartResult<int>.Accepted)await runs.StartAsync(handle, 5, "rerun-deliv-1", ct);
+            await WaitForKernelRunStatusAsync(source, prefix + "doc", tenant, started.Receipt.Scope, "ReviewRequired", ct);
+
+            var (failedInvId, failedWorkId) = await ReadKernelStagedInvocationAsync(source, prefix + "doc", tenant, started.Receipt.Scope, ct);
+            var address = new DispatchAddress(tenant, started.Receipt.Scope, started.Receipt.Generation, failedInvId);
+            var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" };
+            var decisionId = Guid.NewGuid();
+            var rerunReq = new WorkflowWorkRerun(address, failedWorkId, decisionId, 1, "verified-effect-free-rerun");
+
+            var whileBlocked = await reruns.IssueAsync(principal, rerunReq, ct);
+            await Assert.That(whileBlocked.Status).IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
+
+            effectPlan.AllowEffectFree = true;
+            var issued = await reruns.IssueAsync(principal, rerunReq, ct);
+            await Assert.That(issued.Status).IsEqualTo(WorkflowWorkRerunStatus.Issued);
+            await Assert.That(issued.Receipt).IsNotNull();
+            await Assert.That(issued.Receipt!.Lineage).IsEqualTo(new WorkflowWorkLineage(failedWorkId, failedWorkId));
+
+            var replay = await reruns.IssueAsync(principal, rerunReq, ct);
+            await Assert.That(replay.Status).IsEqualTo(WorkflowWorkRerunStatus.Existing);
+            await Assert.That(replay.Receipt).IsEqualTo(issued.Receipt);
+
+            var conflict = await reruns.IssueAsync(principal, rerunReq with { DecisionId = Guid.NewGuid() }, ct);
+            await Assert.That(conflict.Status).IsEqualTo(WorkflowWorkRerunStatus.Conflict);
+
+            var completion = await started.Run.WaitForCompletionAsync(ct);
+            await Assert.That(completion).IsEqualTo(new WorkflowCompletion<int>.Succeeded(35));
+
+            var effectsArray = seenEffects.ToArray();
+            await Assert.That(effectsArray.Length).IsEqualTo(2);
+            await Assert.That(effectsArray[1]).IsEqualTo(effectsArray[0]);
+
+            int martenDocs = await CountAllMartenDocsInSchemaAsync(source, prefix + "doc", ct);
+            long intentRows = await CountTenantAllocatorIntentsAsync(source, tenant, ct);
+            await Assert.That(martenDocs).IsEqualTo(0);
+            await Assert.That(intentRows).IsEqualTo(0L);
+
+            await host.StopAsync(ct);
+        }
+        finally
+        {
+            await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
+        }
+    }
+
+    private static async Task<SubworkflowParityObservation> ExecuteSubworkflowParityArmAsync(
+        CompiledService service,
+        bool useWorkflowKernel,
+        bool childFails,
+        CancellationToken ct)
+    {
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string prefix = "ksub" + Guid.NewGuid().ToString("N")[..12];
+        string tenant = "tenant-" + prefix;
+        string poolName = "sub-pool-" + prefix;
+
+        await using var source = NpgsqlDataSource.Create(baseConn);
+        using var host = BuildKernelCompositionHost(
+            source,
+            service,
+            prefix,
+            tenant,
+            poolName,
+            useWorkflowKernel,
+            InvokeSubworkflowParityBindings,
+            [
+                ("parent-job", static (_, input, _, _) => ValueTask.FromResult(input + 5)),
+                ("child-job", (_, input, _, _) =>
+                {
+                    if (childFails && input >= 200)
+                    {
+                        throw new NonRetryableJobException("child-step-rejected");
+                    }
+
+                    return ValueTask.FromResult(input + 50);
+                }),
+            ]);
+        try
+        {
+            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await host.StartAsync(ct);
+
+            await using var scope = host.Services.CreateAsyncScope();
+            var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+            var handle = new WorkflowHandle<int>("kernel-subworkflow-proof", "parent-flow", 1, Schema);
+
+            var started = (WorkflowStartResult<int>.Accepted)await runs.StartAsync(handle, 10, "sub-deliv-1", ct);
+            var completion = await started.Run.WaitForCompletionAsync(ct);
+            var snapshot = await started.Run.GetSnapshotAsync(ct);
+            var (terminalOutcome, _, _, martenDocs, _) =
+                await InspectRunStorageAsync(host, source, prefix, tenant, started.Receipt, useWorkflowKernel, ct);
+            long intentRows = await CountTenantAllocatorIntentsAsync(source, tenant, ct);
+
+            await host.StopAsync(ct);
+            return new SubworkflowParityObservation(completion, snapshot, terminalOutcome, martenDocs, intentRows);
+        }
+        finally
+        {
+            await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
+        }
+    }
+
+    private static async Task<FirstChildParityObservation> ExecuteFirstChildParityArmAsync(
+        CompiledService service,
+        bool useWorkflowKernel,
+        CancellationToken ct)
+    {
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string prefix = "kfc" + Guid.NewGuid().ToString("N")[..12];
+        string tenant = "tenant-" + prefix;
+        string poolName = "fc-pool-" + prefix;
+
+        var reachedA = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reachedB = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reachedC = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reachedD = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseA = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseB = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseC = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseD = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int activeChildren = 0;
+        int maxActive = 0;
+
+        await using var source = NpgsqlDataSource.Create(baseConn);
+        using var host = BuildKernelCompositionHost(
+            source,
+            service,
+            prefix,
+            tenant,
+            poolName,
+            useWorkflowKernel,
+            InvokeFirstChildParityBindings,
+            [
+                ("child-exec", async (_, input, _, token) =>
+                {
+                    int cur = Interlocked.Increment(ref activeChildren);
+                    UpdateMax(ref maxActive, cur);
+                    try
+                    {
+                        if (input == 1)
+                        {
+                            reachedA.TrySetResult(true);
+                            await releaseA.Task.WaitAsync(token);
+                        }
+                        else if (input == 2)
+                        {
+                            reachedB.TrySetResult(true);
+                            await releaseB.Task.WaitAsync(token);
+                        }
+                        else if (input == 3)
+                        {
+                            reachedC.TrySetResult(true);
+                            await releaseC.Task.WaitAsync(token);
+                        }
+                        else if (input == 4)
+                        {
+                            reachedD.TrySetResult(true);
+                            await releaseD.Task.WaitAsync(token);
+                        }
+
+                        return input;
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref activeChildren);
+                    }
+                }),
+            ]);
+        try
+        {
+            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await host.StartAsync(ct);
+
+            await using var scope = host.Services.CreateAsyncScope();
+            var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+            var documents = host.Services.GetRequiredService<DurableRecordStore>();
+            var history = new WorkflowHistoryReader(documents);
+            var handle = new WorkflowHandle<int>("kernel-firstchild-proof", "parent-set", 1, Schema);
+
+            var started = (WorkflowStartResult<int>.Accepted)await runs.StartAsync(handle, 0, "fc-deliv-1", ct);
+            await Task.WhenAll(reachedA.Task.WaitAsync(ct), reachedB.Task.WaitAsync(ct));
+
+            var parentIdentity = new WorkflowRunIdentity(
+                tenant,
+                started.Receipt.Scope,
+                started.Receipt.Generation,
+                new VersionedKey("parent-set", 1),
+                started.Receipt.GraphDigest)
+            {
+                ActivationId = started.Receipt.ActivationId,
+            };
+
+            var initialSelection = await WaitForActiveChildSelectionAsync(history, parentIdentity, ct);
+            Guid firstWaitId = initialSelection.Id;
+
+            releaseB.TrySetResult(true);
+            await reachedC.Task.WaitAsync(ct);
+            releaseA.TrySetResult(true);
+            await reachedD.Task.WaitAsync(ct);
+            releaseC.TrySetResult(true);
+            await WaitForSelectionChainWinnersAsync(history, parentIdentity, firstWaitId, 3, ct);
+            releaseD.TrySetResult(true);
+
+            var completion = await started.Run.WaitForCompletionAsync(ct);
+            await Assert.That(completion).IsEqualTo(new WorkflowCompletion<int>.Succeeded(2134));
+
+            int chainLen = 0;
+            string? firstWinnerKey = null;
+            Guid? cursorWalk = firstWaitId;
+            while (cursorWalk is { } waitId)
+            {
+                var sel = await history.ReadChildSelectionAsync(parentIdentity, waitId, ct);
+                if (sel is null)
+                {
+                    break;
+                }
+
+                chainLen++;
+                if (chainLen == 1 && sel.Winner is { } winId)
+                {
+                    firstWinnerKey = sel.Children.FirstOrDefault(c => c.CallId == winId)?.Key;
+                }
+
+                cursorWalk = sel.Successor;
+            }
+
+            var (terminalOutcome, _, _, martenDocs, _) =
+                await InspectRunStorageAsync(host, source, prefix, tenant, started.Receipt, useWorkflowKernel, ct);
+            long intentRows = await CountTenantAllocatorIntentsAsync(source, tenant, ct);
+
+            await host.StopAsync(ct);
+            return new FirstChildParityObservation(
+                2134,
+                terminalOutcome,
+                maxActive,
+                firstWinnerKey,
+                chainLen,
+                martenDocs,
+                intentRows);
+        }
+        finally
+        {
+            await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
+        }
+    }
+
+    private static async Task<ForkJoinRaceObservation> ExecuteFourArmForkJoinArmAsync(
+        CompiledService service,
+        bool useWorkflowKernel,
+        bool twoHosts,
+        CancellationToken ct)
+    {
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string prefix = "kfk" + Guid.NewGuid().ToString("N")[..12];
+        string tenant = "tenant-" + prefix;
+        string poolName = "fork-pool-" + prefix;
+
+        int armsEntered = 0;
+        var allArmsReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAllArms = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int postJoinCalls = 0;
+
+        Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> armWorker = async (_, input, _, token) =>
+        {
+            if (Interlocked.Increment(ref armsEntered) == 4)
+            {
+                allArmsReady.TrySetResult(true);
+            }
+
+            await releaseAllArms.Task.WaitAsync(token);
+            return input * 10 + (input % 10);
+        };
+        Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> postJoinWorker = (_, input, _, _) =>
+        {
+            Interlocked.Increment(ref postJoinCalls);
+            return ValueTask.FromResult(input + 5);
+        };
+
+        await using var source = NpgsqlDataSource.Create(baseConn);
+        using var hostA = BuildKernelCompositionHost(
+            source,
+            service,
+            prefix,
+            tenant,
+            poolName,
+            useWorkflowKernel,
+            InvokeFourArmForkBindings,
+            [("arm-job", armWorker), ("post-join-job", postJoinWorker)],
+            maxInFlight: 8);
+        using var hostB = twoHosts
+            ? BuildKernelCompositionHost(
+                source,
+                service,
+                prefix,
+                tenant,
+                poolName,
+                useWorkflowKernel,
+                InvokeFourArmForkBindings,
+                [("arm-job", armWorker), ("post-join-job", postJoinWorker)],
+                maxInFlight: 8)
+            : null;
+        try
+        {
+            await hostA.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await hostA.StartAsync(ct);
+            if (hostB is not null)
+            {
+                await hostB.StartAsync(ct);
+            }
+
+            await using var scope = hostA.Services.CreateAsyncScope();
+            var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+            var handle = new WorkflowHandle<int>("kernel-forkjoin-proof", "four-arm-flow", 1, Schema);
+
+            var started = (WorkflowStartResult<int>.Accepted)await runs.StartAsync(handle, 0, "fork-deliv-1", ct);
+            await allArmsReady.Task.WaitAsync(ct);
+            releaseAllArms.TrySetResult(true);
+
+            var completion = await started.Run.WaitForCompletionAsync(ct);
+            var snapshot = await started.Run.GetSnapshotAsync(ct);
+            int martenDocs = useWorkflowKernel ? await CountAllMartenDocsInSchemaAsync(source, prefix + "doc", ct) : 1;
+            long intentRows = await CountTenantAllocatorIntentsAsync(source, tenant, ct);
+
+            if (hostB is not null)
+            {
+                await hostB.StopAsync(ct);
+            }
+
+            await hostA.StopAsync(ct);
+            return new ForkJoinRaceObservation(completion, snapshot.State, postJoinCalls, martenDocs, intentRows);
+        }
+        finally
+        {
+            await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
+        }
+    }
+
+    private static async Task<SagaCompensationObservation> ExecuteReverseCompensationSagaArmAsync(
+        CompiledService service,
+        bool useWorkflowKernel,
+        CancellationToken ct)
+    {
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string prefix = "kcmp" + Guid.NewGuid().ToString("N")[..12];
+        string tenant = "tenant-" + prefix;
+        string poolName = "comp-pool-" + prefix;
+        var unwindOrders = new ConcurrentQueue<int>();
+
+        await using var source = NpgsqlDataSource.Create(baseConn);
+        using var host = BuildKernelCompositionHost(
+            source,
+            service,
+            prefix,
+            tenant,
+            poolName,
+            useWorkflowKernel,
+            InvokeSagaCompensationBindings,
+            [
+                ("forward-job", static (_, input, _, _) =>
+                {
+                    if (input >= 60)
+                    {
+                        throw new NonRetryableJobException("step-4-boom");
+                    }
+
+                    return ValueTask.FromResult(input + 20);
+                }),
+                ("undo-job", (_, seqOrd, _, _) =>
+                {
+                    unwindOrders.Enqueue(seqOrd);
+                    return ValueTask.FromResult(seqOrd);
+                }),
+            ],
+            proveAllCompensableVisits: true);
+        try
+        {
+            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await host.StartAsync(ct);
+
+            await using var scope = host.Services.CreateAsyncScope();
+            var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+            var coordinator = host.Services.GetRequiredService<DurableCoordinator>();
+            var handle = new WorkflowHandle<int>("kernel-saga-proof", "auto-fail-saga", 1, Schema);
+
+            var started = (WorkflowStartResult<int>.Accepted)await runs.StartAsync(handle, 5, "saga-deliv-1", ct);
+            _ = await started.Run.WaitForCompletionAsync(ct);
+            var snapshot = await started.Run.GetSnapshotAsync(ct);
+
+            var (terminalOutcome, _, _, martenDocs, _) =
+                await InspectRunStorageAsync(host, source, prefix, tenant, started.Receipt, useWorkflowKernel, ct);
+            bool rollbackDone = await ReadRollbackCompletedFlagAsync(host, source, prefix + "doc", tenant, started.Receipt, useWorkflowKernel, ct);
+            long intentRows = await CountTenantAllocatorIntentsAsync(source, tenant, ct);
+
+            await host.StopAsync(ct);
+            return new SagaCompensationObservation(
+                terminalOutcome,
+                snapshot.State,
+                [.. unwindOrders],
+                rollbackDone,
+                1,
+                martenDocs,
+                intentRows);
+        }
+        finally
+        {
+            await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
+        }
+    }
+
+    private static async Task<SagaCompensationObservation> ExecuteOperatorSignalRollbackOnKernelAsync(
+        CompiledService service,
+        CancellationToken ct)
+    {
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string prefix = "kopr" + Guid.NewGuid().ToString("N")[..12];
+        string tenant = "tenant-" + prefix;
+        string poolName = "opr-pool-" + prefix;
+        var unwindOrders = new ConcurrentQueue<int>();
+
+        await using var source = NpgsqlDataSource.Create(baseConn);
+        using var host = BuildKernelCompositionHost(
+            source,
+            service,
+            prefix,
+            tenant,
+            poolName,
+            useWorkflowKernel: true,
+            InvokeSagaCompensationBindings,
+            [
+                ("forward-job", static (_, input, _, _) => ValueTask.FromResult(input + 20)),
+                ("undo-job", (_, seqOrd, _, _) =>
+                {
+                    unwindOrders.Enqueue(seqOrd);
+                    return ValueTask.FromResult(seqOrd);
+                }),
+            ],
+            proveAllCompensableVisits: true);
+        try
+        {
+            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await host.StartAsync(ct);
+
+            await using var scope = host.Services.CreateAsyncScope();
+            var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+            var inspection = scope.ServiceProvider.GetRequiredService<IWorkflowInspectionSource>();
+            var coordinator = scope.ServiceProvider.GetRequiredService<DurableCoordinator>();
+            var handle = new WorkflowHandle<int>("kernel-saga-proof", "signal-parked-saga", 1, Schema);
+
+            var started = (WorkflowStartResult<int>.Accepted)await runs.StartAsync(handle, 5, "opr-deliv-1", ct);
+            await WaitForRunWaitingNodeAsync(inspection, tenant, "signal-parked-saga", started.Receipt.Scope, "hold-signal", ct);
+
+            var runIdentity = new WorkflowRunIdentity(
+                tenant,
+                started.Receipt.Scope,
+                started.Receipt.Generation,
+                new VersionedKey("signal-parked-saga", 1),
+                started.Receipt.GraphDigest)
+            {
+                ActivationId = started.Receipt.ActivationId,
+            };
+
+            var rbReq = new DurableRollbackRequest(
+                Guid.NewGuid(),
+                "operator-user",
+                new HashSet<string>(StringComparer.Ordinal) { DurableCoordinator.CompensationGrant },
+                "operator-requested-rollback");
+            var rbRes = await coordinator.RollbackWorkflowAsync(runIdentity, rbReq, ct);
+            await Assert.That(rbRes.Accepted).IsTrue();
+
+            var rbReplay = await coordinator.RollbackWorkflowAsync(runIdentity, rbReq, ct);
+            await Assert.That(rbReplay.Accepted).IsFalse();
+            await Assert.That(rbReplay.Rollback?.RollbackId).IsEqualTo(rbReq.DecisionId);
+
+            _ = await started.Run.WaitForCompletionAsync(ct);
+            var snapshot = await started.Run.GetSnapshotAsync(ct);
+            var (terminalOutcome, _, _, martenDocs, _) =
+                await InspectRunStorageAsync(host, source, prefix, tenant, started.Receipt, useWorkflowKernel: true, ct);
+            bool rollbackDone = await ReadRollbackCompletedFlagAsync(host, source, prefix + "doc", tenant, started.Receipt, useWorkflowKernel: true, ct);
+            long intentRows = await CountTenantAllocatorIntentsAsync(source, tenant, ct);
+
+            await host.StopAsync(ct);
+            return new SagaCompensationObservation(
+                terminalOutcome,
+                snapshot.State,
+                [.. unwindOrders],
+                rollbackDone,
+                1,
+                martenDocs,
+                intentRows);
+        }
+        finally
+        {
+            await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
+        }
+    }
+
+    private static async Task<SagaCompensationObservation> ExecuteTwoHostMidCompensationCrashRecoveryAsync(
+        CompiledService service,
+        CancellationToken ct)
+    {
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string prefix = "kcrsh" + Guid.NewGuid().ToString("N")[..11];
+        string tenant = "tenant-" + prefix;
+        string poolName = "crash-pool-" + prefix;
+
+        var hostAUndo3Entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockHostAUndo3 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var unwindOrders = new ConcurrentQueue<int>();
+        int undo3Attempts = 0;
+
+        await using var source = NpgsqlDataSource.Create(baseConn);
+        using var hostA = BuildKernelCompositionHost(
+            source,
+            service,
+            prefix,
+            tenant,
+            poolName,
+            useWorkflowKernel: true,
+            InvokeSagaCompensationBindings,
+            [
+                ("forward-job", static (_, input, _, _) =>
+                {
+                    if (input >= 60)
+                    {
+                        throw new NonRetryableJobException("step-4-boom");
+                    }
+
+                    return ValueTask.FromResult(input + 20);
+                }),
+                ("undo-job", async (_, seqOrd, _, token) =>
+                {
+                    if (seqOrd == 3)
+                    {
+                        Interlocked.Increment(ref undo3Attempts);
+                        hostAUndo3Entered.TrySetResult(true);
+                        await blockHostAUndo3.Task.WaitAsync(token);
+                    }
+
+                    unwindOrders.Enqueue(seqOrd);
+                    return seqOrd;
+                }),
+            ],
+            kernelLeaseDuration: TimeSpan.FromMilliseconds(220),
+            proveAllCompensableVisits: true);
+        using var hostB = BuildKernelCompositionHost(
+            source,
+            service,
+            prefix,
+            tenant,
+            poolName,
+            useWorkflowKernel: true,
+            InvokeSagaCompensationBindings,
+            [
+                ("forward-job", static (_, input, _, _) => ValueTask.FromResult(input + 20)),
+                ("undo-job", (_, seqOrd, _, _) =>
+                {
+                    if (seqOrd == 3)
+                    {
+                        Interlocked.Increment(ref undo3Attempts);
+                    }
+
+                    unwindOrders.Enqueue(seqOrd);
+                    return ValueTask.FromResult(seqOrd);
+                }),
+            ],
+            kernelLeaseDuration: TimeSpan.FromSeconds(5),
+            proveAllCompensableVisits: true);
+        try
+        {
+            await hostA.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await hostA.StartAsync(ct);
+
+            WorkflowStartReceipt receipt;
+            WorkflowRunId runId;
+            await using (var scopeA = hostA.Services.CreateAsyncScope())
+            {
+                var runsA = scopeA.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+                var handle = new WorkflowHandle<int>("kernel-saga-proof", "auto-fail-saga", 1, Schema);
+                var started = (WorkflowStartResult<int>.Accepted)await runsA.StartAsync(handle, 5, "crash-deliv-1", ct);
+                receipt = started.Receipt;
+                runId = started.Run.Id;
+            }
+
+            await hostAUndo3Entered.Task.WaitAsync(ct);
+            await hostA.StopAsync(ct);
+
+            await hostB.StartAsync(ct);
+            await WaitForKernelRunStatusAsync(source, prefix + "doc", tenant, receipt.Scope, "Failed", ct);
+
+            await using var scopeB = hostB.Services.CreateAsyncScope();
+            var runsB = scopeB.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+            var handleB = new WorkflowHandle<int>("kernel-saga-proof", "auto-fail-saga", 1, Schema);
+            var attached = await runsB.GetRunAsync(handleB, runId, ct);
+            await Assert.That(attached).IsNotNull();
+            var snapshot = await attached!.GetSnapshotAsync(ct);
+
+            var (terminalOutcome, _, _, martenDocs, _) =
+                await InspectRunStorageAsync(hostB, source, prefix, tenant, receipt, useWorkflowKernel: true, ct);
+            bool rollbackDone = await ReadRollbackCompletedFlagAsync(hostB, source, prefix + "doc", tenant, receipt, useWorkflowKernel: true, ct);
+            long intentRows = await CountTenantAllocatorIntentsAsync(source, tenant, ct);
+
+            await hostB.StopAsync(ct);
+            return new SagaCompensationObservation(
+                terminalOutcome,
+                snapshot.State,
+                [.. unwindOrders],
+                rollbackDone,
+                undo3Attempts,
+                martenDocs,
+                intentRows);
+        }
+        finally
+        {
+            await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
+        }
+    }
+
+    private static IHost BuildKernelCompositionHost(
+        NpgsqlDataSource source,
+        CompiledService service,
+        string prefix,
+        string tenant,
+        string poolName,
+        bool useWorkflowKernel,
+        Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement> customBindings,
+        IReadOnlyList<(string JobName, Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> Handler)> jobHandlers,
+        int maxInFlight = 8,
+        TimeSpan? kernelLeaseDuration = null,
+        IWorkerEffectPlan? effectPlan = null,
+        bool enableEffectFreeReruns = false,
+        bool proveAllCompensableVisits = false)
+    {
+        var serializers = JsonSerializerOptions.Web;
+        var schemas = new DurableWorkflowSchemas
+        {
+            Documents = prefix + "doc",
+            Messages = prefix + "msg",
+            Queues = prefix + "queue",
+        };
+        var bindings = new FixtureBindings(service.Coordinator, customInvoke: customBindings);
+        var deployment = new WorkflowDeployment
+        {
+            Bindings = bindings,
+            Workers =
+            [
+                .. service.Worker.Jobs.Select(job => new ActivatedJobExecutable(
+                    job.Key,
+                    job.Handler.Id,
+                    Digest("worker"),
+                    Digest("handler"),
+                    Digest("input"),
+                    Digest(Schema))),
+            ],
+            Settings = JsonSerializer.SerializeToElement(new { }),
+            Capabilities = service.Coordinator.Header.RequiredCapabilities,
+        };
+        if (service.Coordinator.Workflows.Any(wf => wf.Nodes.Any(n => n.Signal?.SignalName == "saga.resume")))
+        {
+            deployment = deployment.AddSignal(new WorkflowSignal<int>("saga.resume", new(Schema, 1)));
+        }
+
+        var routes = new DurableDispatchRoutes(
+            [service.Dispatcher],
+            [.. service.Dispatcher.Jobs.Select(job => new DurableJobRoute(
+                service.Digest,
+                job.Key,
+                poolName,
+                new() { Pool = maxInFlight, PerTenant = maxInFlight })
+            {
+                Pending = new() { Pool = 64, PerTenant = 64 },
+            })]);
+
+        return Host.CreateDefaultBuilder()
+            .ConfigureLogging(logging => logging.ClearProviders())
+            .UseWolverine(options =>
+            {
+                options.Services.AddSingleton<IDurableWorkflowStartPolicy, KernelTestAllowAllStartPolicy>();
+                options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
+                options.Services.AddSingleton<IDurableResultReader>(bindings);
+                options.Services.AddSingleton<IRemoteWorkflowVisitAccess>(new RemoteVisitAccess());
+                options.Services.AddBifrostDurableRemoteJobAdmission();
+                options.Services.AddWorkflowHistory();
+                if (proveAllCompensableVisits)
+                {
+                    options.Services.AddSingleton<IDurableCompensationEvidence>(new AlwaysAppliedCompensationEvidence());
+                }
+
+                options.Services.AddSingleton<IWorkerEffectPlan>(effectPlan ?? new FixtureRerunEffectPlan());
+                options.Services.AddBifrostJournalWorkerEffectReconciliation();
+                options.Services.AddBifrostEffectReview<FixtureEffectReviewAccess>();
+                options.Services.AddBifrostWorkflowEffects(
+                    [new(tenant, EffectDestination, TimeSpan.FromMinutes(10), new FixtureEffectVerifier())]);
+
+                if (enableEffectFreeReruns)
+                {
+                    options.Services.AddBifrostEffectFreeWorkReruns<AllowAllWorkRerunAccess>();
+                }
+
+                var supLimits = kernelLeaseDuration is { } leaseDur
+                    ? NewSupervisorLimits() with { HeartbeatLease = leaseDur }
+                    : NewSupervisorLimits();
+
+                var builder = options.Services.AddBifrost(service, serializers)
+                    .UsePostgres(options, source, schemas)
+                    .AddAllRoles<RunGrants>(
+                        deployment,
+                        routes,
+                        supLimits,
+                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = maxInFlight, ScanBatch = 16 },
+                        configure: workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel);
+
+                foreach (var (jobName, handler) in jobHandlers)
+                {
+                    var jobHandle = new JobHandle<int, int>(
+                        new(service.Worker.Header.ServiceKey, jobName, 1),
+                        Schema,
+                        Schema);
+                    builder.Bind(jobHandle, handler);
+                }
+            })
+            .Build();
+    }
+
+    private static int KCompIdentity(int s) => s;
+
+    private static int KCompMul10(int s) => s * 10;
+
+    private static DateTimeOffset KCompMaxDeadline(int _) => DateTimeOffset.MaxValue;
+
+    private static int KCompReplace(int _, int r) => r;
+
+    private static int KCompChildIn(int s) => s + 10;
+
+    private static int KCompChildOut(int parentState, int childState) => parentState + childState;
+
+    private static int KCompReq11(int _) => 11;
+
+    private static int KCompReq22(int _) => 22;
+
+    private static int KCompReq33(int _) => 33;
+
+    private static int KCompReq44(int _) => 44;
+
+    private static int KCompSagaReq(int _, CompensationContext ctx) => (int)ctx.Sequence;
+
+    private static int KCompSagaApply(int s, int ord) => (s * 10) + ord;
+
+    private static DateTimeOffset KCompSagaDeadline(int _, CompensationContext __) => DateTimeOffset.MaxValue;
+
+    private static int KCompSagaSync2(int s, CompensationContext _) => (s * 10) + 2;
+
+    private static int KCompSagaSig(int s, int p) => s + p;
+
+    private static CompiledService CompileKernelSubworkflowParityService()
+    {
+        var definition = Service.Create("kernel-subworkflow-proof");
+        var number = new Schema<int>(Schema);
+        var pool = definition.Pool("logical");
+        var parentJob = definition.Job("parent-job", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("ksub.parent.handler");
+        var childJob = definition.Job("child-job", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("ksub.child.handler");
+
+        var child = definition.Workflow("child-flow", 1, number)
+            .Dispatch(
+                "child-step-1",
+                childJob,
+                d => d.Request("ksub.id", KCompIdentity)
+                    .Deadline("ksub.dl", KCompMaxDeadline)
+                    .OnSuccess("ksub.rep", KCompReplace, "child-step-2"))
+            .Dispatch(
+                "child-step-2",
+                childJob,
+                d => d.Request("ksub.mul10", KCompMul10)
+                    .Deadline("ksub.dl", KCompMaxDeadline)
+                    .OnSuccess("ksub.rep", KCompReplace, "child-done"))
+            .End("child-done");
+
+        definition.Workflow("parent-flow", 1, number)
+            .Dispatch(
+                "parent-prep",
+                parentJob,
+                d => d.Request("ksub.id", KCompIdentity)
+                    .Deadline("ksub.dl", KCompMaxDeadline)
+                    .OnSuccess("ksub.rep", KCompReplace, "call-child"))
+            .Subworkflow(
+                "call-child",
+                child,
+                "ksub.child.in",
+                KCompChildIn,
+                "ksub.child.out",
+                KCompChildOut,
+                next: "parent-finish")
+            .Dispatch(
+                "parent-finish",
+                parentJob,
+                d => d.Request("ksub.id", KCompIdentity)
+                    .Deadline("ksub.dl", KCompMaxDeadline)
+                    .OnSuccess("ksub.rep", KCompReplace, "done"))
+            .End("done");
+
+        var compiled = ServiceCompiler.Compile(definition.Build());
+        return compiled.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiled.Diagnostics));
+    }
+
+    private static JsonElement InvokeSubworkflowParityBindings(
+        BindingReference binding,
+        ImmutableArray<JsonElement> args,
+        WorkflowActivationContext context) =>
+        binding.Id switch
+        {
+            "ksub.id" => args[0],
+            "ksub.mul10" => Json(args[0].GetInt32() * 10),
+            "ksub.dl" => JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddMinutes(5)),
+            "ksub.rep" => args[1],
+            "ksub.child.in" => Json(args[0].GetInt32() + 10),
+            "ksub.child.out" => Json(args[0].GetInt32() + args[1].GetInt32()),
+            _ => throw new InvalidOperationException(binding.Id),
+        };
+
+    private static CompiledService CompileKernelFirstChildParityService()
+    {
+        var definition = Service.Create("kernel-firstchild-proof");
+        var number = new Schema<int>(Schema);
+        var pool = definition.Pool("logical");
+        var childJob = definition.Job("child-exec", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("kfc.child.handler");
+
+        var child = definition.Workflow("item-task", 1, number)
+            .Dispatch(
+                "run-item",
+                childJob,
+                d => d.Request("kfc.id", KCompIdentity)
+                    .Deadline("kfc.dl", KCompMaxDeadline)
+                    .OnSuccess("kfc.rep", KCompReplace, "item-done"))
+            .End("item-done");
+
+        definition.Workflow("parent-set", 1, number)
+            .AwaitFirstChild("collect-items", child, 2, "kfc.select", SelectFourItems, "kfc.fold", FoldFourItems, "all-done")
+            .End("all-done");
+
+        var compiled = ServiceCompiler.Compile(definition.Build());
+        return compiled.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiled.Diagnostics));
+    }
+
+    private static ChildSelection<int> SelectFourItems(int history) => history switch
+    {
+        0 => new([new("A", 1), new("B", 2)], ["A", "B"]),
+        2 => new([new("C", 3)], ["A", "C"]),
+        23 => new([new("D", 4)], ["A", "D"]),
+        21 => new([new("D", 4)], ["C", "D"]),
+        213 => new([], ["D"]),
+        231 => new([], ["D"]),
+        234 => new([], ["A"]),
+        214 => new([], ["C"]),
+        _ => new([], [], true),
+    };
+
+    private static int FoldFourItems(int acc, ChildCompletion<int> completion) =>
+        (acc * 10) + completion.State;
+
+    private static JsonElement InvokeFirstChildParityBindings(
+        BindingReference binding,
+        ImmutableArray<JsonElement> args,
+        WorkflowActivationContext context) =>
+        binding.Id switch
+        {
+            "kfc.id" => args[0],
+            "kfc.dl" => JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddMinutes(5)),
+            "kfc.rep" => args[1],
+            "kfc.select" => JsonSerializer.SerializeToElement(SelectFourItems(args[0].GetInt32())),
+            "kfc.fold" => Json(FoldFourItems(args[0].GetInt32(), args[1].Deserialize<ChildCompletion<int>>()!)),
+            _ => throw new InvalidOperationException(binding.Id),
+        };
+
+    private static CompiledService CompileKernelFourArmForkJoinService()
+    {
+        var definition = Service.Create("kernel-forkjoin-proof");
+        var number = new Schema<int>(Schema);
+        var pool = definition.Pool("logical");
+        var armJob = definition.Job("arm-job", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("kfk.arm.handler");
+        var postJob = definition.Job("post-join-job", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("kfk.post.handler");
+
+        definition.Workflow("four-arm-flow", 1, number)
+            .Fork("split-four", "arm-1", "arm-2", "arm-3", "arm-4")
+            .Dispatch(
+                "arm-1",
+                armJob,
+                d => d.Request("kfk.req1", KCompReq11).Deadline("kfk.dl", KCompMaxDeadline).OnSuccess("kfk.rep", KCompReplace, "join-four"))
+            .Dispatch(
+                "arm-2",
+                armJob,
+                d => d.Request("kfk.req2", KCompReq22).Deadline("kfk.dl", KCompMaxDeadline).OnSuccess("kfk.rep", KCompReplace, "join-four"))
+            .Dispatch(
+                "arm-3",
+                armJob,
+                d => d.Request("kfk.req3", KCompReq33).Deadline("kfk.dl", KCompMaxDeadline).OnSuccess("kfk.rep", KCompReplace, "join-four"))
+            .Dispatch(
+                "arm-4",
+                armJob,
+                d => d.Request("kfk.req4", KCompReq44).Deadline("kfk.dl", KCompMaxDeadline).OnSuccess("kfk.rep", KCompReplace, "join-four"))
+            .JoinAll("join-four", "post-join", "kfk.merge", MergeFourArms, "arm-1", "arm-2", "arm-3", "arm-4")
+            .Dispatch(
+                "post-join",
+                postJob,
+                d => d.Request("kfk.id", KCompIdentity).Deadline("kfk.dl", KCompMaxDeadline).OnSuccess("kfk.rep", KCompReplace, "done"))
+            .End("done");
+
+        var compiled = ServiceCompiler.Compile(definition.Build());
+        return compiled.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiled.Diagnostics));
+    }
+
+    private static int MergeFourArms(int seed, ImmutableArray<JoinedWorkflowArm<int>> arms)
+    {
+        int acc = seed;
+        foreach (var arm in arms)
+        {
+            acc = (acc * 100) + (arm.State % 100);
+        }
+
+        return acc;
+    }
+
+    private static JsonElement InvokeFourArmForkBindings(
+        BindingReference binding,
+        ImmutableArray<JsonElement> args,
+        WorkflowActivationContext context) =>
+        binding.Id switch
+        {
+            "kfk.req1" => Json(11),
+            "kfk.req2" => Json(22),
+            "kfk.req3" => Json(33),
+            "kfk.req4" => Json(44),
+            "kfk.id" => args[0],
+            "kfk.dl" => JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddMinutes(5)),
+            "kfk.rep" => args[1],
+            "kfk.merge" => Json(MergeFourArms(
+                args[0].GetInt32(),
+                [.. args[1].EnumerateArray().Select(item => new JoinedWorkflowArm<int>(
+                    item.GetProperty("arm").GetString()!,
+                    item.GetProperty("outcome").GetString()!,
+                    item.GetProperty("state").GetInt32()))])),
+            _ => throw new InvalidOperationException(binding.Id),
+        };
+
+    private static CompiledService CompileKernelSagaCompensationService()
+    {
+        var definition = Service.Create("kernel-saga-proof");
+        var number = new Schema<int>(Schema);
+        var pool = definition.Pool("logical");
+        var forward = definition.Job("forward-job", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("ksaga.fwd");
+        var undo = definition.Job("undo-job", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("ksaga.undo");
+
+        definition.Workflow("auto-fail-saga", 1, number)
+            .Dispatch(
+                "step-1",
+                forward,
+                d => d.Request("ksaga.id", KCompIdentity).Deadline("ksaga.dl", KCompMaxDeadline).OnSuccess("ksaga.rep", KCompReplace, "step-2"),
+                p => p.CompensateJob(
+                    "undo-step-1",
+                    undo,
+                    "ksaga.comp.req",
+                    KCompSagaReq,
+                    onSuccessBinding: "ksaga.comp.apply",
+                    onSuccess: KCompSagaApply,
+                    deadlineBinding: "ksaga.comp.dl",
+                    deadline: KCompSagaDeadline))
+            .Dispatch(
+                "step-2",
+                forward,
+                d => d.Request("ksaga.id", KCompIdentity).Deadline("ksaga.dl", KCompMaxDeadline).OnSuccess("ksaga.rep", KCompReplace, "step-3"),
+                p => p.Compensate("undo-step-2-sync", "ksaga.comp.sync2", KCompSagaSync2))
+            .Dispatch(
+                "step-3",
+                forward,
+                d => d.Request("ksaga.id", KCompIdentity).Deadline("ksaga.dl", KCompMaxDeadline).OnSuccess("ksaga.rep", KCompReplace, "step-4"),
+                p => p.CompensateJob(
+                    "undo-step-3",
+                    undo,
+                    "ksaga.comp.req",
+                    KCompSagaReq,
+                    onSuccessBinding: "ksaga.comp.apply",
+                    onSuccess: KCompSagaApply,
+                    deadlineBinding: "ksaga.comp.dl",
+                    deadline: KCompSagaDeadline))
+            .Dispatch(
+                "step-4",
+                forward,
+                d => d.Request("ksaga.id", KCompIdentity).Deadline("ksaga.dl", KCompMaxDeadline).OnSuccess("ksaga.rep", KCompReplace, "done"))
+            .End("done");
+
+        definition.Workflow("signal-parked-saga", 1, number)
+            .Dispatch(
+                "step-1",
+                forward,
+                d => d.Request("ksaga.id", KCompIdentity).Deadline("ksaga.dl", KCompMaxDeadline).OnSuccess("ksaga.rep", KCompReplace, "step-2"),
+                p => p.CompensateJob(
+                    "undo-step-1",
+                    undo,
+                    "ksaga.comp.req",
+                    KCompSagaReq,
+                    onSuccessBinding: "ksaga.comp.apply",
+                    onSuccess: KCompSagaApply,
+                    deadlineBinding: "ksaga.comp.dl",
+                    deadline: KCompSagaDeadline))
+            .Dispatch(
+                "step-2",
+                forward,
+                d => d.Request("ksaga.id", KCompIdentity).Deadline("ksaga.dl", KCompMaxDeadline).OnSuccess("ksaga.rep", KCompReplace, "hold-signal"),
+                p => p.Compensate("undo-step-2-sync", "ksaga.comp.sync2", KCompSagaSync2))
+            .Signal(
+                "hold-signal",
+                "saga.resume",
+                number,
+                "ksaga.sig",
+                KCompSagaSig,
+                signaled: "park-done")
+            .End("park-done");
+
+        var compiled = ServiceCompiler.Compile(definition.Build());
+        return compiled.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiled.Diagnostics));
+    }
+
+    private static JsonElement InvokeSagaCompensationBindings(
+        BindingReference binding,
+        ImmutableArray<JsonElement> args,
+        WorkflowActivationContext context) =>
+        binding.Id switch
+        {
+            "ksaga.id" => args[0],
+            "ksaga.dl" => JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddMinutes(5)),
+            "ksaga.rep" => args[1],
+            "ksaga.comp.req" => Json((int)args[1].GetProperty("sequence").GetInt64()),
+            "ksaga.comp.dl" => JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddMinutes(5)),
+            "ksaga.comp.apply" => Json((args[0].GetInt32() * 10) + args[1].GetInt32()),
+            "ksaga.comp.sync2" => Json((args[0].GetInt32() * 10) + 2),
+            "ksaga.sig" => Json(args[0].GetInt32() + args[1].GetInt32()),
+            _ => throw new InvalidOperationException(binding.Id),
+        };
+
+    private static JsonElement InvokeStandardBindings(
+        BindingReference binding,
+        ImmutableArray<JsonElement> args,
+        WorkflowActivationContext context) =>
+        binding.Id switch
+        {
+            "durable.request" => args[0],
+            "durable.deadline" => JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddMinutes(5)),
+            "durable.reduce" => args[1],
+            _ => throw new InvalidOperationException(binding.Id),
+        };
+
+    private static async Task<WorkflowChildSelection> WaitForActiveChildSelectionAsync(
+        WorkflowHistoryReader history,
+        WorkflowRunIdentity parentIdentity,
+        CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var sel = await history.ReadChildSelectionAsync(parentIdentity, null, ct);
+            if (sel is not null && sel.Children.Length >= 2)
+            {
+                return sel;
+            }
+
+            await Task.Delay(15, ct);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        throw new InvalidOperationException("Child selection did not materialize.");
+    }
+
+    private static async Task WaitForSelectionChainWinnersAsync(
+        WorkflowHistoryReader history,
+        WorkflowRunIdentity parentIdentity,
+        Guid firstWaitId,
+        int expectedWinners,
+        CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            int winners = 0;
+            Guid? cursor = firstWaitId;
+            while (cursor is { } id)
+            {
+                var sel = await history.ReadChildSelectionAsync(parentIdentity, id, ct);
+                if (sel?.Winner is null)
+                {
+                    break;
+                }
+
+                winners++;
+                cursor = sel.Successor;
+            }
+
+            if (winners >= expectedWinners)
+            {
+                return;
+            }
+
+            await Task.Delay(15, ct);
+        }
+
+        ct.ThrowIfCancellationRequested();
+    }
+
+    private static async Task WaitForKernelRunStatusAsync(
+        NpgsqlDataSource source,
+        string serviceSchema,
+        string tenant,
+        string scope,
+        string expectedStatus,
+        CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            await using var conn = await source.OpenConnectionAsync(ct);
+            await using var cmd = new NpgsqlCommand(
+                "SELECT status FROM bifrost_server.workflow_run WHERE service_schema = $1 AND tenant = $2 AND scope = $3",
+                conn);
+            cmd.Parameters.AddWithValue(serviceSchema);
+            cmd.Parameters.AddWithValue(tenant);
+            cmd.Parameters.AddWithValue(scope);
+            if (await cmd.ExecuteScalarAsync(ct) is string st && string.Equals(st, expectedStatus, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            await Task.Delay(15, ct);
+        }
+
+        ct.ThrowIfCancellationRequested();
+    }
+
+    private static async Task<(Guid InvocationId, Guid WorkId)> ReadKernelStagedInvocationAsync(
+        NpgsqlDataSource source,
+        string serviceSchema,
+        string tenant,
+        string scope,
+        CancellationToken ct)
+    {
+        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT COALESCE(wr.staged_dispatch->>'i', cp.staged_dispatch->>'i'), wr.active_work_id
+            FROM bifrost_server.workflow_run AS wr
+            LEFT JOIN LATERAL (
+                SELECT wc.staged_dispatch
+                FROM bifrost_server.workflow_checkpoint AS wc
+                WHERE wc.run_id = wr.run_id
+                  AND wc.node_key IS NOT NULL
+                ORDER BY wc.revision DESC
+                LIMIT 1
+            ) AS cp ON TRUE
+            WHERE wr.service_schema = $1 AND wr.tenant = $2 AND wr.scope = $3
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(serviceSchema);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(scope);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        Guid invId = Guid.Parse(reader.GetString(0));
+        Guid workId = await reader.IsDBNullAsync(1, ct) ? invId : reader.GetGuid(1);
+        return (invId, workId);
+    }
+
+    private static async Task<bool> ReadRollbackCompletedFlagAsync(
+        IHost host,
+        NpgsqlDataSource source,
+        string serviceSchema,
+        string tenant,
+        WorkflowStartReceipt receipt,
+        bool useWorkflowKernel,
+        CancellationToken ct)
+    {
+        if (!useWorkflowKernel)
+        {
+            var store = host.Services.GetRequiredService<DurableRecordStore>();
+            await using var session = store.QuerySession();
+            var doc = await session.Query<WorkflowRunDocument>()
+                .FirstOrDefaultAsync(x => x.Run.Tenant == tenant && x.Run.Scope == receipt.Scope, ct);
+            return doc?.Rollback?.Completed == true;
+        }
+
+        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT rb.completed
+            FROM bifrost_server.workflow_rollback AS rb
+            JOIN bifrost_server.workflow_run AS wr ON wr.run_id = rb.run_id
+            WHERE wr.service_schema = $1 AND wr.tenant = $2 AND wr.scope = $3
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(serviceSchema);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(receipt.Scope);
+        return await cmd.ExecuteScalarAsync(ct) is true;
+    }
+
+    private static async Task<int> CountAllMartenDocsInSchemaAsync(
+        NpgsqlDataSource source,
+        string documentSchema,
+        CancellationToken ct)
+    {
+        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT (SELECT count(*)::int FROM bifrost_allocation.visit_record WHERE service_schema = $1)
+                 + (SELECT count(*)::int FROM bifrost_allocation.work_result WHERE service_schema = $1)
+                 + (SELECT count(*)::int FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind <> 'activation')
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(documentSchema);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static void UpdateMax(ref int target, int candidate)
+    {
+        while (true)
+        {
+            int cur = Volatile.Read(ref target);
+            if (candidate <= cur || Interlocked.CompareExchange(ref target, candidate, cur) == cur)
+            {
+                return;
+            }
+        }
+    }
+
+    private sealed class ToggleEffectFreePlan : IWorkerEffectPlan
+    {
+        public volatile bool AllowEffectFree = true;
+
+        public IReadOnlyCollection<WorkflowEffectIntent> Describe(IsolatedWorkerRequest request) =>
+            this.AllowEffectFree
+                ? []
+                : [new WorkflowEffectIntent(new(request.EffectId, "external"), EffectDestination, Digest("req"), TimeSpan.FromMinutes(1))];
+    }
+
+    private sealed class AlwaysAppliedCompensationEvidence : IDurableCompensationEvidence
+    {
+        public ValueTask<string?> FindAppliedEffectAsync(
+            NpgsqlTransaction transaction,
+            OutcomeNotification proof,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult<string?>($"applied-{proof.Address.InvocationId:N}");
+    }
+
+    private sealed class AllowAllWorkRerunAccess : IWorkflowWorkRerunAccess
+    {
+        public ValueTask<bool> AllowsAsync(
+            RemoteJobPrincipal principal,
+            DispatchIntent original,
+            WorkflowWorkRerun rerun,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult(true);
+    }
+
+    private sealed record SubworkflowParityObservation(
+        WorkflowCompletion<int> Completion,
+        WorkflowSnapshot<int> Snapshot,
+        EdgeKind? TerminalOutcome,
+        int MartenDocumentCount,
+        long AllocatorIntentCount);
+
+    private sealed record FirstChildParityObservation(
+        int FinalState,
+        EdgeKind? TerminalOutcome,
+        int MaxConcurrentObserved,
+        string? FirstSelectionWinnerKey,
+        int SelectionChainLength,
+        int MartenDocumentCount,
+        long AllocatorIntentCount);
+
+    private sealed record ForkJoinRaceObservation(
+        WorkflowCompletion<int> Completion,
+        int FinalState,
+        int PostJoinExecutionCount,
+        int MartenDocumentCount,
+        long AllocatorIntentCount);
+
+    private sealed record SagaCompensationObservation(
+        EdgeKind? TerminalOutcome,
+        int FinalState,
+        ImmutableArray<int> UnwindOrders,
+        bool RollbackCompleted,
+        int UndoStep3Attempts,
+        int MartenDocumentCount,
+        long AllocatorIntentCount);
+}

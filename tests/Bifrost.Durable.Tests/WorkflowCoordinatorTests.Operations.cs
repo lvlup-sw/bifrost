@@ -1,8 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
 
 using Bifrost.Contracts;
@@ -168,8 +166,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Task.WhenAll(RunAsync(first), RunAsync(second), RunAsync(third)).WaitAsync(token);
         await Assert.That(violations).IsZero();
         await Assert.That(sends.Count).IsEqualTo(7);
-        await using var session = fixture.Documents.QuerySession();
-        var grants = await session.Query<WorkflowOperation>().OrderBy(item => item.GrantedAt).ToListAsync(token);
+        var grants = (await SqlSupervisorAndBatchStore.ListOperationsAsync(fixture.Documents, cancellationToken: token))
+            .OrderBy(item => item.GrantedAt).ToList();
         await Assert.That(grants.Count).IsEqualTo(7);
         foreach (var item in grants)
         {

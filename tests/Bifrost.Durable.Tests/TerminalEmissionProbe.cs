@@ -82,8 +82,32 @@ internal static class TerminalEmissionProbe
     internal static async Task<ProbePatchAuthorized> ReadPatchAsync(WorkflowTransactionContext context, WorkflowRunIdentity run,
         Guid cursor, CancellationToken token)
     {
+        string serviceSchema = SqlDeliveryAndEmissionStore.SchemaOf(context);
         var finished = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), token);
-        var decision = await context.Documents.LoadAsync<WorkflowApprovalDocument>(cursor, token);
+        if (finished is null)
+        {
+            var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+                dataSource: null,
+                context.Transaction.Connection!,
+                context.Transaction,
+                run.Tenant,
+                run.Workflow.Name,
+                run.Workflow.Version,
+                run.Scope,
+                token);
+            if (kernelRow is not null)
+            {
+                finished = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+            }
+        }
+
+        var decision = await context.Documents.LoadAsync<WorkflowApprovalDocument>(cursor, token)
+            ?? await EmbeddedWorkflowKernelStore.TryFindKernelApprovalDocumentOnConnectionAsync(
+                context.Transaction.Connection!,
+                context.Transaction,
+                serviceSchema,
+                cursor,
+                token);
         if (finished?.Run != run || finished.NextNode is not null || decision?.Run != run ||
             decision.Node != PatchGate || decision.Outcome != DurableApprovalOutcome.Approved || decision.DecisionId is null || decision.Actor is null)
         {
@@ -91,7 +115,7 @@ internal static class TerminalEmissionProbe
         }
 
         var id = EmissionId(finished, PatchEnd);
-        var receipt = await context.Documents.LoadAsync<WorkflowEmissionReceipt>(id, token);
+        var receipt = await SqlDeliveryAndEmissionStore.LoadEmissionAsync(context, id, token);
         if (receipt is null || receipt.Schema != PatchSchema || receipt.PayloadDigest != Digest(receipt.Payload))
         {
             throw new InvalidDataException("Missing or inconsistent committed emission receipt.");

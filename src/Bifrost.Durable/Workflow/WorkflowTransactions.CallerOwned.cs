@@ -4,18 +4,14 @@ using System.Globalization;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
-using Marten;
-using Marten.Services;
 using Npgsql;
-using Wolverine.RDBMS;
-using Wolverine.Runtime;
 
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>Post-commit delivery for work staged in a PostgreSQL transaction that the caller owns.</summary>
 /// <remarks>
 /// Call <see cref="AfterCommitAsync"/> once the caller's commit succeeds. Durable messages are already in the outbox, so a
-/// skipped call or a rollback only delays delivery: Wolverine recovers committed envelopes, and a rollback removes them.
+/// skipped call or a rollback only delays delivery: the outbox recovers committed messages, and a rollback removes them.
 /// </remarks>
 public sealed class CallerTransactionCommit
 {
@@ -40,6 +36,8 @@ public sealed class CallerTransactionCommit
 
 public sealed partial class WorkflowTransactions
 {
+    private const string CallerSavepoint = "bifrost_caller_workflow";
+
     // Recovery-protected hosts record workload receipts after their own commit, so they keep owning the transaction.
     internal async Task<(T Result, CallerTransactionCommit Commit)> ExecuteInCallerTransactionAsync<T>(
         ExecutionTransaction step,
@@ -57,11 +55,7 @@ public sealed partial class WorkflowTransactions
                 "A host protected by an independent recovery session cannot write workflow state in a caller-owned transaction.");
         }
 
-        if (this.runtime.Storage is not MessageDatabase<NpgsqlConnection> database)
-        {
-            throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
-        }
-
+        var outboxFactory = this.TransactionOutbox;
         ValidateCallerTransaction(transaction);
         using var transactionActivity = new DurableTracing.QuietScope(DurableTracing.StartTransaction(step, invocationId, incoming: null));
         if (this.observer is not null)
@@ -71,16 +65,16 @@ public sealed partial class WorkflowTransactions
         }
 
         T result;
-        MessageContext outbox = new(this.runtime);
+        IDurableOutboxSession outbox;
         List<AdmissionResult>? stagedAdmissions;
         HashSet<string>? stagedPoolWakes;
         List<OutcomeNotification>? stagedOutcomeResumes;
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
         List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
-        await using (var session = this.documents.LightweightSession(
-            SessionOptions.ForTransaction(transaction, shouldAutoCommit: false)))
+        List<IOutboxFlushHandle>? stagedFlushHandles;
+        await using (var session = this.documents.LightweightSession(transaction))
         {
-            await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
+            outbox = await outboxFactory.EnlistAsync(transaction, cancellationToken);
             await using var context = new WorkflowTransactionContext(
                 transaction, session, outbox, step, invocationId, this.observer, null, this.recordHistory)
             {
@@ -92,11 +86,6 @@ public sealed partial class WorkflowTransactions
             {
                 result = await work(context, cancellationToken);
                 await context.WriteHistoryAsync(cancellationToken);
-                if (this.FastPathEnabled)
-                {
-                    await MartenBatchDocumentWriter.FlushAsync(this.documents, session, transaction, context.TakeStagedRunCursors(), cancellationToken);
-                }
-
                 await session.SaveChangesAsync(cancellationToken);
                 await context.ObserveWriteAsync("documents", cancellationToken);
                 await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken);
@@ -113,13 +102,12 @@ public sealed partial class WorkflowTransactions
             stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
             stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
             stagedActivations = context.TakeStagedActivations();
+            stagedFlushHandles = TakePostCommitFlushHandles(context);
         }
 
         return (result, new CallerTransactionCommit(
-            () => this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations)));
+            () => this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations, stagedFlushHandles)));
     }
-
-    private const string CallerSavepoint = "bifrost_caller_owned";
 
     // Defense in depth: the contract is that a throw requires the caller to roll back. Returning to the savepoint keeps a
     // caller that commits anyway from committing half-staged state when the failure was client-side. If the undo itself

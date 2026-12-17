@@ -26,13 +26,14 @@ diagnostics and fixtures, and
 written as a skip list, not as the scan's scope. Naming a handful of projects to scan is how
 this gate goes blind — a saga added to any project outside that list returns zero hits.
 
-### Check 1.2: Core authoring project leaks a runtime dependency
+### Check 1.2: Product projects stay free of Marten and isolate Wolverine to Bifrost.Durable.Wolverine
 
-`Bifrost.csproj` (core authoring) should not directly reference Wolverine or Marten. Consumers receive those via emitted DI extensions.
+No `.csproj` under `src/` (nor `Directory.Packages.props`) may reference `Marten`, and no `.csproj` under `src/` other than `src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj` may reference `Wolverine`.
 
 ```bash
-grep -nE '<PackageReference\s+Include="(Wolverine|Marten)' \
-  src/Bifrost/Bifrost.csproj
+grep -rnE '<Package(Reference|Version)\s+Include="Marten' src/ Directory.Packages.props
+grep -rnE '<PackageReference\s+Include="Wolverine' src/ \
+  | grep -v '^src/Bifrost\.Durable\.Wolverine/Bifrost\.Durable\.Wolverine\.csproj:'
 ```
 
 Expected: empty.

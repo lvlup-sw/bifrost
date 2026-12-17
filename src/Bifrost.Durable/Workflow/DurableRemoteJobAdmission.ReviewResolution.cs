@@ -1,7 +1,5 @@
 using System.Text;
 
-using Marten;
-
 using Bifrost.Contracts;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -130,11 +128,11 @@ internal sealed partial class DurableRemoteJobAdmission
             return new(RemoteJobWorkReviewResolutionStatus.Conflict);
         }
 
-        var latestLaunch = await context.Documents.Query<WorkflowSupervisorLaunch>().Where(launch => launch.WorkId == workId)
-            .OrderByDescending(launch => launch.Number).FirstOrDefaultAsync(cancellationToken);
+        var latestLaunch = await Supervisor.SqlSupervisorAndBatchStore.FindLatestLaunchByWorkAsync(
+            context, workId, cancellationToken);
         if ((latestLaunch is not null && latestLaunch.Phase != SupervisorLaunchPhase.Closed) ||
-            (latestLaunch?.Metered == true && await context.Documents.Query<WorkflowOperation>()
-                .AnyAsync(item => item.WorkId == workId && item.Holding, cancellationToken)))
+            (latestLaunch?.Metered == true &&
+             await Supervisor.SqlSupervisorAndBatchStore.HasHoldingOperationForWorkAsync(context, workId, cancellationToken)))
         {
             return new(RemoteJobWorkReviewResolutionStatus.Conflict);
         }

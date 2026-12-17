@@ -171,6 +171,9 @@ public sealed partial class ServerWorkflowRuntime
         string? nextNode = current.CurrentNode;
         IReadOnlyDictionary<string, int> nextLoops = latestCheckpoint?.LoopIterations ?? new Dictionary<string, int>(StringComparer.Ordinal);
         StagedDispatchIntentV1? nextDispatch = latestCheckpoint?.StagedDispatch;
+        string? rawSleepStagedJson = nextDispatch is null && TryParseStoredSleepTicket(latestCheckpoint?.RawStagedJson, out _, out _)
+            ? latestCheckpoint!.RawStagedJson
+            : null;
         string effectScope = latestCheckpoint?.EffectScope ?? Guid.CreateVersion7().ToString("N");
 
         if (crossDeployment)
@@ -220,6 +223,19 @@ public sealed partial class ServerWorkflowRuntime
             nextNode = evalResult.Continuation.NextNode;
             nextLoops = evalResult.Continuation.LoopIterations;
             nextDispatch = evalResult.Continuation.NextDispatch ?? nextDispatch;
+            if (nextDispatch is null &&
+                !string.IsNullOrWhiteSpace(nextNode) &&
+                evalResult.Continuation.SleepDurationMs is { } migratedSleepMs)
+            {
+                DateTimeOffset now = this.clock.GetUtcNow();
+                TimeSpan dur = TimeSpan.FromMilliseconds(Math.Max(0, migratedSleepMs));
+                DateTimeOffset wakeAt = dur < DateTimeOffset.MaxValue - now ? now + dur : DateTimeOffset.MaxValue;
+                rawSleepStagedJson = SerializeStoredSleepTicket(Guid.CreateVersion7(), wakeAt, dur);
+            }
+            else if (nextDispatch is not null || string.IsNullOrWhiteSpace(nextNode))
+            {
+                rawSleepStagedJson = null;
+            }
         }
 
         var nextStatus = string.IsNullOrWhiteSpace(nextNode)
@@ -232,8 +248,16 @@ public sealed partial class ServerWorkflowRuntime
         int newRevision = current.Revision + 1;
         string stateJson = JsonSerializer.Serialize(nextState, WireOptions);
         string loopsJson = JsonSerializer.Serialize(nextLoops, WireOptions);
-        string? stagedJson = nextDispatch is not null ? JsonSerializer.Serialize(nextDispatch, WireOptions) : null;
+        string? stagedJson = nextDispatch is not null
+            ? JsonSerializer.Serialize(nextDispatch, WireOptions)
+            : rawSleepStagedJson;
+        Guid resumedSleepCursorId = Guid.Empty;
+        DateTimeOffset resumedSleepWakeAt = default;
+        bool hasResumedSleepTicket = nextDispatch is null &&
+            !string.IsNullOrWhiteSpace(nextNode) &&
+            TryParseStoredSleepTicket(rawSleepStagedJson, out resumedSleepCursorId, out resumedSleepWakeAt);
 
+        DateTimeOffset? resumedWaitTimeoutAt = null;
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
@@ -295,7 +319,116 @@ public sealed partial class ServerWorkflowRuntime
                 stateJson,
                 loopsJson,
                 nextDispatch,
-                cancellationToken);
+                cancellationToken,
+                rawStagedJsonOverride: rawSleepStagedJson);
+
+            if (hasResumedSleepTicket)
+            {
+                await UpsertSleepQueueRowInTransactionAsync(
+                    tx,
+                    this.options.DefaultPool,
+                    tenant,
+                    workflowName,
+                    workflowVersion,
+                    scope,
+                    resumedSleepCursorId,
+                    resumedSleepWakeAt,
+                    cancellationToken);
+            }
+            else if (nextStatus == ServerWorkflowRunStatus.Waiting && !string.IsNullOrWhiteSpace(nextNode))
+            {
+                await using var rebindApprovalCmd = new NpgsqlCommand(
+                    """
+                    WITH rebound AS (
+                        UPDATE bifrost_server.workflow_approval
+                        SET generation = $7,
+                            revision = $8
+                        WHERE tenant = $1
+                          AND workflow_name = $2
+                          AND workflow_version = $3
+                          AND scope = $4
+                          AND generation = $5
+                          AND node_key = $6
+                          AND status = 'Pending'
+                        RETURNING approval_id, timeout_at
+                    ),
+                    requeued AS (
+                        INSERT INTO bifrost_server.workflow_queue
+                            (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+                        SELECT $9, $1, $2, $3, $4, r.approval_id, clock_timestamp(), r.timeout_at, 4
+                        FROM rebound AS r
+                        WHERE r.timeout_at IS NOT NULL
+                        ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
+                        SET pool = EXCLUDED.pool,
+                            invocation_id = EXCLUDED.invocation_id,
+                            queued_at = EXCLUDED.queued_at,
+                            not_before = EXCLUDED.not_before,
+                            queue_kind = 4
+                    )
+                    SELECT timeout_at FROM rebound LIMIT 1
+                    """,
+                    conn,
+                    tx);
+                rebindApprovalCmd.Parameters.AddWithValue(tenant);
+                rebindApprovalCmd.Parameters.AddWithValue(workflowName);
+                rebindApprovalCmd.Parameters.AddWithValue(workflowVersion);
+                rebindApprovalCmd.Parameters.AddWithValue(scope);
+                rebindApprovalCmd.Parameters.AddWithValue(current.Generation);
+                rebindApprovalCmd.Parameters.AddWithValue(nextNode);
+                rebindApprovalCmd.Parameters.AddWithValue(newGeneration);
+                rebindApprovalCmd.Parameters.AddWithValue(newRevision);
+                rebindApprovalCmd.Parameters.AddWithValue(this.options.DefaultPool);
+                if (await rebindApprovalCmd.ExecuteScalarAsync(cancellationToken) is DateTimeOffset appDue)
+                {
+                    resumedWaitTimeoutAt = appDue;
+                }
+
+                await using var rebindSignalCmd = new NpgsqlCommand(
+                    """
+                    WITH rebound AS (
+                        UPDATE bifrost_server.workflow_signal_cursor
+                        SET generation = $7,
+                            revision = $8
+                        WHERE tenant = $1
+                          AND workflow_name = $2
+                          AND workflow_version = $3
+                          AND scope = $4
+                          AND generation = $5
+                          AND node_key = $6
+                          AND status = 'Pending'
+                        RETURNING cursor_id, timeout_at
+                    ),
+                    requeued AS (
+                        INSERT INTO bifrost_server.workflow_queue
+                            (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+                        SELECT $9, $1, $2, $3, $4, r.cursor_id, clock_timestamp(), r.timeout_at, 5
+                        FROM rebound AS r
+                        WHERE r.timeout_at IS NOT NULL
+                        ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
+                        SET pool = EXCLUDED.pool,
+                            invocation_id = EXCLUDED.invocation_id,
+                            queued_at = EXCLUDED.queued_at,
+                            not_before = EXCLUDED.not_before,
+                            queue_kind = 5
+                    )
+                    SELECT timeout_at FROM rebound LIMIT 1
+                    """,
+                    conn,
+                    tx);
+                rebindSignalCmd.Parameters.AddWithValue(tenant);
+                rebindSignalCmd.Parameters.AddWithValue(workflowName);
+                rebindSignalCmd.Parameters.AddWithValue(workflowVersion);
+                rebindSignalCmd.Parameters.AddWithValue(scope);
+                rebindSignalCmd.Parameters.AddWithValue(current.Generation);
+                rebindSignalCmd.Parameters.AddWithValue(nextNode);
+                rebindSignalCmd.Parameters.AddWithValue(newGeneration);
+                rebindSignalCmd.Parameters.AddWithValue(newRevision);
+                rebindSignalCmd.Parameters.AddWithValue(this.options.DefaultPool);
+                if (await rebindSignalCmd.ExecuteScalarAsync(cancellationToken) is DateTimeOffset sigDue)
+                {
+                    resumedWaitTimeoutAt = sigDue;
+                }
+            }
 
             await RecordOperatorEventAsync(
                 tx,
@@ -335,8 +468,19 @@ public sealed partial class ServerWorkflowRuntime
                 cancellationToken,
                 hydratePriorMemos: true);
         }
+        else if (hasResumedSleepTicket)
+        {
+            this.kernel.RecordTimedWaitParked();
+            this.ArmLocalWakeTimer(resumedSleepWakeAt, notifyPeers: true);
+        }
         else if (nextStatus == ServerWorkflowRunStatus.Waiting)
         {
+            if (resumedWaitTimeoutAt is { } waitDue)
+            {
+                this.kernel.RecordTimedWaitParked();
+                this.ArmLocalWakeTimer(waitDue, notifyPeers: true);
+            }
+
             return await this.DrainBufferedSignalsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken)
                 ?? (await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken))!;
         }
@@ -823,7 +967,7 @@ public sealed partial class ServerWorkflowRuntime
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(checkpoint.LoopsJson!, WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
         var staged = checkpoint.StagedJson is { } json ? DeserializeStoredStagedDispatch(json) : null;
-        return new StoredCheckpoint(checkpoint.Revision, checkpoint.EffectScope, state, loops, staged);
+        return new StoredCheckpoint(checkpoint.Revision, checkpoint.EffectScope, state, loops, staged, checkpoint.StagedJson);
     }
 
     private async ValueTask<(LeaseFenceStatus Status, ServerWorkflowSnapshot? Snapshot)> CompleteAwakeableCoreAsync(
@@ -885,5 +1029,6 @@ public sealed partial class ServerWorkflowRuntime
         string EffectScope,
         StateEnvelopeV1 State,
         IReadOnlyDictionary<string, int> LoopIterations,
-        StagedDispatchIntentV1? StagedDispatch);
+        StagedDispatchIntentV1? StagedDispatch,
+        string? RawStagedJson = null);
 }

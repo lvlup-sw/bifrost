@@ -2,7 +2,6 @@ using System.Collections.Immutable;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -41,7 +40,7 @@ public sealed partial class WorkflowCoordinatorTests
         database.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         database.Pooling = false;
         await using var proxied = NpgsqlDataSource.Create(database.ConnectionString);
-        var transactions = new WorkflowTransactions(proxied, fixture.Documents, services.GetRequiredService<IWolverineRuntime>(),
+        var transactions = new WorkflowTransactions(proxied, fixture.Documents, services,
             NullLogger<WorkflowTransactions>.Instance, observer: cut);
         var uncertain = new DurableCoordinator(transactions, services.GetRequiredService<PostgresAllocator>(), catalog,
             services.GetRequiredService<DurableDispatchRoutes>());
@@ -57,10 +56,9 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(recovered.Candidate).IsEqualTo(Digest("patch"));
         var retry = await fixture.Coordinator.DecideApprovalAsync(open.Run, cursor, decision);
         await Assert.That(retry.Receipt!.DecisionId).IsEqualTo(decision.Id);
-        using var query = fixture.Documents.QuerySession();
         var saved = (await fixture.ReadRunAsync(run))!;
         await Assert.That(saved.Revision).IsEqualTo(2L);
-        var receipt = (await query.Query<WorkflowEmissionReceipt>().SingleAsync())!;
+        var receipt = (await SqlDeliveryAndEmissionStore.ListEmissionsAsync(fixture.Documents)).Single();
         await Assert.That(receipt.Id).IsEqualTo(TerminalEmissionProbe.EmissionId(saved, TerminalEmissionProbe.PatchEnd));
         var completion = receipt.Completion;
         var component = new RecoveryComponentRequirement(completion.Tenant, RecoveryReferenceKind.SchemaReader,
@@ -73,15 +71,19 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(schemas.Single()).IsEqualTo(receipt.Schema);
         await Assert.ThrowsAsync<RecoveryAssemblyFailure>(() => RecoveryPostgresSnapshot.ReadTerminalSchemasAsync(
             snapshot, schema, [], schemas, timeout.Token));
-        await using var damage = fixture.Documents.LightweightSession();
-        damage.Store(receipt with { PayloadDigest = Digest("different bytes") });
-        await damage.SaveChangesAsync();
+        await SqlDeliveryAndEmissionStore.StoreEmissionAsync(
+            fixture.Documents,
+            receipt with { PayloadDigest = Digest("different bytes") },
+            timeout.Token);
         await Assert.ThrowsAsync<RecoveryAssemblyFailure>(() => RecoveryPostgresSnapshot.ReadTerminalSchemasAsync(
             snapshot, schema, [component], schemas, timeout.Token));
         await Assert.ThrowsAsync<InvalidDataException>(() => TerminalEmissionProbe.RecoverPatchAsync(
             services.GetRequiredService<WorkflowTransactions>(), open.Run, cursor, decision.Id, timeout.Token));
         await using var malformed = new NpgsqlCommand(
-            $"UPDATE {schema}.mt_doc_workflowemissionreceipt SET data = jsonb_set(data, ARRAY['MessageVersion'], 'false')", snapshotConnection, snapshot);
+            "UPDATE bifrost_server.workflow_emission_receipt SET payload = jsonb_set(payload, ARRAY['messageVersion'], 'false'::jsonb) WHERE service_schema = $1",
+            snapshotConnection,
+            snapshot);
+        malformed.Parameters.AddWithValue(schema);
         await malformed.ExecuteNonQueryAsync(timeout.Token);
         await Assert.ThrowsAsync<RecoveryAssemblyFailure>(() => RecoveryPostgresSnapshot.ReadTerminalSchemasAsync(
             snapshot, schema, [component], schemas, timeout.Token));
