@@ -203,7 +203,10 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     return new(SupervisorDisposition.Waiting, last) { Now = now };
                 }
 
-                if (transactions.Drain is { IsAccepting: false })
+                await using var gate = new NpgsqlCommand("SELECT bifrost_allocation.allow_grant($1)",
+                    context.Transaction.Connection, context.Transaction);
+                gate.Parameters.AddWithValue(visit.Route.Pool);
+                if (transactions.Drain is { IsAccepting: false } || await gate.ExecuteScalarAsync(cancellationToken) is false)
                 {
                     if (last is null && await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction,
                         address.Tenant, claim.WorkId, claim.LeaseId, now.Value, cancellationToken))

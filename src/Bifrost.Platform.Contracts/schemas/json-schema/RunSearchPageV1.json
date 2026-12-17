@@ -3,6 +3,11 @@
     "$id": "RunSearchPageV1.json",
     "type": "object",
     "properties": {
+        "total": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
         "observedAt": {
             "type": "string"
         },

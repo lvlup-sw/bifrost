@@ -1,0 +1,80 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "QueueResultV1.json",
+    "type": "object",
+    "properties": {
+        "environment": {
+            "type": "string"
+        },
+        "label": {
+            "type": "string"
+        },
+        "revision": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "paused": {
+            "type": "boolean"
+        },
+        "total": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "pending": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "succeeded": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "unsafeCount": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "denied": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "stale": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "skipped": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "confirmation": {
+            "type": "string"
+        },
+        "items": {
+            "type": "array",
+            "items": {
+                "$ref": "QueueItemV1.json"
+            },
+            "maxItems": 100
+        }
+    },
+    "required": [
+        "environment",
+        "label",
+        "revision",
+        "paused",
+        "total",
+        "pending",
+        "succeeded",
+        "unsafeCount",
+        "denied",
+        "stale",
+        "skipped",
+        "items"
+    ]
+}

@@ -28,3 +28,22 @@ Bifrost.Server.OperationsStore.DescribeJobAsync(Npgsql.NpgsqlTransaction! transa
 Bifrost.Server.OperationsStore.InstallJobsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Bifrost.Server.BifrostServerOptions.DeferredStartupSystemIdentifier.get -> string?
 Bifrost.Server.BifrostServerOptions.DeferredStartupSystemIdentifier.set -> void
+Bifrost.Server.OperationsStore.RegisterQueueAsync(Bifrost.Server.OperatorQueuePolicy! queue, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Server.OperatorQueuePolicy
+Bifrost.Server.OperatorQueuePolicy.Allows.get -> System.Func<string!, System.Guid, bool>?
+Bifrost.Server.OperatorQueuePolicy.Allows.init -> void
+Bifrost.Server.OperatorQueuePolicy.Development.get -> bool
+Bifrost.Server.OperatorQueuePolicy.Development.init -> void
+Bifrost.Server.OperatorQueuePolicy.Environment.get -> System.Guid
+Bifrost.Server.OperatorQueuePolicy.Environment.init -> void
+Bifrost.Server.OperatorQueuePolicy.Label.get -> string!
+Bifrost.Server.OperatorQueuePolicy.Label.init -> void
+Bifrost.Server.OperatorQueuePolicy.Pool.get -> string!
+Bifrost.Server.OperatorQueuePolicy.Pool.init -> void
+Bifrost.Server.OperatorQueuePolicy.ProvenEffectFree.get -> System.Func<System.Guid, bool>?
+Bifrost.Server.OperatorQueuePolicy.ProvenEffectFree.init -> void
+Bifrost.Server.OperatorQueuePolicy.Standalone.get -> Bifrost.Durable.Allocation.AllocationLimits?
+Bifrost.Server.OperatorQueuePolicy.Standalone.init -> void
+Bifrost.Server.OperatorQueuePolicy.Tenant.get -> string!
+Bifrost.Server.OperatorQueuePolicy.Tenant.init -> void
+Bifrost.Server.OperatorQueuePolicy.OperatorQueuePolicy(System.Guid Environment, string! Tenant, string! Pool, string! Label, bool Development) -> void

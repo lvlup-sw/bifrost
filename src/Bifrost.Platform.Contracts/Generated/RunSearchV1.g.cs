@@ -61,6 +61,9 @@ public sealed record RunSearchV1 : IJsonOnDeserialized, IJsonOnSerializing
     [JsonPropertyName("descending")]
     public bool? Descending { get; init; }
 
+    [JsonPropertyName("includeTotal")]
+    public bool? IncludeTotal { get; init; }
+
     [JsonPropertyName("limit")]
     [JsonRequired]
     public int Limit { get; init; }

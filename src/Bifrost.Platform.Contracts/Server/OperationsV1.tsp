@@ -22,6 +22,7 @@ model RunSearchV1 {
   /** Started or Completed. Null completion times always sort last. */
   @maxLength(16) sort?: string;
   descending?: boolean;
+  includeTotal?: boolean;
   @minValue(1) @maxValue(100) limit: int32;
   /** Opaque continuation from a previous page with identical criteria. */
   @maxLength(4096) cursor?: string;
@@ -43,6 +44,7 @@ model RunObservationV1 {
 /** A consistent run search page. Times are UTC ISO 8601 strings. */
 @jsonSchema
 model RunSearchPageV1 {
+  total?: int32;
   observedAt: string;
   @maxItems(100) runs: RunObservationV1[];
   cursor?: string;
@@ -149,4 +151,43 @@ model TaskLogPageV1 {
   expected: int32;
   complete: boolean;
   cursor?: string;
+}
+
+/** A dedicated queue. Confirmation repeats the exact preview with its server token. */
+@jsonSchema
+model QueueCommandV1 {
+  environment: string;
+  action: string;
+  revision?: int32;
+  reason?: string;
+  requestId?: string;
+  confirmation?: string;
+  scope?: string;
+  workId?: string;
+  label?: string;
+}
+
+@jsonSchema
+model QueueItemV1 {
+  workId: string;
+  scope: string;
+  status: string;
+  successor?: string;
+}
+
+@jsonSchema
+model QueueResultV1 {
+  environment: string;
+  label: string;
+  revision: int32;
+  paused: boolean;
+  total: int32;
+  pending: int32;
+  succeeded: int32;
+  unsafeCount: int32;
+  denied: int32;
+  stale: int32;
+  skipped: int32;
+  confirmation?: string;
+  @maxItems(100) items: QueueItemV1[];
 }

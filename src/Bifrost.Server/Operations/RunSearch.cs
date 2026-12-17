@@ -70,6 +70,19 @@ public sealed partial class OperationsStore
         if (request.Source is { } sourceName) filters.Add("source=" + Bind(sourceName));
         if (request.Tags is { Count: > 0 } tags) filters.Add("tags @> " + Bind(tags.ToArray()));
         if (request.Exclude is { Count: > 0 } excluded) filters.Add("definition <> ALL(" + Bind(excluded.ToArray()) + ")");
+        var table = jobs
+            ? $"""
+                (SELECT tenant,run_id,definition,started_at,tags,born,NULL::xid8 retired,NULL::timestamptz completed_at,
+                    'Admitted'::text status,'Unknown'::text origin,NULL::text source FROM {this.schema}.operations_job_v1) jobs
+                """
+            : $"{this.schema}.operations_run_v1";
+        int? total = null;
+        if (request.IncludeTotal == true)
+        {
+            command.CommandText = $"SELECT count(*)::integer FROM {table} WHERE {string.Join(" AND ", filters)}";
+            total = (int?)await command.ExecuteScalarAsync(token);
+        }
+
         if (cursor.Id is { } id)
         {
             string last = Bind(id);
@@ -84,12 +97,6 @@ public sealed partial class OperationsStore
             }
         }
 
-        var table = jobs
-            ? $"""
-                (SELECT tenant,run_id,definition,started_at,tags,born,NULL::xid8 retired,NULL::timestamptz completed_at,
-                    'Admitted'::text status,'Unknown'::text origin,NULL::text source FROM {this.schema}.operations_job_v1) jobs
-                """
-            : $"{this.schema}.operations_run_v1";
         command.CommandText = $"""
             SELECT run_id,definition,status,started_at,completed_at,origin,source,tags
             FROM {table} WHERE {string.Join(" AND ", filters)}
@@ -122,7 +129,7 @@ public sealed partial class OperationsStore
         }
 
         await transaction.CommitAsync(token);
-        return new() { ObservedAt = FormatTime(cursor.At), Runs = runs, Cursor = next };
+        return new() { ObservedAt = FormatTime(cursor.At), Runs = runs, Cursor = next, Total = total };
     }
 
     private static string FormatTime(DateTimeOffset time) => time.ToString("O", CultureInfo.InvariantCulture);
@@ -165,6 +172,8 @@ internal sealed record SearchBinding(string Schema, string Tenant, string Actor,
 
 [JsonSerializable(typeof(SearchPosition))]
 [JsonSerializable(typeof(SearchBinding))]
+[JsonSerializable(typeof(QueueCommandV1))]
+[JsonSerializable(typeof(QueueResultV1))]
 [JsonSerializable(typeof(RunSearchV1))]
 [JsonSerializable(typeof(RunSearchPageV1))]
 [JsonSerializable(typeof(TaskLogQueryV1))]

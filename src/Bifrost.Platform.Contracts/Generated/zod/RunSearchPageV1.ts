@@ -9,6 +9,7 @@ import { z } from "zod";
 import { RunObservationV1Schema } from "./RunObservationV1.js";
 
 export const RunSearchPageV1Schema = z.looseObject({
+    "total": z.int().min(-2147483648).max(2147483647).optional(),
     "observedAt": z.string(),
     "runs": z.array(RunObservationV1Schema).max(100),
     "cursor": z.string().optional(),

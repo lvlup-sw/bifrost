@@ -61,6 +61,19 @@ public static class OperationsEndpoints
             var page = await store.ReadTaskLogAsync(tenant, actor, query, token);
             return page is null ? Results.NotFound() : Results.Json(page, OperationsHttpJson.Default.TaskLogPageV1);
         })));
+        group.MapPost("/queue", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, actor, token) =>
+        {
+            var query = await context.Request.ReadFromJsonAsync(OperationsHttpJson.Default.QueueCommandV1, token);
+            if (string.IsNullOrEmpty(query?.Action) || !Guid.TryParseExact(query.Environment, "D", out var environment)) return Results.BadRequest();
+            if (context.User.Identity is not ClaimsIdentity identity ||
+                !identity.HasClaim("bifrost.environment", environment.ToString("D")) ||
+                !identity.HasClaim("bifrost.queue", query.Action) || context.Request.Headers["X-Bifrost-Command"] != "1" ||
+                (context.Request.Headers.Origin.Count != 0 && context.Request.Headers.Origin != $"{context.Request.Scheme}://{context.Request.Host}"))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var reruns = context.RequestServices.GetService(typeof(Bifrost.Durable.Workflow.DurableWorkReruns)) as Bifrost.Durable.Workflow.DurableWorkReruns;
+            var result = await store.QueueAsync(tenant, actor, query, reruns, token);
+            return result is null ? Results.NotFound() : Results.Json(result, OperationsHttpJson.Default.QueueResultV1);
+        })));
         return group;
     }
 

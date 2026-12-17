@@ -49,6 +49,9 @@
         "descending": {
             "type": "boolean"
         },
+        "includeTotal": {
+            "type": "boolean"
+        },
         "limit": {
             "type": "integer",
             "minimum": 1,

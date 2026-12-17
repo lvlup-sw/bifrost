@@ -29,6 +29,10 @@ public sealed partial class BifrostClient
     public Task<TaskLogPageV1> ReadTaskLogAsync(TaskLogQueryV1 query, CancellationToken cancellationToken = default) =>
         this.InspectAsync("logs", query, OperationsJson.Default.TaskLogQueryV1, OperationsJson.Default.TaskLogPageV1, cancellationToken);
 
+    /// <summary>Reads, previews or confirms a scoped queue decision. Repeat confirmation to resume a batch.</summary>
+    public Task<QueueResultV1> ManageQueueAsync(QueueCommandV1 query, CancellationToken cancellationToken = default) =>
+        this.InspectAsync("queue", query, OperationsJson.Default.QueueCommandV1, OperationsJson.Default.QueueResultV1, cancellationToken);
+
     private async Task<TResult> InspectAsync<TQuery, TResult>(string path, TQuery query, JsonTypeInfo<TQuery> input,
         JsonTypeInfo<TResult> output, CancellationToken token)
     {
@@ -37,6 +41,7 @@ public sealed partial class BifrostClient
         {
             Content = JsonContent.Create(query, input),
         };
+        if (path == "queue") request.Headers.Add("X-Bifrost-Command", "1");
         using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
         response.EnsureSuccessStatusCode();
         if (!HasJsonContent(response.Content))
@@ -49,6 +54,8 @@ public sealed partial class BifrostClient
     }
 }
 
+[JsonSerializable(typeof(QueueCommandV1))]
+[JsonSerializable(typeof(QueueResultV1))]
 [JsonSerializable(typeof(RunSearchV1))]
 [JsonSerializable(typeof(RunSearchPageV1))]
 [JsonSerializable(typeof(TaskLogQueryV1))]

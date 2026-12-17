@@ -16,6 +16,9 @@ namespace Bifrost.Contracts.Generated;
 /// </summary>
 public sealed record RunSearchPageV1
 {
+    [JsonPropertyName("total")]
+    public int? Total { get; init; }
+
     [JsonPropertyName("observedAt")]
     [JsonRequired]
     public string ObservedAt { get; init; } = default!;

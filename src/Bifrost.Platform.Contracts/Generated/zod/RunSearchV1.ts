@@ -15,6 +15,7 @@ export const RunSearchV1Schema = z.looseObject({
     "exclude": z.array(z.string()).max(32).optional(),
     "sort": z.string().max(16).optional(),
     "descending": z.boolean().optional(),
+    "includeTotal": z.boolean().optional(),
     "limit": z.int().min(1).max(100),
     "cursor": z.string().max(4096).optional(),
   });
