@@ -1,6 +1,32 @@
 (() => {
   "use strict";
 
+  const zh = /^(zh-cn|zh-hans)(-|$)/i.test(new URLSearchParams(location.search).get("lang") || navigator.language);
+  const t = (en, cn) => zh && cn ? cn : en;
+  const locale = t("en-US", "zh-CN");
+  const states = new Map(Object.entries({
+    Pending:"待处理", Queued:"排队中", Running:"运行中", Success:"成功", Succeeded:"成功",
+    Failure:"失败", Failed:"失败", Cancelled:"已取消", Unknown:"未知", Manual:"手动",
+    Schedule:"计划", Automation:"自动化", Admitted:"已接收", Approved:"已批准", Rejected:"已拒绝"
+  }));
+  const localized = value => zh ? states.get(value) ?? value : value;
+  if (zh) {
+    document.documentElement.lang = locale;
+    document.title = "Bifrost Inspector · 工作流和资源池";
+    for (const node of document.querySelectorAll("[data-zh]")) node.textContent = node.dataset.zh;
+    const attributes = new Map([
+      ["Job invocation UUID", "任务调用 UUID"], ["All keys", "所有键"], ["Exact name", "准确名称"],
+      ["Trigger operator burst probe", "触发突发流量探测"], ["Service telemetry summary", "服务遥测摘要"],
+      ["Node kind legend", "节点类型图例"]
+    ]);
+    for (const name of ["placeholder", "aria-label", "title"]) {
+      for (const node of document.querySelectorAll("[" + name + "]")) {
+        const value = attributes.get(node.getAttribute(name));
+        if (value) node.setAttribute(name, value);
+      }
+    }
+  }
+
   const basePath = (document.body.dataset.basePath ?? "/bifrost").replace(/\/$/, "");
   const state = {
     workflows: [],
@@ -90,7 +116,7 @@
     });
 
     el("bf-title").textContent = overview.title || "Bifrost Inspector";
-    el("bf-env-badge").textContent = overview.environment || "Development";
+    el("bf-env-badge").textContent = overview.environment || t("Development", "开发环境");
     el("bf-service-key").textContent = overview.serviceKey;
     el("bf-digest").textContent = (overview.graphDigest || "").slice(0, 16);
 
@@ -141,12 +167,13 @@
     const wf = state.workflows.find((w) => `${w.name}@${w.version}` === state.selectedWorkflow);
     if (!wf) {
       clearChildren(stage);
-      stage.appendChild(make("div", "bf-empty", "No compiled workflows declared in this service."));
+      stage.appendChild(make("div", "bf-empty", t("No compiled workflows declared in this service.", "此服务没有已编译的工作流。")));
       return;
     }
 
     el("bf-workflow-meta").textContent =
-      `Entry: ${wf.entry} · Schema: ${wf.stateSchema} · ${wf.nodeCount} nodes · ${wf.activeRuns.length} tracked runs`;
+      zh ? `入口 ${wf.entry} · 架构 ${wf.stateSchema} · ${wf.nodeCount} 个节点 · 跟踪 ${wf.activeRuns.length} 次运行`
+        : `Entry: ${wf.entry} · Schema: ${wf.stateSchema} · ${wf.nodeCount} nodes · ${wf.activeRuns.length} tracked runs`;
 
     const response = await fetch(
       `${basePath}/api/workflows/${encodeURIComponent(wf.name)}/svg?version=${wf.version}`
@@ -155,7 +182,7 @@
       return;
     }
     if (!response.ok) {
-      throw new Error(`Workflow graph request failed (HTTP ${response.status}).`);
+      throw new Error(zh ? `工作流图请求失败（HTTP ${response.status}）。` : `Workflow graph request failed (HTTP ${response.status}).`);
     }
     const svgText = await response.text();
     if (request !== graphRequest) {
@@ -166,7 +193,7 @@
     const svgRoot = doc.documentElement;
     if (svgRoot.localName !== "svg" || svgRoot.namespaceURI !== "http://www.w3.org/2000/svg" ||
         doc.getElementsByTagName("parsererror").length > 0) {
-      throw new Error("The workflow graph response is not valid SVG.");
+      throw new Error(t("The workflow graph response is not valid SVG.", "工作流图不是有效的 SVG。"));
     }
 
     clearChildren(stage);
@@ -207,7 +234,7 @@
     clearChildren(pane);
     const node = wf.nodes.find((n) => n.key === nodeKey);
     if (!node) {
-      pane.appendChild(make("div", "bf-empty", "Select a node to inspect its contract."));
+      pane.appendChild(make("div", "bf-empty", t("Select a node to inspect its contract.", "选择节点查看契约。")));
       return;
     }
 
@@ -220,24 +247,24 @@
       dl.appendChild(make("dd", mono ? "bf-mono" : null, value));
     };
 
-    addRow("Node Key", node.key, true);
-    addRow("Kind", node.isEntry ? `${node.kind} (Entry)` : node.kind, false);
-    addRow("Topo Rank", `Layer ${node.rank}, Slot ${node.order}`, false);
-    addRow("State Schema", node.stateSchema, true);
-    addRow("Dispatch Job", node.dispatchJob, true);
-    addRow("Approval Grant", node.approvalGrant, true);
-    addRow("Subworkflow", node.subworkflow, true);
-    addRow("Max Iterations", node.maxIterations, false);
-    addRow("Timeout", node.timeoutSeconds ? `${node.timeoutSeconds}s` : null, false);
-    addRow("Compensation", node.compensation, true);
-    addRow("Emit Schema", node.emitSchema, true);
-    addRow("Live Counts", `Active ${node.activeCount} · Parked ${node.parkedCount} · Visits ${node.visitCount}`, false);
+    addRow(t("Node Key", "节点标识"), node.key, true);
+    addRow(t("Kind", "类型"), node.isEntry ? `${node.kind} (${t("Entry","入口")})` : node.kind, false);
+    addRow(t("Topo Rank", "拓扑位置"), `${t("Layer ","层 ")}${node.rank}, ${t("Slot ","位置 ")}${node.order}`, false);
+    addRow(t("State Schema", "状态架构"), node.stateSchema, true);
+    addRow(t("Dispatch Job", "分派任务"), node.dispatchJob, true);
+    addRow(t("Approval Grant", "审批权限"), node.approvalGrant, true);
+    addRow(t("Subworkflow", "子工作流"), node.subworkflow, true);
+    addRow(t("Max Iterations", "最大迭代次数"), node.maxIterations, false);
+    addRow(t("Timeout", "超时"), node.timeoutSeconds ? `${node.timeoutSeconds}s` : null, false);
+    addRow(t("Compensation", "补偿"), node.compensation, true);
+    addRow(t("Emit Schema", "输出架构"), node.emitSchema, true);
+    addRow(t("Live Counts", "实时统计"), `${t("Active ","运行中 ")}${node.activeCount} · ${t("Parked ","已暂停 ")}${node.parkedCount} · ${t("Visits ","访问 ")}${node.visitCount}`, false);
     pane.appendChild(dl);
 
-    const edgesHeader = make("strong", null, "Outgoing Transitions");
+    const edgesHeader = make("strong", null, t("Outgoing Transitions", "后续转换"));
     pane.appendChild(edgesHeader);
     if (!node.edges || node.edges.length === 0) {
-      pane.appendChild(make("div", "bf-muted", "Terminal node (no outgoing transitions)."));
+      pane.appendChild(make("div", "bf-muted", t("Terminal node (no outgoing transitions).", "终止节点，无后续转换。")));
     } else {
       const ul = make("ul", "bf-mini-list");
       for (const edge of node.edges) {
@@ -249,7 +276,7 @@
 
     const nodeRuns = (wf.activeRuns || []).filter((r) => r.currentNode === node.key);
     if (nodeRuns.length > 0) {
-      pane.appendChild(make("strong", null, `Runs at ${node.key} (${nodeRuns.length})`));
+      pane.appendChild(make("strong", null, `${t("Runs at ","运行节点 ")}${node.key} (${nodeRuns.length})`));
       const runList = make("ul", "bf-mini-list");
       for (const r of nodeRuns) {
         runList.appendChild(make("li", "bf-mono", `${r.runId} [${r.tenant}] · ${r.status}`));
@@ -263,7 +290,7 @@
     clearChildren(container);
 
     if (state.pools.length === 0) {
-      container.appendChild(make("div", "bf-empty", "No pools declared in dispatcher manifest."));
+      container.appendChild(make("div", "bf-empty", t("No pools declared in dispatcher manifest.", "调度器清单中没有资源池。")));
       return;
     }
 
@@ -275,10 +302,10 @@
       left.appendChild(make("strong", "bf-mono", pool.poolKey));
       left.appendChild(make("span", "bf-pill bf-pill-policy", pool.ordering));
       if (pool.hasFairnessKey) {
-        left.appendChild(make("span", "bf-pill bf-pill-accent", `Keyed: ${pool.fairnessBindingId}`));
+        left.appendChild(make("span", "bf-pill bf-pill-accent", `${t("Keyed: ","调度键 ")}${pool.fairnessBindingId}`));
       }
       if (pool.relaxedStripes) {
-        left.appendChild(make("span", "bf-pill bf-pill-policy", `${pool.relaxedStripes} stripes`));
+        left.appendChild(make("span", "bf-pill bf-pill-policy", `${pool.relaxedStripes} ${t("stripes","分区")}`));
       }
 
       const metrics = make("div", "bf-pool-metrics");
@@ -286,11 +313,11 @@
         make(
           "span",
           null,
-          `Workers: ${pool.activeWorkers}/${pool.targetConcurrency} (max ${pool.concurrencyCeiling})`
+          `${t("Workers: ","工作线程 ")}${pool.activeWorkers}/${pool.targetConcurrency} (${t("max ","上限 ")}${pool.concurrencyCeiling})`
         )
       );
-      metrics.appendChild(make("span", null, `Pending: ${pool.totalPending}/${pool.pendingCapacity}`));
-      metrics.appendChild(make("span", null, `Per-Tenant Limit: ${pool.perTenantConcurrency}`));
+      metrics.appendChild(make("span", null, `${t("Pending: ","待处理 ")}${pool.totalPending}/${pool.pendingCapacity}`));
+      metrics.appendChild(make("span", null, `${t("Per-Tenant Limit: ","各租户上限 ")}${pool.perTenantConcurrency}`));
 
       summary.appendChild(left);
       summary.appendChild(metrics);
@@ -299,7 +326,7 @@
       const table = make("table", "bf-table");
       const thead = make("thead");
       const headRow = make("tr");
-      ["Tenant", "Fairness Key", "Last Class", "Active", "Pending", "Completed", "Failed"].forEach((col) =>
+      (zh ? ["租户", "调度键", "最近类别", "运行中", "待处理", "已完成", "失败"] : ["Tenant", "Fairness Key", "Last Class", "Active", "Pending", "Completed", "Failed"]).forEach((col) =>
         headRow.appendChild(make("th", null, col))
       );
       thead.appendChild(headRow);
@@ -308,7 +335,7 @@
       const tbody = make("tbody");
       if (!pool.slices || pool.slices.length === 0) {
         const tr = make("tr");
-        const td = make("td", "bf-muted", "Idle — trigger a burst probe or submit work to observe tenant & fairness turns.");
+        const td = make("td", "bf-muted", t("Idle — trigger a burst probe or submit work to observe tenant & fairness turns.", "当前空闲。可触发流量探测或提交任务查看调度轮次。"));
         td.colSpan = 7;
         tr.appendChild(td);
         tbody.appendChild(tr);
@@ -342,7 +369,7 @@
     clearChildren(list);
 
     if (state.approvals.length === 0) {
-      list.appendChild(make("div", "bf-empty", "No workflows are currently parked at an approval gate."));
+      list.appendChild(make("div", "bf-empty", t("No workflows are currently parked at an approval gate.", "当前没有待审批的工作流。")));
       return;
     }
 
@@ -354,19 +381,19 @@
       card.appendChild(top);
 
       card.appendChild(make("div", null, item.summary));
-      card.appendChild(make("div", "bf-mono bf-muted", `Run: ${item.runId} · Tenant: ${item.tenant} · Scope: ${item.scope}`));
+      card.appendChild(make("div", "bf-mono bf-muted", `${t("Run: ","运行 ")}${item.runId} · ${t("Tenant: ","租户 ")}${item.tenant} · ${t("Scope: ","范围 ")}${item.scope}`));
 
       const actions = make("div", "bf-approval-actions");
       const reasonInput = existingInputs.get(item.approvalId) ?? make("input", "bf-input");
       reasonInput.dataset.approvalId = item.approvalId;
       reasonInput.type = "text";
-      reasonInput.placeholder = "Optional operator note…";
+      reasonInput.placeholder = t("Optional operator note…", "操作备注（可选）");
 
-      const approveBtn = make("button", "bf-btn bf-btn-approve", "Approve");
+      const approveBtn = make("button", "bf-btn bf-btn-approve", t("Approve", "批准"));
       approveBtn.type = "button";
       approveBtn.addEventListener("click", () => submitDecision(item.approvalId, "Approved", reasonInput.value));
 
-      const rejectBtn = make("button", "bf-btn bf-btn-reject", "Reject");
+      const rejectBtn = make("button", "bf-btn bf-btn-reject", t("Reject", "拒绝"));
       rejectBtn.type = "button";
       rejectBtn.addEventListener("click", () => submitDecision(item.approvalId, "Rejected", reasonInput.value));
 
@@ -392,11 +419,12 @@
 
       const banner = el("bf-receipt-banner");
       banner.textContent =
-        `Receipt ${receipt.receiptId}: ${receipt.outcome} gate '${receipt.nodeKey}' -> advanced run '${receipt.runId}' to '${receipt.nextNode}'.`;
+        zh ? `回执 ${receipt.receiptId} · ${localized(receipt.outcome)} · 节点 ${receipt.nodeKey} · 运行 ${receipt.runId} 已推进至 ${receipt.nextNode}`
+          : `Receipt ${receipt.receiptId}: ${receipt.outcome} gate '${receipt.nodeKey}' -> advanced run '${receipt.runId}' to '${receipt.nextNode}'.`;
       banner.hidden = false;
       await refreshAll();
     } catch (err) {
-      showToast(`Decision failed: ${err.message}`);
+      showToast(`${t("Decision failed: ","审批失败，")}${err.message}`);
     }
   }
 
@@ -442,10 +470,10 @@
   el("bf-probe-btn").addEventListener("click", async () => {
     try {
       const res = await fetchJson("/api/commands/burst-probe", { method: "POST" });
-      showToast(res.summary || "Burst probe executed.");
+      showToast(res.summary || t("Burst probe executed.", "突发流量探测已执行。"));
       await refreshAll();
     } catch (err) {
-      showToast(`Probe failed: ${err.message}`);
+      showToast(zh ? `探测失败，${err.message}` : `Probe failed: ${err.message}`);
     }
   });
 
@@ -485,16 +513,6 @@
       return response.json();
     }
 
-    const zh = (new URLSearchParams(location.search).get("lang") || navigator.language).toLowerCase().startsWith("zh-cn");
-    const t = (en, cn) => zh && cn ? cn : en;
-    if (zh) {
-      document.documentElement.lang = "zh-CN";
-      for (const node of document.querySelectorAll("[data-zh]")) node.textContent = node.dataset.zh;
-      el("bf-operations-title").textContent = "运维";
-      el("bf-refresh-btn").textContent = "刷新";
-      el("bf-theme-btn").textContent = "主题";
-      document.querySelector(".bf-run-search summary").textContent = "搜索工作流和任务";
-    }
     const queue = el("bf-queue");
     const action = el("bf-action");
     const confirm = el("bf-confirm");
@@ -690,7 +708,7 @@
       save.disabled = true;
       draft = null;
       if (Boolean(generation) !== Boolean(revision)) {
-        feedback.textContent = "Supply both generation and revision for an edit.";
+        feedback.textContent = t("Supply both generation and revision for an edit.", "编辑时请同时填写代次和修订号。");
         return;
       }
       draft = {key, template, input, timeZone, effectiveAt: new Date().toISOString(), requestId: crypto.randomUUID(),
@@ -702,33 +720,33 @@
     });
     async function calendarRequest(mode, command) {
       save.disabled = true;
-      feedback.textContent = "Checking…";
+      feedback.textContent = t("Checking…", "正在检查…");
       try {
         const response = await fetch(document.body.dataset.appRoot + "/bifrost/calendars", {
           method: "POST", headers: {"Content-Type":"application/json", "X-Bifrost-Calendar":mode}, body: JSON.stringify(command)
         });
         if (command !== draft) return;
         if (!response.ok) {
-          feedback.textContent = response.status === 422 ? "Check " + await response.text() :
-            response.status === 403 ? "Calendar access required." : "Check the schedule, revision and template input.";
+          feedback.textContent = response.status === 422 ? t("Check ", "请检查") + await response.text() :
+            response.status === 403 ? t("Calendar access required.", "需要日程访问权限。") : t("Check the schedule, revision and template input.", "请检查日程、修订号和模板输入。");
           return;
         }
         if (mode === "preview") {
           const next = await response.text();
           if (command !== draft) return;
-          feedback.textContent = "Next occurrence · " + next;
+          feedback.textContent = t("Next occurrence · ", "下次执行 · ") + next;
           save.disabled = false;
         } else {
           const result = await response.json();
           if (command !== draft) return;
           calendar.elements.generation.value = result.version.generation;
           calendar.elements.revision.value = result.version.revision;
-          feedback.textContent = "Saved · " + result.nextAt;
+          feedback.textContent = t("Saved · ", "已保存 · ") + result.nextAt;
           draft = null;
         }
       } catch {
         if (command === draft) {
-          feedback.textContent = "Connection lost. Retry the same request.";
+          feedback.textContent = t("Connection lost. Retry the same request.", "连接中断。请重试相同的请求。");
           save.disabled = mode !== "save";
         }
       }
@@ -751,7 +769,7 @@
       el("bf-job-id").textContent = id;
       el("bf-observed").textContent = "";
       el("bf-key-counts").textContent = "";
-      badge.textContent = "Loading";
+      badge.textContent = t("Loading", "加载中");
       badge.dataset.status = "";
       async function update() {
         try {
@@ -761,16 +779,17 @@
           ]);
           if (signal.aborted) return;
           badge.dataset.status = job.status;
-          badge.textContent = job.status === "Pending" ? "Queued" : job.status;
-          el("bf-observed").textContent = `Observed ${new Date(job.observedAt).toLocaleTimeString()}`;
+          badge.textContent = localized(job.status === "Pending" ? "Queued" : job.status);
+          el("bf-observed").textContent = t("Observed ", "观测时间 ") + new Date(job.observedAt).toLocaleTimeString(locale);
           el("bf-key-counts").textContent = counts.status === "Known"
-            ? `${pool} / ${key || "All keys"} · ${counts.pending} queued · ${counts.active} running · ${counts.blocked} blocked`
-            : "Capacity unknown";
+            ? zh ? `${pool} / ${key || "所有键"} · 排队 ${counts.pending} · 运行中 ${counts.active} · 阻塞 ${counts.blocked}`
+              : `${pool} / ${key || "All keys"} · ${counts.pending} queued · ${counts.active} running · ${counts.blocked} blocked`
+            : t("Capacity unknown", "容量未知");
           if (["Pending", "Running"].includes(job.status)) timer = window.setTimeout(update, 1000);
           else stopTracking();
         } catch (error) {
           if (signal.aborted) return;
-          badge.textContent = "Unknown";
+          badge.textContent = localized("Unknown");
           badge.dataset.status = "";
           el("bf-key-counts").textContent = error.message;
           stopTracking();
@@ -780,7 +799,7 @@
     });
 
     let previousRows;
-    const formatTime = new Intl.DateTimeFormat(undefined, {dateStyle:"short",timeStyle:"medium"});
+    const formatTime = new Intl.DateTimeFormat(locale, {year:"numeric", month:"numeric", day:"numeric", hour:"numeric", minute:"2-digit", second:"2-digit"});
     async function loadPage() {
       searchRequest?.abort();
       searchRequest = new AbortController();
@@ -788,7 +807,7 @@
       const summary = el("bf-search-summary");
       const matches = el("bf-matches");
       next.hidden = true;
-      summary.textContent = "Loading results…";
+      summary.textContent = t("Loading results…", "正在加载结果…");
       try {
         const page = await read(collection.value, query, signal);
         if (signal.aborted) return;
@@ -797,7 +816,7 @@
           const fragment = document.createDocumentFragment();
           for (const run of page.runs) {
             const row = make("tr");
-            for (const cell of [run.definition, run.runId, run.status, [run.origin, run.source].filter(Boolean).join(" / "),
+            for (const cell of [run.definition, run.runId, localized(run.status), [localized(run.origin), run.source].filter(Boolean).join(" / "),
                 formatTime.format(new Date(run.startedAt)), run.completedAt ? formatTime.format(new Date(run.completedAt)) : "—",
                 run.tags.join(" · ")]) {
               row.appendChild(make("td", null, cell));
@@ -813,7 +832,9 @@
           previousRows = fingerprint;
         }
         el("bf-result-table").hidden = !page.runs.length;
-        summary.textContent = `${page.runs.length} results on this page · ${page.total ?? "?"} total · As of ${new Date(page.observedAt).toLocaleString()}`;
+        summary.textContent = zh
+          ? `本页 ${page.runs.length} 条 · 共 ${page.total ?? "?"} 条 · 截至 ${formatTime.format(new Date(page.observedAt))}`
+          : `${page.runs.length} results on this page · ${page.total ?? "?"} total · As of ${new Date(page.observedAt).toLocaleString()}`;
         query.cursor = page.cursor;
         next.hidden = !page.cursor;
       } catch (error) {
@@ -837,7 +858,7 @@
     search.addEventListener("input", () => {
       searchRequest?.abort();
       next.hidden = true;
-      el("bf-search-summary").textContent = "Search to apply filters.";
+      el("bf-search-summary").textContent = t("Search to apply filters.", "搜索以应用筛选条件。");
     });
     next.addEventListener("click", loadPage);
   }
@@ -846,5 +867,5 @@
 
   refreshAll()
     .then(connectEvents)
-    .catch((err) => showToast(`Failed to load Inspector: ${err.message}`));
+    .catch((err) => showToast(`${t("Failed to load Inspector: ","加载检查器失败，")}${err.message}`));
 })();

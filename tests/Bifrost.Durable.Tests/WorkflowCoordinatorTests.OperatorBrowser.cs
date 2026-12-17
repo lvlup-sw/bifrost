@@ -122,6 +122,15 @@ public sealed partial class WorkflowCoordinatorTests
               const environment = '{{queue.Environment}}';
               {{BrowserActions}}
               const before = await button("#bf-control").innerText();
+              await button("#bf-calendar summary").click();
+              for (const [name,value] of Object.entries({key:"Original-42",template:"示例",cron:"0 9 * * *",input:"{}",generation:"1"}))
+                await button("#bf-cron [name="+name+"]").fill(value);
+              await button("#bf-cron button[type=submit]").click();
+              await button("#bf-cron-state").filter({hasText:"修订号"}).waitFor();
+              const editor = await button("#bf-calendar").innerText();
+              const search = await button("#bf-search").textContent();
+              if (await button("#bf-search [name=sort]").inputValue() !== "Started") throw Error("wire value changed");
+              const nav = await button("#bf-flow-heading").innerText();
               await preview("Remove");
               await button("#bf-confirm").waitFor();
               const confirm = await button("#bf-control").innerText();
@@ -132,10 +141,11 @@ public sealed partial class WorkflowCoordinatorTests
               await button("#bf-queue button").click();
               await button("#bf-receipt").filter({hasText:"请检查"}).waitFor();
               await page.goto(page.url().replace("zh-CN","fr"));
-              return [before,confirm,done,await button("#bf-control summary").innerText()];
+              return [before,confirm,done,editor,search,nav,await button("#bf-control summary").innerText(),
+                await button("#bf-calendar summary").innerText()];
             }
             """);
-        foreach (var word in new[] { "队列管理", "共 1 项任务", "确认操作", "上海/Original-42", "Outage A-42", "成功 1", "Queue management", target.ToString() })
+        foreach (var word in new[] { "时区", "修订号", "工作流运行记录", "状态流转图", "Edit cron schedule", "队列管理", "共 1 项任务", "确认操作", "上海/Original-42", "Outage A-42", "成功 1", "Queue management", target.ToString() })
             await Assert.That(output).Contains(word);
         await Assert.That(output).Contains(DateTime.Now.Year.ToString(System.Globalization.CultureInfo.InvariantCulture) + "/");
     }
