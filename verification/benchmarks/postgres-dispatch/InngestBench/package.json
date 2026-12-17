@@ -1,0 +1,9 @@
+{
+  "name": "bifrost-inngest-bench",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "inngest": "4.28.0",
+    "pg": "8.23.1"
+  }
+}
