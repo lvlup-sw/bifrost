@@ -22,6 +22,7 @@ public sealed class DeliveryReceiver
     private readonly NpgsqlDataSource source;
     private readonly string tenant;
     private readonly bool deduplicate;
+    internal bool Deduplicates => this.deduplicate;
 
     /// <summary>Configures one trusted tenant and one receiver database.</summary>
     public DeliveryReceiver(NpgsqlDataSource source, string tenant, bool deduplicate)

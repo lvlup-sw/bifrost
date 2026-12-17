@@ -10,11 +10,13 @@ public sealed class DurableWorkerDrain : IDisposable
     private readonly CancellationTokenSource cutoff = new();
     private readonly CancellationTokenRegistration registration;
     private readonly TimeSpan grace;
+    private readonly WorkerDependency[] dependencies;
     private int draining;
     private int disposed;
 
-    internal DurableWorkerDrain(TimeSpan grace, IHostApplicationLifetime? lifetime)
+    internal DurableWorkerDrain(TimeSpan grace, IHostApplicationLifetime? lifetime, IEnumerable<WorkerDependency>? dependencies = null)
     {
+        this.dependencies = dependencies?.ToArray() ?? [];
         this.grace = grace;
         this.Stopping = this.stop.Token;
         this.Cutoff = this.cutoff.Token;
@@ -23,7 +25,9 @@ public sealed class DurableWorkerDrain : IDisposable
     }
 
     /// <summary>Whether another claim or launch may begin on this replica.</summary>
-    public bool IsAccepting => Volatile.Read(ref this.draining) == 0;
+    public bool IsAccepting => Volatile.Read(ref this.draining) == 0 && this.DependenciesReady;
+
+    internal bool DependenciesReady => this.dependencies.Length == 0 || this.dependencies.All(item => item.Ready);
 
     /// <summary>Cancelled as soon as the host stops accepting new work.</summary>
     public CancellationToken Stopping { get; }
@@ -63,6 +67,7 @@ public static class DurableWorkerDrainRegistration
         ArgumentOutOfRangeException.ThrowIfGreaterThan(grace, TimeSpan.FromMilliseconds(int.MaxValue));
         if (services.Any(s => s.ServiceType == typeof(DurableWorkerDrain)))
             throw new InvalidOperationException("Register one grace period per host.");
-        return services.AddSingleton(provider => new DurableWorkerDrain(grace, provider.GetService<IHostApplicationLifetime>()));
+        return services.AddSingleton(provider => new DurableWorkerDrain(grace, provider.GetService<IHostApplicationLifetime>(),
+            provider.GetServices<WorkerDependency>()));
     }
 }

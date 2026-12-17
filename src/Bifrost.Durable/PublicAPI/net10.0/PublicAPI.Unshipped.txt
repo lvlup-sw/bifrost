@@ -365,3 +365,30 @@ static Bifrost.Durable.Workflow.Effects.DurablePeerMailbox.TryOpenAsync(Npgsql.N
 static Bifrost.Durable.Allocation.PostgresAllocator.PrepareStatisticsAsync(Npgsql.NpgsqlConnection! connection, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.ReadBoundedResultAsync(System.Security.Claims.ClaimsPrincipal! principal, string! queue, System.Guid commandId, int maximumBytes, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]?>!
 Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.ReconcileProviderAsync(System.Security.Claims.ClaimsPrincipal! principal, string! queue, System.Guid commandId, long revision, System.Func<string!, System.Guid, System.Threading.CancellationToken, System.Threading.Tasks.Task<byte[]?>!>! lookup, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Effects.SharedCommandReceipt!>!
+Bifrost.Durable.Hosting.WorkerDependencyRegistration
+static Bifrost.Durable.Hosting.WorkerDependencyRegistration.AddBifrostWorkerDependency(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! identity, System.Func<System.IServiceProvider!, System.Threading.CancellationToken, System.Threading.Tasks.Task<string?>!>! initialize) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+Bifrost.Durable.Workflow.Recovery.RecoveryLease
+Bifrost.Durable.Workflow.Recovery.RecoveryLease.ExpiresAt.get -> System.DateTimeOffset
+Bifrost.Durable.Workflow.Recovery.RecoveryLease.ExpiresAt.init -> void
+Bifrost.Durable.Workflow.Recovery.RecoveryLease.Generation.get -> long
+Bifrost.Durable.Workflow.Recovery.RecoveryLease.Generation.init -> void
+Bifrost.Durable.Workflow.Recovery.RecoveryLease.Partition.get -> string!
+Bifrost.Durable.Workflow.Recovery.RecoveryLease.Partition.init -> void
+Bifrost.Durable.Workflow.Recovery.RecoveryLease.Revision.get -> string!
+Bifrost.Durable.Workflow.Recovery.RecoveryLease.Revision.init -> void
+Bifrost.Durable.Workflow.Recovery.RecoveryLease.Tenant.get -> string!
+Bifrost.Durable.Workflow.Recovery.RecoveryLease.Tenant.init -> void
+Bifrost.Durable.Workflow.Recovery.RecoveryLease.Token.get -> System.Guid
+Bifrost.Durable.Workflow.Recovery.RecoveryLease.Token.init -> void
+Bifrost.Durable.Workflow.Recovery.RecoveryPartition
+Bifrost.Durable.Workflow.Recovery.RecoveryPartition.AcquireAsync(string! revision, System.TimeSpan duration, int maxAttempts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Recovery.RecoveryLease?>!
+Bifrost.Durable.Workflow.Recovery.RecoveryPartition.InstallAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.Recovery.RecoveryPartition.IsQuarantinedAsync(string! revision, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Bifrost.Durable.Workflow.Recovery.RecoveryPartition.RecoveryPartition(Npgsql.NpgsqlDataSource! source, string! tenant, string! partition) -> void
+Bifrost.Durable.Workflow.Recovery.RecoveryPartition.SettleAsync(Bifrost.Durable.Workflow.Recovery.RecoveryLease! lease, System.Func<Npgsql.NpgsqlTransaction!, System.Threading.CancellationToken, System.Threading.Tasks.Task!>! decide, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Bifrost.Durable.Workflow.Recovery.RecoveryLease.RecoveryLease(string! Tenant, string! Partition, string! Revision, long Generation, System.Guid Token, System.DateTimeOffset ExpiresAt) -> void
+Bifrost.Durable.Hosting.RouteInitializer
+Bifrost.Durable.Hosting.RouteInitializer.RouteInitializer() -> void
+Bifrost.Durable.Hosting.RouteInitializer.Failures.get -> int
+Bifrost.Durable.Hosting.RouteInitializer.OpenAsync<T>(System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>!>! open, System.Func<System.Exception!, bool>! transient, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<T>!
+Bifrost.Durable.Workflow.DurableOutcomeWriter.CompleteWithRecoveryAsync(Bifrost.Execution.Continuation.DispatchAddress! address, System.Guid workId, System.Guid leaseId, Bifrost.Durable.Allocation.AllocationOutcome! outcome, Bifrost.Durable.Workflow.DurableTypedResult? result = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Allocation.OutcomeResult>!

@@ -74,7 +74,7 @@ internal sealed partial class SupervisorPollingService(
             {
                 await this.TickAsync(stoppingToken);
                 progress?.Completed();
-                if (drain is { IsAccepting: false } && this.claims.Count == 0)
+                if (drain is { Stopping.IsCancellationRequested: true } && this.claims.Count == 0)
                 {
                     this.drained.TrySetResult();
                     return;

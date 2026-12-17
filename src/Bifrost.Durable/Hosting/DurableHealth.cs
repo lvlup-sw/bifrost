@@ -56,6 +56,9 @@ internal sealed class DurableHealthCheck(
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
         var data = new Dictionary<string, object>(StringComparer.Ordinal);
+        if (drain is { DependenciesReady: false, Stopping.IsCancellationRequested: false })
+            return HealthCheckResult.Unhealthy("Worker prerequisites are pending.");
+
         if (drain is { IsAccepting: false })
         {
             data["worker"] = drain.Cutoff.IsCancellationRequested ? "stopped" : "draining";

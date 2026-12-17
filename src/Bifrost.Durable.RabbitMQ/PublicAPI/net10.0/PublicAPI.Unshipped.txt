@@ -38,3 +38,27 @@ Bifrost.Durable.RabbitMQ.DeliveryReceiver.InstallAsync(System.Threading.Cancella
 Bifrost.Durable.RabbitMQ.ProducerDelivery.PartitionSequence.get -> long?
 Bifrost.Durable.RabbitMQ.ProducerDelivery.PartitionSequence.init -> void
 Bifrost.Durable.RabbitMQ.DeliveryGapException.DeliveryGapException() -> void
+Bifrost.Durable.RabbitMQ.DeliverySubscription
+Bifrost.Durable.RabbitMQ.DeliverySubscription.DeliverySubscription(System.Uri! broker, string! queue, Bifrost.Durable.RabbitMQ.DeliveryReceiver! receiver, System.TimeSpan stallWindow, Bifrost.Durable.Hosting.DurableWorkerDrain? drain = null, System.TimeProvider? clock = null) -> void
+Bifrost.Durable.RabbitMQ.DeliverySubscription.Health.get -> Bifrost.Durable.RabbitMQ.SubscriptionHealth!
+Bifrost.Durable.RabbitMQ.DeliverySubscription.RunAsync(System.Func<Bifrost.Durable.RabbitMQ.ProducerDelivery!, Npgsql.NpgsqlTransaction!, System.Threading.CancellationToken, System.Threading.Tasks.Task!>! apply, System.Func<bool>! accepting, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.RabbitMQ.SubscriptionHealth
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Generation.get -> long
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Generation.init -> void
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.LastDelivery.get -> System.DateTimeOffset?
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.LastDelivery.init -> void
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Paused.get -> bool
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Paused.init -> void
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Pending.get -> uint?
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Pending.init -> void
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Processing.get -> bool
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Processing.init -> void
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Queue.get -> string!
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Queue.init -> void
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Ready.get -> bool
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Ready.init -> void
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Reconnects.get -> int
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Reconnects.init -> void
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Stalls.get -> int
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.Stalls.init -> void
+Bifrost.Durable.RabbitMQ.SubscriptionHealth.SubscriptionHealth(string! Queue, long Generation, bool Ready, bool Paused, uint? Pending, bool Processing, System.DateTimeOffset? LastDelivery, int Stalls, int Reconnects) -> void
