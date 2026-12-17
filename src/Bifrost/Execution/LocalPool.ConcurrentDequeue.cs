@@ -821,7 +821,7 @@ internal sealed partial class LocalPool
                 comparer: null,
                 stickiness: 1,
                 bufferCapacity: stripes > 1 ? 8 : 0,
-                deferStripes: stripes > 16,
+                deferStripes: true,
                 localityBias: false);
 
         internal void ResetIdle()
@@ -1092,7 +1092,11 @@ internal sealed partial class LocalPool
             this.request = request;
             this.handler = handler;
             this.queuedAt = queuedAt;
-            this.callerToken = cancellationToken;
+            if (cancellationToken.CanBeCanceled)
+            {
+                this.callerToken = cancellationToken;
+            }
+
             Volatile.Write(ref this.claimToken, (ushort)this.core.Version);
         }
 
@@ -1106,6 +1110,89 @@ internal sealed partial class LocalPool
         }
 
         internal override ValueTask RunAsync(CancellationToken abort, CancellationToken workerShutdown = default)
+        {
+            if (this.callerToken.CanBeCanceled || this.CallerRelay is not null)
+            {
+                return this.RunCancellableAsync(abort, workerShutdown);
+            }
+
+            var pool = this.Pool;
+            var req = this.request!;
+            var fn = this.handler!;
+            long enqueuedAt = this.queuedAt;
+            Guid workId = this.WorkId;
+            this.request = null;
+            this.handler = null;
+
+            if (abort.IsCancellationRequested)
+            {
+                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Abandoned);
+                this.core.SetException(new OperationCanceledException(abort));
+                return ValueTask.CompletedTask;
+            }
+
+            bool measureTime = ExecutionTelemetry.QueueWaitEnabled || ExecutionTelemetry.HandlerDurationEnabled;
+            var clock = measureTime ? pool.Clock : null;
+            long started = clock is not null ? clock.GetTimestamp() : 0;
+            if (clock is not null)
+            {
+                ExecutionTelemetry.StartHandler(req.Class, clock.GetElapsedTime(enqueuedAt, started));
+            }
+            else
+            {
+                ExecutionTelemetry.StartAttemptFast();
+            }
+
+            this.AttemptCount = 1;
+            try
+            {
+                var context = new JobAttemptContext(
+                    req.Tenant, req.InvocationId, FastEphemeralGuid.NewGuid(), req.EffectId ?? req.InvocationId, req.Operation)
+                {
+                    WorkId = workId,
+                    ActivationId = req.ActivationId,
+                    Executable = req.Executable,
+                    ResultSnapshot = req.ResultSnapshot,
+                    StepMemoizer = pool.StepMemoizer,
+                };
+                var pendingTask = fn(context, req.Input, abort);
+                if (!pendingTask.IsCompletedSuccessfully)
+                {
+                    return this.AwaitHandlerAsync(pendingTask, clock, started, abort, default, null, null, 0);
+                }
+
+#pragma warning disable VSTHRD103
+                TResult result = pendingTask.Result;
+#pragma warning restore VSTHRD103
+                if (abort.IsCancellationRequested)
+                {
+                    TimeSpan? cancelElapsed = clock?.GetElapsedTime(started);
+                    ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled, cancelElapsed);
+                    this.core.SetException(new OperationCanceledException(abort));
+                    return ValueTask.CompletedTask;
+                }
+
+                if (clock is not null)
+                {
+                    ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, clock.GetElapsedTime(started));
+                }
+                else
+                {
+                    ExecutionTelemetry.FinishSucceededFast();
+                }
+
+                this.core.SetResult(result);
+                return ValueTask.CompletedTask;
+            }
+            catch (Exception failure)
+            {
+                this.CompleteFailure(failure, clock, started, abort, default);
+                return ValueTask.CompletedTask;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private ValueTask RunCancellableAsync(CancellationToken abort, CancellationToken workerShutdown)
         {
             var pool = this.Pool;
             var req = this.request!;
@@ -1307,7 +1394,11 @@ internal sealed partial class LocalPool
             finally
             {
                 this.core.Reset();
-                this.callerToken = default;
+                if (this.callerToken.CanBeCanceled)
+                {
+                    this.callerToken = default;
+                }
+
                 this.ClearForSlabReturn();
                 this.slab.Return(this);
             }

@@ -538,6 +538,10 @@ internal sealed partial class LocalPool
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IsLiveAdmissionOpen() =>
+        this.workerReuse is { } reuse && Volatile.Read(ref reuse.LiveAdmissionOpen) != 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool CanOpenLiveAdmission() =>
         !this.stopped && !this.aborting &&
         this.waitingProducers == 0 &&

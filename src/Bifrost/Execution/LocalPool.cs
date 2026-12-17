@@ -105,7 +105,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 return new(fastAdmission);
             }
         }
-        else if (this.TryAdmitThroughLiveWindow(request, fairnessKey, handler, cancellationToken, out LocalAdmission<TResult> liveAdmission))
+        else if (this.IsLiveAdmissionOpen() &&
+            this.TryAdmitThroughLiveWindow(request, fairnessKey, handler, cancellationToken, out LocalAdmission<TResult> liveAdmission))
         {
             return new(liveAdmission);
         }
@@ -150,7 +151,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 return new(fastAdmission);
             }
         }
-        else if (this.TryAdmitValueThroughLiveWindow(request, fairnessKey, handler, slab, cancellationToken, out LocalValueAdmission<TResult> liveValueAdmission))
+        else if (this.IsLiveAdmissionOpen() &&
+            this.TryAdmitValueThroughLiveWindow(request, fairnessKey, handler, slab, cancellationToken, out LocalValueAdmission<TResult> liveValueAdmission))
         {
             return new(liveValueAdmission);
         }
@@ -446,7 +448,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             return fast.AdmitValue(request, handler, slab, cancellationToken);
         }
 
-        if (this.TryAdmitValueThroughLiveWindow(request, fairnessKey, handler, slab, cancellationToken, out LocalValueAdmission<TResult> liveAdmission))
+        if (this.IsLiveAdmissionOpen() &&
+            this.TryAdmitValueThroughLiveWindow(request, fairnessKey, handler, slab, cancellationToken, out LocalValueAdmission<TResult> liveAdmission))
         {
             return liveAdmission;
         }
@@ -583,7 +586,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             return fast.Admit(request, handler, cancellationToken);
         }
 
-        if (restore is null && lineage is null &&
+        if (restore is null && lineage is null && this.IsLiveAdmissionOpen() &&
             this.TryAdmitThroughLiveWindow(request, fairnessKey, handler, cancellationToken, out LocalAdmission<TResult> liveAdmission))
         {
             return liveAdmission;
