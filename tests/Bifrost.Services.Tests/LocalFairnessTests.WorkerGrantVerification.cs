@@ -353,4 +353,141 @@ public sealed partial class LocalFairnessTests
             await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
         }
     }
+
+    [Test]
+    [Arguments(1, 1)]
+    [Arguments(1, 4)]
+    [Arguments(3, 3)]
+    public async Task LiveWorkerWindowTopUpAdmissionsSettleEveryTicketAcrossHotMultiKeyAndMultiTenantScopes(
+        int tenantCount,
+        int keysPerTenant)
+    {
+        const int stripes = 16;
+        const int preloadPerScope = 24;
+        const int producers = 6;
+        const int livePerProducer = 120;
+        int scopeCount = tenantCount * keysPerTenant;
+        int preloadTotal = scopeCount * preloadPerScope;
+        int liveTotal = producers * livePerProducer;
+        int totalCapacity = preloadTotal + liveTotal + 64;
+
+        using var timer = new CancellationTokenSource(Timeout);
+        var ct = timer.Token;
+        var (compiled, job, fairness) = Compile(PoolOrdering.TenantRotationRelaxedPriority, totalCapacity, 4);
+        var executions = new int[preloadTotal + liveTotal];
+        var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "keyed.worker", async (_, turn, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            if ((turn.Number & 31) == 0)
+            {
+                await Task.Yield();
+            }
+
+            Interlocked.Increment(ref executions[turn.Number]);
+            return turn.Number + 1000;
+        }).Build();
+
+        var limits = new Dictionary<string, LocalPoolLimits>
+        {
+            ["documents"] = new()
+            {
+                Pending = totalCapacity,
+                PendingPerTenant = totalCapacity,
+                Concurrency = 4,
+                FairnessKey = new() { Pending = totalCapacity, Concurrency = 4 },
+                RelaxedStripeCount = stripes,
+            },
+        };
+
+        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(2);
+        dispatcher.SetPoolConcurrencyTarget("documents", 0);
+
+        var preloadTasks = new Task<int>[preloadTotal];
+        int preloadIdx = 0;
+        for (int t = 0; t < tenantCount; t++)
+        {
+            string tenantName = $"tenant-{t}";
+            for (int k = 0; k < keysPerTenant; k++)
+            {
+                string keyName = $"key-{k}";
+                for (int i = 0; i < preloadPerScope; i++)
+                {
+                    int id = preloadIdx++;
+                    var adm = dispatcher.TryDispatch(job, new(tenantName, Guid.NewGuid(), new($"pre-{id}"), deadline, new Turn(keyName, id, false)));
+                    await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+                    preloadTasks[id] = adm.Ticket!.Completion;
+                }
+            }
+        }
+
+        using var sharedSurvivingCts = new CancellationTokenSource();
+        using var midCancelCts = new CancellationTokenSource();
+        dispatcher.SetPoolConcurrencyTarget("documents", 4);
+
+        var producerTasks = Enumerable.Range(0, producers).Select(p => Task.Run(async () =>
+        {
+            for (int i = 0; i < livePerProducer; i++)
+            {
+                int id = preloadTotal + (p * livePerProducer) + i;
+                string tenantName = $"tenant-{(id / keysPerTenant) % tenantCount}";
+                string keyName = $"key-{id % keysPerTenant}";
+                var req = new LocalDispatchRequest<Turn>(tenantName, Guid.NewGuid(), new($"live-{id}"), deadline, new Turn(keyName, id, false));
+                if ((i % 19) == 0)
+                {
+                    var cancelledAdm = dispatcher.TryDispatchValue(job, req, midCancelCts.Token);
+                    if (p == 0 && i == 38)
+                    {
+                        await midCancelCts.CancelAsync();
+                    }
+
+                    if (cancelledAdm.Outcome == LocalAdmissionOutcome.Cancelled)
+                    {
+                        await Assert.That(midCancelCts.IsCancellationRequested).IsTrue();
+                    }
+                    else
+                    {
+                        await Assert.That(cancelledAdm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+                        try
+                        {
+                            int res = await cancelledAdm.Ticket.Completion;
+                            await Assert.That(res).IsEqualTo(id + 1000);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                        }
+                    }
+                }
+                else if ((i & 1) == 0)
+                {
+                    var valAdm = dispatcher.TryDispatchValue(job, req, sharedSurvivingCts.Token);
+                    await Assert.That(valAdm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+                    await Assert.That(await valAdm.Ticket.Completion).IsEqualTo(id + 1000);
+                    await Assert.That(Volatile.Read(ref executions[id])).IsEqualTo(1);
+                }
+                else
+                {
+                    var taskAdm = dispatcher.TryDispatch(job, req, sharedSurvivingCts.Token);
+                    await Assert.That(taskAdm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+                    await Assert.That(await taskAdm.Ticket!.Completion.WaitAsync(ct)).IsEqualTo(id + 1000);
+                    await Assert.That(Volatile.Read(ref executions[id])).IsEqualTo(1);
+                }
+            }
+        }, ct)).ToArray();
+
+        await Task.WhenAll(producerTasks).WaitAsync(ct);
+        for (int i = 0; i < preloadTotal; i++)
+        {
+            await Assert.That(await preloadTasks[i].WaitAsync(ct)).IsEqualTo(i + 1000);
+            await Assert.That(executions[i]).IsEqualTo(1);
+        }
+
+        await dispatcher.WaitForIdleAsync(ct);
+        for (int t = 0; t < tenantCount; t++)
+        {
+            await Assert.That(dispatcher.ReadTenantPending("documents", $"tenant-{t}")).IsEqualTo(0);
+        }
+
+        await Assert.That(dispatcher.ReadPoolConcurrency("documents").Active).IsEqualTo(0);
+    }
 }

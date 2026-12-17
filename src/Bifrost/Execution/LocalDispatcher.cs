@@ -255,10 +255,10 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             request = this.worker.ApplyBudget(job.Key, request);
         }
 
-        if (!cancellationToken.CanBeCanceled && request.AttemptTimeout is null && request.HandlerRetry is null &&
+        if (request.AttemptTimeout is null && request.HandlerRetry is null &&
             !route.Pool.HasTerminalTransitions)
         {
-            var valueAdmission = route.Pool.AdmitValue(job.Key, request, key, handler, route.GetValueSlab<TRequest, TResult>());
+            var valueAdmission = route.Pool.AdmitValue(job.Key, request, key, handler, route.GetValueSlab<TRequest, TResult>(), cancellationToken);
             ExecutionTelemetry.ObserveAdmission(request.Class, valueAdmission.Outcome);
             return valueAdmission;
         }
@@ -362,10 +362,10 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             request = this.worker.ApplyBudget(job.Key, request);
         }
 
-        if (!cancellationToken.CanBeCanceled && request.AttemptTimeout is null && request.HandlerRetry is null &&
+        if (request.AttemptTimeout is null && request.HandlerRetry is null &&
             !route.Pool.HasTerminalTransitions)
         {
-            var fastPending = route.Pool.AdmitValueAsync(job.Key, request, key, handler, route.GetValueSlab<TRequest, TResult>());
+            var fastPending = route.Pool.AdmitValueAsync(job.Key, request, key, handler, route.GetValueSlab<TRequest, TResult>(), cancellationToken);
             if (fastPending.IsCompletedSuccessfully)
             {
 #pragma warning disable VSTHRD103
