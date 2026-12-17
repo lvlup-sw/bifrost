@@ -105,6 +105,61 @@
         </div>
         <div class="bf-lookup"><span id="bf-search-summary" role="status"></span><button class="bf-btn bf-btn-outline" id="bf-next-page" hidden>Next page</button></div>
       </details>
+      <details class="bf-control" id="bf-control">
+        <summary data-zh="队列管理">Queue management</summary>
+        <form class="bf-lookup" id="bf-queue">
+          <label><span data-zh="环境 ID">Environment ID</span><input name="environment" required class="bf-input bf-mono" maxlength="36" /></label>
+          <label><span data-zh="范围">Scope</span><input name="scope" class="bf-input" maxlength="256" /></label>
+          <label><span data-zh="工作 ID">Work ID</span><input name="workId" class="bf-input bf-mono" maxlength="36" /></label>
+          <button class="bf-btn bf-btn-outline" type="submit" data-zh="查询">Inspect</button>
+        </form>
+        <p id="bf-queue-state" role="status"></p>
+        <form class="bf-lookup" id="bf-action" hidden>
+          <label><span data-zh="操作">Action</span><select class="bf-select" name="action">
+            <option value="Retry" data-zh="重试">Retry</option><option value="Clear" data-zh="清除故障">Clear failures</option>
+            <option value="Pause" data-zh="暂停">Pause</option><option value="Resume" data-zh="恢复">Resume</option>
+            <option value="Purge" data-zh="清空待处理任务">Purge pending work</option><option value="Remove" data-zh="移除开发任务">Remove development jobs</option>
+            <option value="Rename" data-zh="重命名">Rename</option>
+          </select></label>
+          <label hidden><span data-zh="新名称">New name</span><input class="bf-input" name="label" maxlength="128" /></label>
+          <label><span data-zh="操作原因">Reason</span><input name="reason" class="bf-input" required maxlength="512" /></label>
+          <button class="bf-btn bf-btn-outline" type="submit" data-zh="预览">Preview</button>
+          <button class="bf-btn bf-btn-accent" type="button" id="bf-confirm" data-zh="确认操作" hidden>Confirm action</button>
+        </form>
+        <p id="bf-receipt" aria-live="polite"></p>
+        <div class="bf-search-scroll">
+          <table class="bf-table" hidden id="bf-selection">
+            <thead><tr><th data-zh="范围">Scope</th><th data-zh="工作 ID">Work ID</th><th data-zh="状态">Status</th><th data-zh="后续工作">Successor</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </details>
+      <details class="bf-control" id="bf-trace">
+        <summary data-zh="运行跟踪">Run trace</summary>
+        <form id="bf-find-trace" class="bf-lookup">
+          <label><span data-zh="会话键">Session key</span><input class="bf-input" name="scope" maxlength="512" required /></label>
+          <button class="bf-btn bf-btn-outline" data-zh="打开跟踪">Open trace</button>
+        </form>
+        <p id="bf-trace-state" role="status"></p>
+        <p id="bf-mismatch" role="alert"></p>
+        <div id="bf-visits"></div>
+        <pre id="bf-failure" aria-live="polite"></pre>
+      </details>
+      <details class="bf-control" id="bf-calendar">
+        <summary data-zh="日程编辑器">Edit cron schedule</summary>
+        <form id="bf-cron" class="bf-lookup">
+          <label>Key<input class="bf-input" name="key" required /></label>
+          <label>Template<input class="bf-input" name="template" required /></label>
+          <label>Cron<input class="bf-input" name="cron" maxlength="256" required /></label>
+          <label>Time zone<input class="bf-input" name="timeZone" value="UTC" required /></label>
+          <label>Input JSON<input class="bf-input" name="input" required /></label>
+          <label>Generation<input type="number" class="bf-input" name="generation" min="1" /></label>
+          <label>Revision<input type="number" class="bf-input" name="revision" min="0" /></label>
+          <button class="bf-btn bf-btn-outline" type="submit" data-zh="预览">Preview</button>
+          <button class="bf-btn bf-btn-accent" type="button" id="bf-save" disabled data-zh="保存">Save</button>
+        </form>
+        <p id="bf-cron-state" role="status"></p>
+      </details>
     </section>
 
     <main class="bf-main-grid">

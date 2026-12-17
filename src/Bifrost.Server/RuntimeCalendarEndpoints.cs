@@ -62,6 +62,17 @@ public static class RuntimeCalendarEndpoints
                     return Results.BadRequest();
                 }
 
+                if (context.Request.Headers.Origin.Count != 0 &&
+                    context.Request.Headers.Origin != $"{context.Request.Scheme}://{context.Request.Host}")
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (context.Request.Headers.TryGetValue("X-Bifrost-Calendar", out var action))
+                {
+                    if (action != "preview" && action != "save") return Results.BadRequest();
+                    var (field, next) = await journal.PreviewCronAsync(bindings, context.User, command, context.RequestAborted);
+                    if (field != null) return Results.Text(field, statusCode: StatusCodes.Status422UnprocessableEntity);
+                    if (action == "preview") return Results.Text(next!.Value.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+                }
+
                 var receipt = await journal.ApplyCalendarAsync(bindings, context.User, command, DateTimeOffset.UtcNow, context.RequestAborted);
                 return Results.Json(receipt, CalendarHttpJson.Default.CalendarReceipt);
             }

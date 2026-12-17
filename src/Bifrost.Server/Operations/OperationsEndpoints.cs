@@ -43,6 +43,15 @@ public static class OperationsEndpoints
             var result = await store.ObserveAsync(tenant, query, token);
             return Results.Json(result, OperationsHttpJson.Default.OperationsObservationV1);
         })));
+        group.MapPost("/trace", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, _, token) =>
+        {
+            if (context.User.Identity is not ClaimsIdentity identity || !identity.HasClaim("bifrost.operations", "diagnostics"))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var query = await context.Request.ReadFromJsonAsync(OperationsHttpJson.Default.TraceQueryV1, token);
+            if (query is null) return Results.BadRequest();
+            var trace = await store.TraceAsync(tenant, query, token);
+            return trace is null ? Results.NotFound() : Results.Json(trace, OperationsHttpJson.Default.RunTraceV1);
+        })));
         group.MapPost("/failure", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, _, token) =>
         {
             if (context.User.Identity is not ClaimsIdentity identity || !identity.HasClaim("bifrost.operations", "diagnostics"))

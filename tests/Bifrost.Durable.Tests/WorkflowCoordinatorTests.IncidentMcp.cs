@@ -1,0 +1,110 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Server;
+using TUnit.Core;
+
+namespace Bifrost.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    internal sealed class RequiresIncidentMcpAttribute() : SkipAttribute("Set BIFROST_INCIDENT_MCP to the release sample DLL.")
+    {
+        public override Task<bool> ShouldSkip(TestRegisteredContext context) =>
+            Task.FromResult(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BIFROST_INCIDENT_MCP")));
+    }
+
+    [Test]
+    [RequiresIncidentMcp]
+    [Property("Consumer", "328")]
+    public async Task RemoteMcpInspectsScopedRuns()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = timeout.Token;
+        var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits());
+        runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
+        var index = new OperationsStore(fixture.Database, fixture.Documents.Options.DatabaseSchemaName, RandomNumberGenerator.GetBytes(32));
+        await index.InstallAsync(token);
+        var claim = await StartSupervisedAsync(fixture, token: token);
+        var id = (await fixture.Supervisor.AdvanceAsync(claim, token)).LaunchId!.Value;
+        runner.FailWith(id, RunCustomAction(id), true);
+        await fixture.Supervisor.AdvanceAsync(claim, token);
+        var run = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent.Run;
+        var seed = (await fixture.ReadRunAsync(run))!;
+        await SeedRunsAsync(fixture, fixture.Database, index, seed, 22);
+        var foreign = (await SeedRunsAsync(fixture, fixture.Database, index, seed with { Run = run with { Tenant = "foreign" } }, 1)).Single();
+        await using var host = await OperationsHostAsync(index, run.Tenant);
+        var start = new ProcessStartInfo("dotnet") { RedirectStandardInput = true, RedirectStandardOutput = true };
+        start.ArgumentList.Add(Environment.GetEnvironmentVariable("BIFROST_INCIDENT_MCP")!);
+        start.Environment["BIFROST_OPERATIONS_URL"] = host.Urls.Single();
+        start.Environment["BIFROST_OPERATIONS_TOKEN"] = "diagnostic-test";
+        start.Environment.Remove("BIFROST_ALLOCATION_TEST_CONN");
+        start.Environment.Remove("BIFROST_RECOVERY_CONTROL_TEST_CONN");
+        using var process = Process.Start(start)!;
+        int sequence = 0;
+        try
+        {
+            await RpcAsync("server/discover", new { });
+            var tools = (await RpcAsync("tools/list", new { })).GetProperty("tools").EnumerateArray().ToList();
+            await Assert.That(tools.Select(t => t.GetProperty("name").GetString()!).Order().ToArray())
+                .IsEquivalentTo(["launch_failure", "run_trace", "search_runs"]);
+            foreach (var tool in tools)
+            {
+                await Assert.That(tool.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean()).IsTrue();
+                await Assert.That(tool.GetProperty("outputSchema").GetProperty("type").GetString()).IsEqualTo("object");
+            }
+
+            var first = await CallAsync("search_runs", new { });
+            var second = await CallAsync("search_runs", new { cursor = first.GetProperty("cursor").GetString() });
+            var ids = new[] { first, second }.SelectMany(p => p.GetProperty("runs").EnumerateArray()).Select(r => r.GetProperty("runId").GetGuid()).ToHashSet();
+            await Assert.That(ids.Count).IsEqualTo(23);
+            await Assert.That(ids.Contains(seed.Id)).IsTrue();
+            await Assert.That(ids.Contains(foreign.Id)).IsFalse();
+            var trace = await CallAsync("run_trace", new { runId = seed.Id });
+            var launch = trace.GetProperty("visits").EnumerateArray().Single(v => v.GetProperty("failed").GetBoolean()).GetProperty("launchId").GetGuid();
+            var failure = await CallAsync("launch_failure", new { launchId = launch });
+            await Assert.That(failure.GetProperty("code").GetString()).IsEqualTo("UPSTREAM_TIMEOUT");
+            var denied = await RpcAsync("tools/call", new { name = "run_trace", arguments = new { runId = foreign.Id } });
+            await Assert.That(denied.GetProperty("isError").GetBoolean()).IsTrue();
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync();
+        }
+
+        async Task<JsonElement> CallAsync(string name, object arguments)
+        {
+            var result = await RpcAsync("tools/call", new { name, arguments });
+            await Assert.That(result.GetProperty("resultType").GetString()).IsEqualTo("complete");
+            var data = result.GetProperty("structuredContent");
+            await Assert.That(data.GetProperty("_meta").GetProperty("requestId").GetGuid()).IsNotEqualTo(Guid.Empty);
+            return data;
+        }
+
+        async Task<JsonElement> RpcAsync(string method, object args)
+        {
+            var parameters = JsonSerializer.SerializeToNode(args)!.AsObject();
+            parameters["_meta"] = new System.Text.Json.Nodes.JsonObject
+            {
+                ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
+                ["io.modelcontextprotocol/clientInfo"] = JsonSerializer.SerializeToNode(new { name = "probe", version = "1" }),
+                ["io.modelcontextprotocol/clientCapabilities"] = new System.Text.Json.Nodes.JsonObject(),
+            };
+            var line = JsonSerializer.Serialize(new { jsonrpc = "2.0", method, id = ++sequence, @params = parameters });
+            await process.StandardInput.WriteLineAsync(line.AsMemory(), token);
+            while (await process.StandardOutput.ReadLineAsync(token) is { } raw)
+            {
+                var response = JsonSerializer.Deserialize<JsonElement>(raw);
+                if (!response.TryGetProperty("id", out var key) || key.GetInt32() != sequence) continue;
+                if (response.TryGetProperty("error", out var error)) throw new InvalidOperationException(error.ToString());
+                return response.GetProperty("result");
+            }
+
+            throw new EndOfStreamException();
+        }
+    }
+}

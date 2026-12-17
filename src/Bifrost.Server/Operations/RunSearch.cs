@@ -172,6 +172,8 @@ internal sealed record SearchBinding(string Schema, string Tenant, string Actor,
 
 [JsonSerializable(typeof(SearchPosition))]
 [JsonSerializable(typeof(SearchBinding))]
+[JsonSerializable(typeof(TraceQueryV1))]
+[JsonSerializable(typeof(RunTraceV1))]
 [JsonSerializable(typeof(QueueCommandV1))]
 [JsonSerializable(typeof(QueueResultV1))]
 [JsonSerializable(typeof(RunSearchV1))]

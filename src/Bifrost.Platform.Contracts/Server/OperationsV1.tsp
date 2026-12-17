@@ -191,3 +191,32 @@ model QueueResultV1 {
   confirmation?: string;
   @maxItems(100) items: QueueItemV1[];
 }
+
+/** Exact run ID or an opaque session scope within the authenticated tenant. */
+@jsonSchema
+model TraceQueryV1 {
+  runId?: string;
+  scope?: string;
+}
+
+@jsonSchema
+model VisitTraceV1 {
+  invocationId: string;
+  node: string;
+  role: string;
+  branch?: string;
+  launchId?: string;
+  attempt: int32;
+  failed: boolean;
+  missingBinding?: boolean;
+}
+
+@jsonSchema
+model RunTraceV1 {
+  runId: string;
+  scope: string;
+  expected: string;
+  observed?: string;
+  truncated: boolean;
+  @maxItems(200) visits: VisitTraceV1[];
+}

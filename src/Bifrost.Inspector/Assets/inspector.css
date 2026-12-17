@@ -705,3 +705,12 @@ body {
 .bf-run-search { border-top: 1px solid var(--neutral-stroke-divider-rest); }
 .bf-run-search summary { cursor: pointer; padding: 12px 16px; font-weight: 600; }
 .bf-search-scroll { overflow: auto; max-height: 420px; }
+
+.bf-control { border-top: 1px solid var(--neutral-stroke-divider-rest); }
+.bf-control summary { cursor: pointer; padding: 12px 16px; font-weight: 600; }
+.bf-control p, .bf-control pre { padding-inline: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#bf-visits { display: grid; gap: 12px; padding: 0 16px; grid-template-columns: repeat(auto-fit,minmax(min(100%,320px),1fr)); }
+#bf-visits section { min-width: 0; overflow-wrap: anywhere; }
+#bf-visits button { width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; margin: 4px 0; }
+#bf-visits [data-failed=true] { border-color: #cb5649; }
+#bf-matches a { color: inherit; }

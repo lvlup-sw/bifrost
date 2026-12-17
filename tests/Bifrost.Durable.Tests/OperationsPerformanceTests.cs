@@ -184,7 +184,7 @@ public sealed class OperationsPerformanceTests
     private static NpgsqlDataSource DataSource(string connection) =>
         NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(connection) { Pooling = true, MaxAutoPrepare = 100 }.ConnectionString);
 
-    private static async Task<OperationsStore> PopulateAsync(NpgsqlDataSource database)
+    internal static async Task<OperationsStore> PopulateAsync(NpgsqlDataSource database)
     {
         if (Scale is not (70 or 700)) throw new InvalidOperationException("Unrecognized benchmark scale.");
         await using var setup = database.CreateCommand("""

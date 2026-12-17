@@ -33,6 +33,10 @@ public sealed partial class BifrostClient
     public Task<QueueResultV1> ManageQueueAsync(QueueCommandV1 query, CancellationToken cancellationToken = default) =>
         this.InspectAsync("queue", query, OperationsJson.Default.QueueCommandV1, OperationsJson.Default.QueueResultV1, cancellationToken);
 
+    /// <summary>Inspects an exact run or the latest generation of an opaque tenant scope with the diagnostics grant.</summary>
+    public Task<RunTraceV1> ReadTraceAsync(TraceQueryV1 query, CancellationToken cancellationToken = default) =>
+        this.InspectAsync("trace", query, OperationsJson.Default.TraceQueryV1, OperationsJson.Default.RunTraceV1, cancellationToken);
+
     private async Task<TResult> InspectAsync<TQuery, TResult>(string path, TQuery query, JsonTypeInfo<TQuery> input,
         JsonTypeInfo<TResult> output, CancellationToken token)
     {
@@ -54,6 +58,8 @@ public sealed partial class BifrostClient
     }
 }
 
+[JsonSerializable(typeof(TraceQueryV1))]
+[JsonSerializable(typeof(RunTraceV1))]
 [JsonSerializable(typeof(QueueCommandV1))]
 [JsonSerializable(typeof(QueueResultV1))]
 [JsonSerializable(typeof(RunSearchV1))]

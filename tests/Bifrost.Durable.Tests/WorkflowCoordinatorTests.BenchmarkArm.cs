@@ -1,0 +1,97 @@
+using System.Diagnostics;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Bifrost.Durable.Allocation;
+using Bifrost.Inspector;
+using Bifrost.Server;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using TUnit.Core;
+
+namespace Bifrost.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    internal sealed class RequiresArmAttribute() : SkipAttribute("Child process of the paired browser benchmark.")
+    {
+        public override Task<bool> ShouldSkip(TestRegisteredContext context) => Task.FromResult(Environment.GetEnvironmentVariable("BIFROST_BROWSER_ARM") is null);
+    }
+
+    [Test]
+    [RequiresArm]
+    public async Task BrowserBenchmarkArm()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        var token = timeout.Token;
+        var root = Environment.GetEnvironmentVariable("BIFROST_BROWSER_ARM")!;
+        await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN"))
+        {
+            Pooling = true, MaxAutoPrepare = 100,
+        }.ConnectionString);
+        var allocator = new PostgresAllocator();
+        await using var db = await source.OpenConnectionAsync(token);
+        await using (var setup = await db.BeginTransactionAsync(token))
+        {
+            await allocator.InitializeAsync(setup, token);
+            await allocator.SetGenerationAsync(setup, "bench", "load", 1, token);
+            await setup.CommitAsync(token);
+        }
+
+        if (root.EndsWith("-seed", StringComparison.Ordinal))
+        {
+            await OperationsPerformanceTests.PopulateAsync(source);
+            return;
+        }
+
+        var store = new OperationsStore(source, "public", RandomNumberGenerator.GetBytes(32));
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddBifrostInspector(Compile(), options => options.EnableOperations = true);
+        await using var app = builder.Build();
+        app.Use(async (context, next) =>
+        {
+            context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("tenant", "bench"), new Claim("sub", "reader"),
+                new Claim("bifrost.operations", "read")], "fixture"));
+            await next(context);
+        });
+        app.MapBifrostOperations(store);
+        app.MapBifrostInspector();
+        await app.StartAsync(token);
+        for (int i = 0; i < 100; i++) await DispatchAsync();
+        await File.WriteAllTextAsync(root + ".url", app.Urls.Single(), token);
+        for (int i = 0; i < 6; i++)
+        {
+            string prefix = root + "-" + i;
+            while (!File.Exists(prefix + ".start")) await Task.Delay(25, token);
+            long start = Stopwatch.GetTimestamp();
+            int completed = 0;
+            do
+            {
+                await DispatchAsync();
+                completed++;
+            }
+            while (!File.Exists(prefix + ".stop"));
+            await File.WriteAllTextAsync(prefix + ".dispatch", JsonSerializer.Serialize(new
+            {
+                completed, seconds = Stopwatch.GetElapsedTime(start).TotalSeconds,
+            }), token);
+        }
+
+        async Task DispatchAsync()
+        {
+            var id = Guid.NewGuid();
+            var request = new AllocationRequest("bench", "load", 1, id, "bench", id.ToString("N"), "{}", DateTimeOffset.UtcNow.AddMinutes(5));
+            await using var tx = await db.BeginTransactionAsync(token);
+            await allocator.RecordIntentAsync(tx, request, token);
+            var admitted = await allocator.AdmitAsync(tx, request, new() { Pool = 8, PerTenant = 8 }, token);
+            var lease = (await allocator.ClaimAsync(tx, "bench", admitted.Receipt!.WorkId, TimeSpan.FromMinutes(1), token))!;
+            var outcome = await allocator.CompleteAsync(tx, "bench", lease.WorkId, lease.LeaseId, new(AllocationOutcomeKind.Succeeded, "{}"), token);
+            if (outcome.Status != OutcomeStatus.Applied) throw new InvalidOperationException("Unexpected allocation disposition.");
+            await tx.CommitAsync(token);
+        }
+    }
+}

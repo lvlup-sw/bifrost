@@ -473,18 +473,260 @@
     async function read(view, body, signal) {
       const response = await fetch(`${document.body.dataset.appRoot}/bifrost/v1/operations/${view}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Bifrost-Command": "1" },
         body: JSON.stringify(body),
         signal,
       });
       if (!response.ok) {
-        if ([401, 403].includes(response.status)) throw new Error("Operations access required.");
-        if (response.status === 400) throw new Error("Check the filters or start a new search.");
-        throw new Error("Operations data unavailable.");
+        if ([401, 403].includes(response.status)) throw new Error(t("Operations access required.", "需要运维权限。"));
+        if (response.status === 400) throw new Error(t("Check the filters or start a new search.", "请检查筛选条件或重新查询。"));
+        throw new Error(t("Operations data unavailable.", "无法获取运维数据。"));
       }
       return response.json();
     }
 
+    const zh = (new URLSearchParams(location.search).get("lang") || navigator.language).toLowerCase().startsWith("zh-cn");
+    const t = (en, cn) => zh && cn ? cn : en;
+    if (zh) {
+      document.documentElement.lang = "zh-CN";
+      for (const node of document.querySelectorAll("[data-zh]")) node.textContent = node.dataset.zh;
+      el("bf-operations-title").textContent = "运维";
+      el("bf-refresh-btn").textContent = "刷新";
+      el("bf-theme-btn").textContent = "主题";
+      document.querySelector(".bf-run-search summary").textContent = "搜索工作流和任务";
+    }
+    const queue = el("bf-queue");
+    const action = el("bf-action");
+    const confirm = el("bf-confirm");
+    const receipt = el("bf-receipt");
+    const selection = el("bf-selection");
+    const current = el("bf-queue-state");
+    const fields = form => Object.fromEntries([...new FormData(form)].filter(([, value]) => value));
+    let inspected;
+    let decision;
+    let inFlight;
+    const labels = { Pending: "待处理", Failed: "失败", Review: "需审核", Selected: "已选中", Leased: "已领取",
+      Held: "已挂起", Succeeded: "成功", Denied: "已拒绝", Skipped: "已跳过", Stale: "已过期", Unsafe: "不安全" };
+
+    function resetDecision() {
+      inFlight?.abort();
+      decision = undefined;
+      confirm.hidden = true;
+      receipt.textContent = "";
+      action.elements.label.parentElement.hidden = action.elements.action.value !== "Rename";
+    }
+
+    function showSelection(page) {
+      const body = selection.querySelector("tbody");
+      clearChildren(body);
+      for (const item of page.items) {
+        const row = make("tr");
+        for (const value of [item.scope, item.workId, t(item.status, labels[item.status]), item.successor || "—"])
+          row.appendChild(make("td", null, value));
+        body.appendChild(row);
+      }
+      selection.hidden = !page.items.length;
+      const count = t(`${page.total} ${page.total === 1 ? "job" : "jobs"}`, `共 ${page.total} 项任务`);
+      const status = page.paused ? t("Paused", "已暂停") : t("Running", "运行中");
+      current.textContent = [page.label, status, count, page.total > 100 ? t("Showing first 100", "显示前 100 项") : "",
+        new Date().toLocaleString(t("en-US", "zh-CN"))].filter(Boolean).join(" · ");
+    }
+
+    async function perform(command, mode) {
+      inFlight?.abort();
+      inFlight = new AbortController();
+      const { signal } = inFlight;
+      confirm.disabled = true;
+      try {
+        let page;
+        do {
+          page = await read("queue", command, signal);
+          if (signal.aborted) return;
+          showSelection(page);
+          inspected = page;
+          action.hidden = false;
+          if (mode === "preview") {
+            decision = { ...command, confirmation: page.confirmation };
+            const title = action.elements.action.selectedOptions[0].textContent;
+            receipt.textContent = [t("Preview", "预览"), title, page.label, command.label, command.reason,
+              t(`${page.total} selected`, `已选择 ${page.total} 项`)].filter(Boolean).join(" · ");
+            confirm.hidden = false;
+          } else if (mode === "confirm") {
+            receipt.textContent = [t("Recorded", "已记录"), page.confirmation,
+              ...["Succeeded", "Denied", "Unsafe", "Stale", "Skipped", "Pending"].map(key =>
+                `${t(key, labels[key])} ${page[key === "Unsafe" ? "unsafeCount" : key.toLowerCase()]}`)].join(" · ");
+          }
+        } while (mode === "confirm" && page.pending > 0);
+        if (mode === "confirm") {
+          confirm.hidden = true;
+          decision = undefined;
+        }
+      } catch (error) {
+        if (!signal.aborted) receipt.textContent = error.message;
+      } finally {
+        if (!signal.aborted) confirm.disabled = false;
+      }
+    }
+
+    queue.addEventListener("input", () => {
+      resetDecision();
+      inspected = undefined;
+      current.textContent = "";
+      selection.hidden = action.hidden = true;
+    });
+    queue.addEventListener("submit", event => {
+      event.preventDefault();
+      resetDecision();
+      perform({ ...fields(queue), action: "Status" }, "read");
+    });
+    action.addEventListener("input", resetDecision);
+    action.addEventListener("submit", event => {
+      event.preventDefault();
+      if (!inspected) return;
+      resetDecision();
+      const { action: verb, label, reason } = fields(action);
+      const target = ["Pause", "Resume", "Rename"].includes(verb) ? { environment: inspected.environment } : fields(queue);
+      perform({ ...target, requestId: crypto.randomUUID(), revision: inspected.revision, reason,
+        action: verb, label: verb === "Rename" ? label : undefined }, "preview");
+    });
+    confirm.addEventListener("click", () => {
+      if (decision && !confirm.disabled) perform(decision, "confirm");
+    });
+    let traceRequest;
+    async function openTrace(target) {
+      const panel = el("bf-trace");
+      panel.open = true;
+      const graph = el("bf-visits");
+      const warning = el("bf-mismatch");
+      const detail = el("bf-failure");
+      const status = el("bf-trace-state");
+      traceRequest?.abort();
+      traceRequest = new AbortController();
+      const { signal } = traceRequest;
+      clearChildren(graph);
+      warning.textContent = detail.textContent = "";
+      status.textContent = t("Loading…", "加载中…");
+      try {
+        const trace = await read("trace", target, signal);
+        if (signal.aborted) return;
+        status.textContent = [trace.scope, trace.runId, trace.truncated ? t("First 200 visits", "前 200 项") : ""].filter(Boolean).join(" · ");
+        el("bf-find-trace").elements.scope.value = trace.scope;
+        const missing = [...new Set(trace.visits.filter(x => x.missingBinding).map(x => x.role))];
+        if (trace.observed && (trace.observed !== trace.expected || missing.length)) {
+          warning.textContent = [t("Expected", "所需版本"), trace.expected, t("Observed", "当前版本"), trace.observed,
+            missing.length ? t("Missing role", "缺少角色") : "", ...missing,
+            t("Restore the pinned deployment before retrying.", "请先恢复指定版本再重试。")].filter(Boolean).join(" · ");
+        }
+        let focus;
+        const groups = new Map();
+        for (const visit of trace.visits) {
+          const branch = visit.branch || t("Main path", "主路径");
+          if (!groups.has(branch)) {
+            const section = make("section");
+            section.appendChild(make("h3", null, branch));
+            graph.appendChild(section);
+            groups.set(branch, section);
+          }
+          const button = make("button", "bf-btn bf-btn-outline", [visit.node, visit.invocationId, "#" + visit.attempt,
+            visit.failed ? t("Failed", "失败") : ""].filter(Boolean).join(" · "));
+          button.dataset.instance = visit.launchId || visit.invocationId;
+          button.dataset.failed = String(visit.failed);
+          button.addEventListener("click", async () => {
+            focus = button;
+            detail.textContent = [visit.role, visit.launchId || visit.invocationId].join(" · ");
+            if (!visit.failed || !visit.launchId) return;
+            try {
+              const failure = await read("failure", { launchId: visit.launchId }, signal);
+              if (focus === button && !signal.aborted)
+                detail.textContent += "\n" + [failure.code, ...failure.causes.flatMap(c => [c.type, ...c.frames])].filter(Boolean).join("\n");
+            } catch (error) {
+              if (focus === button && !signal.aborted) detail.textContent += "\n" + error.message;
+            }
+          });
+          groups.get(branch).appendChild(button);
+        }
+      } catch (error) {
+        if (!signal.aborted) status.textContent = error.message;
+      }
+    }
+
+    const traceUrl = target => {
+      const link = new URL(location.href);
+      link.hash = new URLSearchParams(target).toString();
+      return link.href;
+    };
+    function followTrace() {
+      const key = new URLSearchParams(location.hash.slice(1));
+      if (key.get("runId")) openTrace({ runId: key.get("runId") });
+      else if (key.get("scope")) openTrace({ scope: key.get("scope") });
+    }
+    el("bf-find-trace").addEventListener("submit", event => {
+      event.preventDefault();
+      const url = traceUrl(fields(event.target));
+      if (url === location.href) followTrace();
+      else location.href = url;
+    });
+    window.addEventListener("hashchange", followTrace);
+    followTrace();
+
+    const calendar = el("bf-cron");
+    const save = el("bf-save");
+    const feedback = el("bf-cron-state");
+    let draft;
+    calendar.addEventListener("input", () => {
+      save.disabled = true;
+      draft = null;
+      feedback.textContent = "";
+    });
+    calendar.addEventListener("submit", event => {
+      event.preventDefault();
+      const {key, template, input, generation, revision, cron, timeZone} = fields(calendar);
+      save.disabled = true;
+      draft = null;
+      if (Boolean(generation) !== Boolean(revision)) {
+        feedback.textContent = "Supply both generation and revision for an edit.";
+        return;
+      }
+      draft = {key, template, input, timeZone, effectiveAt: new Date().toISOString(), requestId: crypto.randomUUID(),
+        cadence: {kind: 0, cron}, weekdays: {}, exclusions: [], expected: generation ? {generation: Number(generation), revision: Number(revision)} : null};
+      calendarRequest("preview", draft);
+    });
+    save.addEventListener("click", () => {
+      if (draft && !save.disabled) calendarRequest("save", draft);
+    });
+    async function calendarRequest(mode, command) {
+      save.disabled = true;
+      feedback.textContent = "Checking…";
+      try {
+        const response = await fetch(document.body.dataset.appRoot + "/bifrost/calendars", {
+          method: "POST", headers: {"Content-Type":"application/json", "X-Bifrost-Calendar":mode}, body: JSON.stringify(command)
+        });
+        if (command !== draft) return;
+        if (!response.ok) {
+          feedback.textContent = response.status === 422 ? "Check " + await response.text() :
+            response.status === 403 ? "Calendar access required." : "Check the schedule, revision and template input.";
+          return;
+        }
+        if (mode === "preview") {
+          const next = await response.text();
+          if (command !== draft) return;
+          feedback.textContent = "Next occurrence · " + next;
+          save.disabled = false;
+        } else {
+          const result = await response.json();
+          if (command !== draft) return;
+          calendar.elements.generation.value = result.version.generation;
+          calendar.elements.revision.value = result.version.revision;
+          feedback.textContent = "Saved · " + result.nextAt;
+          draft = null;
+        }
+      } catch {
+        if (command === draft) {
+          feedback.textContent = "Connection lost. Retry the same request.";
+          save.disabled = mode !== "save";
+        }
+      }
+    }
     function stopTracking() {
       window.clearTimeout(timer);
       watch?.abort();
@@ -550,10 +792,15 @@
               run.tags.join(" · ")]) {
             row.appendChild(make("td", null, cell));
           }
+          if (collection.value === "runs") {
+            const link = make("a", null, run.runId);
+            link.href = traceUrl({ runId: run.runId });
+            row.children[1].replaceChildren(link);
+          }
           matches.appendChild(row);
         }
         el("bf-result-table").hidden = !page.runs.length;
-        summary.textContent = `${page.runs.length} results on this page · As of ${new Date(page.observedAt).toLocaleString()}`;
+        summary.textContent = `${page.runs.length} results on this page · ${page.total ?? "?"} total · As of ${new Date(page.observedAt).toLocaleString()}`;
         query.cursor = page.cursor;
         next.hidden = !page.cursor;
       } catch (error) {
@@ -567,7 +814,7 @@
     search.addEventListener("submit", (event) => {
       event.preventDefault();
       const { tag, collection: selected, ...filters } = Object.fromEntries(new FormData(search));
-      query = { limit: 50, descending: true };
+      query = { limit: 50, descending: true, includeTotal: true };
       if (tag) query.tags = [tag];
       if (selected === "jobs") query.sort = "Started";
       for (const [key, value] of Object.entries(filters)) if (value) query[key] = value;
