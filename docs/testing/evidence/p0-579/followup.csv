@@ -1,0 +1,55 @@
+Revision,ID,Test,Outcome,Start UTC,Duration
+facad5e5,51,WeeklyExceptionsRespectZone,Passed,2026-12-15T23:33:27.0759942+00:00,00:00:00.0345869
+facad5e5,312,PendingIsNotUnknown,Passed,2026-12-15T23:33:28.1422672+00:00,00:00:00.9315020
+facad5e5,310,JobTagsAreScoped,Passed,2026-12-15T23:33:28.1422691+00:00,00:00:00.9314972
+facad5e5,252,ClientCountsMatchLedger,Passed,2026-12-15T23:33:28.1422721+00:00,00:00:01.2100264
+facad5e5,56,FastClaimHistoryMaterializesWhenReclaimedOrOperatorDecided,Passed,2026-12-15T23:33:28.1422763+00:00,00:00:00.9465193
+facad5e5,254,QueueSamplesAreShared,Passed,2026-12-15T23:33:28.1422787+00:00,00:00:01.9776337
+facad5e5,306,FanoutHasDisposition,Passed,2026-12-15T23:33:28.1422816+00:00,00:00:00.9464805
+facad5e5,430,GeneratedKeyReachesHandler,Passed,2026-12-15T23:33:28.1422843+00:00,00:00:01.1882647
+facad5e5,363,StaleVersionRollsBack,Passed,2026-12-15T23:33:28.1422872+00:00,00:00:00.9503330
+facad5e5,439,OutboxOwnerIsExplicit,Passed,2026-12-15T23:33:29.0766802+00:00,00:00:02.1260616
+facad5e5,433,OrderedTransfersAvoidDeadlock,Passed,2026-12-15T23:33:29.0767339+00:00,00:00:02.2628749
+facad5e5,433,ContendedWritesReconcile,Passed,2026-12-15T23:33:29.0889541+00:00,00:00:02.2506573
+facad5e5,443,AmbientScopeEnlists,Passed,2026-12-15T23:33:29.0889695+00:00,00:00:02.2506714
+facad5e5,435,ApiCrashDoesNotLosePublish,Passed,2026-12-15T23:33:29.0927515+00:00,00:00:08.8844771
+facad5e5,429,DomainEventsFollowSave,Passed,2026-12-15T23:33:29.3307461+00:00,00:00:02.0088625
+facad5e5,431,SharedConnectionIsRequired,Passed,2026-12-15T23:33:29.3525269+00:00,00:00:01.9870816
+facad5e5,182,PoisonDeliveryIsIsolated,Passed,2026-12-15T23:33:30.1207755+00:00,00:00:01.2188092
+facad5e5,438,WriterDoesNotDrain,Passed,2026-12-15T23:33:31.2035311+00:00,00:00:09.9520536
+facad5e5,437,OutboxWorksWithoutInbox,Passed,2026-12-15T23:33:31.3400946+00:00,00:00:06.6408894
+facad5e5,392,TenantStoreIsPinned,Passed,2026-12-15T23:33:31.3400949+00:00,00:00:10.2030470
+facad5e5,309,DrainIsObservable,Passed,2026-12-15T23:33:31.3400951+00:00,00:00:10.1999404
+facad5e5,443,ScopedProducerRejectsIndependentWrites,Passed,2026-12-15T23:33:31.3401029+00:00,00:00:04.2350386
+facad5e5,72,ConfigurationReloadIsAtomic,Passed,2026-12-15T23:33:31.3403226+00:00,00:00:00.4065445
+facad5e5,440,ScheduledInsertFollowsCommit,Passed,2026-12-15T23:33:31.3403577+00:00,00:00:06.6406056
+facad5e5,71,RuntimeCronIsVersioned,Passed,2026-12-15T23:33:31.7470066+00:00,00:00:00.1331058
+facad5e5,74,ImmediateStartOccursOnce,Passed,2026-12-15T23:33:31.8802666+00:00,00:00:00.0732223
+facad5e5,65,FirstTickRespectsActivation,Passed,2026-12-15T23:33:31.9536498+00:00,00:00:00.0618464
+facad5e5,44,ReminderInstancesAreIndependent,Passed,2026-12-15T23:33:32.0157370+00:00,00:00:00.1306772
+facad5e5,combined,RecurringImportSurvivesLostConfirmation(False),Passed,2026-12-15T23:33:32.1466922+00:00,00:00:09.3964680
+facad5e5,50,LongPollSkipsMissedTicks,Passed,2026-12-15T23:33:35.5755616+00:00,00:00:00.4067880
+facad5e5,48,OverlapHonorsSharedCap,Passed,2026-12-15T23:33:35.9826386+00:00,00:00:00.1785577
+facad5e5,50,PollDoesNotAccumulate(KeepOnePending),Passed,2026-12-15T23:33:36.1614133+00:00,00:00:00.4840031
+facad5e5,50,PollDoesNotAccumulate(SkipIfActive),Passed,2026-12-15T23:33:36.6460943+00:00,00:00:00.4392162
+facad5e5,46,BusyMinuteIsSkipped,Passed,2026-12-15T23:33:37.0854815+00:00,00:00:00.1117612
+facad5e5,56,PodTimingIsTraceable,Passed,2026-12-15T23:33:37.1973831+00:00,00:00:00.1883173
+facad5e5,combined,RecurringImportSurvivesLostConfirmation(True),Passed,2026-12-15T23:33:37.3858519+00:00,00:00:20.7858306
+facad5e5,364,StreamConflictIsVisible,Passed,2026-12-15T23:33:37.9776648+00:00,00:00:03.5780167
+facad5e5,436,ModuleWritesAreAtomic(False),Passed,2026-12-15T23:33:37.9811638+00:00,00:00:03.5713243
+facad5e5,436/443,ModuleWritesAreAtomic(True),Passed,2026-12-15T23:33:37.9812357+00:00,00:00:03.5744248
+facad5e5,444,CompletionUsesIssuingStore(False),Passed,2026-12-15T23:33:41.1557986+00:00,00:00:17.1609958
+facad5e5,444/443,CompletionUsesIssuingStore(True),Passed,2026-12-15T23:33:41.5402942+00:00,00:00:16.8050409
+facad5e5,250,ThrottlingIsTenantScoped,Passed,2026-12-15T23:33:41.5432949+00:00,00:00:00.8718969
+facad5e5,269,ProviderReasonsAreDistinct,Passed,2026-12-15T23:33:41.5433398+00:00,00:00:01.5857342
+facad5e5,270,EndpointsShareOneBudget,Passed,2026-12-15T23:33:41.5526545+00:00,00:00:01.5231309
+facad5e5,14,"RunOrderIsStable(Completed, False)",Passed,2026-12-15T23:33:41.5558071+00:00,00:00:00.8882212
+facad5e5,14,"RunOrderIsStable(Started, False)",Passed,2026-12-15T23:33:41.5559802+00:00,00:00:00.7433555
+facad5e5,14,"RunOrderIsStable(Started, True)",Passed,2026-12-15T23:33:42.2995642+00:00,00:00:00.6690544
+facad5e5,14,"RunOrderIsStable(Completed, True)",Passed,2026-12-15T23:33:42.4154035+00:00,00:00:00.6727560
+facad5e5,310,TagsFilterWithinScope,Passed,2026-12-15T23:33:42.4442363+00:00,00:00:00.8792552
+facad5e5,325,NegativeFilterPagesCorrectly,Passed,2026-12-15T23:33:42.9687826+00:00,00:00:00.5856631
+facad5e5,322,OriginSurvivesRetry,Passed,2026-12-15T23:33:43.0759481+00:00,00:00:00.7040116
+facad5e5,89,SingletonSurvivesParking,Passed,2026-12-15T23:33:43.0883317+00:00,00:00:01.3924508
+facad5e5,305,ReplicasShareReadState,Passed,2026-12-15T23:33:43.1292289+00:00,00:00:01.6595677
+facad5e5,319,InspectorShowsActualState,Passed,2026-12-15T23:33:43.3237045+00:00,00:00:11.4953035

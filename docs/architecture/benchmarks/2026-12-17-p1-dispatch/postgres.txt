@@ -1,0 +1,11 @@
+PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+wal_segment_size=16MB
+min_wal_size=80MB
+initial_wal_segments=1
+fsync=on
+synchronous_commit=on
+full_page_writes=on
+wal_compression=off
+shared_buffers=1GB
+max_wal_size=4GB
+pg_stat_statements.track_planning=off

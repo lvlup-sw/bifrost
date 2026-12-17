@@ -24,6 +24,8 @@ This document defines performance targets for Bifrost subsystems, documents curr
 
 ## PostgreSQL dispatch and completed workflows
 
+The [December local results](2026-12-17-p1-dispatch/README.md) cover five rounds including paced load. The [full source qualification](../../../verification/benchmarks/postgres-dispatch/README.md#full-seven-engine-qualification) includes Inngest alongside Bifrost, Restate, DBOS, Warp, TickerQ and Hangfire. Compare live submissions, parked backlogs and three-step workflows separately. Report saturated arrival rates and keep historical measurements tied to their original hardware and engine versions.
+
 The [optimization plan](../../plans/2026-12-11-postgres-dispatch-optimization.md) tracks two independent throughput targets on two PostgreSQL cores and two worker cores. Report five-round medians and ranges for each row. Keep these results separate from the concurrent-workflows microbenchmark and earlier dispatch baselines above.
 
 | Workload | Acceptance | Stretch target | Reference measurement |

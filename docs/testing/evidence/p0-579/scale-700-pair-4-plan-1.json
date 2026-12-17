@@ -1,0 +1,77 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Limit",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 0.42,
+      "Total Cost": 50.22,
+      "Plan Rows": 51,
+      "Plan Width": 151,
+      "Actual Startup Time": 0.019,
+      "Actual Total Time": 0.067,
+      "Actual Rows": 51,
+      "Actual Loops": 1,
+      "Shared Hit Blocks": 54,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Index Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Scan Direction": "Forward",
+          "Index Name": "operations_status",
+          "Relation Name": "operations_run_v1",
+          "Alias": "operations_run_v1",
+          "Startup Cost": 0.42,
+          "Total Cost": 10864.35,
+          "Plan Rows": 11126,
+          "Plan Width": 151,
+          "Actual Startup Time": 0.019,
+          "Actual Total Time": 0.064,
+          "Actual Rows": 51,
+          "Actual Loops": 1,
+          "Index Cond": "((tenant = 'bench'::text) AND (status = 'Failure'::text))",
+          "Rows Removed by Index Recheck": 0,
+          "Filter": "(pg_visible_in_snapshot(born, pg_current_snapshot()) AND ((retired IS NULL) OR (NOT pg_visible_in_snapshot(retired, pg_current_snapshot()))))",
+          "Rows Removed by Filter": 0,
+          "Shared Hit Blocks": 54,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0
+        }
+      ]
+    },
+    "Planning": {
+      "Shared Hit Blocks": 1,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.085,
+    "Triggers": [
+    ],
+    "Execution Time": 0.077
+  }
+]
