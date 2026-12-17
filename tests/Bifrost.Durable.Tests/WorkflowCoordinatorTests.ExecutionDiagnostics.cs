@@ -41,11 +41,9 @@ public sealed partial class WorkflowCoordinatorTests
             throw new InvalidOperationException("unavailable")).Build();
         await using var dispatcher = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest,
             new Dictionary<string, LocalPoolLimits> { ["billing"] = new() { Pending = 4, PendingPerTenant = 4, Concurrency = 1 } });
+        var jobs = new LocalWorkflowJobs { FailureObserver = diagnostics.ReportLocalAsync };
         var local = new LocalWorkflowRunner(graph, new ParityBindings(), dispatcher,
-            new LocalWorkflowJobs().Bind(job, ParityJson.Default.Int32, ParityJson.Default.ParityPayment))
-        {
-            FailureObserver = diagnostics.ReportLocalAsync,
-        };
+            jobs.Bind(job, ParityJson.Default.Int32, ParityJson.Default.ParityPayment));
         var result = await local.RunAsync(new("pay", 1), new LocalWorkflowScope { Tenant = "tenant-test", Scope = "local" },
             NewOrder(), ParityJson.Default.ParityOrder);
         await Assert.That(result.State.Status).IsEqualTo("failed");
