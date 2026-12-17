@@ -42,3 +42,9 @@ For independent jobs, add `--ids 75,76` or another comma-separated subset to the
 Use [the operations commands](../../docs/research/2026-12-15-stack-579-p0-results.md#reproduce-the-acceptance-run) to check P0 separately. The [engine comparison](../benchmarks/postgres-dispatch/README.md#inngest) is independent of both acceptance matrices. Select all three Inngest modes on the same invocation as the existing engines to include live, workflow and paced measurements.
 
 Add `--portable` to the ledger command for a shareable directory. This copies the paired JSON reports and an XML extract of the test outcomes, times and durations. The ledger records separate hashes for the original TRX and the extract. Keep the unedited test outputs separately. IDs 127, 140 and 415 also require the compressed per-job samples during verification. Retain those large files with the original runs. The paired reports contain their filenames and SHA-256 hashes.
+
+## Revised P2
+
+The [P2 matrix](p2.csv) freezes the 50 criteria against the [P1 catalog](../../docs/testing/evidence/p1-587/disposition.csv). Use a clean commit. Run a subset with `python3 verification/consumer-needs/p2.py /tmp/p2-run --ids 98,107` or omit the selection for all 50. Use a new output directory for every run. The runner checks the source join, test discovery and TRX results before recording hashes. A focused run only covers the named cases.
+
+The [control extract](../../docs/testing/evidence/p2-587/control.trx) comes from a source archive of 59a77dda with only ProducerTests.Checkpoint.cs and ScheduleJournalTests.ProcessRecovery.cs copied into the durable test project. PostgreSQL 17.12, RabbitMQ 4, .NET 10 and Chromium were used. Only 98 and 107 were direct acceptance probes. The other four results are controls for prior watchdog, publisher, commit and Inspector behavior. They do not demonstrate subscription recovery.

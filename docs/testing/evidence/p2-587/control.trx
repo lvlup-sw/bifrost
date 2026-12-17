@@ -1,0 +1,8 @@
+<Results>
+  <UnitTestResult testName="CheckpointReconnects" outcome="Passed" duration="00:00:00.5573134" startTime="2026-12-17T19:30:40.8414648+00:00" endTime="2026-12-17T19:30:41.3987782+00:00" />
+  <UnitTestResult testName="AcquiredTriggerSurvivesExit" outcome="Passed" duration="00:00:02.2233751" startTime="2026-12-17T19:30:40.8414686+00:00" endTime="2026-12-17T19:30:43.0648437+00:00" />
+  <UnitTestResult testName="WatchdogDistinguishesIdleFromStuck" outcome="Passed" duration="00:00:04.5317948" startTime="2026-12-17T19:30:40.8414639+00:00" endTime="2026-12-17T19:30:45.3732587+00:00" />
+  <UnitTestResult testName="CompletionRecoversContinuation" outcome="Passed" duration="00:00:04.6714838" startTime="2026-12-17T19:30:40.8414659+00:00" endTime="2026-12-17T19:30:45.5129497+00:00" />
+  <UnitTestResult testName="ApiCrashDoesNotLosePublish" outcome="Passed" duration="00:00:04.8467083" startTime="2026-12-17T19:30:40.8414706+00:00" endTime="2026-12-17T19:30:45.6881789+00:00" />
+  <UnitTestResult testName="InspectorShowsActualState" outcome="Passed" duration="00:00:13.4405181" startTime="2026-12-17T19:30:40.8414617+00:00" endTime="2026-12-17T19:30:54.2819798+00:00" />
+</Results>
