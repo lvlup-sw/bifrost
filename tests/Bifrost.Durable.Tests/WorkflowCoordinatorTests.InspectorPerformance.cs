@@ -2,12 +2,27 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Bifrost.Durable.Workflow;
+using Npgsql;
 using TUnit.Core;
 
 namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    static partial void ConfigureCapture(NpgsqlDataSource source, ref IDisposable? lifetime,
+        ref Func<CancellationToken, Task>? install, ref Func<Guid, DateTimeOffset, CancellationToken, Task>? capture)
+    {
+        var diagnostics = new ExecutionDiagnostics(source, ["bench"], _ => { });
+        lifetime = diagnostics;
+        install = diagnostics.InstallAsync;
+        capture = (id, startedAt, token) =>
+        {
+            diagnostics.RecordStart("bench");
+            return diagnostics.ReportDurationAsync("bench", id, startedAt, DateTimeOffset.UtcNow, token);
+        };
+    }
+
     internal sealed class RequiresBrowserControlAttribute() : SkipAttribute("Build the isolated #614 benchmark control before running.")
     {
         public override Task<bool> ShouldSkip(TestRegisteredContext context) =>
@@ -23,6 +38,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         const string baseline = "59a77dda88ace8598725d3982db8a4a3fe16f641";
         var control = Environment.GetEnvironmentVariable("BIFROST_BROWSER_CONTROL")!;
+        var capture = Environment.GetEnvironmentVariable("BIFROST_COMPARE_DIAGNOSTICS") == "1";
         var revision = Environment.GetEnvironmentVariable("BIFROST_REVISION");
         var evidence = Environment.GetEnvironmentVariable("BIFROST_EVIDENCE")!;
         var directory = Directory.CreateTempSubdirectory("bifrost-perf-");
@@ -61,13 +77,14 @@ public sealed partial class WorkflowCoordinatorTests
                         await File.WriteAllTextAsync(prefix + ".stop", "stop", token);
                         var dispatch = await WaitFileAsync(prefix + ".dispatch", key == 'A' ? before : after);
                         var stats = JsonSerializer.Deserialize<JsonElement>(dispatch);
+                        await Assert.That(stats.GetProperty("captured").GetBoolean()).IsEqualTo(capture && key == 'B');
                         var measurements = JsonSerializer.Deserialize<double[][]>(report.Split("### Result")[1].Trim())!;
                         var sample = new BrowserSample(scale, pair, order, key.ToString(), measurements[0], measurements[1],
                             measurements[2], stats.GetProperty("completed").GetInt32(), stats.GetProperty("seconds").GetDouble());
                         results.Add(sample);
                         await File.WriteAllTextAsync(Path.Combine(evidence, "313.json"), JsonSerializer.Serialize(new
                         {
-                            id = "313", revision, baseline, hash, results,
+                            id = "313", revision, baseline, hash, capture, results,
                         }), token);
                     }
                 }
@@ -112,6 +129,7 @@ public sealed partial class WorkflowCoordinatorTests
             start.ArgumentList.Add("/*/*/WorkflowCoordinatorTests/BrowserBenchmarkArm");
             start.ArgumentList.Add("--results-directory");
             start.ArgumentList.Add(folder);
+            start.Environment["BIFROST_ARM_DIAGNOSTICS"] = capture && path == dll ? "1" : "0";
             start.Environment["BIFROST_BROWSER_ARM"] = folder;
             start.Environment["BIFROST_ALLOCATION_TEST_CONN"] = connection;
             start.Environment["BIFROST_INSPECTION_SCALE"] = scale.ToString(CultureInfo.InvariantCulture);

@@ -20,6 +20,10 @@ public sealed partial class WorkflowCoordinatorTests
         public override Task<bool> ShouldSkip(TestRegisteredContext context) => Task.FromResult(Environment.GetEnvironmentVariable("BIFROST_BROWSER_ARM") is null);
     }
 
+    // Only the candidate defines this hook. The same fixture compiles on the archived control.
+    static partial void ConfigureCapture(NpgsqlDataSource source, ref IDisposable? lifetime,
+        ref Func<CancellationToken, Task>? install, ref Func<Guid, DateTimeOffset, CancellationToken, Task>? capture);
+
     [Test]
     [RequiresArm]
     public async Task BrowserBenchmarkArm()
@@ -46,6 +50,17 @@ public sealed partial class WorkflowCoordinatorTests
             return;
         }
 
+        IDisposable? lifetime = null;
+        Func<CancellationToken, Task>? install = null;
+        Func<Guid, DateTimeOffset, CancellationToken, Task>? capture = null;
+        if (Environment.GetEnvironmentVariable("BIFROST_ARM_DIAGNOSTICS") == "1")
+        {
+            ConfigureCapture(source, ref lifetime, ref install, ref capture);
+            if (install is null || capture is null) throw new InvalidOperationException("Missing diagnostics hook.");
+            await install(token);
+        }
+
+        using var diagnostics = lifetime;
         var store = new OperationsStore(source, "public", RandomNumberGenerator.GetBytes(32));
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
@@ -77,12 +92,13 @@ public sealed partial class WorkflowCoordinatorTests
             while (!File.Exists(prefix + ".stop"));
             await File.WriteAllTextAsync(prefix + ".dispatch", JsonSerializer.Serialize(new
             {
-                completed, seconds = Stopwatch.GetElapsedTime(start).TotalSeconds,
+                captured = capture is not null, completed, seconds = Stopwatch.GetElapsedTime(start).TotalSeconds,
             }), token);
         }
 
         async Task DispatchAsync()
         {
+            var startedAt = DateTimeOffset.UtcNow;
             var id = Guid.NewGuid();
             var request = new AllocationRequest("bench", "load", 1, id, "bench", id.ToString("N"), "{}", DateTimeOffset.UtcNow.AddMinutes(5));
             await using var tx = await db.BeginTransactionAsync(token);
@@ -92,6 +108,7 @@ public sealed partial class WorkflowCoordinatorTests
             var outcome = await allocator.CompleteAsync(tx, "bench", lease.WorkId, lease.LeaseId, new(AllocationOutcomeKind.Succeeded, "{}"), token);
             if (outcome.Status != OutcomeStatus.Applied) throw new InvalidOperationException("Unexpected allocation disposition.");
             await tx.CommitAsync(token);
+            if (capture is not null) await capture(id, startedAt, token);
         }
     }
 }

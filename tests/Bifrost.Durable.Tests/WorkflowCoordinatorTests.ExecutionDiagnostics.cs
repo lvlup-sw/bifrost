@@ -63,7 +63,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             InstrumentPublished = (instrument, owner) =>
             {
-                if (instrument.Name == "bifrost.workflow.starts") owner.EnableMeasurementEvents(instrument);
+                if (instrument.Meter.Name == BifrostDurableTelemetry.ScalingMeterName && instrument.Name == "bifrost.workflow.starts") owner.EnableMeasurementEvents(instrument);
             },
         };
         listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
@@ -103,7 +103,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             InstrumentPublished = (instrument, owner) =>
             {
-                if (instrument.Name == "bifrost.workflow.logical.duration") owner.EnableMeasurementEvents(instrument);
+                if (instrument.Meter.Name == BifrostDurableTelemetry.ScalingMeterName && instrument.Name == "bifrost.workflow.logical.duration") owner.EnableMeasurementEvents(instrument);
             },
         };
         listener.SetMeasurementEventCallback<double>((_, seconds, _, _) => elapsed.Enqueue(seconds));

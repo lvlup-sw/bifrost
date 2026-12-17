@@ -14,7 +14,7 @@ public sealed class ExecutionDiagnostics : IDisposable
     private readonly NpgsqlDataSource source;
     private readonly Action<WorkerFailure> observer;
     private readonly HashSet<string> services;
-    private readonly Meter meter = new("Bifrost.Workflow");
+    private readonly Meter meter = new(BifrostDurableTelemetry.ScalingMeterName);
     private readonly Counter<long> starts;
     private readonly Histogram<double> duration;
 
