@@ -130,8 +130,7 @@ internal sealed partial class LocalPool
 
     // A warm worker must not block a ThreadPool thread on a held gate. Workers that still hold
     // credits need those threads to finish the backlog, and on a small machine one blocked thread
-    // per spent worker starves them until the pool injects more. Spin briefly in user space for
-    // microsecond gate turns, then yield until the gate is free.
+    // per spent worker starves them until the pool injects more. Yield until the gate is free.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ValueTask WaitForGateAsync()
     {
@@ -146,17 +145,6 @@ internal sealed partial class LocalPool
 
     private async ValueTask WaitForGateContendedAsync()
     {
-        SpinWait spinner = default;
-        for (int i = 0; i < 16; i++)
-        {
-            spinner.SpinOnce(-1);
-            if (this.gate.TryEnter())
-            {
-                this.gate.Exit();
-                return;
-            }
-        }
-
         while (!this.gate.TryEnter())
         {
             await Task.Yield();
@@ -189,18 +177,6 @@ internal sealed partial class LocalPool
 
     private async ValueTask<QueuedAttempt?> RevalidateWorkerSlotContendedAsync(WorkerGrant worker)
     {
-        SpinWait spinner = default;
-        for (int i = 0; i < 16; i++)
-        {
-            spinner.SpinOnce(-1);
-            if (this.gate.TryEnter())
-            {
-                bool spinPublished = Volatile.Read(ref this.workerReuse!.Window) is not null;
-                this.gate.Exit();
-                return spinPublished ? this.TryReuseSlot(worker) : null;
-            }
-        }
-
         while (!this.gate.TryEnter())
         {
             await Task.Yield();
@@ -845,8 +821,8 @@ internal sealed partial class LocalPool
                 comparer: null,
                 stickiness: 1,
                 bufferCapacity: stripes > 1 ? 8 : 0,
-                deferStripes: false,
-                localityBias: stripes >= 16);
+                deferStripes: stripes > 16,
+                localityBias: false);
 
         internal void ResetIdle()
         {

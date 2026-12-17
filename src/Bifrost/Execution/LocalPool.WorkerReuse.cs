@@ -173,6 +173,8 @@ internal sealed partial class LocalPool
         internal long NextTurn;
 
         internal bool Blocked { get; init; }
+
+        internal int LiveMisses;
     }
 
     private sealed class WorkerReuse
@@ -518,11 +520,9 @@ internal sealed partial class LocalPool
                 {
                     pool.PublishWorkerGrants(reuse);
                     Volatile.Write(ref reuse.Epoch, reuse.Epoch + 1);
-                    if (reuse.Window is not null &&
-                        !pool.stopped && !pool.aborting &&
-                        pool.waitingProducers == 0 &&
-                        pool.guarantees is null &&
-                        pool.active >= pool.concurrencyTarget)
+                    if (reuse.Window is { } publishedWindow &&
+                        pool.CanOpenLiveAdmission() &&
+                        (publishedWindow.SoleLane is not null || publishedWindow.LookupTable is not null))
                     {
                         Volatile.Write(ref reuse.LiveAdmissionOpen, 1);
                     }
@@ -536,6 +536,14 @@ internal sealed partial class LocalPool
             }
         }
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool CanOpenLiveAdmission() =>
+        !this.stopped && !this.aborting &&
+        this.waitingProducers == 0 &&
+        this.guarantees is null &&
+        this.active >= this.concurrencyTarget &&
+        this.pending >= Math.Max(8, this.concurrencyTarget * 2);
 
     // In a multi-key or multi-tenant window, active workers fit under each participating scope's cap.
     // A scope blocked only by that cap joins after the ready ring, where releasing its slot would place it.
@@ -635,7 +643,9 @@ internal sealed partial class LocalPool
         var keys = reuse.KeysBuffer!;
         var lanes = reuse.LanesBuffer!;
         var keyGrants = reuse.GrantsBuffer!;
-        var lookup = reuse.EnsureLookupCapacity(readyCount, out int lookupMask);
+        bool buildLookup = this.CanOpenLiveAdmission();
+        int lookupMask = 0;
+        var lookup = buildLookup ? reuse.EnsureLookupCapacity(readyCount, out lookupMask) : null;
         int index = 0;
         for (var node = tenant.ReadyKeys.First; node is not null; node = node.Next)
         {
@@ -670,7 +680,11 @@ internal sealed partial class LocalPool
             keys[index] = windowKey;
             lanes[index] = lane;
             keyGrants[index] = new() { Budget = lane.Available, BaseKeyPending = windowKey.Count };
-            InsertLookupEntry(lookup, lookupMask, null, windowKey.Name, -1, index);
+            if (lookup is not null)
+            {
+                InsertLookupEntry(lookup, lookupMask, null, windowKey.Name, -1, index);
+            }
+
             ++index;
         }
     }
@@ -734,15 +748,20 @@ internal sealed partial class LocalPool
         }
 
         var keysFinal = reuse.KeysBuffer!;
-        var lookup = reuse.EnsureLookupCapacity(totalKeys, out int lookupMask);
-        for (int t = 0; t < tenantCount; t++)
+        bool buildLookup = this.CanOpenLiveAdmission();
+        int lookupMask = 0;
+        var lookup = buildLookup ? reuse.EnsureLookupCapacity(totalKeys, out lookupMask) : null;
+        if (lookup is not null)
         {
-            string tName = tenants[t].Name;
-            ref readonly var s = ref slices[t];
-            for (int k = 0; k < s.KeyCount; k++)
+            for (int t = 0; t < tenantCount; t++)
             {
-                int kIdx = s.KeyStart + k;
-                InsertLookupEntry(lookup, lookupMask, tName, keysFinal[kIdx].Name, t, kIdx);
+                string tName = tenants[t].Name;
+                ref readonly var s = ref slices[t];
+                for (int k = 0; k < s.KeyCount; k++)
+                {
+                    int kIdx = s.KeyStart + k;
+                    InsertLookupEntry(lookup, lookupMask, tName, keysFinal[kIdx].Name, t, kIdx);
+                }
             }
         }
 
@@ -925,8 +944,8 @@ internal sealed partial class LocalPool
 
         if (window.Tenants is { } tenants)
         {
-            var lookup = window.LookupTable!;
-            if (!TryLookupWindowKey(lookup, window.LookupMask, request.Tenant, fairnessKey, out int tIdx, out int kIdx))
+            if (window.LookupTable is not { } lookup ||
+                !TryLookupWindowKey(lookup, window.LookupMask, request.Tenant, fairnessKey, out int tIdx, out int kIdx))
             {
                 tenant = null!;
                 key = null!;
@@ -1001,8 +1020,9 @@ internal sealed partial class LocalPool
         }
 
         var singleTenant = window.Tenant!;
-        if (!StringComparer.Ordinal.Equals(singleTenant.Name, request.Tenant) ||
-            !TryLookupWindowKey(window.LookupTable!, window.LookupMask, null, fairnessKey, out _, out int singleKeyIdx))
+        if (window.LookupTable is not { } singleLookup ||
+            !StringComparer.Ordinal.Equals(singleTenant.Name, request.Tenant) ||
+            !TryLookupWindowKey(singleLookup, window.LookupMask, null, fairnessKey, out _, out int singleKeyIdx))
         {
             tenant = null!;
             key = null!;
@@ -1192,6 +1212,11 @@ internal sealed partial class LocalPool
             if (!this.TryReserveLiveWindowSlot(window, request, fairnessKey, out var tenant, out var key, out var lane,
                 out int tSliceIdx, out int kGrantIdx, out int upperKeyPending, out bool isBlocked))
             {
+                if (Interlocked.Increment(ref window.LiveMisses) >= 4)
+                {
+                    Volatile.Write(ref reuse.LiveAdmissionOpen, 0);
+                }
+
                 guard.Dispose();
                 preRelay?.Release(preRelayShard);
                 admission = default;
@@ -1310,6 +1335,11 @@ internal sealed partial class LocalPool
             if (!this.TryReserveLiveWindowSlot(window, request, fairnessKey, out var tenant, out var key, out var lane,
                 out int tSliceIdx, out int kGrantIdx, out int upperKeyPending, out bool isBlocked))
             {
+                if (Interlocked.Increment(ref window.LiveMisses) >= 4)
+                {
+                    Volatile.Write(ref reuse.LiveAdmissionOpen, 0);
+                }
+
                 guard.Dispose();
                 preRelay?.Release(preRelayShard);
                 admission = default;
