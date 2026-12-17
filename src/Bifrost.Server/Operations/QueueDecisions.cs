@@ -35,6 +35,7 @@ public sealed partial class OperationsStore
         }
     }
 
+    // The coordinator owns its own atomic receipt. A lost page replays the same decision ID.
     private async Task<(string Result, Guid? Successor)> ApplyMemberAsync(NpgsqlTransaction tx, OperatorQueuePolicy queue, string actor,
         QueueCommandV1 query, Guid batch, Member member, DurableWorkReruns? reruns, CancellationToken token)
     {
@@ -58,7 +59,6 @@ public sealed partial class OperationsStore
                     member.Work, member.Decision, member.Revision, query.Reason!);
                 await row.CloseAsync();
                 if (reruns is null || member.Kind != 4) return ("Unsafe", null);
-                // The coordinator owns its own atomic receipt. A lost page replays the same decision ID.
                 var result = await reruns.IssueAsync(new RemoteJobPrincipal { TenantId = queue.Tenant, ActorId = actor }, decision, token);
                 return result.Status switch
                 {

@@ -24,6 +24,7 @@ public sealed partial class OperationsStore
         }
     }
 
+    // The first page uses one statement snapshot. Later pages filter retained rows using that same snapshot.
     internal async Task<RunSearchPageV1> SearchAsync(string tenant, string actor, RunSearchV1 request, CancellationToken token, bool jobs = false)
     {
         Validate(request);
@@ -40,8 +41,6 @@ public sealed partial class OperationsStore
         var filters = new List<string> { "tenant=$1" };
         if (cursor is null)
         {
-            // The single first-page statement already sees only committed rows in its own snapshot.
-            // The current partial indexes can therefore satisfy the page without a visibility function.
             filters.Add("retired IS NULL");
         }
         else

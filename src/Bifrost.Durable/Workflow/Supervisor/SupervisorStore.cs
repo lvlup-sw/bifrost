@@ -680,6 +680,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     internal const string DefaultFinalFailureReason = "The worker reported a failure that another attempt cannot fix.";
 
     /// <summary>Remembers that a launcher reported the launch's failure as final, so the closure schedules no retry.</summary>
+    /// <remarks>Diagnostics storage and listeners are outside the attempt transaction.</remarks>
     internal async Task<WorkflowSupervisorLaunch?> MarkFailureAsync(
         SupervisedClaim claim, Guid launchId, IsolatedWorkerObservation observation, CancellationToken cancellationToken)
     {
@@ -711,7 +712,6 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             }
             catch (Exception)
             {
-                // Diagnostics storage and listeners are outside the attempt transaction.
             }
         }
 

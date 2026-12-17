@@ -22,6 +22,7 @@ public sealed partial class WorkerLogPolicy
         this.protectedSink = protectedSink;
     }
 
+    // Authorization and observer failures cannot alter the handler outcome.
     internal void Report(ILogger logger, IsolatedWorkerRequest request, bool failed)
     {
         try
@@ -42,7 +43,6 @@ public sealed partial class WorkerLogPolicy
         }
         catch (Exception)
         {
-            // Authorization and observer failures cannot alter the handler outcome.
         }
     }
 

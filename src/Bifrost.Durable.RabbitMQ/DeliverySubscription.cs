@@ -110,6 +110,7 @@ public sealed class DeliverySubscription
         }
     }
 
+    // The callback only copies leased bytes. Each generation has a private mailbox, channel and ack namespace.
     private async Task ConsumeAsync(Func<ProducerDelivery, NpgsqlTransaction, CancellationToken, Task> apply,
         Func<bool> accepting, CancellationToken token)
     {
@@ -118,7 +119,6 @@ public sealed class DeliverySubscription
         await using var channel = await connection.CreateChannelAsync(cancellationToken: token);
         await channel.BasicQosAsync(0, 1, false, token);
         var queue = this.health.Queue;
-        // The callback only copies leased bytes. Each generation has a private mailbox, channel and ack namespace.
         var mailbox = Channel.CreateBounded<(ulong Tag, byte[] Body)>(1);
         var consumer = new AsyncEventingBasicConsumer(channel);
         consumer.ReceivedAsync += (_, message) =>

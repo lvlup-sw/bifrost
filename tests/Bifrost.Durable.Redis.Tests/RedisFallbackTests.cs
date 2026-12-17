@@ -12,6 +12,7 @@ namespace Bifrost.Durable.Redis.Tests;
 
 public sealed class RedisFallbackTests
 {
+    // Suppress publication while the Redis listener stays connected.
     [Test]
     [Property("Consumer", "112")]
     public async Task MissedWakeDoesNotStrandWork()
@@ -61,7 +62,6 @@ public sealed class RedisFallbackTests
         await allocator.SetGenerationAsync(write, "tenant", pool, 1, token);
         var request = new AllocationRequest("tenant", pool, 1, Guid.NewGuid(), pool, "op", "{}"u8.ToArray(), DateTimeOffset.UtcNow.AddMinutes(1));
         await allocator.RecordWorkflowIntentAsync(write, request, pending, 0, limits, cancellationToken: token);
-        // Suppress publication while the Redis listener stays connected.
         await write.CommitAsync(token);
         var start = Stopwatch.GetTimestamp();
         await Assert.That(await run).IsEqualTo(1L);

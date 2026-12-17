@@ -54,11 +54,18 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             AND i.tenant = $1 AND i.scope = $2 AND i.generation < $3
         """;
 
+    // Lock the generation and stage the intent in one round trip. Zero means inserted, since generations are positive.
     private const string InsertIntentSql = """
-        INSERT INTO bifrost_allocation.intent
-            (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline, fairness_key, first_grant_after)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-        ON CONFLICT DO NOTHING
+        WITH owner AS MATERIALIZED (
+            SELECT generation FROM bifrost_allocation.generation WHERE tenant=$1 AND scope=$3 FOR UPDATE
+        ), recorded AS (
+            INSERT INTO bifrost_allocation.intent
+                (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline,
+                 fairness_key, first_grant_after)
+            SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11 FROM owner WHERE generation=$4
+            ON CONFLICT DO NOTHING RETURNING generation
+        )
+        SELECT CASE WHEN EXISTS (SELECT FROM recorded) THEN 0::bigint ELSE generation END FROM owner
         """;
 
     private const string FindIntentSql = """
@@ -440,18 +447,6 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         ArgumentNullException.ThrowIfNull(request);
 
         var fingerprint = Fingerprint(request);
-        var generation = await LockGenerationAsync(transaction, request.Tenant, request.Scope, cancellationToken);
-        if (generation != request.Generation)
-        {
-            var existing = await FindIntentAsync(transaction, request, fingerprint, cancellationToken);
-            if (existing is { } found)
-            {
-                return found.Matches ? IntentStatus.Duplicate : IntentStatus.Conflict;
-            }
-
-            return generation > request.Generation ? IntentStatus.Superseded : IntentStatus.UnknownGeneration;
-        }
-
         await using var command = Command(transaction, InsertIntentSql);
         AddTextParam(command, request.Tenant);
         AddGuidParam(command, request.InvocationId);
@@ -464,14 +459,17 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         AddTimestampParam(command, request.Deadline);
         AddFairnessKey(command, request.FairnessKey);
         AddNullableTimestampParam(command, request.FirstGrantAfter);
-        if (await command.ExecuteNonQueryAsync(cancellationToken) == 1)
+        var generation = await command.ExecuteScalarAsync(cancellationToken) as long?;
+        if (generation == 0)
         {
             await this.ObserveWriteAsync(ExecutionTransaction.Request, request.InvocationId, "intent", cancellationToken);
             return IntentStatus.Recorded;
         }
 
-        var raced = await FindIntentAsync(transaction, request, fingerprint, cancellationToken);
-        return raced is { Matches: true } ? IntentStatus.Duplicate : IntentStatus.Conflict;
+        var existing = await FindIntentAsync(transaction, request, fingerprint, cancellationToken);
+        if (existing is { } found) return found.Matches ? IntentStatus.Duplicate : IntentStatus.Conflict;
+        if (generation == request.Generation) return IntentStatus.Conflict;
+        return generation > request.Generation ? IntentStatus.Superseded : IntentStatus.UnknownGeneration;
     }
 
     /// <summary>Stages a new receipt or recovers the retained receipt for a matching visit.</summary>

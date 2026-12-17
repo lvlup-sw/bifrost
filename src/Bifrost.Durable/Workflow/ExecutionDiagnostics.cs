@@ -48,6 +48,7 @@ public sealed class ExecutionDiagnostics : IDisposable
     }
 
     /// <summary>Records a start without accepting arbitrary dimension keys or run identities.</summary>
+    /// <remarks>A listener is never part of a workflow decision.</remarks>
     public void RecordStart(string service)
     {
         try
@@ -56,11 +57,11 @@ public sealed class ExecutionDiagnostics : IDisposable
         }
         catch (Exception)
         {
-            // A listener is never part of a workflow decision.
         }
     }
 
     /// <summary>Reports a committed failure, suppressing duplicate observations across restarts.</summary>
+    /// <remarks>A failing observer cannot turn a committed failure into another attempt.</remarks>
     public async Task ReportFailureAsync(string tenant, WorkerFailure failure, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(failure);
@@ -74,7 +75,6 @@ public sealed class ExecutionDiagnostics : IDisposable
         }
         catch (Exception)
         {
-            // A failing observer cannot turn a committed failure into another attempt.
         }
     }
 

@@ -7,6 +7,7 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class ProducerTests
 {
+    // Keep publication separate from management queries on the AMQP channel.
     [Test]
     [RequiresBroker]
     [Property("Consumer", "115")]
@@ -32,7 +33,6 @@ public sealed partial class ProducerTests
                 await UntilAsync(() => route.Health.LastDelivery.HasValue, run, token);
                 Volatile.Write(ref accepting, 0);
                 await UntilAsync(() => route.Health.Paused, run, token);
-                // Keep publication separate from management queries on the AMQP channel.
                 await using var publisher = await BrokerAsync();
                 await using var publishing = await publisher.CreateChannelAsync(cancellationToken: token);
                 var paused = clock.Elapsed;
