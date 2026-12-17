@@ -34,8 +34,8 @@ public sealed partial class WorkflowEffectJournal
         }
 
         var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
-        var review = await context.Documents.LoadAsync<WorkflowReconciliationDocument>(
-            WorkflowReconciliationDocument.Key(address.InvocationId, 0), cancellationToken);
+        var review = await Supervisor.SqlSupervisorAndBatchStore.LoadReconciliationCaseAsync(
+            context, WorkflowReconciliationDocument.Key(address.InvocationId, 0), cancellationToken);
         if (visit?.Visit.Intent.Address != address || visit.Visit.Phase != DispatchPhase.AwaitingReview ||
             review?.Address != address || !await HasExpiredUnadmittedIntentAsync(context.Transaction, address, cancellationToken))
         {

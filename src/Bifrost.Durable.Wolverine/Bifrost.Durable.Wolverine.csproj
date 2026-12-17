@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>LevelUp.Bifrost.Durable.Wolverine</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Description>Opt-in Wolverine PostgreSQL transactional outbox, durable inbox deduplication, and queue hosting adapter for Bifrost durable workflows.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WolverineFx.Postgresql" />
+    <PackageReference Include="WolverineFx.RuntimeCompilation" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Bifrost.Durable\Bifrost.Durable.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <NoWarn>$(NoWarn);RS0026;RS0027</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <AdditionalFiles Include="PublicAPI/net10.0/PublicAPI.Shipped.txt" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <AdditionalFiles Include="PublicAPI/net10.0/PublicAPI.Unshipped.txt" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <AdditionalFiles Include="PublicAPI/net11.0/PublicAPI.Shipped.txt" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <AdditionalFiles Include="PublicAPI/net11.0/PublicAPI.Unshipped.txt" Condition="'$(TargetFramework)' == 'net11.0'" />
+  </ItemGroup>
+
+</Project>

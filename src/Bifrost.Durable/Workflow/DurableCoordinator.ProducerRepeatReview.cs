@@ -70,8 +70,7 @@ public sealed partial class DurableCoordinator
                 if (parent.RepeatApproval is { } prior) return prior.Actor == principal.ActorId && prior.Decision == review ? prior : null;
                 if (observed.ActiveGeneration != address.Generation || parent.Visit.Phase != DispatchPhase.AwaitingReview || parent.Visit.CancellationRequested ||
                     observed.CurrentOutcome?.Revision != review.ExpectedRevision || observed.CurrentOutcome.Outcome.Kind != AllocationOutcomeKind.ReviewRequired) return null;
-                var launch = await context.Documents.Query<WorkflowSupervisorLaunch>().Where(item => item.WorkId == review.WorkId)
-                    .OrderByDescending(item => item.Number).FirstOrDefaultAsync(token);
+                var launch = await Supervisor.SqlSupervisorAndBatchStore.FindLatestLaunchByWorkAsync(context, review.WorkId, token);
                 if (launch is not { Phase: SupervisorLaunchPhase.Closed, EffectFreePlan: true, RequiresInferenceEvidence: false, CompensableEffect: null } ||
                     launch.Request.Address != address || parent.EffectTransfer is not null ||
                     await WorkflowEffectJournal.HasVisitEffectCasesAsync(context, address, token)) return null;

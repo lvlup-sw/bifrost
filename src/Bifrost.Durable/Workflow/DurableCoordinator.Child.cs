@@ -50,7 +50,7 @@ public static class DurableChildOutcomeHandler
 
 public sealed partial class DurableCoordinator
 {
-    private const string ChildScopePrefix = "bifrost-child:";
+    internal const string ChildScopePrefix = "bifrost-child:";
 
     /// <summary>Advances only the waiting parent cursor owned by this committed child outcome.</summary>
     public Task<ContinuationDisposition> ResumeChildAsync(
@@ -201,7 +201,7 @@ public sealed partial class DurableCoordinator
         return entry.FirstIntent;
     }
 
-    private static Guid ChildCallId(WorkflowRunIdentity parent, long revision, string node)
+    internal static Guid ChildCallId(WorkflowRunIdentity parent, long revision, string node)
     {
         var identity = FormattableString.Invariant($"bifrost-child-call-v1:{WorkflowRunDocument.Key(parent):N}:{revision}:{node}");
         return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(identity)).AsSpan(0, 16));

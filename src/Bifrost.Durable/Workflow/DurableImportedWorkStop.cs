@@ -131,8 +131,8 @@ internal sealed partial class DurableRemoteJobAdmission
             intent.Executable != binding.Executable || intent.InputSchema != binding.InputSchema || intent.ResultSchema != binding.ResultSchema ||
             intent.AdmissionDeadline != binding.Deadline || binding.Historical.PayloadSha256 != Convert.ToHexStringLower(SHA256.HashData(intent.InputBytes.AsSpan())))
             return false;
-        var last = await context.Documents.Query<WorkflowSupervisorLaunch>().Where(x => x.WorkId == binding.WorkId)
-            .OrderByDescending(x => x.Number).FirstOrDefaultAsync(cancellationToken);
+        var last = await Supervisor.SqlSupervisorAndBatchStore.FindLatestLaunchByWorkAsync(
+            context, binding.WorkId, cancellationToken);
         return (last?.Request.EffectId ?? visit.InheritedEffectId) == binding.EffectId;
     }
 }

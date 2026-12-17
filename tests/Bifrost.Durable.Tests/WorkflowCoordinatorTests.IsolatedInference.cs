@@ -112,8 +112,7 @@ public sealed partial class WorkflowCoordinatorTests
             fixture.Fault.Cut(ExecutionTransaction.Outcome, "outcome-notice");
             await Assert.ThrowsAsync<FixtureFault>(() => fixture.Supervisor.AdvanceAsync(claim));
             await Assert.That(await fixture.FindOutcomeAsync(run.Tenant, workId, 1)).IsNull();
-            using var before = fixture.Documents.QuerySession();
-            await Assert.That(await before.Query<WorkflowInferenceEvidenceDocument>().AnyAsync()).IsFalse();
+            await Assert.That((await SqlSupervisorAndBatchStore.ListInferenceEvidenceAsync(fixture.Documents)).Count).IsZero();
         }
 
         await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
@@ -128,11 +127,10 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(authority.Opened?.KeyVersion).IsEqualTo("fixture-inference-key");
         }
 
-        using var documents = fixture.Documents.QuerySession();
         if (verified)
         {
             await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
-            var recorded = await documents.Query<WorkflowInferenceEvidenceDocument>().SingleAsync();
+            var recorded = (await SqlSupervisorAndBatchStore.ListInferenceEvidenceAsync(fixture.Documents)).Single();
             await Assert.That(recorded.IsolatedLaunchId).IsEqualTo(request.LaunchId);
             await Assert.That(recorded.Provenance.Actor).IsEqualTo(principal.ActorId);
             await Assert.That(recorded.Provenance.Retrieval!.IndexVersion).IsEqualTo("index-v3");
@@ -142,7 +140,7 @@ public sealed partial class WorkflowCoordinatorTests
         else
         {
             await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.ReviewRequired);
-            await Assert.That(await documents.Query<WorkflowInferenceEvidenceDocument>().AnyAsync()).IsFalse();
+            await Assert.That((await SqlSupervisorAndBatchStore.ListInferenceEvidenceAsync(fixture.Documents)).Count).IsZero();
         }
 
         DefaultHttpContext Ingress(RemoteJobPrincipal actor, bool authenticated, bool granted)

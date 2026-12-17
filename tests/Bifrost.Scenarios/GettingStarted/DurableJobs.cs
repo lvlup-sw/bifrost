@@ -33,4 +33,27 @@ internal static class DurableJobs
         });
         #endregion
     }
+
+    internal static void RegisterWithWolverine(
+        HostApplicationBuilder builder,
+        string connectionString,
+        HostActivationCheck coordinator,
+        HostActivationCheck dispatcher,
+        HostActivationCheck worker)
+    {
+        #region durable-wolverine-host
+        builder.UseWolverine(options =>
+        {
+            var schemas = new DurableWorkflowSchemas
+            {
+                Documents = "app_docs",
+                Messages = "app_messages",
+                Queues = "app_queues",
+            };
+
+            options.UseBifrostDurableWorkflow(connectionString, schemas, coordinator, dispatcher, worker);
+            options.UseBifrostWorkflowSupervisor();
+        });
+        #endregion
+    }
 }

@@ -8,7 +8,7 @@ Start with the [application guides](../src/content/docs/guide/index.md) to build
 | --- | --- | --- |
 | Which declarations compile? | [Catalog compiler](../../src/Bifrost.Generators/Services/) and [public declarations](../../src/Bifrost/Services/) | [Plans and routes](../src/content/docs/guide/workflow-routes.md) |
 | Which operation admits work? | [Runtime](../../src/Bifrost/) | [Client and receipt semantics](../src/content/docs/guide/workflow-consumption.md) |
-| How does durable work advance? | [Coordinator](../../src/Bifrost.Durable/Workflow/) and [embedded kernel eligibility](../../src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelService.cs) | [Storage and configuration](../src/content/docs/reference/configuration.md) |
+| How does durable work advance? | [Coordinator](../../src/Bifrost.Durable/Workflow/) and [embedded kernel eligibility](../../src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelService.cs) | [Storage and configuration](../src/content/docs/reference/configuration.md) and [kernel eligibility design](../designs/2026-12-15-expand-workflow-kernel-eligibility.md) |
 | What crosses the process boundary? | [Server](../../src/Bifrost.Server/) and [handler SDK](../../src/Bifrost.Server.Sdk/) | [HTTP/2 deployment](../src/content/docs/guide/server.md) |
 | What survives a restart? | [Schema](../../src/Bifrost.Schema/) | [Run history](../src/content/docs/reference/workflow-history.md) and [recovery](../operations/postgresql-recovery.md) |
 | How do agents access domain data? | [Agents](../../src/Bifrost.Agents/) and [ontology](../../src/Bifrost.Ontology/) | [Selection](../src/content/docs/guide/agents.md) and [object queries](../src/content/docs/reference/ontology/index.md) |

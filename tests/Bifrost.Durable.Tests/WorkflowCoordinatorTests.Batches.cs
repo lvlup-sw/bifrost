@@ -111,13 +111,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(sent.Count).IsEqualTo(4);
         await Assert.That(sent.SelectMany(group => group.Members).Count(member => member.Input == 2)).IsEqualTo(2);
         await Assert.That(sent.Single(group => group.Members.Length == 3).Members.Select(member => member.Input).SequenceEqual([1, 2, 3])).IsTrue();
-        await using var session = fixture.Documents.QuerySession();
-        var groups = await session.Query<WorkflowBatchGroup>().ToListAsync(token);
+        var groups = await SqlSupervisorAndBatchStore.ListBatchGroupsAsync(fixture.Documents, token);
         await Assert.That(groups.Count(group => group.Reason == BatchFlushReason.Age)).IsEqualTo(2);
         await Assert.That(groups.Count(group => group.Reason == BatchFlushReason.Retry)).IsEqualTo(1);
         await Assert.That(groups.All(group => group.Settled)).IsTrue();
-        await Assert.That(await session.Query<WorkflowOperation>().CountAsync(token)).IsEqualTo(4);
-        await Assert.That(await session.Query<WorkflowBatchItem>().CountAsync(token)).IsEqualTo(5);
+        await Assert.That((await SqlSupervisorAndBatchStore.ListOperationsAsync(fixture.Documents, cancellationToken: token)).Count).IsEqualTo(4);
+        await Assert.That(await SqlSupervisorAndBatchStore.CountBatchItemsAsync(fixture.Documents, token)).IsEqualTo(5);
         await VerifyBatchHttpAsync(store, handle, original, token);
         Console.WriteLine($"Verified at {watch.Elapsed}.");
         await Assert.That(sent.Count).IsEqualTo(4);

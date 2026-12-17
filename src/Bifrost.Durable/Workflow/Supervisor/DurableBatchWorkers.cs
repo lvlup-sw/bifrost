@@ -106,16 +106,22 @@ internal sealed partial class SupervisorStore
                     }
                     else if (item.CancelRequested || item.Receipt.AdmissionDeadline <= now)
                     {
-                        context.Documents.Store(item with
-                        {
-                            Pending = false, State = item.CancelRequested ? JobStateV1.Cancelled : JobStateV1.Failed,
-                            Reason = item.CancelRequested ? "cancelled" : "expired",
-                        });
+                        await SqlSupervisorAndBatchStore.StoreBatchItemAsync(
+                            context,
+                            item with
+                            {
+                                Pending = false, State = item.CancelRequested ? JobStateV1.Cancelled : JobStateV1.Failed,
+                                Reason = item.CancelRequested ? "cancelled" : "expired",
+                            },
+                            ct);
                         continue;
                     }
                     else
                     {
-                        context.Documents.Store(item with { State = JobStateV1.Running, Attempts = checked(item.Attempts + 1) });
+                        await SqlSupervisorAndBatchStore.StoreBatchItemAsync(
+                            context,
+                            item with { State = JobStateV1.Running, Attempts = checked(item.Attempts + 1) },
+                            ct);
                     }
 
                     active.Add(new(item.Id, JsonElement.Parse(item.Payload)));
@@ -123,7 +129,10 @@ internal sealed partial class SupervisorStore
 
                 if (started is null)
                 {
-                    context.Documents.Store(group with { Started = [.. active.Select(item => item.Id)] });
+                    await SqlSupervisorAndBatchStore.StoreBatchGroupAsync(
+                        context,
+                        group with { Started = [.. active.Select(item => item.Id)] },
+                        ct);
                     await context.ObserveWriteAsync("batch-execution-started", ct);
                 }
 

@@ -579,12 +579,15 @@ public sealed partial class DurableCoordinator
                 };
                 context.Documents.Insert(terminalDoc);
                 await this.StageTerminalAsync(context, execution, new CursorEntry(cursor, null), terminalDoc, token);
-                context.Documents.Insert(new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service)
-                {
-                    InitialState = req.State.Clone(),
-                    AdmissionVersion = 1,
-                    AdmissionReceipt = terminalReceipt,
-                });
+                await SqlDeliveryAndEmissionStore.InsertDeliveryAsync(
+                    context,
+                    new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service)
+                    {
+                        InitialState = req.State.Clone(),
+                        AdmissionVersion = 1,
+                        AdmissionReceipt = terminalReceipt,
+                    },
+                    token);
                 results[i] = new WorkflowStartResult.Accepted(terminalReceipt, false);
                 continue;
             }
@@ -707,12 +710,15 @@ public sealed partial class DurableCoordinator
                             FirstInvocation = ps.FirstIntent.InvocationId,
                         };
                         context.Documents.Insert(startedRun);
-                        context.Documents.Insert(new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service)
-                        {
-                            InitialState = req.State.Clone(),
-                            AdmissionVersion = 1,
-                            AdmissionReceipt = directReceipt,
-                        });
+                        await SqlDeliveryAndEmissionStore.InsertDeliveryAsync(
+                            context,
+                            new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service)
+                            {
+                                InitialState = req.State.Clone(),
+                                AdmissionVersion = 1,
+                                AdmissionReceipt = directReceipt,
+                            },
+                            token);
                         results[ps.Index] = new WorkflowStartResult.Accepted(directReceipt, false);
                     }
                 }
@@ -814,12 +820,15 @@ public sealed partial class DurableCoordinator
                 };
                 context.Documents.Insert(stagedVisit);
                 context.Documents.Insert(startedRun);
-                context.Documents.Insert(new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service)
-                {
-                    InitialState = req.State.Clone(),
-                    AdmissionVersion = 1,
-                    AdmissionReceipt = pendingReceipt,
-                });
+                await SqlDeliveryAndEmissionStore.InsertDeliveryAsync(
+                    context,
+                    new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service)
+                    {
+                        InitialState = req.State.Clone(),
+                        AdmissionVersion = 1,
+                        AdmissionReceipt = pendingReceipt,
+                    },
+                    token);
                 context.StagePoolWake(pool);
                 results[ps.Index] = new WorkflowStartResult.Accepted(pendingReceipt, false);
             }

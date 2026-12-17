@@ -89,6 +89,21 @@ internal static partial class RecoveryPostgresSnapshot
         CancellationToken cancellationToken)
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        await using (var sqlExists = Command(snapshot, "SELECT to_regclass('bifrost_server.workflow_activation') IS NOT NULL"))
+        {
+            if (await sqlExists.ExecuteScalarAsync(cancellationToken) is true)
+            {
+                await using var sqlCmd = Command(
+                    snapshot,
+                    "SELECT activation_id, canonical_json FROM bifrost_server.workflow_activation");
+                await using var sqlRows = await sqlCmd.ExecuteReaderAsync(cancellationToken);
+                while (await sqlRows.ReadAsync(cancellationToken))
+                {
+                    map[sqlRows.GetString(0)] = sqlRows.GetString(1);
+                }
+            }
+        }
+
         using (var exists = Command(snapshot, "SELECT to_regclass($1) IS NOT NULL"))
         {
             exists.Parameters.AddWithValue($"{quotedSchema}.mt_doc_workflowactivationdocument");
@@ -116,9 +131,20 @@ internal static partial class RecoveryPostgresSnapshot
     {
         const string diagnostic = "terminal-receipt-uncovered";
         var schema = Identifier().IsMatch(documentSchema) ? QuoteIdentifier(documentSchema) : throw new RecoveryAssemblyFailure(diagnostic);
-        using var exists = Command(snapshot, "SELECT to_regclass($1) IS NOT NULL");
-        exists.Parameters.AddWithValue($"{schema}.mt_doc_workflowemissionreceipt");
-        if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
+        bool hasSqlTable;
+        await using (var sqlExists = Command(snapshot, "SELECT to_regclass('bifrost_server.workflow_emission_receipt') IS NOT NULL"))
+        {
+            hasSqlTable = await sqlExists.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
+        bool hasMartenTable;
+        await using (var exists = Command(snapshot, "SELECT to_regclass($1) IS NOT NULL"))
+        {
+            exists.Parameters.AddWithValue($"{schema}.mt_doc_workflowemissionreceipt");
+            hasMartenTable = await exists.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
+        if (!hasSqlTable && !hasMartenTable)
         {
             if (definitions.Any(d => d.Kind == RecoveryReferenceKind.SchemaReader &&
                 d.Component.EndsWith(":coordinatorReaders:" + Services.TerminalEmission.ReceiptSchema, StringComparison.Ordinal)))
@@ -131,7 +157,30 @@ internal static partial class RecoveryPostgresSnapshot
 
         var readers = definitions.Where(d => d.Kind == RecoveryReferenceKind.SchemaReader)
             .Select(d => (d.Scope, d.Component, d.Sha256)).ToHashSet();
-        using var command = Command(snapshot, $"SELECT id, data::text FROM {schema}.mt_doc_workflowemissionreceipt");
+
+        if (hasSqlTable)
+        {
+            await using var sqlCommand = Command(
+                snapshot,
+                "SELECT emission_id, payload::text FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1");
+            sqlCommand.Parameters.AddWithValue(documentSchema);
+            await VerifyEmissionReceiptRowsAsync(sqlCommand, diagnostic, readers, schemas, cancellationToken);
+        }
+
+        if (hasMartenTable)
+        {
+            await using var command = Command(snapshot, $"SELECT id, data::text FROM {schema}.mt_doc_workflowemissionreceipt");
+            await VerifyEmissionReceiptRowsAsync(command, diagnostic, readers, schemas, cancellationToken);
+        }
+    }
+
+    private static async Task VerifyEmissionReceiptRowsAsync(
+        NpgsqlCommand command,
+        string diagnostic,
+        HashSet<(string Scope, string Component, string Sha256)> readers,
+        ImmutableHashSet<string>.Builder schemas,
+        CancellationToken cancellationToken)
+    {
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         while (await rows.ReadAsync(cancellationToken))
         {

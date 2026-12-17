@@ -121,7 +121,7 @@ public sealed partial class WorkflowCoordinatorTests
         var conflict = (WorkflowStartResult<int>.Rejected)await winner.StartAsync(handle, 2, "race", timeout.Token);
         await Assert.That(conflict.Reason).IsEqualTo(JobStartFailure.Conflict);
         await using var query = fixture.Documents.QuerySession();
-        await Assert.That(await query.Query<WorkflowDeliveryDocument>().CountAsync()).IsEqualTo(1);
+        await Assert.That(await SqlDeliveryAndEmissionStore.CountDeliveriesAsync(fixture.Documents)).IsEqualTo(1);
         await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(1);
         await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(1);
     }
@@ -135,8 +135,7 @@ public sealed partial class WorkflowCoordinatorTests
         var client = RunClient(scope.ServiceProvider, Guid.NewGuid().ToString("N"));
         var handle = RunHandle(service);
         var first = (WorkflowStartResult<int>.Accepted)await client.StartAsync(handle, 1, "key");
-        await using var query = fixture.Documents.QuerySession();
-        var saved = await query.Query<WorkflowDeliveryDocument>().SingleAsync();
+        var saved = (await SqlDeliveryAndEmissionStore.ListDeliveriesAsync(fixture.Documents)).Single();
         await Assert.That(saved.AdmissionReceipt).IsEqualTo(first.Receipt);
         foreach (var invalid in new[]
         {
@@ -145,7 +144,7 @@ public sealed partial class WorkflowCoordinatorTests
             saved with { AdmissionReceipt = first.Receipt with { ActivationId = "wrong" } },
         })
         {
-            await StoreDocumentAsync(fixture, invalid);
+            await SqlDeliveryAndEmissionStore.StoreDeliveryAsync(fixture.Documents, invalid);
             var rejected = (WorkflowStartResult<int>.Rejected)await client.StartAsync(handle, 1, "key");
             await Assert.That(rejected.Reason).IsEqualTo(JobStartFailure.Conflict);
             await Assert.That(await fixture.CountIntentsAsync(saved.Run)).IsEqualTo(1L);
@@ -296,13 +295,9 @@ public sealed partial class WorkflowCoordinatorTests
 
         var deliveryId = DurableStandaloneJobStore.DeliveryId(tenant, "workflow",
             new Bifrost.Contracts.JobKeyV1(handle.Service, handle.Workflow, handle.Version), "staged-replay");
-        WorkflowDeliveryDocument deliveryDoc;
-        await using (var query = fixture.Documents.QuerySession())
-        {
-            deliveryDoc = (await query.LoadAsync<WorkflowDeliveryDocument>(deliveryId))!;
-        }
+        var deliveryDoc = (await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(fixture.Documents, deliveryId))!;
 
-        await StoreDocumentAsync(fixture, deliveryDoc with { InitialState = null });
+        await SqlDeliveryAndEmissionStore.StoreDeliveryAsync(fixture.Documents, deliveryDoc with { InitialState = null });
         var runDoc = (await fixture.ReadRunAsync(run))!;
         await StoreDocumentAsync(fixture, runDoc with { InitialState = "42" });
 

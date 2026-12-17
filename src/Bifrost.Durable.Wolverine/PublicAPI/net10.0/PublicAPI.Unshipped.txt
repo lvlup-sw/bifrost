@@ -1,0 +1,19 @@
+#nullable enable
+Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction
+Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction.ConfirmCommitted(Bifrost.Durable.Workflow.DurableMessageEnvelope! incoming) -> void
+Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction.IsValidIncoming(Bifrost.Durable.Workflow.DurableMessageEnvelope! incoming) -> bool
+Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction.KeepAfterHandling.get -> System.TimeSpan
+Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction.MarkHandledAsync(Npgsql.NpgsqlConnection! connection, Npgsql.NpgsqlTransaction! transaction, Bifrost.Durable.Workflow.DurableMessageEnvelope! incoming, System.DateTimeOffset keepUntil, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction.WolverineDurableInboxTransaction(Wolverine.Runtime.IWolverineRuntime! runtime) -> void
+Bifrost.Durable.Wolverine.WolverineDurableServiceCollectionExtensions
+Bifrost.Durable.Wolverine.WolverineTerminalOutboxEmitter
+Bifrost.Durable.Wolverine.WolverineTerminalOutboxEmitter.ConfigureTransportAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Wolverine.WolverineTerminalOutboxEmitter.StageInContextAsync(Bifrost.Durable.Workflow.WorkflowTransactionContext! context, Bifrost.Services.IWorkflowTerminalMessage! message, System.Uri! expectedDestination, System.ReadOnlyMemory<byte> expectedBodyUtf8, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Wolverine.WolverineTerminalOutboxEmitter.StageInTransactionAsync(Npgsql.NpgsqlTransaction! transaction, Bifrost.Services.IWorkflowTerminalMessage! message, System.Uri! expectedDestination, System.ReadOnlyMemory<byte> expectedBodyUtf8, System.Func<System.Threading.Tasks.ValueTask>? observeEnvelopeStaged = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.IOutboxFlushHandle!>!
+Bifrost.Durable.Wolverine.WolverineTerminalOutboxEmitter.ValidateRoute(System.Type! messageType, string! schema) -> System.Uri!
+Bifrost.Durable.Wolverine.WolverineTerminalOutboxEmitter.WolverineTerminalOutboxEmitter(Wolverine.Runtime.IWolverineRuntime! runtime) -> void
+Bifrost.Durable.Wolverine.WolverineTransactionOutbox
+Bifrost.Durable.Wolverine.WolverineTransactionOutbox.EnlistAsync(Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.IDurableOutboxSession!>
+Bifrost.Durable.Wolverine.WolverineTransactionOutbox.WolverineTransactionOutbox(Wolverine.Runtime.IWolverineRuntime! runtime) -> void
+static Bifrost.Durable.Wolverine.WolverineDurableServiceCollectionExtensions.AddBifrostWolverineMessaging(this Wolverine.WolverineOptions! options) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Wolverine.WolverineDurableServiceCollectionExtensions.CreateDurableEnvelope(Wolverine.Envelope! envelope) -> Bifrost.Durable.Workflow.DurableMessageEnvelope!

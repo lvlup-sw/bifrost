@@ -98,7 +98,7 @@ internal static partial class RecoveryPostgresSnapshot
         await VerifyResultReceiptsAsync(snapshot, receipts, cancellationToken);
 
         var registrations = ImmutableArray.CreateBuilder<RecoveryArtifactRegistration>();
-        await ReadSupervisorArtifactsAsync(snapshot, schema, registrations, cancellationToken);
+        await ReadSupervisorArtifactsAsync(snapshot, schema, witness.Enrollment.DocumentSchema, registrations, cancellationToken);
         var coveredSchemas = new HashSet<string>(StringComparer.Ordinal);
         var context = new RecoveryApplicationReferenceContext(witness, snapshot, [.. resultSchemas.Order(StringComparer.Ordinal)]);
         foreach (var domain in witness.Enrollment.ApplicationReferenceDomains.Order(StringComparer.Ordinal))

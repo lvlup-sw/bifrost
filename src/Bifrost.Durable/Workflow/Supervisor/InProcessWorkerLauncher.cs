@@ -250,10 +250,14 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
             return;
         }
 
-        await using var session = this.outputs.LightweightSession();
-        session.Store(new InProcessLaunchOutputDocument(request.LaunchId, request.EffectId, request.ActivationId,
-            request.Executable.ArtifactDigest, output.GetRawText(), request.ExecutionDeadline + RetainedOutput));
-        await session.SaveChangesAsync(CancellationToken.None);
+        await using var conn = this.outputs.Storage.Database.CreateConnection();
+        await conn.OpenAsync(CancellationToken.None);
+        await SqlSupervisorAndBatchStore.StoreLaunchOutputAsync(
+            conn,
+            SqlSupervisorAndBatchStore.SchemaOf(this.outputs),
+            new InProcessLaunchOutputDocument(request.LaunchId, request.EffectId, request.ActivationId,
+                request.Executable.ArtifactDigest, output.GetRawText(), request.ExecutionDeadline + RetainedOutput),
+            CancellationToken.None);
     }
 
     private async Task<CompletedOutput?> RestoreAsync(Guid launchId, CancellationToken cancellationToken)
@@ -263,8 +267,7 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
             return null;
         }
 
-        await using var session = this.outputs.QuerySession();
-        var document = await session.LoadAsync<InProcessLaunchOutputDocument>(launchId, cancellationToken);
+        var document = await SqlSupervisorAndBatchStore.LoadLaunchOutputAsync(this.outputs, launchId, cancellationToken);
         if (document is null || document.ExpiresAt < this.clock.GetUtcNow())
         {
             return null;
@@ -282,9 +285,13 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
         }
 
         Interlocked.Exchange(ref this.nextSweep, (now + SweepInterval).UtcTicks);
-        await using var session = this.outputs.LightweightSession();
-        session.DeleteWhere<InProcessLaunchOutputDocument>(document => document.ExpiresAt < now);
-        await session.SaveChangesAsync(this.disposal.Token);
+        await using var conn = this.outputs.Storage.Database.CreateConnection();
+        await conn.OpenAsync(this.disposal.Token);
+        await SqlSupervisorAndBatchStore.DeleteExpiredLaunchOutputsAsync(
+            conn,
+            SqlSupervisorAndBatchStore.SchemaOf(this.outputs),
+            now,
+            this.disposal.Token);
     }
 
     private void Prune()

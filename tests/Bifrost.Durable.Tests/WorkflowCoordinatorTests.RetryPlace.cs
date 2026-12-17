@@ -244,8 +244,7 @@ public sealed partial class WorkflowCoordinatorTests
         while (true)
         {
             await fixture.Supervisor.AdvanceAsync(claim, ct);
-            await using var session = fixture.Documents.QuerySession();
-            var launch = (await session.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct))!;
+            var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId, ct))!;
             if (launch.Phase == SupervisorLaunchPhase.Closed)
             {
                 return launch;
@@ -257,11 +256,9 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task MakeRetryDueAsync(Fixture fixture, Guid launchId, CancellationToken ct, TimeSpan? ago = null)
     {
-        await using var session = fixture.Documents.LightweightSession();
-        var launch = (await session.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct))!;
+        var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId, ct))!;
         var due = DateTimeOffset.UtcNow + (ago ?? TimeSpan.FromSeconds(-1));
-        session.Store(launch with { RetryAt = due });
-        await session.SaveChangesAsync(ct);
+        await SqlSupervisorAndBatchStore.StoreLaunchAsync(fixture.Documents, launch with { RetryAt = due }, ct);
         await using var command = fixture.Database.CreateCommand(
             "UPDATE bifrost_allocation.intent SET supervisor_retry_at = $3 WHERE tenant = $1 AND work_id = $2");
         command.Parameters.AddWithValue(launch.Request.Address.Tenant);
@@ -270,11 +267,8 @@ public sealed partial class WorkflowCoordinatorTests
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<int> LaunchCountAsync(Fixture fixture, SupervisedClaim claim, CancellationToken ct)
-    {
-        await using var session = fixture.Documents.QuerySession();
-        return await session.Query<WorkflowSupervisorLaunch>().CountAsync(entry => entry.WorkId == claim.WorkId, ct);
-    }
+    private static Task<int> LaunchCountAsync(Fixture fixture, SupervisedClaim claim, CancellationToken ct) =>
+        SqlSupervisorAndBatchStore.CountLaunchesForWorkAsync(fixture.Documents, claim.WorkId, ct);
 
     private static async Task<object?> RetryMarkAsync(Fixture fixture, SupervisedClaim claim, CancellationToken ct)
     {

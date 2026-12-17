@@ -171,6 +171,9 @@ public sealed partial class ServerWorkflowRuntime
         string? nextNode = current.CurrentNode;
         IReadOnlyDictionary<string, int> nextLoops = latestCheckpoint?.LoopIterations ?? new Dictionary<string, int>(StringComparer.Ordinal);
         StagedDispatchIntentV1? nextDispatch = latestCheckpoint?.StagedDispatch;
+        string? rawSleepStagedJson = nextDispatch is null && TryParseStoredSleepTicket(latestCheckpoint?.RawStagedJson, out _, out _)
+            ? latestCheckpoint!.RawStagedJson
+            : null;
         string effectScope = latestCheckpoint?.EffectScope ?? Guid.CreateVersion7().ToString("N");
 
         if (crossDeployment)
@@ -220,6 +223,19 @@ public sealed partial class ServerWorkflowRuntime
             nextNode = evalResult.Continuation.NextNode;
             nextLoops = evalResult.Continuation.LoopIterations;
             nextDispatch = evalResult.Continuation.NextDispatch ?? nextDispatch;
+            if (nextDispatch is null &&
+                !string.IsNullOrWhiteSpace(nextNode) &&
+                evalResult.Continuation.SleepDurationMs is { } migratedSleepMs)
+            {
+                DateTimeOffset now = this.clock.GetUtcNow();
+                TimeSpan dur = TimeSpan.FromMilliseconds(Math.Max(0, migratedSleepMs));
+                DateTimeOffset wakeAt = dur < DateTimeOffset.MaxValue - now ? now + dur : DateTimeOffset.MaxValue;
+                rawSleepStagedJson = SerializeStoredSleepTicket(Guid.CreateVersion7(), wakeAt, dur);
+            }
+            else if (nextDispatch is not null || string.IsNullOrWhiteSpace(nextNode))
+            {
+                rawSleepStagedJson = null;
+            }
         }
 
         var nextStatus = string.IsNullOrWhiteSpace(nextNode)
@@ -232,7 +248,14 @@ public sealed partial class ServerWorkflowRuntime
         int newRevision = current.Revision + 1;
         string stateJson = JsonSerializer.Serialize(nextState, WireOptions);
         string loopsJson = JsonSerializer.Serialize(nextLoops, WireOptions);
-        string? stagedJson = nextDispatch is not null ? JsonSerializer.Serialize(nextDispatch, WireOptions) : null;
+        string? stagedJson = nextDispatch is not null
+            ? JsonSerializer.Serialize(nextDispatch, WireOptions)
+            : rawSleepStagedJson;
+        Guid resumedSleepCursorId = Guid.Empty;
+        DateTimeOffset resumedSleepWakeAt = default;
+        bool hasResumedSleepTicket = nextDispatch is null &&
+            !string.IsNullOrWhiteSpace(nextNode) &&
+            TryParseStoredSleepTicket(rawSleepStagedJson, out resumedSleepCursorId, out resumedSleepWakeAt);
 
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
@@ -295,7 +318,22 @@ public sealed partial class ServerWorkflowRuntime
                 stateJson,
                 loopsJson,
                 nextDispatch,
-                cancellationToken);
+                cancellationToken,
+                rawStagedJsonOverride: rawSleepStagedJson);
+
+            if (hasResumedSleepTicket)
+            {
+                await UpsertSleepQueueRowInTransactionAsync(
+                    tx,
+                    this.options.DefaultPool,
+                    tenant,
+                    workflowName,
+                    workflowVersion,
+                    scope,
+                    resumedSleepCursorId,
+                    resumedSleepWakeAt,
+                    cancellationToken);
+            }
 
             await RecordOperatorEventAsync(
                 tx,
@@ -334,6 +372,11 @@ public sealed partial class ServerWorkflowRuntime
                 nextDispatch,
                 cancellationToken,
                 hydratePriorMemos: true);
+        }
+        else if (hasResumedSleepTicket)
+        {
+            this.kernel.RecordTimedWaitParked();
+            this.ArmLocalWakeTimer(resumedSleepWakeAt, notifyPeers: true);
         }
         else if (nextStatus == ServerWorkflowRunStatus.Waiting)
         {
@@ -823,7 +866,7 @@ public sealed partial class ServerWorkflowRuntime
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(checkpoint.LoopsJson!, WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
         var staged = checkpoint.StagedJson is { } json ? DeserializeStoredStagedDispatch(json) : null;
-        return new StoredCheckpoint(checkpoint.Revision, checkpoint.EffectScope, state, loops, staged);
+        return new StoredCheckpoint(checkpoint.Revision, checkpoint.EffectScope, state, loops, staged, checkpoint.StagedJson);
     }
 
     private async ValueTask<(LeaseFenceStatus Status, ServerWorkflowSnapshot? Snapshot)> CompleteAwakeableCoreAsync(
@@ -885,5 +928,6 @@ public sealed partial class ServerWorkflowRuntime
         string EffectScope,
         StateEnvelopeV1 State,
         IReadOnlyDictionary<string, int> LoopIterations,
-        StagedDispatchIntentV1? StagedDispatch);
+        StagedDispatchIntentV1? StagedDispatch,
+        string? RawStagedJson = null);
 }

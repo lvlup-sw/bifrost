@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Kernel;
 using Npgsql;
 
 namespace Bifrost.Server;
@@ -459,8 +460,14 @@ public sealed partial class ServerWorkflowRuntime
     {
         cancellationToken.ThrowIfCancellationRequested();
         int effectivePageSize = Math.Max(1, pageSize);
+        bool explicitSweep = !cancellationToken.CanBeCanceled;
+        if (explicitSweep || this.kernel.HasPotentialQueuedWaiters)
+        {
+            await this.DrainDueTimedWaitsAsync(cancellationToken, refreshHorizon: true);
+        }
+
         await this.RecoverKernelLeasesAsync(cancellationToken, effectivePageSize);
-        if (this.kernel.QueueDeniedStarts)
+        if (this.kernel.QueueDeniedStarts || this.kernel.HasPotentialQueuedWaiters)
         {
             await this.DrainQueuedKernelRunsAsync(cancellationToken);
         }
@@ -470,7 +477,6 @@ public sealed partial class ServerWorkflowRuntime
         TimeSpan checkpointGrace = TimeSpan.FromMilliseconds(Math.Clamp(this.options.StepLeaseDuration.TotalMilliseconds, 250.0, 2000.0));
         string[] pools = [.. this.kernel.GetRegisteredPools()];
 
-        bool explicitSweep = !cancellationToken.CanBeCanceled;
         var wakeNotifier = PostgresWakeNotifier.SharedFor(this.dataSource);
         long currentNonFusedEpoch = Volatile.Read(ref this.nonFusedCheckpointWriteEpoch)
             + this.kernel.NonFusedCheckpointWriteCount
@@ -739,6 +745,7 @@ public sealed partial class ServerWorkflowRuntime
                 this.allocationLimits,
                 claimLimit,
                 cancellationToken);
+            this.kernel.RecordQueuedStartsClaimed(claimed.Count);
             foreach (var step in claimed)
             {
                 step.Grant.ResidentPayload = this.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: false);
@@ -761,6 +768,404 @@ public sealed partial class ServerWorkflowRuntime
                 this.dispatcher.ReleaseReservedDirectSlots(reservedRunToken, unused);
             }
         }
+    }
+
+    internal async Task DrainDueTimedWaitsAsync(CancellationToken cancellationToken, bool refreshHorizon = true)
+    {
+        if (Volatile.Read(ref this.timersDisposed) || cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!await this.timedSweepGate.WaitAsync(0, cancellationToken))
+            {
+                Interlocked.Exchange(ref this.pendingTimedResweep, 1);
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        try
+        {
+            if (Volatile.Read(ref this.timersDisposed) || cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            do
+            {
+                Interlocked.Exchange(ref this.pendingTimedResweep, 0);
+                await this.DrainDueSleepsCoreAsync(cancellationToken);
+                if (this.kernel.QueueDeniedStarts || this.kernel.HasPotentialQueuedWaiters)
+                {
+                    await this.DrainQueuedKernelRunsAsync(cancellationToken);
+                }
+
+                if (refreshHorizon && !Volatile.Read(ref this.timersDisposed))
+                {
+                    await this.RefreshServerTimedWakeHorizonAsync(cancellationToken);
+                }
+            }
+            while (Volatile.Read(ref this.pendingTimedResweep) != 0 &&
+                   !Volatile.Read(ref this.timersDisposed) &&
+                   !cancellationToken.IsCancellationRequested);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (ObjectDisposedException) when (Volatile.Read(ref this.timersDisposed))
+        {
+        }
+        finally
+        {
+            this.timedSweepGate.Release();
+        }
+    }
+
+    private async Task DrainDueSleepsCoreAsync(CancellationToken cancellationToken)
+    {
+        bool kernelQueueCompatible = this.allocationLimits.RelaxedPriority is null && this.allocationLimits.FairnessKey is null;
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            var dueWaits = await this.kernel.ClaimDueWaitsAsync(this.options.DefaultPool, 64, cancellationToken);
+            if (dueWaits.Count == 0)
+            {
+                break;
+            }
+
+            for (int i = 0; i < dueWaits.Count; i++)
+            {
+                var due = dueWaits[i];
+                var state = DeserializeStoredStateEnvelope(due.StateJson);
+                if (state is null)
+                {
+                    continue;
+                }
+
+                if (due.QueueKind == WorkflowKernel.QueueKindApprovalTimeout)
+                {
+                    bool markedTimedOut = await this.TryMarkServerApprovalTimedOutAsync(due, cancellationToken);
+                    if (!markedTimedOut)
+                    {
+                        continue;
+                    }
+                }
+                else if (due.QueueKind == WorkflowKernel.QueueKindSignalTimeout)
+                {
+                    bool markedSigTimedOut = await this.TryMarkServerSignalTimedOutAsync(due, cancellationToken);
+                    if (!markedSigTimedOut)
+                    {
+                        continue;
+                    }
+                }
+
+                var evalKind = due.QueueKind switch
+                {
+                    WorkflowKernel.QueueKindSignalTimeout => BindingEvaluateKindV1.SignalTimedOut,
+                    WorkflowKernel.QueueKindApprovalTimeout => BindingEvaluateKindV1.ApprovalDecided,
+                    _ => BindingEvaluateKindV1.SleepWake,
+                };
+                object[] evalArgs = due.QueueKind == WorkflowKernel.QueueKindApprovalTimeout
+                    ? [JsonSerializer.SerializeToElement(new { outcome = "TimedOut" }, WireOptions)]
+                    : [];
+
+                var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(due.LoopsJson, WireOptions)
+                    ?? new Dictionary<string, int>(StringComparer.Ordinal);
+                var evaluated = await this.remoteBindings.EvaluateItemAsync(
+                    due.Tenant,
+                    due.Run.DeploymentId,
+                    due.Run.GraphDigest,
+                    new BindingEvaluateItemV1
+                    {
+                        ItemId = Guid.CreateVersion7().ToString("N"),
+                        EvaluateKind = evalKind,
+                        WorkflowName = due.Run.WorkflowName,
+                        WorkflowVersion = due.Run.WorkflowVersion,
+                        CurrentNode = due.CurrentNode,
+                        ExpectedRunRevision = due.Revision,
+                        CurrentState = state,
+                        Arguments = evalArgs,
+                        LoopIterations = loops,
+                        EvaluatedAtUtc = this.clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture),
+                    },
+                    cancellationToken);
+                if (!evaluated.Succeeded || evaluated.Continuation is null)
+                {
+                    continue;
+                }
+
+                var cont = evaluated.Continuation;
+                if (!this.TryPrepareStateEnvelope(cont.NextState, out var validated, out _))
+                {
+                    continue;
+                }
+
+                var transition = new ServerTransition(this, cont, validated);
+                if (transition.HasDispatch && transition.NextNode is not null)
+                {
+                    bool canUseKernelQueue = transition.CanDirect && !this.AdmitThroughAllocatorOnly && kernelQueueCompatible;
+                    object? reservedToken = null;
+                    int reserved = 0;
+                    if (canUseKernelQueue && this.dispatcher.AvailableDirectSlots > 0)
+                    {
+                        reserved = this.dispatcher.TryReserveDirectSlots(1, out reservedToken);
+                    }
+
+                    bool allowDirect = canUseKernelQueue && (reserved > 0 || this.dispatcher.AvailableDirectSlots < 0);
+                    Guid workId = Guid.CreateVersion7();
+                    Guid leaseId = Guid.CreateVersion7();
+                    Guid effectId = Guid.CreateVersion7();
+                    string effectScope = effectId.ToString("N");
+                    Guid invocationId = Guid.CreateVersion7();
+                    bool usedReservedSlot = false;
+                    try
+                    {
+                        var outcome = await this.kernel.AdvanceWaitingRunAsync(
+                            due.Tenant,
+                            due.Run,
+                            due.Revision,
+                            transition.Status,
+                            transition.NextNode,
+                            effectScope,
+                            transition.StateJson,
+                            transition.LoopsJson,
+                            transition.StagedJson,
+                            this.options.DefaultPool,
+                            invocationId,
+                            wakeAtUtc: null,
+                            canDirect: canUseKernelQueue,
+                            allowDirectLease: allowDirect,
+                            workId,
+                            leaseId,
+                            this.pendingLimits,
+                            this.allocationLimits,
+                            cancellationToken);
+                        if (outcome.Applied)
+                        {
+                            if (outcome.Admitted && outcome.TakenAt is { } takenAt && outcome.ExpiresAt is { } expiresAt)
+                            {
+                                var payload = transition.CreatePayload(due.Run, due.Revision + 1, invocationId, effectId, effectScope);
+                                var lease = new AllocationLease(
+                                    workId,
+                                    leaseId,
+                                    expiresAt,
+                                    SerializeCarrierStubPayload(due.Run.WorkflowName, due.Run.WorkflowVersion));
+                                var grant = new AllocatedWorkGrant(due.Tenant, invocationId, workId, takenAt, lease)
+                                {
+                                    ResidentPayload = payload,
+                                    KernelLease = true,
+                                };
+                                if (reserved > 0 && reservedToken is not null)
+                                {
+                                    usedReservedSlot = true;
+                                    _ = this.dispatcher.TryDispatchReservedDirectGrant(reservedToken, grant);
+                                }
+                                else
+                                {
+                                    this.StartRecoveredGrantTask(leaseId, grant, leaseId, cancellationToken);
+                                }
+                            }
+                            else if (!canUseKernelQueue)
+                            {
+                                await this.EnqueueWorkflowDispatchAsync(
+                                    due.Tenant,
+                                    due.Run.WorkflowName,
+                                    due.Run.WorkflowVersion,
+                                    due.Run.Scope,
+                                    due.Run.DeploymentId,
+                                    due.Run.GraphDigest,
+                                    due.Run.Generation,
+                                    due.Revision + 1,
+                                    transition.NextNode,
+                                    effectScope,
+                                    cont.NextState,
+                                    cont.LoopIterations,
+                                    cont.NextDispatch!,
+                                    cancellationToken);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (reserved > 0 && !usedReservedSlot && reservedToken is not null)
+                        {
+                            this.dispatcher.ReleaseReservedDirectSlots(reservedToken, reserved);
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (transition.WakeAtUtc is { } nextWakeAt && transition.NextNode is not null)
+                {
+                    Guid nextSleepCursorId = transition.PreparedInvocationId ?? Guid.CreateVersion7();
+                    string nextEffectScope = Guid.CreateVersion7().ToString("N");
+                    _ = await this.kernel.AdvanceWaitingRunAsync(
+                        due.Tenant,
+                        due.Run,
+                        due.Revision,
+                        "Waiting",
+                        transition.NextNode,
+                        nextEffectScope,
+                        transition.StateJson,
+                        transition.LoopsJson,
+                        transition.StagedJson,
+                        this.options.DefaultPool,
+                        nextSleepCursorId,
+                        nextWakeAt,
+                        canDirect: false,
+                        allowDirectLease: false,
+                        Guid.Empty,
+                        Guid.Empty,
+                        this.pendingLimits,
+                        this.allocationLimits,
+                        cancellationToken);
+                    continue;
+                }
+
+                if (transition.NextNode is not null)
+                {
+                    var waitingOutcome = await this.kernel.AdvanceWaitingRunAsync(
+                        due.Tenant,
+                        due.Run,
+                        due.Revision,
+                        transition.Status,
+                        transition.NextNode,
+                        Guid.CreateVersion7().ToString("N"),
+                        transition.StateJson,
+                        transition.LoopsJson,
+                        stagedJson: string.Empty,
+                        this.options.DefaultPool,
+                        Guid.Empty,
+                        wakeAtUtc: null,
+                        canDirect: false,
+                        allowDirectLease: false,
+                        Guid.Empty,
+                        Guid.Empty,
+                        this.pendingLimits,
+                        this.allocationLimits,
+                        cancellationToken);
+                    if (waitingOutcome.Applied && string.Equals(transition.Status, "Waiting", StringComparison.Ordinal))
+                    {
+                        await this.EnsureServerWaitCursorRegisteredAsync(
+                            due.Tenant,
+                            due.Run.WorkflowName,
+                            due.Run.WorkflowVersion,
+                            due.Run.Scope,
+                            due.Run.DeploymentId,
+                            due.Run.Generation,
+                            due.Revision + 1,
+                            transition.NextNode,
+                            cancellationToken);
+                        _ = await this.DrainBufferedSignalsAsync(
+                            due.Tenant,
+                            due.Run.WorkflowName,
+                            due.Run.WorkflowVersion,
+                            due.Run.Scope,
+                            cancellationToken);
+                    }
+
+                    continue;
+                }
+
+                var terminalOutcome = await this.kernel.AdvanceWaitingRunAsync(
+                    due.Tenant,
+                    due.Run,
+                    due.Revision,
+                    transition.Status,
+                    nextNode: null,
+                    effectScope: null,
+                    transition.StateJson,
+                    transition.LoopsJson,
+                    stagedJson: null,
+                    this.options.DefaultPool,
+                    Guid.Empty,
+                    wakeAtUtc: null,
+                    canDirect: false,
+                    allowDirectLease: false,
+                    Guid.Empty,
+                    Guid.Empty,
+                    this.pendingLimits,
+                    this.allocationLimits,
+                    cancellationToken);
+                if (terminalOutcome.Applied && transition.IsSettled)
+                {
+                    this.PulseAttachWaiters(due.Tenant, due.Run.WorkflowName, due.Run.WorkflowVersion, due.Run.Scope);
+                }
+            }
+
+            if (dueWaits.Count < 64)
+            {
+                break;
+            }
+        }
+    }
+
+    private async Task<bool> TryMarkServerApprovalTimedOutAsync(
+        WorkflowKernel.DueSleepCursor due,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            "SELECT o_status FROM bifrost_server.decide_approval_v1($1, $2, $3, $4, $5, $6, 'TimedOut', NULL, NULL, ARRAY[]::text[], NULL, false)",
+            conn,
+            tx);
+        cmd.Parameters.AddWithValue(due.CursorId);
+        cmd.Parameters.AddWithValue(due.Tenant);
+        cmd.Parameters.AddWithValue(due.Run.WorkflowName);
+        cmd.Parameters.AddWithValue(due.Run.WorkflowVersion);
+        cmd.Parameters.AddWithValue(due.Run.Scope);
+        cmd.Parameters.AddWithValue(due.Run.Generation);
+        short status = Convert.ToInt16(await cmd.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+        if (status == 1)
+        {
+            await tx.CommitAsync(cancellationToken);
+            return true;
+        }
+
+        await tx.RollbackAsync(cancellationToken);
+        return false;
+    }
+
+    private async Task<bool> TryMarkServerSignalTimedOutAsync(
+        WorkflowKernel.DueSleepCursor due,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            """
+            UPDATE bifrost_server.workflow_signal_cursor
+            SET status = 'TimedOut',
+                resolved_at = clock_timestamp()
+            WHERE cursor_id = $1
+              AND status = 'Pending'
+              AND timeout_at IS NOT NULL
+              AND clock_timestamp() >= timeout_at
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(due.CursorId);
+        return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    private async Task RefreshServerTimedWakeHorizonAsync(CancellationToken cancellationToken)
+    {
+        var earliest = await this.kernel.ReadEarliestDueWakeAsync(this.options.DefaultPool, cancellationToken);
+        if (earliest is not { } dueAt)
+        {
+            this.kernel.ClearPotentialTimedWaits();
+            return;
+        }
+
+        this.kernel.RecordTimedWaitParked();
+        DateTimeOffset now = this.clock.GetUtcNow();
+        DateTimeOffset target = dueAt <= now ? now + TimeSpan.FromMilliseconds(15) : dueAt;
+        this.ArmLocalWakeTimer(target, notifyPeers: false);
     }
 
     private void StartRecoveredGrantTask(

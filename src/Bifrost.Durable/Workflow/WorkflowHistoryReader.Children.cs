@@ -24,7 +24,19 @@ public sealed partial class WorkflowHistoryReader
         await using var session = documents.LightweightSession(IsolationLevel.RepeatableRead);
         await session.BeginTransactionAsync(cancellationToken);
         var run = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(parent), cancellationToken);
-        if (run?.Run != parent) return null;
+        if (run is null)
+        {
+            await using var conn = documents.Storage.Database.CreateConnection();
+            await conn.OpenAsync(cancellationToken);
+            return await EmbeddedWorkflowKernelStore.TryReadKernelChildSelectionAsync(
+                conn,
+                documents.Options.DatabaseSchemaName,
+                parent,
+                occurrence,
+                cancellationToken);
+        }
+
+        if (run.Run != parent) return null;
         if (occurrence is null && session.Connection is { } connection)
         {
             run = await WorkflowActivationStore.OverlayRunCursorOnConnectionAsync(
