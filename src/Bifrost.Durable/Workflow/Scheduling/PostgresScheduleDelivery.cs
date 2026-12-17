@@ -21,8 +21,18 @@ namespace Bifrost.Durable.Workflow.Scheduling;
 /// <summary>A typed, named projection for a compiled occurrence.</summary>
 public sealed class ScheduleProjection
 {
-    private ScheduleProjection(string id, string output, Func<ScheduleOccurrence, JsonElement> project) =>
+    private readonly Func<string, JsonElement> parse;
+
+    private ScheduleProjection(string id, string output, Func<ScheduleOccurrence, JsonElement> project, Func<string, JsonElement> parse)
+    {
+        this.parse = parse;
         (this.Id, this.Output, this.Project) = (id, output, project);
+    }
+
+    internal string Normalize(string json) => this.parse(json).GetRawText();
+
+    internal JsonElement Materialize(WorkflowOccurrence occurrence) => occurrence.RuntimeInput is { } input
+        ? this.parse(input) : this.Project(occurrence.Projection);
 
     internal string Id { get; }
 
@@ -39,7 +49,8 @@ public sealed class ScheduleProjection
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(serializer);
         ArgumentNullException.ThrowIfNull(project);
-        return new(id, output.Id, occurrence => JsonSerializer.SerializeToElement(project(occurrence), serializer));
+        return new(id, output.Id, occurrence => JsonSerializer.SerializeToElement(project(occurrence), serializer),
+            json => JsonSerializer.SerializeToElement(JsonSerializer.Deserialize(json, serializer)!, serializer));
     }
 }
 
@@ -150,7 +161,7 @@ public sealed class PostgresScheduleBindings
 
         if (journal.VisitIssuer is not null)
             return await journal.AdmitBoundAsync(claim, route, default, null, now, retryDelay, cancellationToken, binding);
-        var input = binding.Projection.Project(occurrence.Projection);
+        var input = binding.Projection.Materialize(occurrence);
         var key = route.Limits.FairnessKey is null ? null :
             this.Routes.ProjectFairnessKey(occurrence.GraphDigest, occurrence.Job, Encoding.UTF8.GetBytes(input.GetRawText()));
         return await journal.AdmitBoundAsync(claim, route, input, key, now, retryDelay, cancellationToken);
@@ -165,12 +176,22 @@ public sealed class PostgresScheduleBindings
     /// </remarks>
     internal Binding? Resolve(WorkflowOccurrence occurrence) =>
         this.Service == occurrence.Scope.Service && this.GraphDigest == occurrence.GraphDigest &&
-        this.bindings is not null && this.bindings.TryGetValue(occurrence.Scope.Key, out var binding) &&
+        this.bindings is not null && this.bindings.TryGetValue(occurrence.RuntimeTemplate ?? occurrence.Scope.Key, out var binding) &&
         binding.Schedule.Job == occurrence.Job && binding.Schedule.Generation <= occurrence.Generation &&
         binding.Schedule.Input is { } expected && expected.Id == occurrence.Input.Id &&
         expected.OutputSchema == occurrence.Input.OutputSchema &&
         expected.InputSchemas.SequenceEqual(occurrence.Input.InputSchemas, StringComparer.Ordinal)
             ? binding : null;
+
+    internal Binding RuntimeBinding(string template, string key)
+    {
+        if (this.bindings is null || !this.bindings.TryGetValue(template, out var binding) || this.bindings.ContainsKey(key))
+        {
+            throw new ArgumentException("Select an approved template and a distinct runtime instance key.", nameof(template));
+        }
+
+        return binding;
+    }
 
     private static InvalidOperationException Unbound() => new(
         "These schedule bindings take their routes from DurableDispatchRoutes. Register them with AddBifrostPostgresScheduleDelivery.");

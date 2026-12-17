@@ -79,7 +79,9 @@ public sealed partial class PostgresAllocatorTests
     /// eligible rows behind it, in position order, without first sorting the backlog.
     /// </remarks>
     [Test]
-    public async Task FifoClaimPassesAHeadOfRowsThatAreNotYetDue()
+    public Task FifoClaimPassesAHeadOfRowsThatAreNotYetDue() => this.AssertEligibleFifoAsync();
+
+    internal async Task AssertEligibleFifoAsync()
     {
         await using var dataSource = await this.StartAsync();
         await using var connection = await dataSource.OpenConnectionAsync();

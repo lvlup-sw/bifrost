@@ -107,7 +107,7 @@ public sealed partial class DurableCoordinator
                 var intent = projected ?? Prepare(execution, run, cursor, id);
                 if (intent is not null)
                 {
-                    await this.StoreIntentAsync(context, execution, intent, recordedAt, cancellationToken);
+                    await this.StoreIntentAsync(context, execution, intent, recordedAt, cancellationToken, continuation: revision > 1);
                 }
 
                 if (execution.Table.Nodes[node] is { Kind: NodeKind.Approval } approval)
@@ -116,7 +116,7 @@ public sealed partial class DurableCoordinator
                 }
                 else if (execution.Table.Nodes[node] is { Kind: NodeKind.Sleep } sleep)
                 {
-                    await StageSleepAsync(context, execution, run, id, sleep, cursor.State, cancellationToken);
+                    await StageSleepAsync(context, execution, run, id, sleep, cursor.State, revision, cancellationToken);
                 }
 
                 return new CursorEntry(cursor, id, intent, intent, armTerminals.ToImmutable());
@@ -163,6 +163,8 @@ public sealed partial class DurableCoordinator
             {
                 var pair = intents[index];
                 visits[index] = routes.CreateVisit(pair.Intent, pair.Arm, workClass: execution.WorkClass);
+                if (revision > 1 && visits[index].Route.Limits.ContinuationBurst > 0)
+                    visits[index] = visits[index] with { IsContinuation = true };
             }
 
             var reservation = (await this.ReservePendingBatchAsync(context, visits, recovering: false, cancellationToken)).Status;

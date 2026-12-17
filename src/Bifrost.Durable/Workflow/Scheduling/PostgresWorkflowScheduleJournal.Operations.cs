@@ -129,7 +129,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         }
 
         var occurrence = ScheduleOccurrenceCalculator.ManualOccurrence(current, requestId, now);
-        if (await RecordOccurrencesAsync(connection, transaction, [occurrence], occurrence.NominalAt, true, available,
+        if (await this.RecordOccurrencesAsync(connection, transaction, current, [occurrence], occurrence.NominalAt, true, available,
                 cancellationToken) != 1)
         {
             throw new InvalidOperationException("The locked schedule did not record the manual occurrence.");
@@ -211,6 +211,15 @@ public sealed partial class PostgresWorkflowScheduleJournal
         Json(update, JsonSerializer.Serialize(state, ScheduleJsonContext.Default.WorkflowScheduleState));
         Timestamp(update, state.Wake?.DueAt);
         await update.ExecuteNonQueryAsync(cancellationToken);
+        if (state.Lifecycle == ScheduleLifecycle.Removed)
+        {
+            await using var discard = new NpgsqlCommand("""
+                UPDATE bifrost_schedule.occurrence SET disposition=3, reason='CalendarRemoved'
+                WHERE service=$1 AND tenant=$2 AND schedule_key=$3 AND disposition=0 AND reason='OverlapPending'
+                """, connection, transaction);
+            BindScope(discard, state.Schedule.Scope);
+            await discard.ExecuteNonQueryAsync(cancellationToken);
+        }
     }
 
     private static async Task<WorkflowOccurrenceReceipt?> ReadOccurrenceAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,

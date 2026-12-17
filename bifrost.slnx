@@ -20,6 +20,7 @@
     <Project Path="samples/Bifrost.ManagedWork/Bifrost.ManagedWork.csproj" />
     <Project Path="samples/Bifrost.RelaxedDispatch/Bifrost.RelaxedDispatch.csproj" />
     <Project Path="samples/Bifrost.RuntimeParity/Bifrost.RuntimeParity.csproj" />
+    <Project Path="samples/Bifrost.IncidentMcp/Bifrost.IncidentMcp.csproj" />
     <Project Path="samples/Bifrost.SleepAndSignals/Bifrost.SleepAndSignals.csproj" />
     <Project Path="samples/Bifrost.Wolverine/Bifrost.Wolverine.csproj" />
     <Project Path="samples/Bifrost.PrAssurance.AppHost/PrAssurance.AppHost.csproj" />
@@ -58,6 +59,8 @@
   <Project Path="src/Bifrost.Contracts.Codegen/Bifrost.Contracts.Codegen.csproj" />
   <Project Path="src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
   <Project Path="src/Bifrost.Durable/Bifrost.Durable.csproj" />
+  <Project Path="src/Bifrost.Durable.EntityFrameworkCore/Bifrost.Durable.EntityFrameworkCore.csproj" />
+  <Project Path="src/Bifrost.Durable.RabbitMQ/Bifrost.Durable.RabbitMQ.csproj" />
   <Project Path="src/Bifrost.Durable.Redis/Bifrost.Durable.Redis.csproj" />
   <Project Path="src/Bifrost.Generators/Bifrost.Generators.csproj" />
   <Project Path="src/Bifrost.Infrastructure/Bifrost.Infrastructure.csproj" />

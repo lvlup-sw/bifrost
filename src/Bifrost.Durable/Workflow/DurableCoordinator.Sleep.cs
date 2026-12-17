@@ -22,6 +22,9 @@ public enum DurableSleepOutcome
 {
     /// <summary>The scheduled wake deadline elapsed and advanced the workflow.</summary>
     Completed,
+
+    /// <summary>The inherited execution deadline passed before the coordinator could resume.</summary>
+    Expired,
 }
 
 /// <summary>The persisted wake deadline and completion receipt for one durable sleep cursor.</summary>
@@ -123,6 +126,23 @@ public sealed partial class DurableCoordinator
                 {
                     await ScheduleReplacementSleepWakeAsync(context, ticket, ticket.WakeAt, ct);
                     return new(null);
+                }
+
+                if (now >= execution.Inputs.ExecutionDeadline)
+                {
+                    ticket = ticket with { Outcome = DurableSleepOutcome.Expired, CompletedAt = now };
+                    var expired = document with
+                    {
+                        NextNode = null,
+                        CursorId = null,
+                        Revision = checked(document.Revision + 1),
+                        TerminalOutcome = EdgeKind.Failure,
+                    };
+                    context.Record(run, "SleepExpired", ticket.Node, now, cursorId);
+                    context.Documents.Store(ticket);
+                    context.Documents.Store(expired);
+                    await StoreTerminalChildAsync(context, expired, now, ct);
+                    return new(ticket);
                 }
 
                 context.Record(run, "SleepCompleted", ticket.Node, now, cursorId);
@@ -232,6 +252,7 @@ public sealed partial class DurableCoordinator
         await context.ObserveWriteAsync("sleep-retry", cancellationToken);
     }
 
+    // A later transition cannot roll back already committed work. Wake only to expire the cursor.
     private static async Task StageSleepAsync(
         WorkflowTransactionContext context,
         CoordinatorExecution execution,
@@ -239,6 +260,7 @@ public sealed partial class DurableCoordinator
         Guid cursorId,
         NodeDefinition node,
         JsonElement state,
+        long revision,
         CancellationToken cancellationToken)
     {
         var now = await DatabaseNowAsync(context, cancellationToken);
@@ -249,6 +271,14 @@ public sealed partial class DurableCoordinator
         }
 
         DateTimeOffset wakeAt = duration < DateTimeOffset.MaxValue - now ? now + duration : DateTimeOffset.MaxValue;
+        if (execution.Inputs.ExecutionDeadline is { } cutoff && wakeAt >= cutoff)
+        {
+            if (revision == 1 && !run.Scope.StartsWith(ChildScopePrefix, StringComparison.Ordinal))
+                throw new ArgumentException("The wake must precede the inherited execution deadline.", nameof(execution));
+
+            wakeAt = cutoff;
+        }
+
         Guid wakeToken = Guid.NewGuid();
         context.Record(run, "SleepScheduled", node.Key, now, cursorId, detail: duration.ToString("c", CultureInfo.InvariantCulture));
         context.Documents.Insert(new WorkflowSleepDocument(cursorId, run, node.Key, now, duration, wakeAt, wakeToken));

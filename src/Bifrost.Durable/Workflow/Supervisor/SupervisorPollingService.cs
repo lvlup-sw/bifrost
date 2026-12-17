@@ -54,13 +54,15 @@ public sealed record SupervisorPollingPolicy
 
 internal sealed partial class SupervisorPollingService(
     IServiceScopeFactory scopes, SupervisorPollingPolicy policy, IEnumerable<HostActivationCheck> registrations,
-    TimeProvider clock, ILogger<SupervisorPollingService> logger) : BackgroundService
+    TimeProvider clock, ILogger<SupervisorPollingService> logger, Hosting.DurableWorkerDrain? drain = null,
+    Hosting.SupervisorProgress? progress = null) : BackgroundService
 {
     internal static readonly int AdvanceBatchSize = Math.Clamp(Environment.ProcessorCount, 4, 16);
     private readonly HostActivationCheck[] roles = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
     private readonly Dictionary<Guid, (SupervisedClaim Lease, string Pool)> claims = [];
     private static readonly TimeSpan InProcessStopWait = TimeSpan.FromSeconds(5);
     private Guid after;
+    private readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // A fault must never end the supervisor: the host would stop, or keep running without supervision.
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -71,6 +73,12 @@ internal sealed partial class SupervisorPollingService(
             try
             {
                 await this.TickAsync(stoppingToken);
+                progress?.Completed();
+                if (drain is { Stopping.IsCancellationRequested: true } && this.claims.Count == 0)
+                {
+                    this.drained.TrySetResult();
+                    return;
+                }
             }
             catch (WorkflowCommitUncertainException error)
             {
@@ -92,6 +100,19 @@ internal sealed partial class SupervisorPollingService(
     // heartbeat lease. A failed release only delays the reclaim, so it never fails the stop.
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
+        if (drain is not null)
+        {
+            drain.BeginDrain();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, drain.Cutoff);
+            try
+            {
+                await this.drained.Task.WaitAsync(stop.Token);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+            }
+        }
+
         await base.StopAsync(cancellationToken);
         if (this.ExecuteTask is not { IsCompleted: true } || this.claims.Count == 0)
         {
@@ -207,7 +228,7 @@ internal sealed partial class SupervisorPollingService(
         {
             await using var worker = scopes.CreateAsyncScope();
             var slot = worker.ServiceProvider.GetRequiredService<SupervisorRefillSlot>();
-            if (owned.Count(item => item.Pool == pool) <= targets.GetValueOrDefault(pool, policy.MaxOwned))
+            if (drain is not { IsAccepting: false } && owned.Count(item => item.Pool == pool) <= targets.GetValueOrDefault(pool, policy.MaxOwned))
             {
                 slot.ReleasingWork = claim.WorkId;
                 slot.Duration = duration;
@@ -228,7 +249,7 @@ internal sealed partial class SupervisorPollingService(
             }
         }
 
-        if (this.claims.Count >= policy.MaxOwned)
+        if (drain is { IsAccepting: false } || this.claims.Count >= policy.MaxOwned)
         {
             return;
         }

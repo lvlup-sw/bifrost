@@ -274,6 +274,8 @@ public sealed partial class PostgresAllocator
         WHERE p.pool = $1 AND COALESCE(p.virtual_policy, '') = $6
             AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) = ($2, $3, $4, $5)
             AND coalesce(p.fairness_pending, 0) = $7 AND coalesce(fairness_concurrency, 0) = $8
+        UNION ALL
+        SELECT true WHERE $10 AND NOT EXISTS (SELECT FROM bifrost_allocation.pool WHERE pool=$1)
         """;
 
     private const string CheckWorkflowTopologyUnlockedSql = """
@@ -834,6 +836,7 @@ public sealed partial class PostgresAllocator
         int sizingInput = topology?.SizingInput ?? 0;
         bool explicitSizing = topology?.ExplicitSizing ?? false;
         int stripeCount = topology?.StripeCount ?? 0;
+        if (limits.ContinuationBurst != 0) ValidateLimits(limits);
         string orderingIdentity = limits.OrderingIdentity;
         var (poolRowExists, alreadyConfigured) = await VerifyWorkflowPoolAsync(
             transaction, sharePool ? ShareAndVerifyWorkflowPoolSql : LockAndVerifyWorkflowPoolSql, request.Pool, pending,
@@ -912,6 +915,16 @@ public sealed partial class PostgresAllocator
             return IntentStatus.PendingOverloaded;
         }
 
+        if (request.IsContinuation && limits.ContinuationBurst > 0)
+        {
+            await using var mark = Command(transaction, """
+                UPDATE bifrost_allocation.intent SET is_continuation = true
+                WHERE tenant=$1 AND invocation_id=$2 AND work_id IS NULL
+                """, request.Tenant, request.InvocationId);
+            if (await mark.ExecuteNonQueryAsync(cancellationToken) != 1)
+                throw new InvalidOperationException("Missing pending continuation.");
+        }
+
         await transaction.ReleaseAsync(savepoint, cancellationToken);
         await this.ObserveWriteAsync(ExecutionTransaction.Request, request.InvocationId,
             "pending-reservation", cancellationToken);
@@ -942,9 +955,10 @@ public sealed partial class PostgresAllocator
         return (true, !await reader.IsDBNullAsync(0, cancellationToken) && reader.GetBoolean(0));
     }
 
+    // An idle poll can beat the first admission. Distinguish an absent pool from an incompatible one in the same snapshot.
     private static async Task<bool> PrecheckPoolFullAsync(
         NpgsqlTransaction transaction, string pool, RelaxedDispatchTopology? topology, string orderingIdentity,
-        DurableFairnessLimits? fairness, int poolCeiling, CancellationToken cancellationToken)
+        DurableFairnessLimits? fairness, int poolCeiling, bool skipMissingPool, CancellationToken cancellationToken)
     {
         await using var check = Command(transaction, PrecheckPoolFullSql);
         AddTextParam(check, pool);
@@ -956,6 +970,7 @@ public sealed partial class PostgresAllocator
         AddIntParam(check, fairness?.Pending ?? 0);
         AddIntParam(check, fairness?.Concurrency ?? 0);
         AddIntParam(check, poolCeiling);
+        AddBoolParam(check, skipMissingPool);
         return await check.ExecuteScalarAsync(cancellationToken) is bool full
             ? full
             : throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
@@ -1035,7 +1050,7 @@ public sealed partial class PostgresAllocator
         ValidateLimits(limits);
         var topology = limits.RelaxedPriority?.Bind();
         int ceiling = Math.Max(limits.Pool, poolCeiling ?? limits.Pool);
-        if (await PrecheckPoolFullAsync(transaction, pool, topology, limits.OrderingIdentity, limits.FairnessKey, ceiling, cancellationToken))
+        if (await PrecheckPoolFullAsync(transaction, pool, topology, limits.OrderingIdentity, limits.FairnessKey, ceiling, skipBusyPool, cancellationToken))
         {
             return (null, new(AdmissionStatus.Full));
         }

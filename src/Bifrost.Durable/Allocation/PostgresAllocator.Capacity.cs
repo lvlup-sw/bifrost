@@ -12,6 +12,9 @@ namespace Bifrost.Durable.Allocation;
 // deployment so an untyped claim port can enforce the same limits after a process restart.
 internal sealed record CapacityDeployment(int Pool, int PerTenant, int? PerKey, DurableVirtualPriority? Priority, TenantCapacityPolicy Policy)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int ContinuationBurst { get; init; }
+
     internal const string Prefix = "capacity.v1:";
 
     internal CapacityPlan Plan() => new(Policy, Pool, PerTenant, PerKey);
@@ -21,7 +24,7 @@ internal sealed record CapacityDeployment(int Pool, int PerTenant, int? PerKey, 
         if (limits.FirstInFirstOut || limits.RelaxedPriority is not null || limits.VirtualPriority?.PoolWide == true)
             throw new ArgumentException("Capacity guarantees require exact tenant rotation.", nameof(limits));
         var policy = limits.Capacity!;
-        var deployment = new CapacityDeployment(limits.Pool, limits.PerTenant, limits.FairnessKey?.Concurrency, limits.VirtualPriority, policy);
+        var deployment = new CapacityDeployment(limits.Pool, limits.PerTenant, limits.FairnessKey?.Concurrency, limits.VirtualPriority, policy) { ContinuationBurst = limits.ContinuationBurst };
         _ = deployment.Plan();
         var sorted = policy with
         {
@@ -74,9 +77,13 @@ public sealed partial class PostgresAllocator
                 FROM bifrost_allocation.workflow_pending p
                 JOIN bifrost_allocation.intent i USING (tenant, invocation_id)
                 JOIN bifrost_allocation.generation g ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
+                LEFT JOIN bifrost_allocation.workflow_key_turn k
+                    ON k.pool=p.pool AND k.tenant=p.tenant AND k.key=p.dispatch_key AND $3 > 0
                 WHERE p.pool = $1 AND i.work_id IS NULL AND i.pruned_at IS NULL AND p.dispatch_deadline > statement_timestamp()
                   AND (i.first_grant_after IS NULL OR i.first_grant_after <= statement_timestamp())
-                ORDER BY p.tenant, p.dispatch_key, p.dispatch_rank, p.position
+                ORDER BY p.tenant, p.dispatch_key, p.dispatch_rank,
+                    CASE WHEN $3 > 0 THEN i.is_continuation <> (coalesce(k.continuation_streak, 0) < $3) ELSE false END,
+                    p.position
             )
             SELECT r.tenant, r.dispatch_key, r.scope, r.generation, r.invocation_id
             FROM ready r LEFT JOIN bifrost_allocation.workflow_key_turn t
@@ -86,6 +93,7 @@ public sealed partial class PostgresAllocator
             """);
         AddTextParam(command, pool);
         AddFairnessKey(command, cursor.LastTenant);
+        AddIntParam(command, limits.ContinuationBurst);
         batch.BatchCommands.Add(command);
         var occupancy = new CapacityUse();
         await using var rows = await batch.ExecuteReaderAsync(token);

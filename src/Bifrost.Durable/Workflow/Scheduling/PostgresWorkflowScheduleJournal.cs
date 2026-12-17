@@ -94,6 +94,12 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         CancellationToken cancellationToken, ScheduleImport? import = null, bool createOnly = false)
     {
         var proposed = cadences?.Initialize(schedule) ?? ScheduleOccurrenceCalculator.Initialize(schedule);
+        if (proposed.Schedule.ExecutionTimeout is not null || proposed.Schedule.AttemptRetry is not null)
+        {
+            (VisitIssuer ?? throw new NotSupportedException("Calendar attempt policies require supervised durable jobs."))
+                .ValidatePolicy(proposed.Schedule);
+        }
+
         this.limits.ValidateInterval(proposed.Schedule.Definition.Cadence);
         var scope = proposed.Schedule.Scope;
         long generation = proposed.Schedule.Definition.Generation;
@@ -174,21 +180,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             return ScheduleRegistrationOutcome.Capacity;
         }
 
-        await using var register = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_schedule.schedule AS s
-                (service, tenant, schedule_key, generation, fingerprint, next_at, body)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
-            ON CONFLICT (service, tenant, schedule_key) DO UPDATE SET
-                generation = EXCLUDED.generation, fingerprint = EXCLUDED.fingerprint, next_at = EXCLUDED.next_at, body = EXCLUDED.body
-            WHERE s.generation < EXCLUDED.generation
-            """, connection, transaction);
-        BindScope(register, scope);
-        register.Parameters.AddWithValue(generation);
-        register.Parameters.AddWithValue(fingerprint);
-        Timestamp(register, proposed.Wake?.DueAt);
-        Json(register, JsonSerializer.Serialize(proposed, ScheduleJsonContext.Default.WorkflowScheduleState));
-        if (await register.ExecuteNonQueryAsync(cancellationToken) == 0)
+        if (!await UpsertCalendarAsync(transaction, proposed, fingerprint, cancellationToken))
         {
             await using var select = new NpgsqlCommand(
                 """
@@ -227,6 +219,41 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             return outcome;
         }
 
+        await this.AdvanceCalendarAsync(transaction, scope, generation, cancellationToken);
+        await CommitProtectedAsync(transaction, permit, cancellationToken);
+        return ScheduleRegistrationOutcome.Registered;
+    }
+
+    private static async Task<bool> UpsertCalendarAsync(NpgsqlTransaction transaction, WorkflowScheduleState proposed,
+        string fingerprint, CancellationToken cancellationToken)
+    {
+        var scope = proposed.Schedule.Scope;
+        long generation = proposed.Schedule.Definition.Generation;
+        var connection = transaction.Connection!;
+        await using var register = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_schedule.schedule AS s
+                (service, tenant, schedule_key, generation, fingerprint, next_at, body)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            ON CONFLICT (service, tenant, schedule_key) DO UPDATE SET
+                generation = EXCLUDED.generation, fingerprint = EXCLUDED.fingerprint, next_at = EXCLUDED.next_at, body = EXCLUDED.body
+            WHERE s.generation < EXCLUDED.generation
+            """, connection, transaction);
+        BindScope(register, scope);
+        register.Parameters.AddWithValue(generation);
+        register.Parameters.AddWithValue(fingerprint);
+        Timestamp(register, proposed.Wake?.DueAt);
+        Json(register, JsonSerializer.Serialize(proposed, ScheduleJsonContext.Default.WorkflowScheduleState));
+        return await register.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    // Replacing a calendar must not supersede the running job. The old generation
+    // remains authoritative until RefreshOwnerAsync observes its terminal outcome.
+    private async Task AdvanceCalendarAsync(NpgsqlTransaction transaction, ScheduleScope scope, long generation,
+        CancellationToken cancellationToken)
+    {
+        var recoveryScope = GetRecoveryScope(scope);
+        var connection = transaction.Connection!;
         await using var retire = new NpgsqlCommand(
             """
             UPDATE bifrost_schedule.occurrence SET disposition = 3, lease_token = NULL, lease_expires_at = NULL
@@ -235,15 +262,22 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         BindScope(retire, scope);
         retire.Parameters.AddWithValue(generation);
         await retire.ExecuteNonQueryAsync(cancellationToken);
+        await using var held = new NpgsqlCommand("""
+            SELECT EXISTS(SELECT 1 FROM bifrost_schedule.occurrence
+                WHERE service=$1 AND tenant=$2 AND schedule_key=$3 AND workflow_owner=false AND disposition=1)
+            """, connection, transaction);
+        BindScope(held, scope);
+        if (await held.ExecuteScalarAsync(cancellationToken) is true)
+        {
+            return;
+        }
+
         var active = await this.allocator.AdvanceGenerationAsync(transaction, recoveryScope.Tenant, recoveryScope.Scope, generation,
             cancellationToken);
         if (!active.Active)
         {
             throw new InvalidOperationException("The allocation store already owns a newer schedule generation.");
         }
-
-        await CommitProtectedAsync(transaction, permit, cancellationToken);
-        return ScheduleRegistrationOutcome.Registered;
     }
 
     /// <inheritdoc />
@@ -329,7 +363,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         if (!plan.Occurrences.IsEmpty)
         {
             var (capacity, _) = await this.ReadDeliveryCapacityAsync(connection, transaction, wake.Scope, cancellationToken);
-            records = await RecordOccurrencesAsync(connection, transaction, plan.Occurrences, now, false, capacity, cancellationToken);
+            records = await this.RecordOccurrencesAsync(connection, transaction, state, plan.Occurrences, now, false, capacity, cancellationToken);
         }
 
         if (records > 0)
@@ -357,7 +391,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         return records;
     }
 
-    private static async Task<int> RecordOccurrencesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+    private async Task<int> RecordOccurrencesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, WorkflowScheduleState state,
         IReadOnlyList<WorkflowOccurrence> occurrences, DateTimeOffset now, bool isManual, int capacity, CancellationToken cancellationToken)
     {
         if (occurrences.Count == 0)
@@ -365,15 +399,29 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             return 0;
         }
 
+        var policy = state.Schedule.Overlap;
+        var (busy, waiting) = await this.RefreshOwnerAsync(transaction, state, now, cancellationToken);
         await using var batch = new NpgsqlBatch(connection, transaction);
         for (var index = 0; index < occurrences.Count; index++)
         {
             var occurrence = occurrences[index];
+            bool defer = busy && policy == ScheduleOverlapPolicy.KeepOnePending && !waiting;
+            bool skip = busy && !defer;
+            bool reserve = !skip && capacity > 0;
+            bool own = reserve && !busy && policy != ScheduleOverlapPolicy.QueueAll;
+            bool hold = reserve && defer;
+            if (reserve)
+            {
+                --capacity;
+                busy |= own;
+                waiting |= hold;
+            }
+
             var command = new NpgsqlBatchCommand(
                 """
                 INSERT INTO bifrost_schedule.occurrence
-                    (service, tenant, schedule_key, id, generation, nominal_at, deadline, available_at, body, is_manual, disposition)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING
+                    (service, tenant, schedule_key, id, generation, nominal_at, deadline, available_at, body, is_manual, disposition, workflow_owner, reason, observed_at, scheduler)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, statement_timestamp(), nullif(current_setting('application_name'),'')) ON CONFLICT (id) DO NOTHING
                 """);
             command.Parameters.AddWithValue(occurrence.Scope.Service);
             command.Parameters.AddWithValue(occurrence.Scope.Tenant);
@@ -381,11 +429,14 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             command.Parameters.AddWithValue(occurrence.Id);
             command.Parameters.AddWithValue(occurrence.Generation);
             command.Parameters.AddWithValue(occurrence.NominalAt);
-            command.Parameters.AddWithValue(occurrence.AdmissionDeadline);
-            command.Parameters.AddWithValue(now);
+            command.Parameters.AddWithValue(hold ? DateTimeOffset.MaxValue : occurrence.AdmissionDeadline);
+            command.Parameters.AddWithValue(hold ? DateTimeOffset.MaxValue : now);
             command.Parameters.AddWithValue(NpgsqlDbType.Jsonb, JsonSerializer.Serialize(occurrence, ScheduleJsonContext.Default.WorkflowOccurrence));
             command.Parameters.AddWithValue(isManual);
-            command.Parameters.AddWithValue(index < capacity ? (short)0 : (short)5);
+            command.Parameters.AddWithValue((short)(skip ? WorkflowOccurrenceStatus.Rejected :
+                reserve ? WorkflowOccurrenceStatus.Pending : WorkflowOccurrenceStatus.Throttled));
+            command.Parameters.AddWithValue(NpgsqlDbType.Boolean, own ? state.Schedule.Definition.Target == Bifrost.Services.ScheduleTargetKind.Workflow : DBNull.Value);
+            command.Parameters.AddWithValue(NpgsqlDbType.Text, skip ? "OverlapSkipped" : hold ? "OverlapPending" : DBNull.Value);
             batch.BatchCommands.Add(command);
         }
 

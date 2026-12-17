@@ -32,7 +32,7 @@ using Npgsql;
 
 namespace Bifrost.Server.Tests;
 
-public sealed class ServerRemediationClustersTests
+public sealed partial class ServerRemediationClustersTests
 {
     private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
     {

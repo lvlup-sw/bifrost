@@ -179,6 +179,9 @@ public sealed class DurableDispatchRoutes
                 throw new ArgumentException(mismatch.Message, nameof(manifests));
             }
 
+            if (manifest.Jobs.Any(job => job.Batch?.FlushBeforeDeadline > TimeSpan.Zero) &&
+                !manifest.Header.RequiredCapabilities.Contains(BatchPolicy.DeadlineCapability))
+                throw new ArgumentException("The dispatcher must advertise deadline sealing.", nameof(manifests));
             if (manifest.Jobs.Any(job => job.Batch is not null) && !manifest.Header.RequiredCapabilities.Contains(BatchPolicy.Capability))
                 throw new ArgumentException("The dispatcher must advertise keyed batches.", nameof(manifests));
             if (manifest.Jobs.Any(job => !job.OperationDependencies.IsDefaultOrEmpty) &&
@@ -756,6 +759,7 @@ public sealed class DurableDispatchRoutes
                 ? new DateTimeOffset(Math.Max(0, DateTimeOffset.MaxValue.UtcTicks - external.Lifetime.Ticks), TimeSpan.Zero)
                 : DateTimeOffset.MaxValue,
             WorkClass = document.Route.AllocationClass,
+            IsContinuation = document.IsContinuation,
             FirstGrantAfter = document.Submission?.NotBefore is { } due ? CeilingMicrosecond(due) : null,
         };
     }

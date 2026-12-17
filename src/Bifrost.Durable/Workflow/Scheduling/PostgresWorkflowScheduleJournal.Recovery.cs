@@ -21,6 +21,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         ArgumentException.ThrowIfNullOrWhiteSpace(service);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
+        await this.RefreshOwnersAsync(service, now, Math.Min(DiscoveryPageSize, limit), cancellationToken);
         ScheduleWake? after = null;
         var reconciled = new HashSet<ScheduleScope>();
         int occurrences = 0;

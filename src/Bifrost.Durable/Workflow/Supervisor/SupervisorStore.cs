@@ -22,6 +22,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     internal async Task<SupervisedClaim?> ClaimAsync(DispatchAddress address, Guid workId, CancellationToken cancellationToken,
         IReadOnlyCollection<HostActivationCheck>? roles = null)
     {
+        if (transactions.Drain is { IsAccepting: false }) return null;
         var (claim, delay) = await transactions.ExecuteScopedAsync<(SupervisedClaim?, TimeSpan?)>(
             ExecutionTransaction.Admit, address.InvocationId, null, Scope(address), async (context, cancellationToken) =>
             {
@@ -92,6 +93,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         }
     }
 
+    // A retiring host reconciles existing sends without reserving new launches or retries.
     private Task<BeginResult> ReserveOnceAsync(SupervisedClaim claim, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync<BeginResult>(
             ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
@@ -201,6 +203,17 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     return new(SupervisorDisposition.Waiting, last) { Now = now };
                 }
 
+                await using var gate = new NpgsqlCommand("SELECT bifrost_allocation.allow_grant($1)",
+                    context.Transaction.Connection, context.Transaction);
+                gate.Parameters.AddWithValue(visit.Route.Pool);
+                if (transactions.Drain is { IsAccepting: false } || await gate.ExecuteScalarAsync(cancellationToken) is false)
+                {
+                    if (last is null && await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction,
+                        address.Tenant, claim.WorkId, claim.LeaseId, now.Value, cancellationToken))
+                        return new(SupervisorDisposition.ScheduledRecheck, null);
+                    return new(SupervisorDisposition.Waiting, null);
+                }
+
                 if (!resume && last is { RetryAt: not null } &&
                     !await PostgresAllocator.DueRetryHasPlaceAsync(context.Transaction, visit.Route.Pool, address.Tenant, claim.WorkId,
                         visit.FairnessKey, visit.Route.Limits, cancellationToken))
@@ -278,7 +291,10 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     throw new InvalidOperationException("Isolated execution requires the original workflow generation.");
                 }
 
-                var executionDeadline = now!.Value.Add(intent.ExecutionTimeout ?? limits.ExecutionTimeout);
+                var timeout = intent.ExecutionTimeout ?? limits.ExecutionTimeout;
+                if (visit.Origin?.Schedule is not null && timeout > limits.ExecutionTimeout)
+                    timeout = limits.ExecutionTimeout;
+                var executionDeadline = now!.Value.Add(timeout);
                 var inherited = last?.ExternalDeadline ?? visit.ExternalDeadline;
                 if (inherited is { } originalDeadline && executionDeadline > originalDeadline)
                 {
@@ -318,6 +334,8 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                             }
                         : null,
                     HandlerReentryPolicy = visit.Route.HandlerReentryPolicy,
+                    PreviousFailure = last is not null && last.WorkId == claim.WorkId && last.Request.Address == claim.Address
+                        ? last.Failure ?? last.Request.PreviousFailure : null,
                     PreviousYield = resume ? last!.Id : last?.Request.PreviousYield,
                     DurableProgress = progress,
                     RecoveryEpoch = this.RecoveryEpoch,
@@ -359,6 +377,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     PinnedExternalEffect: last is null || last.PinnedExternalEffect == single ? single : null,
                     InheritedWaitUntil: inherited)
                 {
+                    ReviewFailedActivities = last?.ReviewFailedActivities ?? (limits.ReviewFailedActivities && visit.Origin is null),
                     Metered = visit.Route.Operations is not null,
                     DeferredLaunches = (last?.DeferredLaunches ?? 0) + (last?.Deferred == true ? 1 : 0),
                     DeadlineOutcome = visit.Route.ExternalDeadlineOutcome,
@@ -661,9 +680,11 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     internal const string DefaultFinalFailureReason = "The worker reported a failure that another attempt cannot fix.";
 
     /// <summary>Remembers that a launcher reported the launch's failure as final, so the closure schedules no retry.</summary>
-    internal Task<WorkflowSupervisorLaunch?> MarkFinalFailureAsync(
-        SupervisedClaim claim, Guid launchId, string? reason, CancellationToken cancellationToken) =>
-        transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Admit, claim.Address.InvocationId, null,
+    /// <remarks>Diagnostics storage and listeners are outside the attempt transaction.</remarks>
+    internal async Task<WorkflowSupervisorLaunch?> MarkFailureAsync(
+        SupervisedClaim claim, Guid launchId, IsolatedWorkerObservation observation, CancellationToken cancellationToken)
+    {
+        var committed = await transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Admit, claim.Address.InvocationId, null,
             Scope(claim.Address), async (context, cancellationToken) =>
         {
             var now = await RenewAsync(context, claim, null, cancellationToken);
@@ -673,15 +694,31 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 return null;
             }
 
-            if (launch.FinalFailureReason is not null)
+            var detail = WorkerFailure.Validate(observation.Failure, launch.Id);
+            if (detail is not null && transactions.FailureCodes is { } policy) detail = policy.Apply(detail);
+            var marked = launch with
             {
-                return launch;
-            }
-
-            var marked = launch with { FinalFailureReason = BoundFinalReason(reason) };
+                Failure = launch.Failure ?? detail,
+                FinalFailureReason = launch.FinalFailureReason ??
+                    (observation.IsFinalFailure ? BoundFinalReason(observation.FailureReason) : null),
+            };
+            if (marked == launch) return launch;
             context.Documents.Store(marked);
             return marked;
         }, cancellationToken);
+        if (committed?.Failure is { } failure && transactions.Diagnostics is { } diagnostics)
+        {
+            try
+            {
+                await diagnostics.ReportFailureAsync(claim.Address.Tenant, failure, cancellationToken);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        return committed;
+    }
 
     internal static string BoundFinalReason(string? reason) =>
         string.IsNullOrWhiteSpace(reason) ? DefaultFinalFailureReason
@@ -843,6 +880,13 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             }
 
             DateTimeOffset? retryAt = canRetry && (launch.Request.HandlerReentryPolicy is null ? launch.Attempt : launch.Request.DurableProgress!.FailureCount + 1) < launch.MaxAttempts ? now!.Value.Add(launch.RetryDelay) : null;
+            if (retryAt is null && outcome == AllocationOutcomeKind.Failed && launch.ReviewFailedActivities &&
+                launch.EffectFreePlan && !launch.RequiresInferenceEvidence && !launch.Metered &&
+                launch.CompensableEffect is null && reason != AttemptSupervisor.ExternalDeadlineElapsed)
+            {
+                outcome = AllocationOutcomeKind.ReviewRequired;
+            }
+
             var closed = launch with
             {
                 Phase = SupervisorLaunchPhase.Closed,

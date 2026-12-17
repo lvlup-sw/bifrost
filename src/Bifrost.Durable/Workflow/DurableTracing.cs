@@ -106,6 +106,34 @@ internal static class DurableTracing
         return options;
     }
 
+    // Storage exceptions may quote payload bytes. Do not attach exception messages to this span.
+    internal static async Task<T> TraceResultAsync<T>(Guid id, int bytes, Func<Task<T>> commit)
+    {
+        Activity? activity = null;
+        try
+        {
+            activity = Source.StartActivity("bifrost.durable.effect.result", ActivityKind.Internal);
+        }
+        catch (Exception)
+        {
+        }
+
+        using (new QuietScope(activity))
+        {
+            SafeTag(activity, "bifrost.command.id", id);
+            SafeTag(activity, "bifrost.result.bytes", bytes);
+            try
+            {
+                return await commit();
+            }
+            catch (Exception)
+            {
+                activity?.SetStatus(ActivityStatusCode.Error);
+                throw;
+            }
+        }
+    }
+
     internal static async Task<T> TraceWorkflowStartAsync<T>(string workflowName, int workflowVersion, long generation, Guid runOrDeliveryId, Func<Task<T>> work)
     {
         Activity? activity = null;

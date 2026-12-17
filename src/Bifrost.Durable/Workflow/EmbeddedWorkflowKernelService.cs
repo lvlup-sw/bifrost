@@ -169,6 +169,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
               AND wr.status IN ('Running', 'Waiting', 'Paused'))
         """;
 
+    private readonly Hosting.DurableWorkerDrain? drain = rootServices.GetService<Hosting.DurableWorkerDrain>();
     private readonly HostActivationCheck[] dispatcherRoles = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
     private readonly ConcurrentDictionary<string, EmbeddedPoolKernel> poolKernels = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string ActivationId, VersionedKey Workflow), KernelGraphEligibility> eligibilityCache = new();
@@ -189,7 +190,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private TimeSpan executionTimeout = TimeSpan.FromMinutes(5);
     private volatile bool isReady;
 
-    internal bool IsReady => this.isReady;
+    internal bool IsReady => this.isReady && this.drain is not { IsAccepting: false };
 
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
@@ -319,6 +320,13 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     public async Task StoppingAsync(CancellationToken cancellationToken)
     {
         this.isReady = false;
+        if (this.drain is { } retiring)
+        {
+            retiring.BeginDrain();
+            while (!this.runningTasks.IsEmpty && !retiring.Cutoff.IsCancellationRequested)
+                await Task.Delay(10, cancellationToken);
+        }
+
         if (this.executionCts is { } cts)
         {
             await cts.CancelAsync();
@@ -775,6 +783,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return;
         }
 
+        if (this.drain is { IsAccepting: false }) return;
         int reserved = poolKernel.SlotTracker.TryReserve(Math.Min(available, 128));
         if (reserved <= 0)
         {
@@ -1044,6 +1053,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     };
 
                     leaseCts.Token.ThrowIfCancellationRequested();
+                    if (this.drain is { IsAccepting: false })
+                    {
+                        await ExpireOwnedLeasesAsync(this.dataSource!, [trackedLease]);
+                        return;
+                    }
+
                     stepOutcome = await this.stepExecutor!.ExecuteAsync(request, leaseCts.Token);
                 }
 
@@ -1491,7 +1506,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         public int TryReserveDirectSlots(int requestedCount, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken)
         {
-            int reserved = slotTracker.TryReserve(requestedCount);
+            int reserved = host.drain is { IsAccepting: false } ? 0 : slotTracker.TryReserve(requestedCount);
             if (reserved > 0)
             {
                 runToken = slotToken;

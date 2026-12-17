@@ -41,6 +41,9 @@ public sealed record PostgresWorkDispatcherOptions
     /// <summary>Enables multiplexed PostgreSQL <c>LISTEN</c>/<c>NOTIFY</c> wakeups before falling back to <see cref="PollDelay"/>.</summary>
     public bool EnableListenNotifyWake { get; set; } = true;
 
+    /// <summary>Optional maximum polling interval while LISTEN is healthy. Jitter spreads quiet tenants across the interval.</summary>
+    public TimeSpan? NotificationFallback { get; set; }
+
     /// <summary>Optional explicit <see cref="IPoolWakeNotifier"/> instance; defaults to <see cref="PostgresWakeNotifier.SharedFor"/> when enabled.</summary>
     public IPoolWakeNotifier? WakeNotifier { get; set; }
 
@@ -56,6 +59,8 @@ public sealed record PostgresWorkDispatcherOptions
     public bool AsynchronousGrantCommit { get; set; }
 
     // A remote continuation reads the active lease from a separate PostgreSQL connection.
+    internal Hosting.DurableWorkerDrain? Drain { get; set; }
+
     internal bool RequireCommittedLease { get; set; }
 }
 
@@ -67,7 +72,7 @@ public sealed record PostgresWorkDispatcherOptions
 /// handler returns after its lease time is refused: the lease is committed already expired, so lease recovery offers the
 /// work again.
 /// </remarks>
-public sealed class PostgresWorkDispatcher : IAsyncDisposable
+public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
 {
     private static readonly AllocationOutcome DefaultFailureOutcome = new(AllocationOutcomeKind.Failed, Reason: "UnhandledHandlerException");
     private readonly NpgsqlDataSource dataSource;
@@ -75,6 +80,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     private readonly AllocationLimits limits;
     private readonly RelaxedDispatchTopology? topology;
     private readonly Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler;
+    private bool operatorQueue;
     private readonly PostgresWorkDispatcherOptions options;
     private readonly IPoolWakeNotifier? wakeNotifier;
     private readonly int targetWindow;
@@ -181,6 +187,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         waiter?.TrySetResult(true);
     }
 
+    // The drain barrier needs a committed lease to return an unstarted grant safely.
     /// <summary>Initializes a dispatcher bound to one physical PostgreSQL pool and policy configuration.</summary>
     /// <param name="dataSource">Data source for the allocator PostgreSQL database.</param>
     /// <param name="pool">Execution pool identifier.</param>
@@ -204,13 +211,19 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(resolved.MaxShardSessions);
         ArgumentOutOfRangeException.ThrowIfLessThan(resolved.CompletionFlushInterval, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThan(resolved.PollDelay, TimeSpan.Zero);
+        if (resolved.NotificationFallback is { } fallback && (!resolved.EnableListenNotifyWake ||
+            resolved.PollDelay <= TimeSpan.Zero || fallback < resolved.PollDelay || fallback.TotalMilliseconds is < 2 or > int.MaxValue))
+            throw new ArgumentOutOfRangeException(nameof(options), "A notification fallback requires positive polling and must cover the poll delay.");
+
         PostgresAllocator.ValidateBatchGrantInputs(pool, 1, limits, resolved.LeaseDuration, out var boundTopology);
 
         this.dataSource = dataSource;
         this.pool = pool;
         this.limits = limits;
         this.topology = boundTopology;
-        this.handler = handler;
+        if (resolved.Drain is not null) resolved.RequireCommittedLease = true;
+        this.handler = (grant, token) => this.operatorQueue ? this.RunOperatorAsync(grant, handler, token)
+            : resolved.Drain is null ? handler(grant, token) : this.RunGuardedAsync(grant, handler, resolved.Drain);
         this.options = resolved;
         this.wakeNotifier = resolved.EnableListenNotifyWake && resolved.PollDelay > TimeSpan.Zero
             ? (resolved.WakeNotifier ?? PostgresWakeNotifier.SharedFor(dataSource))
@@ -349,7 +362,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
     internal int TryReserveDirectSlots(int requestedCount, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken)
     {
-        if (requestedCount > 0)
+        if (requestedCount > 0 && this.options.Drain is not { IsAccepting: false })
         {
             var activeRun = Volatile.Read(ref this.activeBatchRun);
             if (activeRun is not null &&
@@ -440,7 +453,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     internal bool TryAcquireAlreadyLeasedDirectSlot([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken)
     {
         var activeRun = Volatile.Read(ref this.activeBatchRun);
-        if (activeRun is not null &&
+        if (activeRun is not null && this.options.Drain is not { IsAccepting: false } &&
             this.topology is null &&
             activeRun.TryEnterReservation())
         {
@@ -580,7 +593,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     /// <param name="cancellationToken">Token that stops new claims and flushes in-flight work.</param>
     /// <returns>The number of outcomes durably recorded before shutdown.</returns>
     public Task<long> RunAsync(CancellationToken cancellationToken) =>
-        this.RunCoreAsync(stopWhenDrained: false, expectedCompletions: null, cancellationToken);
+        this.options.Drain is { } drain ? this.RunHostedAsync(drain, cancellationToken) :
+            this.RunCoreAsync(stopWhenDrained: false, expectedCompletions: null, cancellationToken);
 
     /// <summary>
     /// Admits co-located requests directly in leased state up to the running dispatcher's available local window and records
@@ -701,7 +715,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         IntentStatus[]? outcomes = trackOutcomes ? new IntentStatus[requests.Count] : null;
 
         var activeRun = Volatile.Read(ref this.activeBatchRun);
-        bool canLeaseDirect = activeRun is not null &&
+        bool canLeaseDirect = activeRun is not null && this.options.Drain is not { IsAccepting: false } &&
             this.topology is null &&
             this.limits.FairnessKey is null &&
             this.limits.MaximumAdmissionWindow is null;
@@ -1417,10 +1431,16 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     /// <summary>Takes the warmed sessions, if any, so exactly one run uses them.</summary>
     private WarmSessions? TakeWarmSessions() => Interlocked.Exchange(ref this.warmSessions, null);
 
-    private TimeSpan GetEffectiveWakeDelay(IPoolWakeNotifier notifier) =>
-        notifier is PostgresWakeNotifier { IsListening: true } && this.options.PollDelay < TimeSpan.FromMilliseconds(500)
-            ? TimeSpan.FromMilliseconds(500)
-            : this.options.PollDelay;
+    // Leave room for the grant round trip even when a notification is lost.
+    private TimeSpan GetEffectiveWakeDelay(IPoolWakeNotifier notifier)
+    {
+        if (notifier is not PostgresWakeNotifier { IsListening: true }) return this.options.PollDelay;
+        if (this.options.NotificationFallback is not { } maximum)
+            return this.options.PollDelay < TimeSpan.FromMilliseconds(500) ? TimeSpan.FromMilliseconds(500) : this.options.PollDelay;
+
+        long jittered = (long)(maximum.Ticks * (0.6 + (Random.Shared.NextDouble() * 0.3)));
+        return TimeSpan.FromTicks(Math.Max(this.options.PollDelay.Ticks, jittered));
+    }
 
     /// <summary>Runs the dispatch loop on the batch or sharded path until it drains, meets its target or is cancelled.</summary>
     /// <remarks>
@@ -1430,6 +1450,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     /// </remarks>
     private async Task<long> RunCoreAsync(bool stopWhenDrained, long? expectedCompletions, CancellationToken cancellationToken)
     {
+        await using (var check = this.dataSource.CreateCommand("SELECT 1 FROM bifrost_allocation.operator_queue WHERE pool=$1"))
+        {
+            check.Parameters.AddWithValue(this.pool);
+            this.operatorQueue = await check.ExecuteScalarAsync(cancellationToken) is not null;
+            if (this.operatorQueue) this.options.RequireCommittedLease = true;
+        }
+
         if (this.topology is not null)
         {
             return await this.RunShardedRelaxedCoreAsync(stopWhenDrained, expectedCompletions, cancellationToken);

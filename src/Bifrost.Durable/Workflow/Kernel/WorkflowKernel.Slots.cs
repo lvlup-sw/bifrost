@@ -290,6 +290,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         return tcs.Task.WaitAsync(cancellationToken);
     }
 
+    // An expiring admission owns its transaction. Its rollback must never undo unrelated starts or finishes.
     private async Task DrainWorkflowPoolSlotCommitsAsync()
     {
         var terminalBatch = new List<PendingFusedTerminalStep>(MaxGroupCommitBatchSize);
@@ -438,6 +439,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         _ = this.workflowStartQueue.Dequeue();
                         candidateStart.Tcs.TrySetCanceled(candidateStart.CancellationToken);
                         continue;
+                    }
+
+                    if ((candidateStart.Continuation.AdmissionDeadline.HasValue && (terminalBatch.Count > 0 || startBatch.Count > 0)) ||
+                        (startBatch.Count > 0 && startBatch[0].Continuation.AdmissionDeadline.HasValue))
+                    {
+                        break;
                     }
 
                     bool needsDirect = NeedsDirectPoolSlot(candidateStart.Continuation);
@@ -1135,7 +1142,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
                 if (kernelCount > 0 || startCount > 0)
                 {
-                    await using var cmd = new NpgsqlCommand(AdvanceLeasesCallSql, connection);
+                    var deadline = startCount == 1 ? startBatch[0].Continuation.AdmissionDeadline : null;
+                    await using var admission = deadline.HasValue ? await connection.BeginTransactionAsync() : null;
+                    await using var cmd = new NpgsqlCommand(AdvanceLeasesCallSql, connection, admission);
                     PopulateTerminalBatchParameters(
                         cmd.Parameters,
                         allKernel ? termOrds : [.. kernelTerminals!],
@@ -1206,6 +1215,27 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                             directAdmittedStarts++;
                         }
                         else if (this.QueueDeniedStarts && canDirect[ord] && startedTimes[ord].HasValue)
+                        {
+                            if (admission is null)
+                            {
+                                Interlocked.Increment(ref this.pendingQueuedStarts);
+                            }
+                        }
+                    }
+
+                    if (admission is not null)
+                    {
+                        await reader.DisposeAsync();
+                        await using var check = new NpgsqlCommand("SELECT clock_timestamp() < $1", connection, admission);
+                        check.Parameters.AddWithValue(deadline!.Value.UtcDateTime);
+                        if (await check.ExecuteScalarAsync() is not true)
+                        {
+                            throw new TimeoutException("Workflow admission deadline elapsed before commit.");
+                        }
+
+                        startBatch[0].CancellationToken.ThrowIfCancellationRequested();
+                        await admission.CommitAsync();
+                        if (this.QueueDeniedStarts && canDirect[0] && startedTimes[0].HasValue && !leasedTimes[0].HasValue)
                         {
                             Interlocked.Increment(ref this.pendingQueuedStarts);
                         }

@@ -90,6 +90,7 @@ public sealed partial class WorkflowCoordinatorTests
     private sealed class DropCommitReply(Guid cursor) : ITransactionObserver
     {
         private volatile bool committedCommandPending;
+        internal void Arm() => this.committedCommandPending = true;
 
         public ValueTask ReachAsync(TransactionCheckpoint point, CancellationToken cancellationToken = default)
         {

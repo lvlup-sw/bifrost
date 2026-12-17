@@ -50,11 +50,19 @@ internal static class DurableActivationExecutionCache
 
     internal readonly struct BoundContinuationPlanner(
         ScopedContinuationPlanner planner,
-        IContinuationBindings bindings)
+        IContinuationBindings bindings,
+        DateTimeOffset? executionDeadline)
     {
+        private DispatchIntent Bound(DispatchIntent intent) =>
+            executionDeadline is { } cutoff ? intent with
+            {
+                AdmissionDeadline = cutoff < intent.AdmissionDeadline ? cutoff : intent.AdmissionDeadline,
+                ExecutionDeadline = cutoff,
+            } : intent;
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public DispatchIntent Prepare(WorkflowRunIdentity run, string node, Guid cursorId, JsonElement state) =>
-            planner.Prepare(bindings, run, node, cursorId, state);
+            this.Bound(planner.Prepare(bindings, run, node, cursorId, state));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public DispatchIntent PrepareCompensation(
@@ -68,8 +76,13 @@ internal static class DurableActivationExecutionCache
             planner.PrepareCompensation(bindings, run, node, cursorId, state, context, defaultDeadline, attempt);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public ContinuationDecision Plan(OutcomeNotification notice, ContinuationObservation observation) =>
-            planner.Plan(bindings, notice, observation);
+        public ContinuationDecision Plan(OutcomeNotification notice, ContinuationObservation observation)
+        {
+            var decision = planner.Plan(bindings, notice, observation);
+            return executionDeadline.HasValue && decision.Mutation is { NextIntent: { } next } mutation
+                ? decision with { Mutation = mutation with { NextIntent = this.Bound(next) } }
+                : decision;
+        }
     }
 
     internal sealed class ScopedContinuationPlanner
@@ -197,14 +210,14 @@ internal static class DurableActivationExecutionCache
                 ReferenceEquals(entry.Activation, activation))
             {
                 var bound = this.ResolveBindings(activation, activationId, inputs, recordedAt);
-                return new CoordinatorPlan(entry.Table, new BoundContinuationPlanner(entry.Planner, bound), bound, activation, inputs, ingressActor);
+                return new CoordinatorPlan(entry.Table, new BoundContinuationPlanner(entry.Planner, bound, inputs.ExecutionDeadline), bound, activation, inputs, ingressActor);
             }
 
             var fallbackTable = activation.FindWorkflow(run.Workflow)
                 ?? throw new InvalidOperationException("The activated workflow is unavailable.");
             var fallbackPlanner = new ScopedContinuationPlanner(fallbackTable, activation);
             var fallbackBindings = this.ResolveBindings(activation, activationId, inputs, recordedAt);
-            return new CoordinatorPlan(fallbackTable, new BoundContinuationPlanner(fallbackPlanner, fallbackBindings), fallbackBindings, activation, inputs, ingressActor);
+            return new CoordinatorPlan(fallbackTable, new BoundContinuationPlanner(fallbackPlanner, fallbackBindings, inputs.ExecutionDeadline), fallbackBindings, activation, inputs, ingressActor);
         }
 
         public CoordinatorPlan Restore(WorkflowRunDocument run, DateTimeOffset recordedAt)
@@ -222,7 +235,7 @@ internal static class DurableActivationExecutionCache
             }
 
             var bound = this.ResolveBindings(wfEntry.Activation, activationId, run.Inputs, recordedAt);
-            return new CoordinatorPlan(wfEntry.Table, new BoundContinuationPlanner(wfEntry.Planner, bound), bound, wfEntry.Activation, run.Inputs, run.IngressActor);
+            return new CoordinatorPlan(wfEntry.Table, new BoundContinuationPlanner(wfEntry.Planner, bound, run.Inputs.ExecutionDeadline), bound, wfEntry.Activation, run.Inputs, run.IngressActor);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

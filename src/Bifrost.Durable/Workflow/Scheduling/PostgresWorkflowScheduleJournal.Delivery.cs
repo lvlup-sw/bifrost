@@ -155,6 +155,9 @@ public sealed partial class PostgresWorkflowScheduleJournal
             throw new ArgumentException("The allocation route does not match the pinned schedule and job.", nameof(route));
         }
 
+        if (VisitIssuer is null && (occurrence.ExecutionTimeout is not null || occurrence.AttemptRetry is not null))
+            return new(AdmissionStatus.InvalidPolicy);
+
         if (VisitIssuer is not null && binding is null)
         {
             binding = VisitIssuer.Find(occurrence);
@@ -362,6 +365,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
                 reason = CASE WHEN $8 >= deadline THEN 'DeadlineElapsed' ELSE $12 END,
                 available_at = CASE WHEN $8 < deadline THEN $8 ELSE available_at END,
                 lease_token = NULL, lease_expires_at = NULL, work_id = $10,
+                publisher = CASE WHEN $9 THEN nullif(current_setting('application_name'),'') END,
                 delivered_at = CASE WHEN $9 AND $10 IS NOT NULL AND NOT COALESCE($8 < deadline, false)
                     THEN statement_timestamp() END
             WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation = $4 AND id = $5

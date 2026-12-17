@@ -165,7 +165,7 @@ internal sealed class DirectStepExecutionHub
     public bool TryGetDirectLeaseDuration(WorkflowVisitDocument visit, out TimeSpan leaseDuration)
     {
         leaseDuration = default;
-        if (visit.Origin?.Schedule is not null ||
+        if (visit.Visit.Intent.ExecutionDeadline is not null || visit.Origin?.Schedule is not null ||
             visit.ExternalWork is not null ||
             visit.Submission?.NotBefore is not null)
         {

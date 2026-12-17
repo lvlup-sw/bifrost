@@ -119,6 +119,10 @@ public sealed record AllocationRequest
     /// <summary>The recorded route class for virtual-time pending selection.</summary>
     public PoolWorkClass WorkClass { get; init; } = PoolWorkClass.Default;
 
+    /// <summary>Indicates that an existing workflow has already advanced to this reservation.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsContinuation { get; init; }
+
     /// <summary>The trusted, immutable fairness key projected from the compiled job input.</summary>
     public string? FairnessKey { get; init; }
 
@@ -157,7 +161,7 @@ public sealed record AllocationRequest
             this.Deadline != other.Deadline ||
             this.FirstGrantAfter != other.FirstGrantAfter ||
             this.LatestExternalAdmission != other.LatestExternalAdmission ||
-            this.WorkClass != other.WorkClass ||
+            this.IsContinuation != other.IsContinuation || this.WorkClass != other.WorkClass ||
             !string.Equals(this.Tenant, other.Tenant, StringComparison.Ordinal) ||
             !string.Equals(this.Scope, other.Scope, StringComparison.Ordinal) ||
             !string.Equals(this.Pool, other.Pool, StringComparison.Ordinal) ||
@@ -201,6 +205,11 @@ public readonly record struct AllocationLimits
     public bool FirstInFirstOut { get; init; }
 
     internal bool RotatesFairnessKeys => FairnessKey is not null && !FirstInFirstOut && VirtualPriority?.PoolWide != true;
+
+    /// <summary>Maximum consecutive continuation grants before an equal-priority start in the same tenant and key.
+    /// Zero disables the preference. Positive values require exact capacity scheduling.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int ContinuationBurst { get; init; }
 
     /// <summary>Optional versioned tenant and key guarantees. Requires exact rotation and workflow reservations.</summary>
     public TenantCapacityPolicy? Capacity { get; init; }

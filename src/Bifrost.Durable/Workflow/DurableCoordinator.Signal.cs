@@ -148,7 +148,45 @@ public sealed partial class DurableCoordinator
         WorkflowSignal signal,
         JsonElement payload,
         string? actor = null,
+        CancellationToken cancellationToken = default) =>
+        this.DeliverSignalCoreAsync(run, null, signal, payload, actor, cancellationToken);
+
+    /// <summary>Reads the current unexpired signal wait under the generation lock. The cursor identifies one wait, not an authorization grant.</summary>
+    public Task<Guid?> FindCallbackCursorAsync(WorkflowRunIdentity run, string signalName, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentException.ThrowIfNullOrWhiteSpace(signalName);
+        return transactions.ExecuteScopedAsync<Guid?>(
+            ExecutionTransaction.Resume, WorkflowRunDocument.Key(run), null, new RecoveryScope(run.Tenant, run.Scope),
+            async (context, ct) =>
+            {
+                var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct);
+                if (active != run.Generation) return null;
+                var state = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(run), ct);
+                if (state?.Run != run || state.TerminalOutcome is not null || state.CursorId is not { } cursor ||
+                    state.NextNode is not { } node) return null;
+                var now = await DatabaseNowAsync(context, ct);
+                var execution = this.RestoreExecution(state, now);
+                if (!execution.Table.Nodes.TryGetValue(node, out var current) || current.Kind != NodeKind.Signal ||
+                    current.Signal?.SignalName != signalName) return null;
+                var ticket = await context.Documents.LoadAsync<WorkflowSignalCursorDocument>(cursor, ct);
+                return ticket?.Outcome is not null || (ticket?.Deadline is { } until && until <= now) ? null : cursor;
+            }, cancellationToken);
+    }
+
+    /// <summary>Delivers to exactly one wait. Rejects expired and replaced cursors without buffering. The host authenticates and authorizes the actor.</summary>
+    public Task<DurableSignalDeliveryResult> DeliverCallbackAsync(
+        WorkflowRunIdentity run, Guid cursor, WorkflowSignal signal, JsonElement payload, string actor,
         CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(cursor, Guid.Empty);
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+        return this.DeliverSignalCoreAsync(run, cursor, signal, payload, actor, cancellationToken);
+    }
+
+    private Task<DurableSignalDeliveryResult> DeliverSignalCoreAsync(
+        WorkflowRunIdentity run, Guid? cursor, WorkflowSignal signal, JsonElement payload, string? actor,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(signal);
@@ -173,6 +211,12 @@ public sealed partial class DurableCoordinator
                 var existingDelivery = await context.Documents.LoadAsync<WorkflowBufferedSignalDocument>(deliveryDocId, ct);
                 if (existingDelivery is not null)
                 {
+                    if (cursor is not null && (active != run.Generation || existingDelivery.Run != run ||
+                        existingDelivery.ConsumedByCursorId != cursor || existingDelivery.Actor != actor))
+                    {
+                        return new(DurableSignalDeliveryStatus.Ignored);
+                    }
+
                     var storedElement = ParseSingleJsonValue(Encoding.UTF8.GetBytes(existingDelivery.PayloadJson));
                     if (!StringComparer.Ordinal.Equals(existingDelivery.PayloadSchema, payloadSchema)
                         || !JsonElement.DeepEquals(storedElement, payload))
@@ -198,7 +242,8 @@ public sealed partial class DurableCoordinator
                 }
 
                 var document = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(run), ct);
-                if (document is null || document.Run != run || document.TerminalOutcome is not null || document.NextNode is null)
+                if (document is null || document.Run != run || document.TerminalOutcome is not null || document.NextNode is null ||
+                    (cursor is not null && cursor != document.CursorId))
                 {
                     return new(DurableSignalDeliveryStatus.Ignored);
                 }
@@ -284,6 +329,11 @@ public sealed partial class DurableCoordinator
                         await this.StageTerminalAsync(context, execution, entry, advanced, ct);
                         return new(DurableSignalDeliveryStatus.Consumed, ticket, entry.FirstIntent);
                     }
+                }
+
+                if (cursor is not null)
+                {
+                    return new(DurableSignalDeliveryStatus.Ignored);
                 }
 
                 Guid mailboxId = WorkflowSignalMailboxDocument.Key(run, signalName, payloadSchema);

@@ -564,6 +564,26 @@ internal static class WorkflowActivationStore
         map.TryAdd((schema, activationId), 1);
     }
 
+    // Conditional column additions take an exclusive lock even when all columns exist.
+    // Inspect the database, including on a cold replica, before taking any locks on the live cursor.
+    private static async Task<bool> CursorLayoutReadyAsync(NpgsqlConnection connection, string schema, CancellationToken token)
+    {
+        await using var check = new NpgsqlCommand("""
+            SELECT EXISTS (
+                SELECT FROM pg_catalog.pg_class
+                WHERE oid=to_regclass($1) AND 'fillfactor=45'=ANY(reloptions)
+            ) AND (
+                SELECT count(*)=6 FROM pg_catalog.pg_attribute
+                WHERE attrelid=to_regclass($2) AND NOT attisdropped
+                  AND attname IN ('generation','carrier_work_id','step_work_id',
+                                  'step_payload','step_operation_key','step_deadline')
+            )
+            """, connection);
+        check.Parameters.AddWithValue($"{schema}.mt_doc_workflowrundocument");
+        check.Parameters.AddWithValue($"{schema}.workflow_run_cursor");
+        return await check.ExecuteScalarAsync(token) is true;
+    }
+
     internal static async Task PreseedCatalogAsync(
         NpgsqlDataSource dataSource,
         IDocumentStore store,
@@ -596,7 +616,10 @@ internal static class WorkflowActivationStore
              """,
             connection))
         {
-            await tune.ExecuteNonQueryAsync(cancellationToken);
+            if (!await CursorLayoutReadyAsync(connection, schema, cancellationToken))
+            {
+                await tune.ExecuteNonQueryAsync(cancellationToken);
+            }
         }
 
         MarkCursorTableReady(dataSource, store, schema);

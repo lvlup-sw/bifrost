@@ -768,12 +768,19 @@ public sealed partial class WorkflowCoordinatorTests
             return await this.LookupAsync(launch.LaunchId, cancellationToken);
         }
 
-        public ValueTask<IsolatedWorkerObservation> StopAsync(
+        public Func<Guid, CancellationToken, Task>? StopProcess { get; init; }
+
+        public async ValueTask<IsolatedWorkerObservation> StopAsync(
             IsolatedWorkerLaunch launch, IsolatedWorkerStop stop, CancellationToken cancellationToken)
         {
+            if (this.StopProcess is { } stopProcess)
+            {
+                await stopProcess(launch.LaunchId, cancellationToken);
+            }
+
             this.ReceivedReferences.Enqueue((stop.Retired ? "retire" : "stop", launch.ExternalReference));
             this.Received.Enqueue((stop.Retired ? "retire" : "stop", launch, stop));
-            return this.StopRetiredAsync(launch.LaunchId, cancellationToken);
+            return await this.StopRetiredAsync(launch.LaunchId, cancellationToken);
         }
 
         public async ValueTask<IsolatedWorkerObservation> StartAsync(
@@ -902,11 +909,13 @@ public sealed partial class WorkflowCoordinatorTests
                  artifact.Reference.Sha256 == Digest("27") && result.GetInt32() == 27);
         }
 
+        public Func<Guid, CancellationToken, ValueTask<WorkerEffectDecision>>? ReconcileEffect { get; init; }
+
         public ValueTask<WorkerEffectDecision> ReconcileAsync(
             WorkflowTransactionContext context, SupervisedClaim claim, IsolatedWorkerRequest request, CancellationToken cancellationToken)
         {
             this.Reconciled++;
-            return ValueTask.FromResult(this.EffectDecision);
+            return this.ReconcileEffect?.Invoke(request.EffectId, cancellationToken) ?? ValueTask.FromResult(this.EffectDecision);
         }
 
         private void Observe(Guid launchId, IsolatedWorkerObservation observation) =>

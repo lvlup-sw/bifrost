@@ -6,7 +6,8 @@ Licensor:             Levelup Software
 Licensed Work:        LevelUp Bifrost (Version 4.0 and later): every LevelUp.Bifrost package
                       whose package license is this file, namely the Core Runtime and Compiler
                       (LevelUp.Bifrost), Durable Dispatcher (LevelUp.Bifrost.Durable,
-                      .Durable.Redis, .Quartz, .Schema, .Schema.Tool and .Recovery.Tool), Worker
+                      .Durable.EntityFrameworkCore, .Durable.RabbitMQ, .Durable.Redis, .Quartz,
+                      .Schema, .Schema.Tool and .Recovery.Tool), Worker
                       Runner (LevelUp.Bifrost.WorkerRunner.Hosting, .WorkerRunner.Docker and
                       .WorkerRunner.Testing), Agents (LevelUp.Bifrost.Agents,
                       .Agents.AgentFramework and .Agents.AgentFramework.Npgsql), Knowledge

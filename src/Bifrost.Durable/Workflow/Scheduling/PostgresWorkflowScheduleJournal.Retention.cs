@@ -8,7 +8,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
     private const string HotDeliveries = """
         FROM bifrost_schedule.occurrence
         WHERE service = $1 AND tenant = $2 AND schedule_key = $3
-          AND disposition = 1 AND work_id IS NOT NULL AND delivered_at IS NOT NULL AND NOT archived
+          AND disposition = 1 AND work_id IS NOT NULL AND delivered_at IS NOT NULL AND NOT archived AND workflow_owner IS NULL
 
         """;
 

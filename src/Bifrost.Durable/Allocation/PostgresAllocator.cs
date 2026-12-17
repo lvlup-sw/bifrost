@@ -54,11 +54,18 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             AND i.tenant = $1 AND i.scope = $2 AND i.generation < $3
         """;
 
+    // Lock the generation and stage the intent in one round trip. Zero means inserted, since generations are positive.
     private const string InsertIntentSql = """
-        INSERT INTO bifrost_allocation.intent
-            (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline, fairness_key, first_grant_after)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-        ON CONFLICT DO NOTHING
+        WITH owner AS MATERIALIZED (
+            SELECT generation FROM bifrost_allocation.generation WHERE tenant=$1 AND scope=$3 FOR UPDATE
+        ), recorded AS (
+            INSERT INTO bifrost_allocation.intent
+                (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline,
+                 fairness_key, first_grant_after)
+            SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11 FROM owner WHERE generation=$4
+            ON CONFLICT DO NOTHING RETURNING generation
+        )
+        SELECT CASE WHEN EXISTS (SELECT FROM recorded) THEN 0::bigint ELSE generation END FROM owner
         """;
 
     private const string FindIntentSql = """
@@ -440,18 +447,6 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         ArgumentNullException.ThrowIfNull(request);
 
         var fingerprint = Fingerprint(request);
-        var generation = await LockGenerationAsync(transaction, request.Tenant, request.Scope, cancellationToken);
-        if (generation != request.Generation)
-        {
-            var existing = await FindIntentAsync(transaction, request, fingerprint, cancellationToken);
-            if (existing is { } found)
-            {
-                return found.Matches ? IntentStatus.Duplicate : IntentStatus.Conflict;
-            }
-
-            return generation > request.Generation ? IntentStatus.Superseded : IntentStatus.UnknownGeneration;
-        }
-
         await using var command = Command(transaction, InsertIntentSql);
         AddTextParam(command, request.Tenant);
         AddGuidParam(command, request.InvocationId);
@@ -464,14 +459,17 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         AddTimestampParam(command, request.Deadline);
         AddFairnessKey(command, request.FairnessKey);
         AddNullableTimestampParam(command, request.FirstGrantAfter);
-        if (await command.ExecuteNonQueryAsync(cancellationToken) == 1)
+        var generation = await command.ExecuteScalarAsync(cancellationToken) as long?;
+        if (generation == 0)
         {
             await this.ObserveWriteAsync(ExecutionTransaction.Request, request.InvocationId, "intent", cancellationToken);
             return IntentStatus.Recorded;
         }
 
-        var raced = await FindIntentAsync(transaction, request, fingerprint, cancellationToken);
-        return raced is { Matches: true } ? IntentStatus.Duplicate : IntentStatus.Conflict;
+        var existing = await FindIntentAsync(transaction, request, fingerprint, cancellationToken);
+        if (existing is { } found) return found.Matches ? IntentStatus.Duplicate : IntentStatus.Conflict;
+        if (generation == request.Generation) return IntentStatus.Conflict;
+        return generation > request.Generation ? IntentStatus.Superseded : IntentStatus.UnknownGeneration;
     }
 
     /// <summary>Stages a new receipt or recovers the retained receipt for a matching visit.</summary>
@@ -612,6 +610,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return new(invalidPolicy ? AdmissionStatus.InvalidPolicy : AdmissionStatus.Expired);
         }
 
+        if (limits.ContinuationBurst > 0) await RecordTurnAsync(transaction, grantRequest, limits.ContinuationBurst, cancellationToken);
         await this.ObserveWriteAsync(ExecutionTransaction.Admit, grantRequest.InvocationId, "receipt", cancellationToken);
         return new(AdmissionStatus.Accepted, new AllocationReceipt(grantRequest.InvocationId, workId, AsUtc(admittedAt)));
     }
@@ -809,6 +808,16 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             throw new ArgumentException("Configured queue ordering requires a recorded workflow reservation.", nameof(limits));
         }
 
+        if (!workflow)
+        {
+            ValidateFairnessPolicyInputs(request, limits.FairnessKey);
+            if (await TryLockConfiguredPoolAsync(transaction, request, limits, topology, cancellationToken, skipLocked: true) is { } direct)
+            {
+                return await this.GrantUnderLocksAsync(transaction, new GrantTarget(request), limits, AdmissionTurn.Direct,
+                    allowNewAllocation, topology, direct, cancellationToken);
+            }
+        }
+
         if (await TryDeferWithoutPoolLockAsync(transaction, request, limits, topology, allowNewAllocation, cancellationToken) is { } deferred)
         {
             return deferred;
@@ -830,11 +839,13 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             workflow ? AdmissionTurn.NamedWorkflow : AdmissionTurn.Direct, allowNewAllocation, topology, cursor, cancellationToken);
     }
 
+    // A direct grant checks every capacity limit and deadline under the configured pool lock.
+    // Avoid a duplicate count on uncontended pools. Under contention retain the nonblocking full-pool probe.
     private static async Task<PoolRotationCursor?> TryLockConfiguredPoolAsync(
         NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits, RelaxedDispatchTopology? topology,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool skipLocked = false)
     {
-        await using var check = Command(transaction, TryLockConfiguredPoolSql);
+        await using var check = Command(transaction, skipLocked ? TryLockConfiguredPoolSql + " SKIP LOCKED" : TryLockConfiguredPoolSql);
         AddTextParam(check, request.Pool);
         AddIntParam(check, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion);
         AddIntParam(check, topology?.SizingInput ?? 0);
@@ -897,6 +908,9 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
     private static void ValidateLimits(AllocationLimits limits)
     {
+        if (limits.ContinuationBurst != 0 && (limits.Capacity is null || limits.VirtualPriority is not null ||
+            limits.ContinuationBurst is < 1 or > 1000))
+            throw new ArgumentException("A continuation burst of 1–1000 requires an exact capacity pool with absolute priorities.", nameof(limits));
         if (limits.Capacity is not null) _ = limits.OrderingIdentity;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limits.Pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limits.PerTenant);
@@ -1041,8 +1055,23 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return new(invalidPolicy ? AdmissionStatus.InvalidPolicy : AdmissionStatus.Expired);
         }
 
+        if (limits.ContinuationBurst > 0) await RecordTurnAsync(transaction, request, limits.ContinuationBurst, cancellationToken);
         await this.ObserveWriteAsync(ExecutionTransaction.Admit, request.InvocationId, "receipt", cancellationToken);
         return new(AdmissionStatus.Accepted, new AllocationReceipt(request.InvocationId, workId, AsUtc(admittedAt)));
+    }
+
+    // The pool lock serializes successful grants. Denials and rolled-back grants consume no turn.
+    private static async Task RecordTurnAsync(NpgsqlTransaction tx, GrantTarget request, int burst, CancellationToken token)
+    {
+        await using var update = Command(tx, """
+            UPDATE bifrost_allocation.workflow_key_turn t
+               SET continuation_streak = CASE WHEN i.is_continuation THEN least(t.continuation_streak + 1, $3) ELSE 0 END
+              FROM bifrost_allocation.intent i
+             WHERE i.tenant=$1 AND i.invocation_id=$2 AND t.pool=i.pool AND t.tenant=i.tenant
+               AND t.key=coalesce(i.fairness_key,'')
+            """, request.Tenant, request.InvocationId, burst);
+        if (await update.ExecuteNonQueryAsync(token) != 1)
+            throw new InvalidOperationException("Missing continuation turn for a granted reservation.");
     }
 
     private async Task<AdmissionResult> ExecuteFusedGrantUnderLocksAsync(
@@ -1106,6 +1135,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return new(AdmissionStatus.Expired);
         }
 
+        if (limits.ContinuationBurst > 0) await RecordTurnAsync(transaction, request, limits.ContinuationBurst, cancellationToken);
         await this.ObserveWriteAsync(ExecutionTransaction.Admit, request.InvocationId, "receipt", cancellationToken);
         return new(AdmissionStatus.Accepted, new AllocationReceipt(request.InvocationId, workId, AsUtc(admittedAt)));
     }
