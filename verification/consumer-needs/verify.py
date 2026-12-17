@@ -36,6 +36,9 @@ def run(project, names, out):
 
 
 def main():
+    if sys.argv[1:2] == ["--p1"]:
+        import p1
+        return p1.main(sys.argv[2:])
     if len(CASES) != 42 or len(set(CASES.values())) != 42:
         raise SystemExit("Expected 42 distinct consumer tests")
     for key in ("ALLOCATION_TEST_CONN", "RECOVERY_CONTROL_TEST_CONN", "RABBITMQ_TEST_URI",

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Run matched durable dispatch benchmarks across Bifrost, Warp, TickerQ, Hangfire, Restate, and DBOS.
+"""Run matched durable dispatch benchmarks across Bifrost, Warp, TickerQ, Hangfire, Restate, DBOS, and optionally Inngest.
 
 Every engine runs the same number of interleaved rounds in one session. Each round shuffles the engine order,
 gives every PostgreSQL engine a fresh PostgreSQL container, and pins the store (PostgreSQL or Restate) and the
 worker processes to disjoint CPU sets. summary.csv reports the median of each cell with its range.
 """
 import argparse
+import contextlib
 import csv
 import datetime
 import hashlib
@@ -17,11 +18,13 @@ import platform
 import random
 import secrets
 import shutil
+import socket
 import statistics
 import subprocess
 import tempfile
 import time
 import tomllib
+import urllib.request
 
 WARP_COMMIT = "128ac1bbc9cf67f121446175766ab0557001d1e7"
 RESTATE_IMAGE = "docker.io/restatedev/restate:1.8.1"
@@ -33,6 +36,9 @@ BIFROST_PROJ = HERE / "BifrostBench/BifrostBench.csproj"
 EXTERNAL_PROJ = HERE / "ExternalSchedulersBench/ExternalSchedulersBench.csproj"
 BIFROST_WORKFLOW_PROJ = HERE / "BifrostWorkflowBench/BifrostWorkflowBench.csproj"
 BIFROST_SERVER_PROJ = HERE / "BifrostServerBench/BifrostServerBench.csproj"
+INNGEST_DIR = HERE / "InngestBench"
+INNGEST_IMAGE = "docker.io/inngest/inngest@sha256:f4d2774e65fc25ddee146878af407da47b08d87e82d0bf90714404cf203bb1c7"
+REDIS_IMAGE = "docker.io/library/redis@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446"
 DBOS_DIR = HERE / "DbosBench"
 RESTATE_GO_DIR = HERE / "RestateGoBench"
 DBOS_SDK = "dbos-transact-golang v1.10.0"
@@ -98,6 +104,8 @@ def inflight_limit(family: str, arm: str, mode: str) -> str:
         return {"dbos-local-w4": "4", "dbos-local-w32": "32", "dbos-keyed-local": "128", "dbos-keyed-poll10": "128", "dbos-keyed": "128"}.get(arm, "unbounded")
     if family == "Restate":
         return {"restate-strict4": "4", "restate-w32": "32", "restate-w128": "128", "restate-keyed-rules": "128"}.get(arm, "unbounded")
+    if family == "Inngest":
+        return "server default"
     if family == "Warp":
         return {"w4": "4 workers + prefetch" if "prefetch" in arm else "4", "w10": "10 workers + prefetch" if "prefetch" in arm else "10"}.get(mode, "20 workers (default)")
     return ""
@@ -239,6 +247,7 @@ def write_host_json(out: Path, args: argparse.Namespace, tools: dict[str, str], 
         "warm_wal": args.warm_wal,
         "bifrost_latency_modes": args.bifrost_latency_modes,
         "pg_test_fsync": fsync_calibration,
+        "inngest_modes": args.inngest_modes,
         "tools": tools,
     }
     (out / "host.json").write_text(json.dumps(host, indent=2) + "\n", encoding="utf-8")
@@ -389,6 +398,80 @@ def verify_restate_durability(engine: str, dotnet: str, external_dll: Path, mode
         (out / f"{label}.toml").write_text(f"# env: {env}\n# partitions={cfg.get('default-num-partitions')} replication={cfg.get('default-replication')}\n" + dump, encoding="utf-8")
 
 
+def run_inngest(args, pg: Postgres, mode: str, pin: list[str], output: Path, rnd: int = 1) -> None:
+    """Run an isolated self-hosted server, queue and Node SDK worker against this round's store."""
+    with contextlib.ExitStack() as stack:
+        def start(command):
+            cid, _ = start_pinned_container(args.engine, args.store_cpus, command)
+            stack.callback(subprocess.run, [args.engine, "rm", "-fv", cid], stdout=subprocess.DEVNULL)
+            return cid
+
+        redis = start(["-p", "127.0.0.1::6379", REDIS_IMAGE, "redis-server", "--appendonly", "yes",
+                       "--appendfsync", "always", "--save", ""])
+        redis_port = subprocess.check_output([args.engine, "port", redis, "6379/tcp"], text=True).strip().rsplit(":", 1)[1]
+        with contextlib.ExitStack() as reservations:
+            ports = []
+            for _ in range(4):
+                sock = reservations.enter_context(socket.socket())
+                sock.bind(("127.0.0.1", 0))
+                ports.append(str(sock.getsockname()[1]))
+        port, gateway, executor_rpc, gateway_rpc = ports
+        base_url = f"http://127.0.0.1:{port}"
+        event_key, signing_key = secrets.token_hex(32), secrets.token_hex(32)
+        database = pg.url + "/postgres?sslmode=disable"
+        start(["--network", "host", INNGEST_IMAGE, "inngest", "start", "--no-ui",
+               "--host", "127.0.0.1", "--port", port, "--connect-gateway-port", gateway,
+               "--connect-executor-grpc-port", executor_rpc, "--connect-gateway-grpc-port", gateway_rpc,
+               "--postgres-uri", database, "--redis-uri", f"redis://127.0.0.1:{redis_port}",
+               "--event-key", event_key, "--signing-key", signing_key])
+        for _ in range(100):
+            try:
+                with urllib.request.urlopen(base_url + "/health", timeout=1):
+                    break
+            except OSError:
+                time.sleep(0.2)
+        else:
+            raise RuntimeError("Inngest did not become healthy")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("INNGEST_")}
+        env.update(INNGEST_BASE_URL=base_url, INNGEST_EVENT_KEY=event_key, INNGEST_SIGNING_KEY=signing_key,
+                   INNGEST_DEV="0", BENCH_DATABASE_URL=database)
+        if mode == "inngest-latency":
+            env.update(BENCH_LATENCY_DIR=str(output.parent.resolve() / "latency"), BENCH_ROUND=str(rnd),
+                       BENCH_LATENCY_RATES=args.latency_rates, BENCH_LATENCY_SECONDS=args.latency_seconds)
+        result = subprocess.check_output([*pin, "node", "bench.mjs", mode, args.depths],
+                                         cwd=INNGEST_DIR, text=True, env=env)
+        rows = json.loads(result.strip().splitlines()[-1])
+        if mode == "inngest-latency":
+            rates = list(map(int, args.latency_rates.split(",")))
+            if len(rows) != len(rates):
+                raise ValueError("Missing Inngest latency measurements")
+            for rate, row in zip(rates, rows):
+                size = round(rate * (3 + float(args.latency_seconds)))
+                raw = output.parent / "latency" / f"Inngest__inngest-latency__{rate}__r{rnd}.csv"
+                cell = latency_cell(raw, rate)
+                if (row["completed"] != size or row["jobs"] != size or cell["completed"] != size - 3 * rate
+                        or cell["jobs"] != cell["completed"]):
+                    raise ValueError("Incomplete Inngest latency measurement")
+        else:
+            write_inngest(output, mode, rows, list(map(int, args.depths.split(","))))
+
+
+def write_inngest(output: Path, mode: str, rows: list[dict], depths: list[int]) -> None:
+    if [r["jobs"] for r in rows] != depths or any(
+        r["completed"] != r["jobs"] or not math.isfinite(r["seconds"]) or r["seconds"] <= 0 for r in rows
+    ):
+        raise ValueError(f"{mode}: missing or invalid measurement")
+    workflow = mode == "inngest-workflow"
+    with output.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow("engine,mode,jobs,drain_s,drain_per_s,handler_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,completed_workflows".split(","))
+        for row in rows:
+            jobs, seconds = row["jobs"], row["seconds"]
+            rate = jobs / seconds
+            writer.writerow(["Inngest 1.57.0 (live)", mode, jobs, seconds, rate, rate * (WORKFLOW_STEPS if workflow else 1),
+                             "", "", "", "", row["completed"] if workflow else ""])
+
+
 def verify_prebuilt(directory: Path) -> dict:
     """Verify every binary and dependency, including unexpected files, before starting a store."""
     manifest = json.loads((directory / "build.json").read_text(encoding="utf-8"))
@@ -410,6 +493,23 @@ def verify_keyed_server_output(path):
         raise ValueError("The HTTP/2 driver did not produce keyed results")
 
 
+def block_samples(out: Path, rnd: int) -> set[Path]:
+    return {*out.glob(f"*.r{rnd}.csv"), *(out / "latency").glob(f"*__r{rnd}.csv"), *(out / "warp").glob(f"*_r{rnd}.*")}
+
+
+def check_block_clock(out: Path, rnd: int, block: str, before: float, prior: set[Path]) -> None:
+    """Exclude clock jumps including suspend. A block may write several latency and drain files."""
+    if abs(time.time() - time.monotonic() - before) <= 1:
+        return
+    invalid = out / "interrupted" / f"{block}.r{rnd}.{time.time_ns()}"
+    invalid.mkdir(parents=True)
+    for sample in block_samples(out, rnd) - prior:
+        target = invalid / sample.relative_to(out)
+        target.parent.mkdir(exist_ok=True)
+        sample.rename(target)
+    raise RuntimeError(f"Clock changed during {block} in round {rnd}. Preserved samples in {invalid}.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=Path, help="New directory for benchmark CSVs, JSONs, and logs.")
@@ -421,6 +521,7 @@ def main() -> None:
     parser.add_argument("--bifrost-server-workflow-depths", default="64,2048,20000", help="Runs per Bifrost Server HTTP/2 workflow cell (or 'none' to skip).")
     parser.add_argument("--external-modes", default=DEFAULT_EXTERNAL_MODES, help="TickerQ / Hangfire modes (or 'none' to skip).")
     parser.add_argument("--restate-modes", default=DEFAULT_RESTATE_MODES, help="Restate modes (or 'none' to skip).")
+    parser.add_argument("--inngest-modes", default="none", help="Opt in to inngest-live,inngest-workflow,inngest-latency (Node 20+).")
     parser.add_argument("--dbos-modes", default=DEFAULT_DBOS_MODES, help="DBOS modes (or 'none' to skip). Needs Go 1.26+.")
     parser.add_argument("--prebuilt", type=Path, help="Directory containing Release binaries and a SHA-256 build.json manifest.")
     parser.add_argument("--go", default="go")
@@ -444,6 +545,18 @@ def main() -> None:
                         help="Measure a separately labelled warm store with recycled 16 MiB WAL segments and min_wal_size=512MB.")
     parser.add_argument("--block-cooldown-seconds", type=float, default=0.0, help="Idle seconds before each block so consumer NVMe volatile-cache flush budgets recover equally for every engine.")
     args = parser.parse_args()
+    inngest_modes = [] if args.inngest_modes == "none" else args.inngest_modes.split(",")
+    if len(set(inngest_modes)) != len(inngest_modes) or set(inngest_modes) - {"inngest-live", "inngest-workflow", "inngest-latency"}:
+        parser.error("Select distinct inngest-live,inngest-workflow,inngest-latency modes or none")
+    if "inngest-latency" in inngest_modes:
+        rates = args.latency_rates.split(",")
+        if (any(not r.isdecimal() or int(r) < 1 for r in rates) or len(set(map(int, rates))) != len(rates)
+                or not args.latency_seconds.isdecimal() or int(args.latency_seconds) < 1):
+            parser.error("Inngest latency requires distinct positive rates and a positive integer duration")
+    if inngest_modes and any(not d.isdecimal() or int(d) < 1 for d in args.depths.split(",")):
+        parser.error("Inngest depths must be positive integers")
+    if inngest_modes and args.prebuilt:
+        parser.error("Inngest requires a source checkout")
     global STORE_DATA_DIR
     STORE_DATA_DIR = args.store_data_dir.resolve() if args.store_data_dir else None
     if STORE_DATA_DIR is not None and not STORE_DATA_DIR.is_dir():
@@ -465,6 +578,8 @@ def main() -> None:
             parser.error("Resumed rounds must use the original --warm-wal setting")
         if args.wal_segment_mb != host.get("wal_segment_mb", 16):
             parser.error("Resumed rounds must use the original --wal-segment-mb setting")
+        if args.inngest_modes != host.get("inngest_modes", "none"):
+            parser.error("Resumed rounds must use the original --inngest-modes setting")
         args.seed = host["order_seed"]
     if args.seed is None:
         args.seed = secrets.randbelow(2**31)
@@ -515,6 +630,14 @@ def main() -> None:
     run_warp = not args.skip_warp
 
     tools = {"dotnet": capture([dotnet, "--list-runtimes" if prebuilt else "--version"])}
+
+    if inngest_modes:
+        node = capture(["node", "--version"])
+        if not node or int(node.lstrip("v").split(".")[0]) < 20 or not shutil.which("npm"):
+            parser.error("Inngest requires Node.js 20+ and npm")
+        sdk = json.loads((INNGEST_DIR / "package.json").read_text())["dependencies"]["inngest"]
+        tools.update(node=node, inngest=INNGEST_IMAGE, inngest_sdk=sdk, redis=REDIS_IMAGE)
+        subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=INNGEST_DIR, check=True)
 
     def executable(project: Path, label: str, cwd: Path) -> Path:
         if prebuilt:
@@ -595,6 +718,7 @@ def main() -> None:
             blocks.append("external")
         if run_dbos:
             blocks.append("dbos")
+        blocks.extend(inngest_modes)
         if run_warp:
             blocks.append("warp")
         if run_restate:
@@ -611,7 +735,7 @@ def main() -> None:
             if rnd < args.resume_from_round:
                 round_log.append({"round": rnd, "order": order, "kept_from_interrupted_session": True})
                 continue
-            for stale in [*out.glob(f"*.r{rnd}.csv"), *(out / "latency").glob(f"*__r{rnd}.csv"), *(out / "warp").glob(f"*_r{rnd}.*")]:
+            for stale in block_samples(out, rnd):
                 stale.unlink()
             round_log.append({"round": rnd, "order": order, "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "failed_blocks": []})
             print(f"=== round {rnd}/{args.repeats}: {' -> '.join(order)}", flush=True)
@@ -619,6 +743,8 @@ def main() -> None:
             for block in order:
                 if args.block_cooldown_seconds > 0:
                     time.sleep(args.block_cooldown_seconds)
+                prior = block_samples(out, rnd)
+                before = time.time() - time.monotonic()
                 try:
                     if block == "restate-latency":
                         subprocess.run(
@@ -675,6 +801,8 @@ def main() -> None:
                                 check=True,
                                 env=env,
                             )
+                        elif block in inngest_modes:
+                            run_inngest(args, pg, block, pin, out / f"{block}.r{rnd}.csv", rnd)
                         elif block == "dbos":
                             # DBOS runs as a Go process (no official .NET SDK); fresh database per cell.
                             subprocess.run([*pin, str(dbos_bin), pg.url, args.dbos_modes, args.depths, str(out / f"dbos.r{rnd}.csv")], check=True, env=env)
@@ -700,6 +828,8 @@ def main() -> None:
                     # One failed block costs its own cells, not the session; the round log records it.
                     print(f"block {block} failed in round {rnd} with exit code {error.returncode}", flush=True)
                     round_log[-1]["failed_blocks"].append(block)
+                finally:
+                    check_block_clock(out, rnd, block, before, prior)
 
     merge_rounds(out, "bifrost", args.repeats)
     merge_rounds(out, "bifrost-workflow", args.repeats)
@@ -707,6 +837,9 @@ def main() -> None:
     merge_rounds(out, "bifrost-server-keyed", args.repeats)
     merge_rounds(out, "bifrost-server-workflow", args.repeats)
     merge_rounds(out, "external", args.repeats)
+    for mode in inngest_modes:
+        if mode != "inngest-latency":
+            merge_rounds(out, mode, args.repeats)
     merge_rounds(out, "dbos", args.repeats)
     merge_rounds(out, "restate", args.repeats)
     finish_host_json(out, round_log)
@@ -863,7 +996,7 @@ def write_summary_csv(out: Path) -> None:
             # to verified workflow completions, even when mixed with newer rounds.
             completed = [r.get("completed_workflows") for r in runs]
             if any(completed):
-                if arm not in ("bifrost-workflow", "bifrost-server-workflow", "restate-workflow", "restate-go-workflow", "dbos-workflow") or any(
+                if arm not in ("bifrost-workflow", "bifrost-server-workflow", "restate-workflow", "restate-go-workflow", "dbos-workflow", "inngest-workflow") or any(
                     not count or int(count) != int(jobs) for count in completed
                 ):
                     raise ValueError(f"{arm} at depth {jobs}: inconsistent workflow completion counts {completed}")
@@ -1021,6 +1154,8 @@ def write_unified_csv(out: Path) -> None:
         out / "external.csv",
         out / "restate.csv",
         out / "dbos.csv",
+        out / "inngest-live.csv",
+        out / "inngest-workflow.csv",
     ):
         if ext_path.exists():
             with ext_path.open(encoding="utf-8") as f:
@@ -1033,6 +1168,8 @@ def write_unified_csv(out: Path) -> None:
                         family = "Hangfire"
                     elif r["engine"].startswith("Restate"):
                         family = "Restate"
+                    elif r["engine"].startswith("Inngest"):
+                        family = "Inngest"
                     elif r["engine"].startswith("DBOS"):
                         family = "DBOS"
                     else:

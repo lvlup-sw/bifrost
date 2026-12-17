@@ -137,7 +137,7 @@ internal static partial class Program
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "Policy expressions and CommentPrefix are compile-time constants.")]
     private static async Task<NpgsqlCommand> CreatePreparedProducerCommandAsync(
-        NpgsqlConnection conn, string policy, AllocationLimits limits)
+        NpgsqlConnection conn, string policy, AllocationLimits limits, bool notify = true)
     {
         bool keyed = policy.StartsWith("Keyed", StringComparison.Ordinal);
         bool virtualRank = limits.VirtualPriority is not null;
@@ -174,7 +174,7 @@ internal static partial class Program
                 ORDER BY g.idx
                 RETURNING 1
             )
-            SELECT pg_notify('bifrost_pool_wake', 'bench-pool')
+            SELECT {(notify ? "pg_notify('bifrost_pool_wake', 'bench-pool')" : "1")}
             WHERE EXISTS (SELECT 1 FROM ins_pending)
             """;
         var cmd = new NpgsqlCommand(sql, conn);

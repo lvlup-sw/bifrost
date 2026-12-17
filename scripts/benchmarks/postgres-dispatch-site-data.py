@@ -42,6 +42,7 @@ FEATURED = {
 VERSIONS = {
     "Restate": "Restate 1.8.1",
     "DBOS": "DBOS 1.10.0",
+    "Inngest": "Inngest 1.57.0",
     "TickerQ": "TickerQ 10.3.0",
     "Hangfire": "Hangfire 1.8.25",
     "Warp": "Warp",
@@ -91,15 +92,22 @@ PACED = {"Bifrost Relaxed", "Bifrost KeyedRelaxed", "Bifrost Fifo", "bifrost-ser
          "tickerq-latency", "hangfire-latency", "restate-latency", "dbos-latency"}
 
 
-def validate_cells(session: Path, summaries: list[dict], rounds: int, *, paced: bool) -> None:
+def validate_cells(session: Path, summaries: list[dict], rounds: int, *, paced: bool, inngest_modes: str = "none") -> None:
     """A complete count can still hide a duplicated round or an entirely missing cell."""
+    optional = set() if inngest_modes == "none" else set(inngest_modes.split(","))
+    if optional - {"inngest-live", "inngest-workflow", "inngest-latency"}:
+        raise ValueError("Invalid Inngest modes")
+    paced_arms = PACED | (optional & {"inngest-latency"})
+    optional.discard("inngest-latency")
+    workflows = WORKFLOWS | (optional & {"inngest-workflow"})
+
     def key(row):
         if paced:
             return row["arm"], row["offered_per_s"]
-        return (row["arm"] if row["arm"] in WORKFLOWS else arm_id(row)), row["jobs"]
+        return (row["arm"] if row["arm"] in workflows else arm_id(row)), row["jobs"]
 
-    expected = ({(a, r) for a in PACED for r in ("100", "1000", "4000")} if paced
-                else {(a, d) for a in DRAINS | WORKFLOWS for d in DEPTHS})
+    expected = ({(a, r) for a in paced_arms for r in ("100", "1000", "4000")} if paced
+                else {(a, d) for a in DRAINS | WORKFLOWS | optional for d in DEPTHS})
     groups = defaultdict(list)
     with (session / ("latency.csv" if paced else "unified.csv")).open(encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
@@ -140,7 +148,7 @@ def validate_cells(session: Path, summaries: list[dict], rounds: int, *, paced: 
                 elif summary.get(field):
                     raise ValueError(f"Missing raw {name} for {cell}")
             prefixes = ["drain_per_s"]
-            if cell[0] in WORKFLOWS:
+            if cell[0] in workflows:
                 if any(r.get("completed_workflows") != cell[1] for r in samples):
                     raise ValueError(f"Unverified terminal counts for {cell}")
                 prefixes.append("completed_workflows_per_s")
@@ -166,7 +174,8 @@ def main() -> None:
             [r["round"] for r in host.get("rounds", [])] != list(range(1, rounds + 1)) or
             any(item.get("failed_blocks") for item in host["rounds"])):
         raise ValueError("A site refresh needs five or more complete rounds")
-    validate_cells(args.session, rows, rounds, paced=False)
+    inngest_modes = host.get("inngest_modes", "none")
+    validate_cells(args.session, rows, rounds, paced=False, inngest_modes=inngest_modes)
     workflows = []
     arms: dict[str, dict] = {}
     for row in rows:
@@ -180,7 +189,7 @@ def main() -> None:
             workflows.append({
                 "arm": row["arm"],
                 "engine": row["mode"],
-                "workload": "live" if row["family"].startswith("Bifrost") else "parked",
+                "workload": "live" if row["family"] in ("Bifrost", "BifrostServer", "Inngest") else "parked",
                 "depth": int(row["jobs"]),
                 "runs": rounds,
                 "completedPerSec": number(row["completed_workflows_per_s_median"]),
@@ -256,6 +265,7 @@ def main() -> None:
             f"--wal-segment-mb {host.get('wal_segment_mb', 16)}"
             + f" --wal-compression {settings.get('wal_compression', 'off')}"
             + (" --store-data-dir " + shlex.quote(host["store_data_dir"]) if host.get("store_data_dir") else "")
+            + (" --inngest-modes " + inngest_modes if inngest_modes != "none" else "")
             + (" --warm-wal" if host.get("warm_wal") else "")
             + (" --prebuilt ./release" if (args.session / "build.json").exists() else "")
         ),
@@ -269,7 +279,7 @@ def main() -> None:
     with (args.session / "latency-summary.csv").open(encoding="utf-8") as stream:
         latency = []
         cells = list(csv.DictReader(stream))
-        validate_cells(args.session, cells, rounds, paced=True)
+        validate_cells(args.session, cells, rounds, paced=True, inngest_modes=inngest_modes)
         for cell in cells:
             if int(cell["runs"]) != rounds:
                 raise ValueError(f"Incomplete paced rounds for {cell['arm']}")

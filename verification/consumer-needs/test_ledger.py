@@ -1,0 +1,69 @@
+import csv
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import ledger
+import p1
+
+
+class EvidenceTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.revision = p1.revision()
+        self.manifest = {row["id"]: row for row in p1.cases()}
+        self.row = self.manifest["418"].copy()
+        self.folder = self.root / self.row["project"]
+        self.folder.mkdir()
+        self.trx = self.folder / "matrix.trx"
+        self.trx.write_text(f'<Results><UnitTestResult testName="{self.row["test"]}" outcome="Passed"/></Results>')
+        self.samples = self.folder / "418.json"
+        pairs = [dict(order=o, A=[1], B=[2]) for o in ["AB", "BA"] * 3]
+        self.samples.write_text(json.dumps(dict(id="418", revision=self.revision, cells=[dict(pairs=pairs)])))
+        self.row["sha256"] = hashlib.sha256(self.samples.read_bytes()).hexdigest()
+        (self.root / "revision.txt").write_text(self.revision)
+        (self.root / "passed.json").write_text(json.dumps(dict(revision=self.revision, cases=[self.row])))
+
+    def test_missing_or_duplicate_cases_never_make_a_complete_ledger(self):
+        for runs in [[self.root], [self.root, self.root]]:
+            with self.assertRaises(ValueError):
+                ledger.build(self.root / "out", self.revision, runs)
+
+    def test_stale_or_modified_evidence_is_refused(self):
+        with self.assertRaises(ValueError):
+            ledger.evidence(self.root, self.manifest, "0" * 40)
+        original = self.trx.read_text()
+        self.trx.write_text(original.replace("Passed", "NotExecuted"))
+        with self.assertRaises(ValueError):
+            ledger.evidence(self.root, self.manifest, self.revision)
+        self.trx.write_text(original)
+        self.samples.write_text(self.samples.read_text() + " ")
+        with self.assertRaises(ValueError):
+            ledger.evidence(self.root, self.manifest, self.revision)
+
+    def test_partial_report_preserves_every_unverified_decision(self):
+        output = self.root / "out"
+        ledger.build(output, self.revision, [self.root], partial=True)
+        original = ledger.read_csv(p1.CATALOG)
+        updated = ledger.read_csv(output / "disposition.csv")
+        self.assertEqual([a["ID"] for a, b in zip(original, updated, strict=True) if a != b], ["418"])
+        with (output / "p1-ledger.csv").open() as source:
+            rows = list(csv.DictReader(source))
+        self.assertEqual(len(rows), 68)
+        self.assertEqual([r["id"] for r in rows if r["outcome"] == "Passed"], ["418"])
+
+    def test_portable_report_keeps_verified_outcomes_without_host_output(self):
+        self.trx.write_text(self.trx.read_text().replace('/>', ' computerName="private"><Output>private</Output></UnitTestResult>'))
+        output = self.root / "portable"
+        ledger.build(output, self.revision, [self.root], partial=True, portable=True)
+        row = next(r for r in ledger.read_csv(output / "p1-ledger.csv") if r["id"] == "418")
+        results = output / row["artifact"]
+        p1.results(results, [self.row["test"]])
+        self.assertNotIn("private", results.read_text())
+        self.assertEqual(row["original_trx_sha256"], hashlib.sha256(self.trx.read_bytes()).hexdigest())
+        self.assertEqual(row["trx_sha256"], hashlib.sha256(results.read_bytes()).hexdigest())
+        self.assertEqual(self.samples.read_bytes(), (output / row["samples"]).read_bytes())

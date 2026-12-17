@@ -1,0 +1,69 @@
+id,scope,boundary
+143,Batch flush uses the earliest member deadline and drops expired members.,Set FlushBeforeDeadline with time for dispatch.
+144,Active cron occurrences retain the timeout in their calendar revision.,Editing a calendar affects future occurrences.
+148,The client respects both forms of Retry-After for throttling and unavailability.,Retry requires a safe operation and time remaining in the budget.
+153,Durable sleep survives restart and racing wakes produce one child.,Workers must consume the durable wake.
+154,Cancelled or expired parents suppress a delayed child.,ExecutionDeadline is an absolute UTC bound.
+156,"Workflow calls share an absolute deadline across connection, retry and admission.",A timed-out caller must reconcile any acknowledged work.
+289,"Seeded jitter disperses 1,000 retries and the stored due instants survive replay.",The receiver must confirm non-application before another attempt.
+293,Replaying keyed start after a lost reply returns the original workflow.,Reuse the request bytes and key.
+297,Keyed submissions and safe reads share one bounded attempt policy.,General mutations stay single-attempt.
+300,The winning command keeps its attempt policy across a deployment change.,The application resolves policy at admission.
+301,Cron and retry settings are validated and bound to one revision.,Use replay-safe handlers.
+302,One retry group checkpoints completed members and releases a single successor.,Every member needs a stable idempotency key.
+75,SIGTERM drops readiness and drains through the configured grace period.,The process supervisor must allow time for the grace period.
+76,A retiring worker returns prefetched work and a peer continues the next step.,Enable drain on each participating replica.
+77,A retired attempt cannot complete a later occurrence.,Reconcile uncertain external writes before replay.
+78,Shutdown stops launches while active work completes or reaches cutoff.,Only demonstrably unstarted grants can be returned immediately.
+79,Isolated workers stop at cutoff and late in-process results lose authority.,Uncooperative in-process code may continue until it exits.
+96,HTTP can start without its workload database and gates durable requests on preflight.,Opt in with the intended PostgreSQL cluster identifier.
+97,After forced exit during an outage a replacement recovers eligible work.,Require expiry or fencing before takeover.
+99,Operators can pause and resume a single run with durable revision checks.,Requires operator authorization and a recoverable visit.
+102,Fresh reads distinguish committed completion from rollback and deliver one continuation.,"For caller-owned commits, invoke AfterCommitAsync once confirmation is available."
+104,Polling resumes through fresh connections when DNS returns.,Resolver behavior was tested on an isolated local network.
+109,Lost claim confirmation leaves one fenced authority until recovery.,An ambiguous claim is never a reason to grant concurrently.
+118,The watchdog distinguishes stalled eligible work from normal waiting.,Choose a stall interval suitable for the host.
+119,"Correlated dead letters support an authorized, idempotent review decision.",Requires recorded dispatch identity and queue access.
+122,An operator can retry a failed middle activity without rerunning predecessors.,Enable failed-activity review and authorize the rerun.
+358,Callback replacement invalidates the earlier token across restart.,Keep and present the latest generation.
+93,A workflow retains partition ownership while parked without occupying a worker.,Use a stable partition key at admission.
+183,Strict receiver sequencing keeps delayed work in order.,All publishers and receivers on the lane must opt in.
+185,Per-key writer serialization preserves the commit order of payment and cancellation.,The order starts at database admission.
+186,A quarantined recipient does not hold up another recipient.,An unresolved head blocks its own ordered lane.
+209,A bounded continuation preference lets waiting fresh work progress.,Enable the supported policy on all workers sharing the pool.
+266,Background traffic cannot spend reserved interactive quota.,Every sender must share one provider authority.
+267,User and project budgets debit together or neither debits.,All applicable resources must be supplied on the claim.
+268,A fenced peer mailbox serializes handoff and bounds queued items.,The peer must reject stale generations.
+273,A warehouse batch uses shared provider capacity and respects cooldown.,Each actual send needs a grant and a stable batch identity.
+124,Admission and connection telemetry distinguish writer pressure from database delay.,Instrument all writers using the same data source.
+125,A bounded producer queue caps concurrent database writers.,Reserve capacity for recovery and lease maintenance.
+126,Each concurrent producer uses an exclusive connection.,Use one long-lived admission object per non-multiplexed pool.
+127,Compare idle and sparse SQL and WAL per completed job over six pairs.,Results are specific to the measured cadence and store.
+128,Batch EF activity history writes under one command with injected database latency.,Measure at the deployment's own round-trip time.
+129,Bound indexed terminal cleanup under large retained history.,Unresolved and active rows remain protected.
+131,Bounded admission controls larger task counts with explicit overload.,Callers decide when to retry overload.
+132,Compare notification and fallback polling across one and twenty tenant stores.,Recovery from a missed wake depends on the fallback interval.
+133,Writer preflight and upgrade checks protect concurrent transactions.,Coordinate the upgrade with all writers.
+134,Deadlock telemetry identifies participants and retry outcome without exposing SQL text.,Blocker inspection requires suitable database privileges.
+136,Confirmed serialization rollback permits a whole-transaction retry.,Reconcile unknown commit outcomes first.
+137,Prepare planner statistics after bulk load on a newly provisioned store.,Use a maintenance role when the worker lacks permission.
+138,Three Compose replicas share a validated PostgreSQL connection budget during rotation.,Include rollout overlap and external connections in the calculation.
+140,Compare sustained traffic at 100 jobs per second over six half-hour pairs.,No capacity claim beyond the measured configuration.
+415,"Drain 10,000 and 50,000 queued jobs with 5, 20 and 50 ms handlers.",All six cells must pass in both orders.
+416,A dedicated worker and persisted schedule isolate recurring ticks from onboarding.,Reserve a physical lane and persist the cadence before dispatch.
+417,Four clients apply exact shared caps and hand off completions atomically.,The measured budget applies only when the cap does not bind.
+418,Deployment registration avoids redundant schema locks on current stores.,Measures durable first-intent admission on two coordinator hosts.
+420,Measure first chat wake after ten idle minutes with notification and fallback.,Test on the target network before setting a latency objective.
+422,"Trace capture records opaque ID and size, with bounded verified result retrieval.",JSON is stored in the result table and excluded from trace tags.
+424,Fifty typed starts share database round trips and retain individual receipts.,Use the batch-enabled durable producer.
+159,A tenant and queue key identifies one request across partitions and deployments.,Mismatched request bytes are rejected.
+160,Replay after a deployment change retrieves the original provider receipt.,Preserve the original deployment and effect identity.
+161,A replacement lease preserves the scheduled occurrence and fences stale completion.,The receiver must deduplicate the effect key.
+162,A killed sender can reconcile a provider commit without another logical write.,Without lookup or deduplication require review.
+164,Concurrent callers share a setup result and cancellation affects one waiter.,Keep terminal results through the attachment window.
+165,A large result survives by verified reference and a failed save requires reconciliation.,A missing result does not prove the external effect failed.
+170,Random identities survive cloned hosts and forced uniqueness conflicts.,A database constraint is the final collision check.
+171,One hundred duplicate submissions consume one retry budget.,Retain command keys through the redelivery window.
+277,A reviewed reset preserves the recorded provider effect key and prior evidence.,Authorization and revision checks apply.
+441,Competing scans and broker loss preserve committed outbox work and exclude rollbacks.,Use publisher confirmations and an idempotent consumer.
+442,Retention and maintenance preserve unsettled deliveries through restart.,Only settled rows past the retention window are eligible.
