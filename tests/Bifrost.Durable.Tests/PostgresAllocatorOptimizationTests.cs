@@ -2144,6 +2144,15 @@ public sealed class PostgresAllocatorOptimizationTests
                 return new RowSpec([OidInt4], [[EncodeInt4(0)]], "SELECT 1");
             }
 
+            if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
+            {
+                long requested = boundParams.Length > 3 && boundParams[3].Length == 8
+                    ? BinaryPrimitives.ReadInt64BigEndian(boundParams[3])
+                    : 0;
+                long result = requested == this.GenerationValue ? 0 : this.GenerationValue;
+                return new RowSpec([OidInt8], [[EncodeInt8(result)]], "SELECT 1");
+            }
+
             if (sql.Contains("SELECT generation FROM bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 return new RowSpec([OidInt8], [[EncodeInt8(this.GenerationValue)]], "SELECT 1");
@@ -2278,11 +2287,6 @@ public sealed class PostgresAllocatorOptimizationTests
                 && sql.Contains("request_fingerprint = $7", StringComparison.Ordinal))
             {
                 return new RowSpec([OidUuid, OidUuid, OidTimestampTz, OidBool, OidBool], [], "SELECT 0");
-            }
-
-            if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
-            {
-                return new RowSpec([], [], "INSERT 0 1");
             }
 
             if (sql.Contains("SELECT workflow_capacity = $2 AND workflow_tenant_capacity = $3", StringComparison.Ordinal))

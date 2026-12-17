@@ -37,9 +37,14 @@ public sealed partial class WorkflowCoordinatorTests
         await SeedRunsAsync(fixture, fixture.Database, index, seed, 22);
         var foreign = (await SeedRunsAsync(fixture, fixture.Database, index, seed with { Run = run with { Tenant = "foreign" } }, 1)).Single();
         await using var host = await OperationsHostAsync(index, run.Tenant);
+        await VerifyMcpViewAsync(host.Urls.Single(), seed.Id, foreign.Id, 23, token);
+    }
+
+    private static async Task VerifyMcpViewAsync(string endpoint, Guid runId, Guid foreignId, int expectedCount, CancellationToken token)
+    {
         var start = new ProcessStartInfo("dotnet") { RedirectStandardInput = true, RedirectStandardOutput = true };
         start.ArgumentList.Add(Environment.GetEnvironmentVariable("BIFROST_INCIDENT_MCP")!);
-        start.Environment["BIFROST_OPERATIONS_URL"] = host.Urls.Single();
+        start.Environment["BIFROST_OPERATIONS_URL"] = endpoint;
         start.Environment["BIFROST_OPERATIONS_TOKEN"] = "diagnostic-test";
         start.Environment.Remove("BIFROST_ALLOCATION_TEST_CONN");
         start.Environment.Remove("BIFROST_RECOVERY_CONTROL_TEST_CONN");
@@ -58,16 +63,16 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             var first = await CallAsync("search_runs", new { });
-            var second = await CallAsync("search_runs", new { cursor = first.GetProperty("cursor").GetString() });
+            var second = expectedCount > 20 ? await CallAsync("search_runs", new { cursor = first.GetProperty("cursor").GetString() }) : first;
             var ids = new[] { first, second }.SelectMany(p => p.GetProperty("runs").EnumerateArray()).Select(r => r.GetProperty("runId").GetGuid()).ToHashSet();
-            await Assert.That(ids.Count).IsEqualTo(23);
-            await Assert.That(ids.Contains(seed.Id)).IsTrue();
-            await Assert.That(ids.Contains(foreign.Id)).IsFalse();
-            var trace = await CallAsync("run_trace", new { runId = seed.Id });
+            await Assert.That(ids.Count).IsEqualTo(expectedCount);
+            await Assert.That(ids.Contains(runId)).IsTrue();
+            await Assert.That(ids.Contains(foreignId)).IsFalse();
+            var trace = await CallAsync("run_trace", new { runId });
             var launch = trace.GetProperty("visits").EnumerateArray().Single(v => v.GetProperty("failed").GetBoolean()).GetProperty("launchId").GetGuid();
             var failure = await CallAsync("launch_failure", new { launchId = launch });
             await Assert.That(failure.GetProperty("code").GetString()).IsEqualTo("UPSTREAM_TIMEOUT");
-            var denied = await RpcAsync("tools/call", new { name = "run_trace", arguments = new { runId = foreign.Id } });
+            var denied = await RpcAsync("tools/call", new { name = "run_trace", arguments = new { runId = foreignId } });
             await Assert.That(denied.GetProperty("isError").GetBoolean()).IsTrue();
         }
         finally

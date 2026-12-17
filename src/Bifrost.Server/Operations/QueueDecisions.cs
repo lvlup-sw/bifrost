@@ -36,12 +36,12 @@ public sealed partial class OperationsStore
     }
 
     // The coordinator owns its own atomic receipt. A lost page replays the same decision ID.
+    // RecordIntent takes an exclusive generation lock. Two shared holders upgrading it would deadlock.
     private async Task<(string Result, Guid? Successor)> ApplyMemberAsync(NpgsqlTransaction tx, OperatorQueuePolicy queue, string actor,
         QueueCommandV1 query, Guid batch, Member member, DurableWorkReruns? reruns, CancellationToken token)
     {
         if (queue.Allows?.Invoke(actor, member.Work) != true) return ("Denied", null);
         var reviewed = queue.Standalone is null && query.Action == "Retry";
-        // RecordIntent takes an exclusive generation lock. Two shared holders upgrading it would deadlock.
         await using var lookup = QueueSql(tx, $"""
             SELECT i.scope,i.generation,i.invocation_id,i.revision,coalesce(i.outcome_kind,0),
                 i.ever_leased IS FALSE AND i.lease_id IS NULL AND i.external_recheck_at IS NULL,
