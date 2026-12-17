@@ -87,7 +87,9 @@ public sealed partial class PostgresAllocator
           AND pool = $5 AND operation_key = $6 AND work_id IS NOT NULL AND pruned_at IS NULL
         """;
 
-    private const string OutcomeChangesSql = """
+    private const string OutcomeChangesSql = ReviseOutcomeSql + JournalOutcomeSql;
+
+    private const string ReviseOutcomeSql = """
         WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now), revised AS MATERIALIZED (
             UPDATE bifrost_allocation.intent i
             SET external_recheck_at = NULL, outcome_kind = $3, revision = revision + 1, lease_id = NULL, lease_expires_at = NULL,
@@ -119,7 +121,11 @@ public sealed partial class PostgresAllocator
                 )
             RETURNING i.tenant, i.work_id, i.revision, timing.now,
                       ($7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = 1 AND i.fast_claim AND i.fast_lease_id IS NOT NULL AND i.fast_lease_id = $6) AS virtual_outcome
-        ), written AS (
+        )
+        """;
+
+    private const string JournalOutcomeSql = """
+        , written AS (
             INSERT INTO bifrost_allocation.outcome (
                 tenant, work_id, revision, outcome_kind, result_reference, reason,
                 lease_id, decision_id, expected_revision, actor, decision_reason, recorded_at)
@@ -140,6 +146,35 @@ public sealed partial class PostgresAllocator
             WHERE a.lease_fingerprint = sha256(uuid_send(w.lease_id))
         )
         """;
+
+    // A first ordinary worker completion has no earlier revision or virtual outcome to reconcile.
+    // Take the same generation and work locks before sampling server time. Recheck every fence
+    // in UPDATE so a concurrent renewal, expiry or decision cannot authorize a stale completion.
+    private const string FirstChangesSql = "WITH locked AS MATERIALIZED (" + LockWorkScopeSql + """
+        ), timing AS MATERIALIZED (
+            SELECT generation, invocation_id, clock_timestamp() AS now FROM locked
+        ), revised AS MATERIALIZED (
+            UPDATE bifrost_allocation.intent i
+            SET external_recheck_at=NULL, outcome_kind=$3, revision=1, lease_id=NULL, lease_expires_at=NULL
+            FROM timing
+            WHERE i.tenant=$1 AND i.work_id=$2 AND i.generation=timing.generation
+              AND i.invocation_id=timing.invocation_id AND i.revision=0 AND i.outcome_kind IS NULL
+              AND i.fast_claim IS FALSE AND i.lease_id=$6 AND i.lease_expires_at > timing.now
+              AND NOT EXISTS (SELECT FROM bifrost_allocation.outcome WHERE tenant=$1 AND work_id=$2)
+            RETURNING i.tenant, i.work_id, i.revision, timing.now, false AS virtual_outcome, i.invocation_id
+        )
+        """ + JournalOutcomeSql;
+
+    private const string FirstOutcomeSql = FirstChangesSql + "\nSELECT revised.revision," + OutcomeColumnsSql
+        + ", revised.invocation_id FROM revised";
+    private const string FirstTimedOutcomeSql = FirstChangesSql + """
+        , measured AS (
+            INSERT INTO bifrost_diagnostics.receipt(tenant,kind,id,elapsed)
+            SELECT tenant,'duration',$11,greatest(now-$12,interval '0') FROM revised
+            ON CONFLICT DO NOTHING RETURNING elapsed
+        )
+        SELECT revised.revision,
+        """ + OutcomeColumnsSql + ", revised.invocation_id, (SELECT elapsed FROM measured) FROM revised";
 
     private const string WriteOutcomeSql = OutcomeChangesSql + "\nSELECT revised.revision," + OutcomeColumnsSql + " FROM revised";
     private const string TimedOutcomeSql = OutcomeChangesSql + """
@@ -256,7 +291,7 @@ public sealed partial class PostgresAllocator
         ArgumentNullException.ThrowIfNull(outcome);
 
         ValidateCompleteInputs(leaseId, outcome);
-        return this.WriteOutcomeAsync(transaction, tenant, workId, leaseId, outcome, null, cancellationToken);
+        return this.WriteWorkerOutcomeAsync(transaction, tenant, workId, leaseId, outcome, null, cancellationToken);
     }
 
     /// <summary>Completes a standalone terminal job and commits its transaction with a logical duration receipt.</summary>
@@ -274,11 +309,9 @@ public sealed partial class PostgresAllocator
         ValidateCompleteInputs(lease.LeaseId, outcome);
         if (outcome.Kind == AllocationOutcomeKind.ReviewRequired)
             throw new ArgumentException("A review hold is not terminal.", nameof(outcome));
-        if (await LockWorkScopeAsync(transaction, tenant, lease.WorkId, cancellationToken) is not { } scope)
-            return new(OutcomeStatus.UnknownWork);
         var timing = new LogicalTiming(runId, startedAt);
-        var result = await this.WriteScopedOutcomeAsync(transaction, tenant, lease.WorkId, scope, lease.LeaseId,
-            outcome, null, cancellationToken, timing: timing);
+        var result = await this.WriteWorkerOutcomeAsync(transaction, tenant, lease.WorkId, lease.LeaseId,
+            outcome, timing, cancellationToken);
         if (result.Status == OutcomeStatus.Applied)
         {
             await transaction.CommitAsync(cancellationToken);
@@ -491,6 +524,57 @@ public sealed partial class PostgresAllocator
         AllocationDecision decision, Guid priorReview, CancellationToken cancellationToken) =>
         this.WriteOutcomeAsync(transaction, tenant, workId, Guid.Empty, decision.Outcome, decision, cancellationToken, repeatReview: priorReview);
 
+    private async Task<OutcomeResult> WriteWorkerOutcomeAsync(NpgsqlTransaction transaction, string tenant, Guid workId,
+        Guid leaseId, AllocationOutcome outcome, LogicalTiming? timing, CancellationToken token)
+    {
+        ValidateKey(tenant, nameof(tenant));
+        ValidateId(workId, nameof(workId));
+        AllocationOutcomeReceipt? applied = null;
+        Guid invocation = default;
+        await using (var write = Command(transaction, timing is null ? FirstOutcomeSql : FirstTimedOutcomeSql))
+        {
+            BindOutcome(write, tenant, workId, leaseId, outcome, null);
+            if (timing is not null)
+            {
+                AddGuidParam(write, timing.Id);
+                AddTimestampParam(write, timing.Start.ToUniversalTime());
+            }
+
+            await using var reader = await write.ExecuteReaderAsync(token);
+            if (await reader.ReadAsync(token))
+            {
+                applied = ReadOutcome(reader);
+                invocation = reader.GetGuid(5);
+                if (timing is not null && !await reader.IsDBNullAsync(6, token)) timing.Elapsed = reader.GetTimeSpan(6);
+            }
+        }
+
+        if (applied is { } receipt)
+        {
+            await this.ObserveWriteAsync(ExecutionTransaction.Outcome, invocation, "outcome", token);
+            return new(OutcomeStatus.Applied, receipt);
+        }
+
+        if (await LockWorkScopeAsync(transaction, tenant, workId, token) is not { } scope)
+            return new(OutcomeStatus.UnknownWork);
+        return await this.WriteScopedOutcomeAsync(transaction, tenant, workId, scope, leaseId, outcome, null, token, timing: timing);
+    }
+
+    private static void BindOutcome(NpgsqlCommand write, string tenant, Guid workId, Guid leaseId, AllocationOutcome outcome,
+        AllocationDecision? decision)
+    {
+        AddTextParam(write, tenant);
+        AddGuidParam(write, workId);
+        AddShortParam(write, (short)outcome.Kind);
+        AddTextParam(write, outcome.ResultReference ?? string.Empty);
+        AddTextParam(write, outcome.Reason ?? string.Empty);
+        AddGuidParam(write, leaseId);
+        AddGuidParam(write, decision?.DecisionId ?? Guid.Empty);
+        AddLongParam(write, decision?.ExpectedRevision ?? -1L);
+        AddTextParam(write, decision?.Actor ?? string.Empty);
+        AddTextParam(write, decision?.Reason ?? string.Empty);
+    }
+
     private async Task<OutcomeResult> WriteOutcomeAsync(
         NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, AllocationOutcome outcome,
         AllocationDecision? decision, CancellationToken cancellationToken, bool stop = false, UnstartedProof replaceUnstarted = UnstartedProof.None,
@@ -522,16 +606,7 @@ public sealed partial class PostgresAllocator
         AllocationOutcomeReceipt? applied = null;
         await using (var write = Command(transaction, timing is null ? WriteOutcomeSql : TimedOutcomeSql))
         {
-            AddTextParam(write, tenant);
-            AddGuidParam(write, workId);
-            AddShortParam(write, (short)outcome.Kind);
-            AddTextParam(write, outcome.ResultReference ?? string.Empty);
-            AddTextParam(write, outcome.Reason ?? string.Empty);
-            AddGuidParam(write, leaseId);
-            AddGuidParam(write, decisionId);
-            AddLongParam(write, decision?.ExpectedRevision ?? -1L);
-            AddTextParam(write, decision?.Actor ?? string.Empty);
-            AddTextParam(write, decision?.Reason ?? string.Empty);
+            BindOutcome(write, tenant, workId, leaseId, outcome, decision);
             AddLongParam(write, scope.Generation);
             AddBoolParam(write, stop);
             AddShortParam(write, (short)replaceUnstarted);

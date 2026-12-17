@@ -799,7 +799,7 @@
     });
 
     let previousRows;
-    const formatTime = new Intl.DateTimeFormat(locale, {year:"numeric", month:"numeric", day:"numeric", hour:"numeric", minute:"2-digit", second:"2-digit"});
+    const formatTime = value => zh ? new Date(value).toLocaleString(locale) : new Date(value).toLocaleString();
     async function loadPage() {
       searchRequest?.abort();
       searchRequest = new AbortController();
@@ -817,7 +817,7 @@
           for (const run of page.runs) {
             const row = make("tr");
             for (const cell of [run.definition, run.runId, localized(run.status), [localized(run.origin), run.source].filter(Boolean).join(" / "),
-                formatTime.format(new Date(run.startedAt)), run.completedAt ? formatTime.format(new Date(run.completedAt)) : "—",
+                formatTime(run.startedAt), run.completedAt ? formatTime(run.completedAt) : "—",
                 run.tags.join(" · ")]) {
               row.appendChild(make("td", null, cell));
             }
@@ -833,7 +833,7 @@
         }
         el("bf-result-table").hidden = !page.runs.length;
         summary.textContent = zh
-          ? `本页 ${page.runs.length} 条 · 共 ${page.total ?? "?"} 条 · 截至 ${formatTime.format(new Date(page.observedAt))}`
+          ? `本页 ${page.runs.length} 条 · 共 ${page.total ?? "?"} 条 · 截至 ${formatTime(page.observedAt)}`
           : `${page.runs.length} results on this page · ${page.total ?? "?"} total · As of ${new Date(page.observedAt).toLocaleString()}`;
         query.cursor = page.cursor;
         next.hidden = !page.cursor;

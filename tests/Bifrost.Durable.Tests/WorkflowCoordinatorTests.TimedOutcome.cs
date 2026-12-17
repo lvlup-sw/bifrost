@@ -6,6 +6,39 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
+    public async Task RacingTimedCompletionsProduceOneOutcomeAndOneDuration()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        var queue = Dedicated();
+        var work = await EnqueueAsync(fixture, queue);
+        var lease = (await fixture.ClaimAsync(queue.Tenant, work))!;
+        using var diagnostics = new ExecutionDiagnostics(fixture.Database, [], _ => { });
+        await diagnostics.InstallAsync();
+        var start = DateTimeOffset.UtcNow;
+        var barrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int ready = 0;
+        async Task<OutcomeStatus> CompleteAsync()
+        {
+            await using var conn = await fixture.Database.OpenConnectionAsync();
+            await using var tx = await conn.BeginTransactionAsync();
+            if (Interlocked.Increment(ref ready) == 2) barrier.SetResult();
+            await barrier.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            return (await new PostgresAllocator().CompleteAndCommitWithDurationAsync(tx, queue.Tenant, lease,
+                new(AllocationOutcomeKind.Succeeded, "{}"), diagnostics, work, start)).Status;
+        }
+
+        var statuses = await Task.WhenAll(CompleteAsync(), CompleteAsync());
+        await Assert.That(statuses.Count(x => x == OutcomeStatus.Applied)).IsEqualTo(1);
+        await Assert.That(statuses.Count(x => x == OutcomeStatus.Duplicate)).IsEqualTo(1);
+        await using var check = fixture.Database.CreateCommand("""
+            SELECT count(*) FROM bifrost_allocation.outcome o JOIN bifrost_diagnostics.receipt r
+            ON r.tenant=o.tenant AND r.id=o.work_id WHERE o.work_id=$1 AND r.kind='duration'
+            """);
+        check.Parameters.AddWithValue(work);
+        await Assert.That(await check.ExecuteScalarAsync()).IsEqualTo(1L);
+    }
+
+    [Test]
     public async Task TimedOutcomeFencesStaleAndDuplicateCompletions()
     {
         await using var fixture = await Fixture.StartAsync();
