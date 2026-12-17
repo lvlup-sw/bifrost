@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using System.Numerics;
+
 namespace Bifrost.Concurrency;
 
 /// <content>
@@ -48,14 +50,26 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     {
         get
         {
+            ulong[] occupancy = _occupancy;
+            int wordCount = _occupancyWords;
+            SubQueue<TElement, TPriority>[] queues = _queues;
+            bool eager = _emptyStripe is null;
             long sum = 0;
-            for (int i = 0; i < _queues.Length; i++)
+
+            for (int w = 0; w < wordCount; w++)
             {
-                var t = Volatile.Read(ref _queues[i]);
-                sum += t.VolatileCount;
+                ulong bits = Volatile.Read(ref occupancy[w << OccupancyStrideShift]);
+                int wordBase = w << 6;
+                while (bits != 0)
+                {
+                    int idx = wordBase + BitOperations.TrailingZeroCount(bits);
+                    var stripe = eager ? queues[idx] : Volatile.Read(ref queues[idx]);
+                    sum += stripe.VolatileCount;
+                    bits &= bits - 1;
+                }
             }
 
-            return sum < 0 ? 0 : (int)sum;
+            return sum <= 0 ? 0 : (int)sum;
         }
     }
 
@@ -86,9 +100,26 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     {
         get
         {
-            for (int i = 0; i < _queues.Length; i++)
+            ulong[] occupancy = _occupancy;
+            int wordCount = _occupancyWords;
+            SubQueue<TElement, TPriority>[] queues = _queues;
+            bool eager = _emptyStripe is null;
+
+            for (int w = 0; w < wordCount; w++)
             {
-                if (Volatile.Read(ref _queues[i]).VolatileCount != 0) return false;
+                ulong bits = Volatile.Read(ref occupancy[w << OccupancyStrideShift]);
+                int wordBase = w << 6;
+                while (bits != 0)
+                {
+                    int idx = wordBase + BitOperations.TrailingZeroCount(bits);
+                    var stripe = eager ? queues[idx] : Volatile.Read(ref queues[idx]);
+                    if (stripe.VolatileCount != 0)
+                    {
+                        return false;
+                    }
+
+                    bits &= bits - 1;
+                }
             }
 
             return true;

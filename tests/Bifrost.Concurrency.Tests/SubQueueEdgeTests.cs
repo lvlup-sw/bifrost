@@ -121,7 +121,7 @@ public class SubQueueEdgeTests
 
         await Assert.That(subQueue.HeapSize).IsEqualTo(n).Because("every push landed after the grows");
         var drained = new List<int>(n);
-        lock (subQueue.SyncLock)
+        using (subQueue.EnterLockScope())
         {
             while (subQueue.PopHeldRoot(out _, out int priority) == SubQueuePopStatus.Success)
             {
@@ -325,7 +325,7 @@ public class SubQueueEdgeTests
         }
 
         var drained = new List<string>();
-        lock (subQueue.SyncLock)
+        using (subQueue.EnterLockScope())
         {
             for (int i = 0; i < n / 2; i++)
             {
@@ -403,4 +403,121 @@ public class SubQueueEdgeTests
                 "an explicit bufferCapacity is threaded into every sub-queue");
         }
     }
+
+    /// <summary>
+    /// Verifies that the hot sub-queue header zones (TTAS lock, striped count, and co-located seqlock
+    /// version + inline cached top) remain isolated by at least 128 bytes while co-locating unmanaged
+    /// priorities up to 32 bytes directly alongside <c>TopVersion</c> on the same 64-byte cache line.
+    /// </summary>
+    [Test]
+    public async Task HeaderLayout_IsolatesHotZonesBy128Bytes_AndCoLocatesInlineTop()
+    {
+        var q = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 4 });
+        var (_, _, slot0Off, _, _) = q.SubQueuesForTest[0].GetLayoutOffsetsForTest();
+        var (lockOff, countOff, slot1Off, inlineDelta, intInline) = q.SubQueuesForTest[1].GetLayoutOffsetsForTest();
+
+        await Assert.That((long)lockOff).IsGreaterThanOrEqualTo(128L);
+        await Assert.That((long)(countOff - lockOff)).IsGreaterThanOrEqualTo(128L);
+        await Assert.That((long)(slot1Off - slot0Off)).IsEqualTo(128L);
+        await Assert.That((long)inlineDelta).IsEqualTo(8L);
+        await Assert.That(intInline).IsTrue();
+
+        var guidSq = new SubQueue<string, Guid>(comparer: null, index: 0, occupancy: new ulong[1]);
+        await Assert.That(guidSq.GetLayoutOffsetsForTest().UsesInlineTop).IsTrue();
+
+        var refPrioritySq = new SubQueue<int, string>(comparer: null, index: 0, occupancy: new ulong[1]);
+        await Assert.That(refPrioritySq.GetLayoutOffsetsForTest().UsesInlineTop).IsFalse();
+    }
+
+    /// <summary>
+    /// Verifies that fat (&gt;16-byte) reference-containing payloads route through <c>IndirectHeapStorage</c>,
+    /// preserve exact rollback under a throwing comparer, snapshot accurately, and release all managed
+    /// payload references upon drain and <c>Clear</c>.
+    /// </summary>
+    [Test]
+    public async Task IndirectPayloadSlab_PreservesRollbackConservationAndGcHygiene()
+    {
+        await Assert.That(SubQueue<FatRefPayload, int>.UseIndirectPayload).IsTrue();
+        await Assert.That(SubQueue<string, int>.UseIndirectPayload).IsFalse();
+
+        int throwAt = -1;
+        int calls = 0;
+        var faultComparer = Comparer<int>.Create((a, b) =>
+        {
+            if (++calls == throwAt)
+            {
+                throw new InvalidOperationException("comparer fault");
+            }
+
+            return a.CompareTo(b);
+        });
+
+        var q = ConcurrentPriorityQueue<FatRefPayload, int>.Create(new()
+        {
+            SubQueueCount = 1,
+            BufferCapacity = 4,
+            Capacity = 64,
+            Comparer = faultComparer,
+        });
+
+        var weakRefs = PopulateIndirectQueue(q, 24);
+        await Assert.That(q.Count).IsEqualTo(24);
+        await Assert.That(SnapshotIndirectCount(q)).IsEqualTo(24);
+
+        calls = 0;
+        throwAt = 2;
+        await Assert.That(() => q.Enqueue(new FatRefPayload("boom", 1, 2, 3), -5))
+            .Throws<InvalidOperationException>();
+        throwAt = -1;
+        await Assert.That(q.Count).IsEqualTo(24);
+
+        int popped = DrainIndirectQueue(q);
+        await Assert.That(popped).IsEqualTo(24);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        await Assert.That(weakRefs.Count(w => w.IsAlive)).IsEqualTo(0);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static int SnapshotIndirectCount(ConcurrentPriorityQueue<FatRefPayload, int> q)
+        => q.ToArray().Length;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static int DrainIndirectQueue(ConcurrentPriorityQueue<FatRefPayload, int> q)
+    {
+        int popped = 0;
+        int prev = int.MinValue;
+        while (q.TryDequeue(out FatRefPayload item, out int prio))
+        {
+            if (prio < prev || item.Tag is null)
+            {
+                throw new InvalidOperationException("Indirect queue ordering or payload corrupted.");
+            }
+
+            prev = prio;
+            popped++;
+        }
+
+        return popped;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static List<WeakReference> PopulateIndirectQueue(
+        ConcurrentPriorityQueue<FatRefPayload, int> q,
+        int count)
+    {
+        var list = new List<WeakReference>(count);
+        for (int i = count - 1; i >= 0; i--)
+        {
+            string tag = "fat-" + (i * 17).ToString();
+            list.Add(new WeakReference(tag));
+            q.Enqueue(new FatRefPayload(tag, i, i * 2L, i * 3L), i);
+        }
+
+        return list;
+    }
+
+    private readonly record struct FatRefPayload(string Tag, long A, long B, long C);
 }

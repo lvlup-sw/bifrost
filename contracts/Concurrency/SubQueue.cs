@@ -6,6 +6,7 @@
 
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Bifrost.Concurrency;
 
@@ -22,10 +23,9 @@ namespace Bifrost.Concurrency;
 /// The two-choice dequeue samples two random sub-queues and compares their minimum priorities
 /// <i>without locking</i>. <typeparamref name="TPriority"/> is an arbitrary generic, and a
 /// multi-word struct cannot be read atomically, so an unsynchronized read could observe a torn
-/// value. Each sub-queue therefore publishes its top through a seqlock: writers stamp
-/// <see cref="SubQueueHeader.TopVersion"/> odd, mutate the cached top and empty flag, then stamp
-/// it even; readers validate that the version was even and unchanged around their copy, and
-/// otherwise retry or report "unknown".
+/// value. Each sub-queue therefore publishes its top through <see cref="TopSlotArena"/>: writers stamp
+/// the slot odd (or publish atomically for 32/64-bit unmanaged priorities), mutate the cached top,
+/// and stamp it settled; readers validate consistency and otherwise retry or report "unknown".
 /// </para>
 /// <para>
 /// <see cref="TryReadTop"/> returns either a recent <c>(top, empty)</c> snapshot or <c>false</c>,
@@ -34,7 +34,7 @@ namespace Bifrost.Concurrency;
 /// preserves the same contract), only on the contract itself.
 /// </para>
 /// <para>
-/// Emptiness is a flag word, never a sentinel: <see cref="SubQueueHeader.EmptyFlag"/> travels
+/// Emptiness is a flag bit, never a sentinel: bit 1 of the <see cref="TopSlotArena"/> version word travels
 /// inside the seqlock-protected region, so emptiness needs no <c>default(TPriority)</c> sentinel
 /// and the read path never invokes <see cref="IComparer{T}"/> (pinned by the
 /// <c>TryReadTop_NeverInvokesComparer</c> test).
@@ -81,18 +81,26 @@ internal sealed class SubQueue<TElement, TPriority>
     /// <summary>
     /// A reference to the owning queue's shared occupancy bitmask. This sub-queue flips
     /// <i>only its own bit</i> (<c>_occupancy[_index &gt;&gt; 6]</c>, mask <c>1UL &lt;&lt; (_index &amp; 63)</c>)
-    /// and only on an empty&#8596;non-empty boundary crossing while <see cref="SyncLock"/> is held,
+    /// and only on an empty&#8596;non-empty boundary crossing while <see cref="TryEnterLock"/> is held,
     /// via <see cref="Interlocked.Or(ref ulong, ulong)"/> / <see cref="Interlocked.And(ref ulong, ulong)"/>
     /// so a neighbouring sub-queue sharing the same 64-bit word never loses an update.
     /// </summary>
+    internal const int BoundedCounterSlot = 32;
+
     private readonly ulong[] _occupancy;
+    private readonly int _occupancyWordOffset;
+    private readonly ulong _occupancyMask;
+    private readonly int[]? _boundedCounter;
+    private readonly int _boundedCapacity;
+    private readonly int _creditBatch;
+    private int _boundedCredits;
 
     /// <summary>
     /// TEST-ONLY instrumentation: the number of times this sub-queue wrote its occupancy bit (a set
     /// or a clear). Because the writes are boundary-only, this increments exactly once per
     /// empty&#8596;non-empty crossing and never on a push onto a populated heap or a non-last pop.
     /// It is incremented inside <see cref="SetOccupancyBit"/>/<see cref="ClearOccupancyBit"/>, both
-    /// of which run under <see cref="SyncLock"/>, so the writes are serialized; a single-threaded
+    /// of which run under <see cref="TryEnterLock"/>, so the writes are serialized; a single-threaded
     /// test reads it directly via <see cref="DebugOccupancyWriteCountForTest"/>.
     /// </summary>
     // CS0649: when BIFROST_TEST_HOOKS is undefined (the shipped package) these fields are read by their
@@ -118,18 +126,44 @@ internal sealed class SubQueue<TElement, TPriority>
     private long _debugBufferEvictionCount;
 #pragma warning restore CS0649
 
-    /// <summary>The cached top priority, isolated on its own cache line (see <see cref="PaddedTopSlot{TPriority}"/>).</summary>
+    private const ulong TopWriterBit = 1UL;
+    private const ulong TopEmptyBit = 2UL;
+    private const ulong TopStatusMask = 3UL;
+    private const ulong TopVersionStep = 4UL;
+
+    private static bool UsesInlineCachedTop
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => TopSlot<TPriority>.UsesInline;
+    }
+
+    internal static bool UseIndirectPayload
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Unsafe.SizeOf<TElement>() > 16;
+    }
+
+    private readonly ulong[] _topArena;
+    private readonly int _topSlotOffset;
+    private uint _emptyEpoch;
+
+    private TElement[] _payloadSlab = [];
+    private int[] _freeHandles = [];
+    private int _slabHighWater;
+    private int _freeHandleCount;
+    private readonly IndirectHeapStorage<TPriority>? _indirect;
+
+    /// <summary>Fallback padded cached top priority for reference-containing or &gt;32-byte priority types.</summary>
     private readonly PaddedTopSlot<TPriority> _cachedTop;
 
-    /// <summary>The padded hot fields: striped count, seqlock version, empty flag (see <see cref="SubQueueHeader"/>).</summary>
+    /// <summary>The padded hot fields: stripe TTAS lock and striped count.</summary>
     private SubQueueHeader _header;
 
     /// <summary>
     /// The implicit arity-4 min-heap storage: an inline array of <c>(element, priority)</c>
-    /// entries laid out exactly like <see cref="PriorityQueue{TElement, TPriority}"/> (which also
-    /// names this array <c>_nodes</c>), where the children of node <c>i</c> live at
-    /// <c>4i+1 .. 4i+4</c> and its parent at <c>(i-1) &gt;&gt; 2</c>. Starts empty and is allocated
-    /// at <see cref="InitialCapacity"/> on the first push.
+    /// entries where the 4 children of node <c>i</c> live contiguously at <c>4i+1 .. 4i+4</c> (a single
+    /// 64-byte cache line for 16-byte entries, 32 bytes for 8-byte entries, co-locating the winning
+    /// child's element with its priority) and its parent at <c>(i-1) &gt;&gt; 2</c>.
     /// </summary>
     private (TElement Element, TPriority Priority)[] _nodes;
 
@@ -148,7 +182,7 @@ internal sealed class SubQueue<TElement, TPriority>
     /// The unsorted insertion buffer <c>I</c>: pushes that are not small enough to enter
     /// the sorted deletion buffer land here; when it fills (<see cref="_insertionCount"/> reaches
     /// <see cref="_bufferCapacity"/>) it flushes wholesale into the arity-4 heap. Inline storage,
-    /// mutated only under <see cref="SyncLock"/>. Untouched when <see cref="_bufferCapacity"/> is 0.
+    /// mutated only under <see cref="TryEnterLock"/>. Untouched when <see cref="_bufferCapacity"/> is 0.
     /// </summary>
     private SubQueueBuffer<TElement, TPriority> _insertion;
 
@@ -157,9 +191,10 @@ internal sealed class SubQueue<TElement, TPriority>
 
     /// <summary>
     /// The sorted deletion buffer <c>D</c>: holds the smallest resident entries in
-    /// ascending priority order. <c>D.front()</c> (slot 0) is the sub-queue minimum and the value the
-    /// seqlock publishes; pops remove it. It is refilled from the heap when it empties. Inline storage,
-    /// mutated only under <see cref="SyncLock"/>. Untouched when <see cref="_bufferCapacity"/> is 0.
+    /// descending priority order (<c>D[0]</c> is <c>max(D)</c>, <c>D[_deletionCount - 1]</c> is the
+    /// sub-queue minimum and the value the seqlock publishes). Pops remove the tail slot in O(1) with
+    /// zero element shifts. Refilled from the heap when it empties. Inline storage, mutated only under
+    /// <see cref="TryEnterLock"/>. Untouched when <see cref="_bufferCapacity"/> is 0.
     /// </summary>
     private SubQueueBuffer<TElement, TPriority> _deletion;
 
@@ -209,7 +244,17 @@ internal sealed class SubQueue<TElement, TPriority>
     /// which is even and so means "stable".
     /// </para>
     /// </remarks>
-    internal SubQueue(IComparer<TPriority>? comparer, int index, ulong[] occupancy, int bufferCapacity = 0)
+    internal SubQueue(
+        IComparer<TPriority>? comparer,
+        int index,
+        ulong[] occupancy,
+        int bufferCapacity = 0,
+        int[]? boundedCounter = null,
+        int boundedCapacity = -1,
+        int creditBatch = 0,
+        ulong[]? topArena = null,
+        int topSlotOffset = -1,
+        int occupancyStrideShift = 0)
     {
         Debug.Assert(
             bufferCapacity is >= 0 and <= BufferCapacityMax,
@@ -218,23 +263,88 @@ internal sealed class SubQueue<TElement, TPriority>
 
         _index = index;
         _occupancy = occupancy;
+        _occupancyWordOffset = (index >> 6) << occupancyStrideShift;
+        _occupancyMask = 1UL << (index & 63);
         _bufferCapacity = bufferCapacity;
+        _boundedCounter = boundedCounter;
+        _boundedCapacity = boundedCapacity;
+        _creditBatch = creditBatch;
 
         _nodes = [];
+        if (UseIndirectPayload)
+        {
+            _indirect = new IndirectHeapStorage<TPriority>();
+        }
 
+        if (!UsesInlineCachedTop)
+        {
 #pragma warning disable SA1129
-        _cachedTop = new PaddedTopSlot<TPriority>();
+            _cachedTop = new PaddedTopSlot<TPriority>();
 #pragma warning restore SA1129
-        _header.EmptyFlag = 1;
+        }
+
+        if (topArena is not null)
+        {
+            _topArena = topArena;
+            _topSlotOffset = topSlotOffset;
+        }
+        else
+        {
+            _topArena = TopSlotArena.Allocate(1, out int alignedOffset);
+            _topSlotOffset = alignedOffset;
+        }
     }
 
     /// <summary>
-    /// Gets the lock that serializes writers of this sub-queue. Every mutation (heap operations
-    /// and <see cref="PublishTop"/>) must run while this lock is held; readers of the cached top
-    /// never take it. Exposed so callers can compose multi-step critical sections (push + publish)
-    /// under a single acquisition.
+    /// Attempts to acquire the non-reentrant stripe writer lock using a read-first TTAS probe so a
+    /// contended stripe stays in shared cache state without stealing ownership from the active writer.
     /// </summary>
-    internal Lock SyncLock { get; } = new();
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryEnterLock()
+    {
+        if (Volatile.Read(ref _header.LockState) != 0 ||
+            Interlocked.CompareExchange(ref _header.LockState, 1, 0) != 0)
+        {
+            return false;
+        }
+
+#if DEBUG
+        _header.LockOwnerThreadId = Environment.CurrentManagedThreadId;
+#endif
+        return true;
+    }
+
+    /// <summary>Releases the stripe writer lock with a release store (no atomic RMW on unlock).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void ExitLock()
+    {
+#if DEBUG
+        Debug.Assert(_header.LockOwnerThreadId == Environment.CurrentManagedThreadId, "ExitLock requires the sub-queue lock held by the current thread.");
+        _header.LockOwnerThreadId = 0;
+#endif
+        Volatile.Write(ref _header.LockState, 0);
+    }
+
+#if DEBUG
+    internal bool IsLockHeldByCurrentThread => _header.LockOwnerThreadId == Environment.CurrentManagedThreadId;
+#endif
+
+    /// <summary>Acquires the stripe writer lock with SpinWait backoff for cold collection operations and tests.</summary>
+    internal LockScope EnterLockScope()
+    {
+        SpinWait spinner = default;
+        while (!TryEnterLock())
+        {
+            spinner.SpinOnce();
+        }
+
+        return new LockScope(this);
+    }
+
+    internal readonly ref struct LockScope(SubQueue<TElement, TPriority> owner)
+    {
+        public void Dispose() => owner.ExitLock();
+    }
 
     /// <summary>
     /// Gets a value indicating whether the heap dispatches to the devirtualized default-comparer
@@ -266,10 +376,10 @@ internal sealed class SubQueue<TElement, TPriority>
     internal int DeletionCountForTest => _deletionCount;
 
     /// <summary>
-    /// TEST-ONLY: reads the current seqlock version so tests can assert when a mutation did
-    /// (or deliberately did not) republish the cached top.
+    /// TEST-ONLY: reads the current seqlock version (low 32 bits) so tests can assert settled parity
+    /// and whether a mutation republished the cached top.
     /// </summary>
-    internal uint DebugTopVersionForTest => Volatile.Read(ref _header.TopVersion);
+    internal uint DebugTopVersionForTest => (uint)Volatile.Read(ref _topArena[_topSlotOffset]);
 
     /// <summary>
     /// TEST-ONLY: the count of occupancy-bit writes (set + clear) this sub-queue has performed.
@@ -295,7 +405,7 @@ internal sealed class SubQueue<TElement, TPriority>
 
     /// <summary>
     /// Publishes a new cached top (or the empty state) through the seqlock. Must be called with
-    /// <see cref="SyncLock"/> held; the lock guarantees a single writer, so version arithmetic
+    /// <see cref="TryEnterLock"/> held; the lock guarantees a single writer, so version arithmetic
     /// needs no interlocked operations.
     /// </summary>
     /// <param name="top">The new minimum priority; ignored when <paramref name="empty"/> is set.</param>
@@ -337,14 +447,22 @@ internal sealed class SubQueue<TElement, TPriority>
     /// <see cref="Volatile.WriteBarrier"/>, and step 3 is the <c>version + 2u</c> stamp.
     /// </para>
     /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void PublishTop(in TPriority top, bool empty)
     {
-        Debug.Assert(SyncLock.IsHeldByCurrentThread, "PublishTop requires the sub-queue lock.");
+#if DEBUG
+        Debug.Assert(IsLockHeldByCurrentThread, "PublishTop requires the sub-queue lock.");
+#endif
 
-        uint version = _header.TopVersion;
+        ref ulong slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_topArena), _topSlotOffset);
+        if (UsesInlineCachedTop)
+        {
+            TopSlot<TPriority>.PublishInline(ref slot, ref _emptyEpoch, in top, empty);
+            return;
+        }
 
-        Volatile.Write(ref _header.TopVersion, version + 1u);
-
+        ulong version = slot;
+        Volatile.Write(ref slot, version | TopWriterBit);
         Volatile.WriteBarrier();
 
         if (!empty)
@@ -356,54 +474,50 @@ internal sealed class SubQueue<TElement, TPriority>
             _cachedTop.Set(default!);
         }
 
-        _header.EmptyFlag = empty ? 1 : 0;
-
-        Volatile.Write(ref _header.TopVersion, version + 2u);
+        ulong next = ((version & ~TopStatusMask) + TopVersionStep) | (empty ? TopEmptyBit : 0UL);
+        Volatile.Write(ref slot, next);
     }
 
-    /// <summary>
-    /// Attempts a lock-free, version-validated read of the cached top.
-    /// </summary>
-    /// <param name="top">The cached minimum priority, when the read validates and the sub-queue is non-empty.</param>
-    /// <param name="empty">Whether the sub-queue published itself as empty.</param>
-    /// <returns>
-    /// <see langword="true"/> with a recent <c>(top, empty)</c> snapshot; or <see langword="false"/>
-    /// meaning "unknown, resample another queue" after <see cref="ReadRetryLimit"/> attempts
-    /// raced with writers. Never blocks and never invokes the comparer.
-    /// </returns>
-    /// <remarks>
-    /// Memory-model argument (see <c>memmodel.md</c>): the leading
-    /// <see cref="Volatile.Read{T}(ref readonly T)"/> has acquire semantics ("no read or write that
-    /// is later in the program order may be speculatively executed ahead of a volatile read"), so the
-    /// slot/flag copies cannot float above the first version check. <see cref="Volatile.ReadBarrier"/>
-    /// is an acquire fence that "applies to all prior reads", so the slot/flag copies cannot sink
-    /// below it, hence not below the second version check either. If both checks observe the same
-    /// even version, no writer's window overlapped the copy, so the copy is untorn. The copies into
-    /// <c>candidate</c> and <c>emptyFlag</c> are plain reads, and <c>candidate</c> can be torn when a
-    /// writer overlaps. The re-check of the version into <c>after</c> discards exactly those cases.
-    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryReadTop(out TPriority top, out bool empty)
+    {
+        ref ulong slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_topArena), _topSlotOffset);
+        if (UsesInlineCachedTop)
+        {
+            return TopSlot<TPriority>.TryReadInline(ref slot, out top, out empty);
+        }
+
+        return TryReadTopFallback(ref slot, out top, out empty);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryReadTopFallback(ref ulong slot, out TPriority top, out bool empty)
     {
         SpinWait spinner = default;
 
         for (int attempt = 0; attempt < ReadRetryLimit; attempt++)
         {
-            uint before = Volatile.Read(ref _header.TopVersion);
+            ulong before = Volatile.Read(ref slot);
 
-            if ((before & 1u) == 0)
+            if ((before & TopStatusMask) == TopEmptyBit)
+            {
+                top = default!;
+                empty = true;
+                return true;
+            }
+
+            if ((before & TopWriterBit) == 0UL)
             {
                 TPriority candidate = _cachedTop.Get();
-                int emptyFlag = _header.EmptyFlag;
 
                 Volatile.ReadBarrier();
 
-                uint after = Volatile.Read(ref _header.TopVersion);
+                ulong after = Volatile.Read(ref slot);
 
                 if (before == after)
                 {
                     top = candidate;
-                    empty = emptyFlag != 0;
+                    empty = false;
                     return true;
                 }
             }
@@ -416,40 +530,11 @@ internal sealed class SubQueue<TElement, TPriority>
         return false;
     }
 
-    /// <summary>
-    /// Reads a stable seqlock version and emptiness flag. Used to confirm that a scan's
-    /// empty observations share one instant: the version is unchanged across two reads
-    /// and the flag is empty.
-    /// </summary>
-    /// <param name="version">The even seqlock version when the read validates.</param>
-    /// <param name="empty">Whether the sub-queue published itself as empty.</param>
-    /// <returns><see langword="true"/> when a stable observation was taken.</returns>
-    internal bool TryReadStableObservation(out uint version, out bool empty)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryReadStableObservation(out ulong version, out bool empty)
     {
-        SpinWait spinner = default;
-
-        for (int attempt = 0; attempt < ReadRetryLimit; attempt++)
-        {
-            uint before = Volatile.Read(ref _header.TopVersion);
-            if ((before & 1u) == 0)
-            {
-                int emptyFlag = _header.EmptyFlag;
-                Volatile.ReadBarrier();
-                uint after = Volatile.Read(ref _header.TopVersion);
-                if (before == after)
-                {
-                    version = before;
-                    empty = emptyFlag != 0;
-                    return true;
-                }
-            }
-
-            spinner.SpinOnce();
-        }
-
-        version = 0;
-        empty = false;
-        return false;
+        ref ulong slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_topArena), _topSlotOffset);
+        return TopSlot<TPriority>.TryReadStableObservation(ref slot, out version, out empty);
     }
 
     /// <summary>
@@ -457,7 +542,22 @@ internal sealed class SubQueue<TElement, TPriority>
     /// tests can pin the bounded-retry "unknown" behaviour of <see cref="TryReadTop"/>.
     /// </summary>
     internal void DebugForceOddVersionForTest()
-        => Volatile.Write(ref _header.TopVersion, _header.TopVersion | 1u);
+        => Volatile.Write(ref _topArena[_topSlotOffset], Volatile.Read(ref _topArena[_topSlotOffset]) | TopWriterBit);
+
+    /// <summary>TEST-ONLY: verifies 128-byte zone separation and inline cached-top co-location.</summary>
+    internal (nint LockOffset, nint CountOffset, nint TopSlotByteOffset, nint InlineTopOffsetDelta, bool UsesInlineTop) GetLayoutOffsetsForTest()
+    {
+        ref byte baseRef = ref Unsafe.As<SubQueueHeader, byte>(ref _header);
+        ref byte arenaStart = ref Unsafe.As<ulong, byte>(ref MemoryMarshal.GetArrayDataReference(_topArena));
+        ref byte slotRef = ref Unsafe.As<ulong, byte>(ref _topArena[_topSlotOffset]);
+        ref byte inlineRef = ref Unsafe.As<ulong, byte>(ref _topArena[_topSlotOffset + 1]);
+        return (
+            Unsafe.ByteOffset(ref baseRef, ref Unsafe.As<int, byte>(ref _header.LockState)),
+            Unsafe.ByteOffset(ref baseRef, ref Unsafe.As<int, byte>(ref _header.Count)),
+            Unsafe.ByteOffset(ref arenaStart, ref slotRef),
+            Unsafe.ByteOffset(ref slotRef, ref inlineRef),
+            UsesInlineCachedTop);
+    }
 
     /// <summary>
     /// Pushes an <c>(element, priority)</c> entry onto the heap, growing the backing store when
@@ -492,19 +592,6 @@ internal sealed class SubQueue<TElement, TPriority>
         return becameRoot;
     }
 
-    /// <summary>
-    /// Attempts to remove and return the minimum (root) entry, restoring the heap invariant by
-    /// moving the last entry into the hole and sifting it down.
-    /// </summary>
-    /// <param name="element">The popped element, when the heap was non-empty.</param>
-    /// <param name="priority">The popped (minimum) priority, when the heap was non-empty.</param>
-    /// <returns><see langword="true"/> if an entry was popped; <see langword="false"/> if empty.</returns>
-    /// <param name="trackRoot">Whether to precompute publication changes.</param>
-    /// <remarks>
-    /// The clear of the vacated slot at <c>last</c> runs only when the entry type contains
-    /// references, so that the slot does not keep them reachable. Entries of value types only skip
-    /// the write.
-    /// </remarks>
     internal bool TryHeapPop(out TElement element, out TPriority priority, bool trackRoot = false)
     {
         if (_size == 0)
@@ -515,18 +602,19 @@ internal sealed class SubQueue<TElement, TPriority>
         }
 
         (TElement Element, TPriority Priority)[] nodes = _nodes;
-        (element, priority) = nodes[0];
+        ref (TElement Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(nodes);
+        (element, priority) = baseRef;
 
         int last = _size - 1;
 
         if (last > 0)
         {
-            (TElement Element, TPriority Priority) moving = nodes[last];
+            (TElement Element, TPriority Priority) moving = Unsafe.Add(ref baseRef, last);
 
             if (HasNonThrowingComparer)
             {
                 FastMoveDownDefaultComparer(0, moving.Element, moving.Priority, last);
-                if (trackRoot) _rootChanged = CompareEffective(nodes[0].Priority, priority) != 0;
+                if (trackRoot) _rootChanged = CompareEffective(baseRef.Priority, priority) != 0;
             }
             else if (typeof(TPriority).IsValueType && _comparer is null)
             {
@@ -540,17 +628,20 @@ internal sealed class SubQueue<TElement, TPriority>
 
         if (RuntimeHelpers.IsReferenceOrContainsReferences<(TElement, TPriority)>())
         {
-            WriteNode(last, default);
+            if (HasNonThrowingComparer)
+            {
+                Unsafe.Add(ref baseRef, last) = default;
+            }
+            else
+            {
+                WriteNode(last, default);
+            }
         }
 
         _size = last;
         return true;
     }
 
-    /// <summary>Reads the minimum (root) entry without removing it.</summary>
-    /// <param name="element">The root element, when the heap is non-empty.</param>
-    /// <param name="priority">The root (minimum) priority, when the heap is non-empty.</param>
-    /// <returns><see langword="true"/> if a root exists; <see langword="false"/> if empty.</returns>
     internal bool TryHeapPeekRoot(out TElement element, out TPriority priority)
     {
         if (_size == 0)
@@ -558,6 +649,13 @@ internal sealed class SubQueue<TElement, TPriority>
             element = default!;
             priority = default!;
             return false;
+        }
+
+        if (UseIndirectPayload)
+        {
+            (int handle, priority) = _indirect!.Nodes[0];
+            element = _payloadSlab[handle];
+            return true;
         }
 
         (element, priority) = _nodes[0];
@@ -573,7 +671,7 @@ internal sealed class SubQueue<TElement, TPriority>
     /// winning sub-queue's live minimum under the held lock before accepting or popping it.
     /// </summary>
     /// <remarks>
-    /// Called only under <see cref="SyncLock"/> by the best-observed path, but like
+    /// Called only under <see cref="TryEnterLock"/> by the best-observed path, but like
     /// <see cref="TryHeapPeekRoot"/> it does not itself assert the lock. The
     /// <c>_bufferCapacity == 0</c> branch delegates verbatim to <see cref="TryHeapPeekRoot"/>, keeping
     /// the unbuffered (default) path bit-exact with the pre-feature behavior; the buffered branch reads
@@ -597,7 +695,14 @@ internal sealed class SubQueue<TElement, TPriority>
                 return false;
             }
 
-            (element, priority) = DeletionSpan(_deletionCount)[0];
+            if (UseIndirectPayload)
+            {
+                (int handle, priority) = _indirect!.PeekMinDeletionEntry(_deletionCount);
+                element = _payloadSlab[handle];
+                return true;
+            }
+
+            (element, priority) = DeletionSpan(_deletionCount)[_deletionCount - 1];
             return true;
         }
 
@@ -733,11 +838,6 @@ internal sealed class SubQueue<TElement, TPriority>
         return target == 0;
     }
 
-    /// <summary>Records the chosen children before committing the sift.</summary>
-    /// <remarks>
-    /// The <c>path</c> buffer holds 16 entries, because an Int32-indexed quaternary heap has at most
-    /// 16 levels.
-    /// </remarks>
     private void MoveDownDefaultComparer(int index, TElement element, TPriority priority, int count, bool trackRoot)
     {
         var nodes = _nodes;
@@ -793,11 +893,6 @@ internal sealed class SubQueue<TElement, TPriority>
         }
     }
 
-    /// <summary>Records the chosen children before committing the sift.</summary>
-    /// <remarks>
-    /// The <c>path</c> buffer holds 16 entries, because an Int32-indexed quaternary heap has at most
-    /// 16 levels.
-    /// </remarks>
     private void MoveDownCustomComparer(int index, TElement element, TPriority priority, int count, bool trackRoot)
     {
         var nodes = _nodes;
@@ -900,43 +995,592 @@ internal sealed class SubQueue<TElement, TPriority>
     /// <see cref="HasNonThrowingComparer"/> test comes first, so those comparers skip the field reads
     /// that trigger the transaction.
     /// </remarks>
+    internal int VolatileBoundedCreditsForTest => Volatile.Read(ref _boundedCredits);
+
+    internal int DrainBoundedCredits()
+    {
+        if (Volatile.Read(ref _boundedCredits) == 0)
+        {
+            return 0;
+        }
+
+        using (EnterLockScope())
+        {
+            int credits = _boundedCredits;
+            if (credits > 0)
+            {
+                _boundedCredits = 0;
+                Interlocked.Add(ref _boundedCounter![BoundedCounterSlot], -credits);
+            }
+
+            return credits;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ReleaseBoundedSlotsUnderLock(int releasedCount)
+    {
+        int[]? counter = _boundedCounter;
+        if (counter is not null && releasedCount > 0)
+        {
+            ReleaseBoundedSlotsCore(counter, releasedCount);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReleaseBoundedSlotsCore(int[] counter, int releasedCount)
+    {
+        int batch = _creditBatch;
+        if (batch > 0)
+        {
+            int totalCredits = _boundedCredits + releasedCount;
+            int cap = batch << 1;
+            if (totalCredits <= cap)
+            {
+                _boundedCredits = totalCredits;
+                return;
+            }
+
+            int keep = batch;
+            int flush = totalCredits - keep;
+            _boundedCredits = keep;
+            Interlocked.Add(ref counter[BoundedCounterSlot], -flush);
+            return;
+        }
+
+        Interlocked.Add(ref counter[BoundedCounterSlot], -releasedCount);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ReleaseBoundedSlotUnderLock()
+    {
+        int[]? counter = _boundedCounter;
+        if (counter is not null)
+        {
+            ReleaseBoundedSlotCore(counter);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReleaseBoundedSlotCore(int[] counter)
+    {
+        int batch = _creditBatch;
+        if (batch > 0)
+        {
+            int credits = _boundedCredits;
+            if (credits < (batch << 1))
+            {
+                _boundedCredits = credits + 1;
+                return;
+            }
+
+            _boundedCredits = credits - batch;
+            Interlocked.Add(ref counter[BoundedCounterSlot], -(batch + 1));
+            return;
+        }
+
+        Interlocked.Decrement(ref counter[BoundedCounterSlot]);
+    }
+
+    private int ReserveBatchFromGlobal()
+    {
+        int[] counter = _boundedCounter!;
+        int cap = _boundedCapacity;
+        int targetBatch = _creditBatch;
+
+        while (true)
+        {
+            int current = Volatile.Read(ref counter[BoundedCounterSlot]);
+            int available = cap - current;
+            if (available <= 0)
+            {
+                return 0;
+            }
+
+            int take = targetBatch > 1 ? Math.Min(targetBatch, Math.Max(1, available >> 1)) : 1;
+            if (Interlocked.CompareExchange(ref counter[BoundedCounterSlot], current + take, current) == current)
+            {
+                return take;
+            }
+        }
+    }
+
+    internal bool TryLockedPushBounded(TElement element, TPriority priority, out bool observedFull)
+    {
+        if (!TryEnterLock())
+        {
+            observedFull = false;
+            return false;
+        }
+
+        bool consumedCredit = false;
+        try
+        {
+            int credits = _boundedCredits;
+            if (credits > 0)
+            {
+                _boundedCredits = credits - 1;
+                consumedCredit = true;
+            }
+            else
+            {
+                int granted = ReserveBatchFromGlobal();
+                if (granted == 0)
+                {
+                    observedFull = true;
+                    return false;
+                }
+
+                _boundedCredits = granted - 1;
+                consumedCredit = true;
+            }
+
+            PushHeldCore(element, priority);
+            observedFull = false;
+            return true;
+        }
+        catch
+        {
+            if (consumedCredit)
+            {
+                if (_creditBatch > 0)
+                {
+                    _boundedCredits++;
+                }
+                else
+                {
+                    Interlocked.Decrement(ref _boundedCounter![BoundedCounterSlot]);
+                }
+            }
+
+            throw;
+        }
+        finally
+        {
+            ExitLock();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int AllocPayloadSlot(TElement element)
+    {
+        int handle;
+        int freeCount = _freeHandleCount;
+        if (freeCount > 0)
+        {
+            int nextFree = freeCount - 1;
+            _freeHandleCount = nextFree;
+            handle = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_freeHandles), nextFree);
+        }
+        else
+        {
+            handle = _slabHighWater;
+            if (handle == _payloadSlab.Length)
+            {
+                GrowPayloadSlab();
+            }
+
+            _slabHighWater = handle + 1;
+        }
+
+        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_payloadSlab), handle) = element;
+        return handle;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowPayloadSlab()
+    {
+        int newCapacity = ComputeGrownCapacity(_payloadSlab.Length);
+        Array.Resize(ref _payloadSlab, newCapacity);
+        Array.Resize(ref _freeHandles, newCapacity);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private TElement ConsumePayloadSlot(int handle)
+    {
+        ref TElement slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_payloadSlab), handle);
+        TElement element = slot;
+        if (RuntimeHelpers.IsReferenceOrContainsReferences<TElement>())
+        {
+            slot = default!;
+        }
+
+        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_freeHandles), _freeHandleCount++) = handle;
+        return element;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RollbackAllocatedSlot(int handle)
+    {
+        if (RuntimeHelpers.IsReferenceOrContainsReferences<TElement>())
+        {
+            _payloadSlab[handle] = default!;
+        }
+
+        if (handle == _slabHighWater - 1)
+        {
+            _slabHighWater = handle;
+        }
+        else
+        {
+            _freeHandles[_freeHandleCount++] = handle;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void PushHeldCore(TElement element, TPriority priority)
+    {
+        if (UseIndirectPayload)
+        {
+            IndirectPushHeldCore(element, priority);
+            return;
+        }
+
+        if (_bufferCapacity > 0)
+        {
+            if (!HasNonThrowingComparer && _insertionCount == _bufferCapacity)
+            {
+                BufferedTransaction(element, priority, pop: false, out _, out _);
+            }
+            else
+            {
+                BufferedPush(element, priority);
+            }
+        }
+        else
+        {
+            UnbufferedPush(element, priority);
+        }
+    }
+
+    private void IndirectPushHeldCore(TElement element, TPriority priority)
+    {
+        bool nonThrowing = HasNonThrowingComparer;
+        int handle = AllocPayloadSlot(element);
+        if (nonThrowing)
+        {
+            IndirectPushCommitted(handle, priority, nonThrowing: true);
+            return;
+        }
+
+        try
+        {
+            IndirectPushCommitted(handle, priority, nonThrowing: false);
+        }
+        catch
+        {
+            RollbackAllocatedSlot(handle);
+            throw;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void IndirectPushCommitted(int handle, TPriority priority, bool nonThrowing)
+    {
+        IndirectHeapStorage<TPriority> indirect = _indirect!;
+        if (_bufferCapacity > 0)
+        {
+            bool wasEmpty = _deletionCount == 0;
+            bool publishTop;
+            if (!nonThrowing && _insertionCount == _bufferCapacity)
+            {
+                indirect.BufferedTransaction(
+                    handle,
+                    priority,
+                    pop: false,
+                    _bufferCapacity,
+                    ref _size,
+                    ref _insertionCount,
+                    ref _deletionCount,
+                    _comparer,
+                    ref _debugBufferFlushCount,
+                    ref _debugBufferRefillCount,
+                    ref _debugBufferPopHitCount,
+                    ref _debugBufferDirectToDeletionCount,
+                    ref _debugBufferEvictionCount,
+                    out _,
+                    out _,
+                    out publishTop);
+            }
+            else
+            {
+                publishTop = indirect.BufferedPush(
+                    handle,
+                    priority,
+                    _bufferCapacity,
+                    ref _size,
+                    ref _insertionCount,
+                    ref _deletionCount,
+                    _comparer,
+                    nonThrowing,
+                    ref _debugBufferFlushCount,
+                    ref _debugBufferDirectToDeletionCount,
+                    ref _debugBufferEvictionCount);
+            }
+
+            if (publishTop)
+            {
+                PublishTop(priority, empty: false);
+            }
+
+            if (wasEmpty)
+            {
+                SetOccupancyBit();
+            }
+
+            WriteBufferedCount();
+            return;
+        }
+
+        bool unbufferedWasEmpty = _size == 0;
+        bool publishRoot = indirect.HeapPush(handle, priority, ref _size, _comparer, nonThrowing);
+        if (publishRoot)
+        {
+            PublishTop(priority, empty: false);
+        }
+
+        if (unbufferedWasEmpty)
+        {
+            SetOccupancyBit();
+        }
+
+        Volatile.Write(ref _header.Count, _size);
+    }
+
     internal bool TryLockedPush(TElement element, TPriority priority)
     {
-        if (!SyncLock.TryEnter())
+        if (!TryEnterLock())
         {
             return false;
         }
 
         try
         {
-            if (_bufferCapacity > 0)
+            PushHeldCore(element, priority);
+            return true;
+        }
+        finally
+        {
+            ExitLock();
+        }
+    }
+
+    internal bool TryLockedPushBatch(ReadOnlySpan<(TElement Element, TPriority Priority)> batch, out int pushedCount)
+    {
+        if (!TryEnterLock())
+        {
+            pushedCount = 0;
+            return false;
+        }
+
+        pushedCount = 0;
+        try
+        {
+            if (HasNonThrowingComparer && !UseIndirectPayload)
             {
-                if (!HasNonThrowingComparer && _insertionCount == _bufferCapacity)
+                if (_bufferCapacity > 0)
                 {
-                    BufferedTransaction(element, priority, pop: false, out _, out _);
+                    bool wasEmpty = _deletionCount == 0;
+                    bool minChanged = wasEmpty;
+                    for (int k = 0; k < batch.Length; k++)
+                    {
+                        (TElement elem, TPriority prio) = batch[k];
+                        if (_deletionCount > 0)
+                        {
+                            int cmpMax = CompareEffective(prio, DeletionMax);
+                            if (cmpMax <= 0)
+                            {
+                                if (SortedInsertIntoDeletion(elem, prio, cmpMax < 0))
+                                {
+                                    minChanged = true;
+                                }
+                            }
+                            else
+                            {
+                                AppendToInsertion(elem, prio);
+                            }
+                        }
+                        else
+                        {
+                            DirectInsertIntoDeletion(elem, prio);
+                            minChanged = true;
+                        }
+                    }
+
+                    if (minChanged)
+                    {
+                        PublishTop(DeletionSpan(_deletionCount)[_deletionCount - 1].Priority, empty: false);
+                    }
+
+                    if (wasEmpty)
+                    {
+                        SetOccupancyBit();
+                    }
+
+                    WriteBufferedCount();
                 }
                 else
                 {
-                    BufferedPush(element, priority);
+                    bool wasEmpty = _size == 0;
+                    bool minChanged = wasEmpty;
+                    int needed = _size + batch.Length;
+                    while (_nodes.Length < needed)
+                    {
+                        Grow();
+                    }
+
+                    int curSize = _size;
+                    for (int k = 0; k < batch.Length; k++)
+                    {
+                        if (FastMoveUpDefaultComparer(curSize++, batch[k].Element, batch[k].Priority))
+                        {
+                            minChanged = true;
+                        }
+                    }
+
+                    _size = curSize;
+                    if (minChanged)
+                    {
+                        PublishTop(MemoryMarshal.GetArrayDataReference(_nodes).Priority, empty: false);
+                    }
+
+                    if (wasEmpty)
+                    {
+                        SetOccupancyBit();
+                    }
+
+                    Volatile.Write(ref _header.Count, curSize);
                 }
+
+                pushedCount = batch.Length;
+                return true;
             }
-            else
+
+            for (int k = 0; k < batch.Length; k++)
             {
-                UnbufferedPush(element, priority);
+                PushHeldCore(batch[k].Element, batch[k].Priority);
+                pushedCount = k + 1;
             }
 
             return true;
         }
         finally
         {
-            SyncLock.Exit();
+            ExitLock();
+        }
+    }
+
+    internal SubQueuePopStatus TryLockedPopBatch(
+        Span<(TElement Element, TPriority Priority)> destination,
+        bool hasUpperBound,
+        TPriority upperBound,
+        out int poppedCount)
+    {
+        if (!TryEnterLock())
+        {
+            poppedCount = 0;
+            return SubQueuePopStatus.Contended;
+        }
+
+        try
+        {
+            if (HasNonThrowingComparer && !UseIndirectPayload && _bufferCapacity > 0)
+            {
+                int initialCount = _deletionCount;
+                if (initialCount == 0)
+                {
+                    poppedCount = 0;
+                    return SubQueuePopStatus.Empty;
+                }
+
+                TPriority initialMin = DeletionSpan(initialCount)[initialCount - 1].Priority;
+                int popped = 0;
+                while (popped < destination.Length)
+                {
+                    int count = _deletionCount;
+                    if (count == 0)
+                    {
+                        break;
+                    }
+
+                    int last = count - 1;
+                    Span<(TElement Element, TPriority Priority)> d = DeletionSpan(count);
+                    (TElement elem, TPriority prio) = d[last];
+                    if (popped > 0 && hasUpperBound && CompareEffective(prio, upperBound) > 0)
+                    {
+                        break;
+                    }
+
+                    destination[popped++] = (elem, prio);
+                    CountBufferedPopHit();
+                    ClearDeletionSlot(last);
+                    _deletionCount = last;
+
+                    if (last == 0 && (_insertionCount > 0 || _size > 0))
+                    {
+                        RefillDeletion();
+                    }
+                }
+
+                int remaining = _deletionCount;
+                if (remaining == 0)
+                {
+                    PublishTop(initialMin, empty: true);
+                    Volatile.Write(ref _header.Count, 0);
+                    ClearOccupancyBit();
+                }
+                else
+                {
+                    TPriority newMin = DeletionSpan(remaining)[remaining - 1].Priority;
+                    if (CompareEffective(newMin, initialMin) != 0)
+                    {
+                        PublishTop(newMin, empty: false);
+                    }
+
+                    WriteBufferedCount();
+                }
+
+                ReleaseBoundedSlotsUnderLock(popped);
+                poppedCount = popped;
+                return SubQueuePopStatus.Success;
+            }
+
+            if (PopHeldRoot(out TElement firstElem, out TPriority firstPrio) != SubQueuePopStatus.Success)
+            {
+                poppedCount = 0;
+                return SubQueuePopStatus.Empty;
+            }
+
+            destination[0] = (firstElem, firstPrio);
+            int total = 1;
+            while (total < destination.Length)
+            {
+                if (hasUpperBound && TryPeekLiveMin(out _, out TPriority nextMin) && CompareEffective(nextMin, upperBound) > 0)
+                {
+                    break;
+                }
+
+                if (PopHeldRoot(out TElement nextElem, out TPriority nextPrio) != SubQueuePopStatus.Success)
+                {
+                    break;
+                }
+
+                destination[total++] = (nextElem, nextPrio);
+            }
+
+            poppedCount = total;
+            return SubQueuePopStatus.Success;
+        }
+        finally
+        {
+            ExitLock();
         }
     }
 
     /// <summary>
     /// The unbuffered (<c>bufferCapacity == 0</c>) push: heap-push with comparer exception safety,
     /// republish only on a root change, set occupancy on the empty→non-empty crossing, write the count.
-    /// Assumes <see cref="SyncLock"/> is held.
+    /// Assumes <see cref="TryEnterLock"/> is held.
     /// </summary>
     /// <param name="element">The element to store.</param>
     /// <param name="priority">The priority that orders the entry.</param>
@@ -987,26 +1631,32 @@ internal sealed class SubQueue<TElement, TPriority>
     /// was observed (the caller resamples; progress may depend on the lock holder resuming).
     /// </returns>
     internal SubQueuePopStatus TryLockedPop(out TElement element, out TPriority priority)
+        => TryLockedPop(out element, out priority, out _);
+
+    internal SubQueuePopStatus TryLockedPop(out TElement element, out TPriority priority, out ulong emptyVersion)
     {
-        if (!SyncLock.TryEnter())
+        if (!TryEnterLock())
         {
             element = default!;
             priority = default!;
+            emptyVersion = 0;
             return SubQueuePopStatus.Contended;
         }
 
         try
         {
-            return PopHeldRoot(out element, out priority);
+            SubQueuePopStatus status = PopHeldRoot(out element, out priority);
+            emptyVersion = status == SubQueuePopStatus.Empty ? _topArena[_topSlotOffset] : 0;
+            return status;
         }
         finally
         {
-            SyncLock.Exit();
+            ExitLock();
         }
     }
 
     /// <summary>
-    /// Pops the minimum entry assuming <see cref="SyncLock"/> is <i>already held by the caller</i>,
+    /// Pops the minimum entry assuming <see cref="TryEnterLock"/> is <i>already held by the caller</i>,
     /// maintaining the published top and the striped count. The caller owns acquiring and releasing
     /// the lock; this lets a caller that revalidated the live root under the lock pop that exact root
     /// without an intervening unlock window in which another thread could swap it (the best-observed
@@ -1036,7 +1686,14 @@ internal sealed class SubQueue<TElement, TPriority>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal SubQueuePopStatus PopHeldRoot(out TElement element, out TPriority priority)
     {
-        Debug.Assert(SyncLock.IsHeldByCurrentThread, "PopHeldRoot requires the sub-queue lock held by the caller.");
+#if DEBUG
+        Debug.Assert(IsLockHeldByCurrentThread, "PopHeldRoot requires the sub-queue lock held by the caller.");
+#endif
+
+        if (UseIndirectPayload)
+        {
+            return IndirectPopHeldRoot(out element, out priority);
+        }
 
         if (_bufferCapacity == 0) return UnbufferedPopHeldRoot(out element, out priority);
         if (!HasNonThrowingComparer && _header.Count > 2 && _deletionCount == 1)
@@ -1044,10 +1701,111 @@ internal sealed class SubQueue<TElement, TPriority>
         return BufferedPopHeldRoot(out element, out priority);
     }
 
+    private SubQueuePopStatus IndirectPopHeldRoot(out TElement element, out TPriority priority)
+    {
+        IndirectHeapStorage<TPriority> indirect = _indirect!;
+        bool nonThrowing = HasNonThrowingComparer;
+        if (_bufferCapacity == 0)
+        {
+            if (!indirect.TryHeapPop(out int handle, out priority, ref _size, _comparer, nonThrowing, trackRoot: !nonThrowing))
+            {
+                element = default!;
+                return SubQueuePopStatus.Empty;
+            }
+
+            element = ConsumePayloadSlot(handle);
+            if (_size == 0)
+            {
+                PublishTop(priority, empty: true);
+                Volatile.Write(ref _header.Count, 0);
+                ClearOccupancyBit();
+            }
+            else
+            {
+                TPriority newRoot = MemoryMarshal.GetArrayDataReference(indirect.Nodes).Priority;
+                if (nonThrowing ? CompareEffective(newRoot, priority) != 0 : indirect.RootChanged)
+                {
+                    PublishTop(newRoot, empty: false);
+                }
+
+                Volatile.Write(ref _header.Count, _size);
+            }
+
+            ReleaseBoundedSlotUnderLock();
+            return SubQueuePopStatus.Success;
+        }
+
+        int poppedHandle;
+        bool popped;
+        if (!nonThrowing && _header.Count > 2 && _deletionCount == 1)
+        {
+            popped = indirect.BufferedTransaction(
+                default,
+                default!,
+                pop: true,
+                _bufferCapacity,
+                ref _size,
+                ref _insertionCount,
+                ref _deletionCount,
+                _comparer,
+                ref _debugBufferFlushCount,
+                ref _debugBufferRefillCount,
+                ref _debugBufferPopHitCount,
+                ref _debugBufferDirectToDeletionCount,
+                ref _debugBufferEvictionCount,
+                out poppedHandle,
+                out priority,
+                out _);
+        }
+        else
+        {
+            popped = indirect.TryBufferedPop(
+                out poppedHandle,
+                out priority,
+                _bufferCapacity,
+                ref _size,
+                ref _insertionCount,
+                ref _deletionCount,
+                _comparer,
+                nonThrowing,
+                ref _debugBufferFlushCount,
+                ref _debugBufferRefillCount,
+                ref _debugBufferPopHitCount);
+        }
+
+        if (!popped)
+        {
+            element = default!;
+            return SubQueuePopStatus.Empty;
+        }
+
+        element = ConsumePayloadSlot(poppedHandle);
+        int remaining = _deletionCount;
+        if (remaining == 0)
+        {
+            PublishTop(priority, empty: true);
+            Volatile.Write(ref _header.Count, 0);
+            ClearOccupancyBit();
+        }
+        else
+        {
+            TPriority newMin = indirect.PeekMinDeletionPriority(remaining);
+            if (!nonThrowing || CompareEffective(newMin, priority) != 0)
+            {
+                PublishTop(newMin, empty: false);
+            }
+
+            WriteBufferedCount();
+        }
+
+        ReleaseBoundedSlotUnderLock();
+        return SubQueuePopStatus.Success;
+    }
+
     /// <summary>
     /// The unbuffered (<c>bufferCapacity == 0</c>) pop: heap-pop with comparer exception safety,
     /// publish empty + clear occupancy on a drain, else republish the new root only on a change, write
-    /// the count. Assumes <see cref="SyncLock"/> is held.
+    /// the count. Assumes <see cref="TryEnterLock"/> is held.
     /// </summary>
     /// <param name="element">The removed element, on <see cref="SubQueuePopStatus.Success"/>.</param>
     /// <param name="priority">The removed priority, on <see cref="SubQueuePopStatus.Success"/>.</param>
@@ -1075,19 +1833,21 @@ internal sealed class SubQueue<TElement, TPriority>
         if (_size == 0)
         {
             PublishTop(priority, empty: true);
-
+            Volatile.Write(ref _header.Count, 0);
             ClearOccupancyBit();
         }
         else
         {
-            TPriority newRoot = _nodes[0].Priority;
+            TPriority newRoot = MemoryMarshal.GetArrayDataReference(_nodes).Priority;
             if (HasNonThrowingComparer ? CompareEffective(newRoot, priority) != 0 : _rootChanged)
             {
                 PublishTop(newRoot, empty: false);
             }
+
+            Volatile.Write(ref _header.Count, _size);
         }
 
-        Volatile.Write(ref _header.Count, _size);
+        ReleaseBoundedSlotUnderLock();
         return SubQueuePopStatus.Success;
     }
 
@@ -1105,7 +1865,7 @@ internal sealed class SubQueue<TElement, TPriority>
     /// otherwise-empty structure seeds <c>D</c> directly; otherwise the key appends to the insertion
     /// buffer <c>I</c>, which flushes wholesale into the heap when it fills. Republishes
     /// <c>D.front()</c>, drives the occupancy bit on the <c>D</c> boundary, and writes the
-    /// <c>I+D+heap</c> count. Assumes <see cref="SyncLock"/> is held.
+    /// <c>I+D+heap</c> count. Assumes <see cref="TryEnterLock"/> is held.
     /// </summary>
     /// <param name="element">The element to store.</param>
     /// <param name="priority">The priority that orders the entry.</param>
@@ -1134,24 +1894,35 @@ internal sealed class SubQueue<TElement, TPriority>
     private void BufferedPush(TElement element, TPriority priority)
     {
         bool wasEmpty = _deletionCount == 0;
+        bool publishTop;
 
-        if (_deletionCount > 0 && CompareEffective(priority, DeletionMax) <= 0)
+        if (!wasEmpty)
         {
-            SortedInsertIntoDeletion(element, priority);
+            int cmpMax = CompareEffective(priority, DeletionMax);
+            if (cmpMax <= 0)
+            {
+                publishTop = SortedInsertIntoDeletion(element, priority, cmpMax < 0);
+            }
+            else
+            {
+                AppendToInsertion(element, priority);
+                publishTop = false;
+            }
         }
-        else if (wasEmpty)
+        else
         {
             Debug.Assert(
                 _insertionCount == 0 && _size == 0,
                 "Buffered invariant violated: D is empty on a push but I or the heap still hold entries.");
             DirectInsertIntoDeletion(element, priority);
-        }
-        else
-        {
-            AppendToInsertion(element, priority);
+            publishTop = true;
         }
 
-        RepublishBufferedTop();
+        if (publishTop)
+        {
+            PublishTop(priority, empty: false);
+        }
+
         if (wasEmpty)
         {
             SetOccupancyBit();
@@ -1161,35 +1932,20 @@ internal sealed class SubQueue<TElement, TPriority>
     }
 
     /// <summary>
-    /// The buffered pop: returns and removes <c>D.front()</c> (the sub-queue minimum). If
-    /// that empties <c>D</c> while <c>I</c> or the heap still hold entries, refills <c>D</c> with the
-    /// smallest <c>min(C, |heap|)</c> entries (flushing <c>I</c> into the heap first). Republishes the
-    /// new <c>D.front()</c> (or empty), drives the occupancy bit on the <c>D</c> boundary, and writes
-    /// the <c>I+D+heap</c> count. Assumes <see cref="SyncLock"/> is held.
+    /// The buffered pop: returns and removes <c>D[_deletionCount - 1]</c> (the sub-queue minimum) in O(1)
+    /// without shifting remaining entries. If that empties <c>D</c> while <c>I</c> or the heap still hold
+    /// entries, refills <c>D</c> with the smallest <c>min(C, |heap|)</c> entries in descending order
+    /// (flushing <c>I</c> into the heap first). Republishes the new minimum only when it changes (or empty),
+    /// drives the occupancy bit on the <c>D</c> boundary, and writes the <c>I+D+heap</c> count.
+    /// Assumes <see cref="TryEnterLock"/> is held.
     /// </summary>
     /// <param name="element">The removed element, on <see cref="SubQueuePopStatus.Success"/>.</param>
     /// <param name="priority">The removed (minimum) priority, on <see cref="SubQueuePopStatus.Success"/>.</param>
-    /// <returns><see cref="SubQueuePopStatus.Success"/> with the former front, or <see cref="SubQueuePopStatus.Empty"/>.</returns>
-    /// <remarks>
-    /// <para>
-    /// An empty <c>D</c> means that the whole sub-queue is empty (the invariant), so there is nothing
-    /// to pop. The removal of <c>D.front()</c> (slot 0) shifts the rest of <c>D</c> down one slot to
-    /// keep the sorted order.
-    /// </para>
-    /// <para>
-    /// For tiny entries without references (at most <c>sizeof(ulong)</c>), a plain forward loop does
-    /// the shift and avoids the transition to the native overlapping copy. Larger entries and entries
-    /// with GC references keep the bulk copy of the runtime. The forward copy is safe for the overlap.
-    /// It does not compare and does not change the refill path.
-    /// </para>
-    /// <para>
-    /// If <c>D</c> is still empty after the refill check, the whole sub-queue is now empty: the
-    /// refill found nothing, or there was nothing to refill.
-    /// </para>
-    /// </remarks>
+    /// <returns><see cref="SubQueuePopStatus.Success"/> with the former minimum, or <see cref="SubQueuePopStatus.Empty"/>.</returns>
     private SubQueuePopStatus BufferedPopHeldRoot(out TElement element, out TPriority priority)
     {
-        if (_deletionCount == 0)
+        int count = _deletionCount;
+        if (count == 0)
         {
             Debug.Assert(
                 _insertionCount == 0 && _size == 0,
@@ -1199,84 +1955,108 @@ internal sealed class SubQueue<TElement, TPriority>
             return SubQueuePopStatus.Empty;
         }
 
-        Span<(TElement Element, TPriority Priority)> d = DeletionSpan(_deletionCount);
-        (element, priority) = d[0];
+        int last = count - 1;
+        Span<(TElement Element, TPriority Priority)> d = DeletionSpan(count);
+        (element, priority) = d[last];
         CountBufferedPopHit();
 
-        int remaining = _deletionCount - 1;
-        if (!RuntimeHelpers.IsReferenceOrContainsReferences<(TElement, TPriority)>() &&
-            Unsafe.SizeOf<(TElement, TPriority)>() <= sizeof(ulong))
-        {
-            for (int i = 0; i < remaining; i++) d[i] = d[i + 1];
-        }
-        else if (remaining > 0)
-        {
-            d.Slice(1, remaining).CopyTo(d.Slice(0, remaining));
-        }
+        ClearDeletionSlot(last);
+        _deletionCount = last;
 
-        ClearDeletionSlot(remaining);
-        _deletionCount = remaining;
-
-        if (_deletionCount == 0 && (_insertionCount > 0 || _size > 0))
+        if (last == 0 && (_insertionCount > 0 || _size > 0))
         {
             RefillDeletion();
         }
 
-        if (_deletionCount == 0)
+        int remaining = _deletionCount;
+        if (remaining == 0)
         {
             Debug.Assert(
                 _insertionCount == 0 && _size == 0,
                 "Buffered invariant violated: D drained to empty but I or the heap still hold entries.");
             PublishTop(priority, empty: true);
+            Volatile.Write(ref _header.Count, 0);
             ClearOccupancyBit();
         }
         else
         {
-            RepublishBufferedTop();
+            TPriority newMin = DeletionSpan(remaining)[remaining - 1].Priority;
+            if (!HasNonThrowingComparer || CompareEffective(newMin, priority) != 0)
+            {
+                PublishTop(newMin, empty: false);
+            }
+
+            WriteBufferedCount();
         }
 
-        WriteBufferedCount();
+        ReleaseBoundedSlotUnderLock();
         return SubQueuePopStatus.Success;
     }
 
-    // Built-in numeric default comparers cannot invoke user code. Preserve their original
-    // single-pass sift hot path; arbitrary IComparable implementations use preflight/rollback.
+    private static readonly bool s_hasNonThrowingAttribute =
+        typeof(TPriority).IsValueType
+        && typeof(TPriority).IsDefined(typeof(NonThrowingComparableAttribute), inherit: false);
+
+    // Built-in value default comparers and trusted structs cannot invoke throwing user code.
+    // Preserve their single-pass sift and non-journaled buffered hot paths; arbitrary user comparers use preflight/rollback.
     private bool HasNonThrowingComparer
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => _comparer is null &&
-            (typeof(TPriority) == typeof(int) || typeof(TPriority) == typeof(long) ||
+            (typeof(TPriority).IsEnum ||
+             s_hasNonThrowingAttribute ||
+             typeof(ITrustedNonThrowingComparable).IsAssignableFrom(typeof(TPriority)) ||
+             typeof(TPriority) == typeof(int) || typeof(TPriority) == typeof(long) ||
              typeof(TPriority) == typeof(uint) || typeof(TPriority) == typeof(ulong) ||
              typeof(TPriority) == typeof(short) || typeof(TPriority) == typeof(ushort) ||
              typeof(TPriority) == typeof(byte) || typeof(TPriority) == typeof(sbyte) ||
              typeof(TPriority) == typeof(float) || typeof(TPriority) == typeof(double) ||
-             typeof(TPriority) == typeof(decimal) || typeof(TPriority) == typeof(char));
+             typeof(TPriority) == typeof(decimal) || typeof(TPriority) == typeof(char) ||
+             typeof(TPriority) == typeof(bool) || typeof(TPriority) == typeof(Half) ||
+             typeof(TPriority) == typeof(nint) || typeof(TPriority) == typeof(nuint) ||
+             typeof(TPriority) == typeof(Int128) || typeof(TPriority) == typeof(UInt128) ||
+             typeof(TPriority) == typeof(DateTime) || typeof(TPriority) == typeof(DateTimeOffset) ||
+             typeof(TPriority) == typeof(TimeSpan) || typeof(TPriority) == typeof(DateOnly) ||
+             typeof(TPriority) == typeof(TimeOnly) || typeof(TPriority) == typeof(Guid));
     }
 
     private bool FastMoveUpDefaultComparer(int index, TElement element, TPriority priority)
     {
-        (TElement Element, TPriority Priority)[] nodes = _nodes;
+        ref (TElement Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(_nodes);
 
         while (index > 0)
         {
             int parent = (index - 1) >> 2;
+            ref (TElement Element, TPriority Priority) parentSlot = ref Unsafe.Add(ref baseRef, parent);
 
-            if (Comparer<TPriority>.Default.Compare(priority, nodes[parent].Priority) >= 0)
+            if (Comparer<TPriority>.Default.Compare(priority, parentSlot.Priority) >= 0)
             {
                 break;
             }
 
-            nodes[index] = nodes[parent];
+            Unsafe.Add(ref baseRef, index) = parentSlot;
             index = parent;
         }
 
-        nodes[index] = (element, priority);
+        Unsafe.Add(ref baseRef, index) = (element, priority);
         return index == 0;
+    }
+
+    private static bool UsesBounceSift
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Unsafe.SizeOf<TPriority>() > 8;
     }
 
     private void FastMoveDownDefaultComparer(int index, TElement element, TPriority priority, int count)
     {
-        (TElement Element, TPriority Priority)[] nodes = _nodes;
+        if (UsesBounceSift)
+        {
+            FastMoveDownBounce(index, element, priority, count);
+            return;
+        }
+
+        ref (TElement Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(_nodes);
 
         while (true)
         {
@@ -1286,20 +2066,49 @@ internal sealed class SubQueue<TElement, TPriority>
                 break;
             }
 
-            int minChild = firstChild;
-            TPriority minPriority = nodes[firstChild].Priority;
-            int lastChild = Math.Min(firstChild + 3, count - 1);
+            int minChild;
+            TPriority minPriority;
 
-            for (int child = firstChild + 1; child <= lastChild; child++)
+            if (firstChild + 3 < count)
             {
-                TPriority candidate = nodes[child].Priority;
-                if (Comparer<TPriority>.Default.Compare(candidate, minPriority) >= 0)
+                ref (TElement Element, TPriority Priority) c0 = ref Unsafe.Add(ref baseRef, firstChild);
+                minChild = firstChild;
+                minPriority = c0.Priority;
+
+                TPriority p1 = Unsafe.Add(ref c0, 1).Priority;
+                if (Comparer<TPriority>.Default.Compare(p1, minPriority) < 0)
                 {
-                    continue;
+                    minChild = firstChild + 1;
+                    minPriority = p1;
                 }
 
-                minChild = child;
-                minPriority = candidate;
+                TPriority p2 = Unsafe.Add(ref c0, 2).Priority;
+                if (Comparer<TPriority>.Default.Compare(p2, minPriority) < 0)
+                {
+                    minChild = firstChild + 2;
+                    minPriority = p2;
+                }
+
+                TPriority p3 = Unsafe.Add(ref c0, 3).Priority;
+                if (Comparer<TPriority>.Default.Compare(p3, minPriority) < 0)
+                {
+                    minChild = firstChild + 3;
+                    minPriority = p3;
+                }
+            }
+            else
+            {
+                minChild = firstChild;
+                minPriority = Unsafe.Add(ref baseRef, firstChild).Priority;
+                for (int child = firstChild + 1; child < count; child++)
+                {
+                    TPriority candidate = Unsafe.Add(ref baseRef, child).Priority;
+                    if (Comparer<TPriority>.Default.Compare(candidate, minPriority) < 0)
+                    {
+                        minChild = child;
+                        minPriority = candidate;
+                    }
+                }
             }
 
             if (Comparer<TPriority>.Default.Compare(minPriority, priority) >= 0)
@@ -1307,11 +2116,86 @@ internal sealed class SubQueue<TElement, TPriority>
                 break;
             }
 
-            nodes[index] = nodes[minChild];
+            Unsafe.Add(ref baseRef, index) = Unsafe.Add(ref baseRef, minChild);
             index = minChild;
         }
 
-        nodes[index] = (element, priority);
+        Unsafe.Add(ref baseRef, index) = (element, priority);
+    }
+
+    private void FastMoveDownBounce(int startIndex, TElement element, TPriority priority, int count)
+    {
+        ref (TElement Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(_nodes);
+        int index = startIndex;
+
+        while (true)
+        {
+            int firstChild = (index << 2) + 1;
+            if (firstChild >= count)
+            {
+                break;
+            }
+
+            int minChild;
+            if (firstChild + 3 < count)
+            {
+                ref (TElement Element, TPriority Priority) c0 = ref Unsafe.Add(ref baseRef, firstChild);
+                minChild = firstChild;
+                TPriority minPriority = c0.Priority;
+
+                TPriority p1 = Unsafe.Add(ref c0, 1).Priority;
+                if (Comparer<TPriority>.Default.Compare(p1, minPriority) < 0)
+                {
+                    minChild = firstChild + 1;
+                    minPriority = p1;
+                }
+
+                TPriority p2 = Unsafe.Add(ref c0, 2).Priority;
+                if (Comparer<TPriority>.Default.Compare(p2, minPriority) < 0)
+                {
+                    minChild = firstChild + 2;
+                    minPriority = p2;
+                }
+
+                TPriority p3 = Unsafe.Add(ref c0, 3).Priority;
+                if (Comparer<TPriority>.Default.Compare(p3, minPriority) < 0)
+                {
+                    minChild = firstChild + 3;
+                }
+            }
+            else
+            {
+                minChild = firstChild;
+                TPriority minPriority = Unsafe.Add(ref baseRef, firstChild).Priority;
+                for (int child = firstChild + 1; child < count; child++)
+                {
+                    TPriority candidate = Unsafe.Add(ref baseRef, child).Priority;
+                    if (Comparer<TPriority>.Default.Compare(candidate, minPriority) < 0)
+                    {
+                        minChild = child;
+                        minPriority = candidate;
+                    }
+                }
+            }
+
+            Unsafe.Add(ref baseRef, index) = Unsafe.Add(ref baseRef, minChild);
+            index = minChild;
+        }
+
+        while (index > startIndex)
+        {
+            int parent = (index - 1) >> 2;
+            ref (TElement Element, TPriority Priority) parentSlot = ref Unsafe.Add(ref baseRef, parent);
+            if (Comparer<TPriority>.Default.Compare(priority, parentSlot.Priority) >= 0)
+            {
+                break;
+            }
+
+            Unsafe.Add(ref baseRef, index) = parentSlot;
+            index = parent;
+        }
+
+        Unsafe.Add(ref baseRef, index) = (element, priority);
     }
 
     private bool _rootChanged;
@@ -1372,10 +2256,10 @@ internal sealed class SubQueue<TElement, TPriority>
     }
 
     /// <summary>
-    /// Gets the maximum priority currently in the sorted deletion buffer <c>D</c> (its last slot).
+    /// Gets the maximum priority currently in the descending deletion buffer <c>D</c> (slot 0).
     /// Valid only when <see cref="_deletionCount"/> is positive.
     /// </summary>
-    private TPriority DeletionMax => DeletionSpan(_deletionCount)[_deletionCount - 1].Priority;
+    private TPriority DeletionMax => DeletionSpan(1)[0].Priority;
 
     /// <summary>Creates a <see cref="Span{T}"/> over the first <paramref name="length"/> slots of the deletion buffer <c>D</c>.</summary>
     /// <param name="length">The logical length to expose.</param>
@@ -1391,7 +2275,7 @@ internal sealed class SubQueue<TElement, TPriority>
 
     /// <summary>
     /// Seeds the empty deletion buffer with a single entry (the otherwise-empty-structure direct-to-D
-    /// case). Assumes <c>_deletionCount == 0</c> and <see cref="SyncLock"/> held.
+    /// case). Assumes <c>_deletionCount == 0</c> and <see cref="TryEnterLock"/> held.
     /// </summary>
     /// <param name="element">The element to store.</param>
     /// <param name="priority">The priority that orders the entry.</param>
@@ -1403,66 +2287,134 @@ internal sealed class SubQueue<TElement, TPriority>
     }
 
     /// <summary>
-    /// Sorted-inserts a small key (<c>priority ≤ max(D)</c>) into the deletion buffer <c>D</c>,
-    /// preserving ascending order via a hole-shift over the span. When <c>D</c> is already full
-    /// (<c>_deletionCount == C</c>), its current maximum is first evicted into <c>I</c> (cascading to a
-    /// heap flush + heap-push if <c>I</c> is also full) so the new key has room. Assumes
-    /// <see cref="SyncLock"/> held.
+    /// Sorted-inserts a small key (<c>priority ≤ max(D)</c>) into the descending deletion buffer <c>D</c>
+    /// (<c>D[0] = max(D)</c>, <c>D[count - 1] = min(D)</c>), preserving exact tie-breaking parity with an
+    /// ascending buffer. When <c>D</c> is full (<c>_deletionCount == C</c>), slot 0 (<c>max(D)</c>) is
+    /// evicted into <c>I</c> (flushing to the heap if <c>I</c> is full). Returns <see langword="true"/>
+    /// when the inserted entry became the new strict minimum at the tail of <c>D</c>.
     /// </summary>
-    /// <param name="element">The element to store.</param>
-    /// <param name="priority">The priority that orders the entry.</param>
-    /// <remarks>
-    /// <para>
-    /// The method first finds <c>hole</c>, the insert position, with the comparer. If <c>D</c> is
-    /// full, it then evicts the maximum of <c>D</c> to make room. The evicted maximum is the largest
-    /// resident minimum. The incoming key is smaller, but the evicted entry still outranks everything
-    /// in <c>I</c> and the heap.
-    /// </para>
-    /// <para>
-    /// The hole-shift moves the block of larger entries from <c>hole</c> up one slot into the
-    /// vacant tail, then drops the new entry into the hole. The <c>CopyTo</c> of the moving block is
-    /// barrier-correct.
-    /// </para>
-    /// </remarks>
-    private void SortedInsertIntoDeletion(TElement element, TPriority priority)
+    private bool SortedInsertIntoDeletion(TElement element, TPriority priority, bool strictlyBelowMax)
     {
-        int hole = _deletionCount;
-        if (hole == _bufferCapacity) hole--;
-        var original = DeletionSpan(_deletionCount);
-        if (typeof(TPriority).IsValueType && _comparer is null)
+        int count = _deletionCount;
+        var original = DeletionSpan(count);
+
+        if (count == _bufferCapacity)
         {
-            while (hole > 0 && Comparer<TPriority>.Default.Compare(priority, original[hole - 1].Priority) < 0) hole--;
+            int hole = 0;
+            if (typeof(TPriority).IsValueType && _comparer is null)
+            {
+                if (count >= 6)
+                {
+                    ref (TElement Element, TPriority Priority) dBase = ref MemoryMarshal.GetReference(original);
+                    int lo = 0;
+                    int hi = count - 1;
+                    while (lo < hi)
+                    {
+                        int mid = (lo + hi + 1) >> 1;
+                        if (Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, mid).Priority) < 0)
+                        {
+                            lo = mid;
+                        }
+                        else
+                        {
+                            hi = mid - 1;
+                        }
+                    }
+
+                    hole = lo;
+                }
+                else
+                {
+                    while (hole + 1 < count && Comparer<TPriority>.Default.Compare(priority, original[hole + 1].Priority) < 0)
+                    {
+                        hole++;
+                    }
+                }
+            }
+            else
+            {
+                var comparer = _comparer!;
+                while (hole + 1 < count && comparer.Compare(priority, original[hole + 1].Priority) < 0)
+                {
+                    hole++;
+                }
+            }
+
+            (TElement Element, TPriority Priority) evicted = original[0];
+            CountEviction();
+            EvictToInsertion(evicted.Element, evicted.Priority);
+
+            Span<(TElement Element, TPriority Priority)> full = DeletionSpan(count);
+            if (hole > 0)
+            {
+                full.Slice(1, hole).CopyTo(full.Slice(0, hole));
+            }
+
+            full[hole] = (element, priority);
+            return count == 1 ? strictlyBelowMax : hole == count - 1;
         }
         else
         {
-            var comparer = _comparer!;
-            while (hole > 0 && comparer.Compare(priority, original[hole - 1].Priority) < 0) hole--;
-        }
+            int hole = strictlyBelowMax ? 1 : 0;
+            if (strictlyBelowMax)
+            {
+                if (typeof(TPriority).IsValueType && _comparer is null)
+                {
+                    if (count >= 6)
+                    {
+                        ref (TElement Element, TPriority Priority) dBase = ref MemoryMarshal.GetReference(original);
+                        int lo = 1;
+                        int hi = count;
+                        while (lo < hi)
+                        {
+                            int mid = (lo + hi) >> 1;
+                            if (Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, mid).Priority) < 0)
+                            {
+                                lo = mid + 1;
+                            }
+                            else
+                            {
+                                hi = mid;
+                            }
+                        }
 
-        if (_deletionCount == _bufferCapacity)
-        {
-            (TElement Element, TPriority Priority) evicted = DeletionSpan(_deletionCount)[_deletionCount - 1];
-            ClearDeletionSlot(_deletionCount - 1);
-            _deletionCount--;
-            CountEviction();
-            EvictToInsertion(evicted.Element, evicted.Priority);
-        }
+                        hole = lo;
+                    }
+                    else
+                    {
+                        while (hole < count && Comparer<TPriority>.Default.Compare(priority, original[hole].Priority) < 0)
+                        {
+                            hole++;
+                        }
+                    }
+                }
+                else
+                {
+                    var comparer = _comparer!;
+                    while (hole < count && comparer.Compare(priority, original[hole].Priority) < 0)
+                    {
+                        hole++;
+                    }
+                }
+            }
 
-        Span<(TElement Element, TPriority Priority)> d = DeletionSpan(_deletionCount + 1);
-        int shift = _deletionCount - hole;
-        if (shift > 0)
-        {
-            d.Slice(hole, shift).CopyTo(d.Slice(hole + 1, shift));
-        }
+            Span<(TElement Element, TPriority Priority)> d = DeletionSpan(count + 1);
+            int shift = count - hole;
+            if (shift > 0)
+            {
+                d.Slice(hole, shift).CopyTo(d.Slice(hole + 1, shift));
+            }
 
-        d[hole] = (element, priority);
-        _deletionCount++;
+            d[hole] = (element, priority);
+            _deletionCount = count + 1;
+            return hole == count;
+        }
     }
 
     /// <summary>
     /// Appends an entry to the insertion buffer <c>I</c>; if <c>I</c> is full it first flushes wholesale
     /// into the heap (so <c>I</c> never exceeds the logical capacity <c>C</c>). Assumes
-    /// <see cref="SyncLock"/> held.
+    /// <see cref="TryEnterLock"/> held.
     /// </summary>
     /// <param name="element">The element to store.</param>
     /// <param name="priority">The priority that orders the entry.</param>
@@ -1480,7 +2432,7 @@ internal sealed class SubQueue<TElement, TPriority>
     /// <summary>
     /// Routes an evicted <c>max(D)</c> entry into the insertion buffer <c>I</c>; identical to
     /// <see cref="AppendToInsertion"/> but kept distinct for the eviction-cascade reading and the
-    /// counter site. Assumes <see cref="SyncLock"/> held.
+    /// counter site. Assumes <see cref="TryEnterLock"/> held.
     /// </summary>
     /// <param name="element">The evicted element.</param>
     /// <param name="priority">The evicted priority.</param>
@@ -1489,30 +2441,41 @@ internal sealed class SubQueue<TElement, TPriority>
     /// <summary>
     /// Flushes the entire insertion buffer <c>I</c> into the arity-4 heap (one heap-push per resident
     /// entry) and resets <c>I</c> to empty. Touched only when <c>I</c> fills or on a refill, so the heap
-    /// is amortized to ~once per <c>C</c> ops. Assumes <see cref="SyncLock"/> held.
+    /// is amortized to ~once per <c>C</c> ops. Assumes <see cref="TryEnterLock"/> held.
     /// </summary>
     private void FlushInsertion()
     {
-        Span<(TElement Element, TPriority Priority)> i = InsertionSpan(_insertionCount);
-        for (int k = 0; k < i.Length; k++)
+        int insCount = _insertionCount;
+        Span<(TElement Element, TPriority Priority)> i = InsertionSpan(insCount);
+        if (HasNonThrowingComparer)
         {
-            HeapPush(i[k].Element, i[k].Priority);
+            int needed = _size + insCount;
+            while (_nodes.Length < needed)
+            {
+                Grow();
+            }
+
+            int curSize = _size;
+            for (int k = 0; k < i.Length; k++)
+            {
+                FastMoveUpDefaultComparer(curSize++, i[k].Element, i[k].Priority);
+            }
+
+            _size = curSize;
+        }
+        else
+        {
+            for (int k = 0; k < i.Length; k++)
+            {
+                HeapPush(i[k].Element, i[k].Priority);
+            }
         }
 
-        ClearInsertion(_insertionCount);
+        ClearInsertion(insCount);
         _insertionCount = 0;
         CountFlush();
     }
 
-    /// <summary>
-    /// Refills the empty deletion buffer <c>D</c> from the heap: first flushes <c>I</c> into the heap
-    /// (so every resident entry is heap-ordered), then pops the smallest <c>min(C, |heap|)</c> entries
-    /// into <c>D</c> in ascending order. Called only when <c>D</c> emptied on a pop with <c>I</c> or the
-    /// heap still populated. Assumes <see cref="SyncLock"/> held and <c>_deletionCount == 0</c>.
-    /// </summary>
-    /// <remarks>
-    /// The heap pops in ascending order, so the front-to-back writes into <c>d</c> keep <c>D</c> sorted.
-    /// </remarks>
     private void RefillDeletion()
     {
         Debug.Assert(_deletionCount == 0, "RefillDeletion requires an empty deletion buffer.");
@@ -1524,11 +2487,37 @@ internal sealed class SubQueue<TElement, TPriority>
 
         int take = Math.Min(_bufferCapacity, _size);
         Span<(TElement Element, TPriority Priority)> d = DeletionSpan(take);
-        for (int k = 0; k < take; k++)
+        if (HasNonThrowingComparer)
         {
-            bool popped = TryHeapPop(out TElement e, out TPriority p);
-            Debug.Assert(popped, "RefillDeletion popped past the heap size.");
-            d[k] = (e, p);
+            int curSize = _size;
+            (TElement Element, TPriority Priority)[] nodes = _nodes;
+            ref (TElement Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(nodes);
+            for (int k = take - 1; k >= 0; k--)
+            {
+                d[k] = baseRef;
+                int last = --curSize;
+                if (last > 0)
+                {
+                    (TElement Element, TPriority Priority) moving = Unsafe.Add(ref baseRef, last);
+                    FastMoveDownDefaultComparer(0, moving.Element, moving.Priority, last);
+                }
+            }
+
+            if (RuntimeHelpers.IsReferenceOrContainsReferences<(TElement, TPriority)>())
+            {
+                Array.Clear(nodes, curSize, take);
+            }
+
+            _size = curSize;
+        }
+        else
+        {
+            for (int k = take - 1; k >= 0; k--)
+            {
+                bool popped = TryHeapPop(out TElement e, out TPriority p);
+                Debug.Assert(popped, "RefillDeletion popped past the heap size.");
+                d[k] = (e, p);
+            }
         }
 
         _deletionCount = take;
@@ -1536,20 +2525,9 @@ internal sealed class SubQueue<TElement, TPriority>
     }
 
     /// <summary>
-    /// Republishes the seqlock top as the current <c>D.front()</c> with the non-empty flag. Centralizes
-    /// the buffered publish tail; called whenever <c>D</c> is non-empty after a mutation. Assumes
-    /// <see cref="SyncLock"/> held and <c>_deletionCount &gt; 0</c>.
-    /// </summary>
-    private void RepublishBufferedTop()
-    {
-        Debug.Assert(_deletionCount > 0, "RepublishBufferedTop requires a non-empty deletion buffer.");
-        PublishTop(DeletionSpan(_deletionCount)[0].Priority, empty: false);
-    }
-
-    /// <summary>
     /// Writes the buffered logical count <c>I + D + heap</c> (the reference's
     /// <c>insertion_end_ + deletion_end_ + pq_.size()</c>) into the striped header, the value the
-    /// cross-queue <c>Count</c>/<c>IsEmpty</c> sum observes. Assumes <see cref="SyncLock"/> held.
+    /// cross-queue <c>Count</c>/<c>IsEmpty</c> sum observes. Assumes <see cref="TryEnterLock"/> held.
     /// </summary>
     private void WriteBufferedCount()
         => Volatile.Write(ref _header.Count, _insertionCount + _deletionCount + _size);
@@ -1623,34 +2601,53 @@ internal sealed class SubQueue<TElement, TPriority>
     /// <returns>The number of entries removed from this sub-queue.</returns>
     internal int LockedClear()
     {
-        lock (SyncLock)
+        using (EnterLockScope())
         {
             int removed = _insertionCount + _deletionCount + _size;
+            int credits = _boundedCredits;
+            _boundedCredits = 0;
 
-            if (removed <= 0)
+            if (removed > 0)
             {
-                return removed;
+                if (UseIndirectPayload)
+                {
+                    _indirect!.Clear(ref _size, ref _insertionCount, ref _deletionCount);
+                    if (RuntimeHelpers.IsReferenceOrContainsReferences<TElement>() && _slabHighWater > 0)
+                    {
+                        Array.Clear(_payloadSlab, 0, _slabHighWater);
+                    }
+
+                    _slabHighWater = 0;
+                    _freeHandleCount = 0;
+                }
+                else
+                {
+                    if (RuntimeHelpers.IsReferenceOrContainsReferences<(TElement, TPriority)>())
+                    {
+                        Array.Clear(_nodes, 0, _size);
+                    }
+
+                    ClearInsertion(_insertionCount);
+                    if (_deletionCount > 0)
+                    {
+                        ClearDeletionRange(_deletionCount);
+                    }
+
+                    _size = 0;
+                    _insertionCount = 0;
+                    _deletionCount = 0;
+                }
+
+                PublishTop(default!, empty: true);
+                Volatile.Write(ref _header.Count, 0);
+                ClearOccupancyBit();
             }
 
-            if (RuntimeHelpers.IsReferenceOrContainsReferences<(TElement, TPriority)>())
+            int totalRelease = removed + credits;
+            if (_boundedCounter is not null && totalRelease > 0)
             {
-                Array.Clear(_nodes, 0, _size);
+                Interlocked.Add(ref _boundedCounter[BoundedCounterSlot], -totalRelease);
             }
-
-            ClearInsertion(_insertionCount);
-            if (_deletionCount > 0)
-            {
-                ClearDeletionRange(_deletionCount);
-            }
-
-            _size = 0;
-            _insertionCount = 0;
-            _deletionCount = 0;
-            PublishTop(default!, empty: true);
-
-            ClearOccupancyBit();
-
-            Volatile.Write(ref _header.Count, 0);
 
             return removed;
         }
@@ -1674,7 +2671,7 @@ internal sealed class SubQueue<TElement, TPriority>
 
     /// <summary>
     /// Sets this sub-queue's bit in the shared occupancy bitmask on an empty→non-empty crossing.
-    /// Must be called with <see cref="SyncLock"/> held. The write is
+    /// Must be called with <see cref="TryEnterLock"/> held. The write is
     /// <see cref="Interlocked.Or(ref ulong, ulong)"/> rather than a plain store because distinct
     /// sub-queues share a 64-bit word under <i>different</i> per-stripe locks; an atomic OR is the
     /// only way two neighbours can flip their bits in the same word without losing an update.
@@ -1682,28 +2679,38 @@ internal sealed class SubQueue<TElement, TPriority>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void SetOccupancyBit()
     {
-        Debug.Assert(SyncLock.IsHeldByCurrentThread, "SetOccupancyBit requires the sub-queue lock.");
-        Interlocked.Or(ref _occupancy[_index >> 6], 1UL << (_index & 63));
+#if DEBUG
+        Debug.Assert(IsLockHeldByCurrentThread, "SetOccupancyBit requires the sub-queue lock.");
+#endif
+        ref ulong word = ref _occupancy[_occupancyWordOffset];
+        ulong mask = _occupancyMask;
+        if ((Volatile.Read(ref word) & mask) == 0UL)
+        {
+            Interlocked.Or(ref word, mask);
+        }
+
         CountOccupancyWrite();
     }
 
-    /// <summary>
-    /// Clears this sub-queue's bit in the shared occupancy bitmask on a non-empty→empty crossing.
-    /// Must be called with <see cref="SyncLock"/> held. Uses
-    /// <see cref="Interlocked.And(ref ulong, ulong)"/> with the complemented bit mask for the same
-    /// word-sharing reason as <see cref="SetOccupancyBit"/>.
-    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ClearOccupancyBit()
     {
-        Debug.Assert(SyncLock.IsHeldByCurrentThread, "ClearOccupancyBit requires the sub-queue lock.");
-        Interlocked.And(ref _occupancy[_index >> 6], ~(1UL << (_index & 63)));
+#if DEBUG
+        Debug.Assert(IsLockHeldByCurrentThread, "ClearOccupancyBit requires the sub-queue lock.");
+#endif
+        ref ulong word = ref _occupancy[_occupancyWordOffset];
+        ulong mask = _occupancyMask;
+        if ((Volatile.Read(ref word) & mask) != 0UL)
+        {
+            Interlocked.And(ref word, ~mask);
+        }
+
         CountOccupancyWrite();
     }
 
     /// <summary>
     /// TEST-ONLY instrumentation hook: counts one occupancy-bit write (set or clear). Always called
-    /// under <see cref="SyncLock"/>, so the plain increment is race-free, and it runs <i>only on a
+    /// under <see cref="TryEnterLock"/>, so the plain increment is race-free, and it runs <i>only on a
     /// boundary crossing</i> — never on the dense hot path where the bitmask is already dormant —
     /// touching only this sub-queue's own cold field, never the shared hot bitmask word. The
     /// increment is compiled in only behind <c>BIFROST_TEST_HOOKS</c> (defined for the
@@ -1790,16 +2797,43 @@ internal sealed class SubQueue<TElement, TPriority>
     /// <param name="buffer">The destination list that receives this sub-queue's live entries.</param>
     internal void SnapshotTo(List<(TElement Element, TPriority Priority)> buffer)
     {
-        lock (SyncLock)
+        using (EnterLockScope())
         {
-            for (int i = 0; i < _insertionCount; i++)
+            if (UseIndirectPayload)
             {
-                buffer.Add(InsertionSpan(_insertionCount)[i]);
+                IndirectHeapStorage<TPriority> indirect = _indirect!;
+                TElement[] slab = _payloadSlab;
+                Span<(int Handle, TPriority Priority)> insInd = SubQueueBuffer<int, TPriority>.AsSpan(ref indirect.Insertion, _insertionCount);
+                for (int i = 0; i < insInd.Length; i++)
+                {
+                    buffer.Add((slab[insInd[i].Handle], insInd[i].Priority));
+                }
+
+                Span<(int Handle, TPriority Priority)> delInd = SubQueueBuffer<int, TPriority>.AsSpan(ref indirect.Deletion, _deletionCount);
+                for (int i = delInd.Length - 1; i >= 0; i--)
+                {
+                    buffer.Add((slab[delInd[i].Handle], delInd[i].Priority));
+                }
+
+                var indNodes = indirect.Nodes;
+                for (int i = 0; i < _size; i++)
+                {
+                    buffer.Add((slab[indNodes[i].Handle], indNodes[i].Priority));
+                }
+
+                return;
             }
 
-            for (int i = 0; i < _deletionCount; i++)
+            Span<(TElement Element, TPriority Priority)> ins = InsertionSpan(_insertionCount);
+            for (int i = 0; i < ins.Length; i++)
             {
-                buffer.Add(DeletionSpan(_deletionCount)[i]);
+                buffer.Add(ins[i]);
+            }
+
+            Span<(TElement Element, TPriority Priority)> del = DeletionSpan(_deletionCount);
+            for (int i = del.Length - 1; i >= 0; i--)
+            {
+                buffer.Add(del[i]);
             }
 
             for (int i = 0; i < _size; i++)

@@ -45,7 +45,8 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         if (options.Stickiness < 1) throw new ArgumentOutOfRangeException(nameof(options));
         return new(subQueueCount: options.SubQueueCount ?? s_defaultSubQueueCount,
             boundedCapacity: options.Capacity ?? -1, comparer: options.Comparer,
-            stickiness: options.Stickiness, bufferCapacity: options.BufferCapacity);
+            stickiness: options.Stickiness, bufferCapacity: options.BufferCapacity,
+            localityBias: options.LocalityBias);
     }
 
     /// <summary>Gets the maximum item count, or null for an unbounded queue.</summary>
@@ -59,6 +60,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
     /// <summary>Gets the configured per-stripe buffer capacity.</summary>
     public int BufferCapacity => _bufferCapacity;
+
+    /// <summary>Gets a value indicating whether processor-neighborhood locality routing is active.</summary>
+    public bool LocalityBias => _localityBias;
 
     /// <summary>
     /// The default number of sub-queues: <c>RoundUpToPowerOf2(4 × ProcessorCount)</c>. Computed
@@ -108,7 +112,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// sub-queue count stay zero and are never read as occupied.
     /// </para>
     /// </remarks>
+    internal const int OccupancyStrideShift = 4;
+    internal const int OccupancyStrideWords = 1 << OccupancyStrideShift;
+
     private readonly ulong[] _occupancy;
+    private readonly int _occupancyWords;
 
     /// <summary>
     /// The normalized comparer shared with every sub-queue: <see langword="null"/> selects
@@ -145,16 +153,24 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     private readonly int _bufferCapacity;
 
     /// <summary>
-    /// The shared atomic capacity gate: the number of live reservations against
-    /// <see cref="_boundedCapacity"/>. An enqueue increments it before selecting a sub-queue and
-    /// rejects the element when the result exceeds the bound; every successful removal decrements
-    /// it. The field is <i>only ever touched on the bounded path</i> (guarded by
-    /// <c>_boundedCapacity &gt; 0</c>), so an unbounded queue runs no
-    /// <see cref="System.Threading.Interlocked"/> instruction against it and it stays permanently
-    /// zero. It is accessed only through interlocked or volatile operations, never a plain read or
-    /// write.
+    /// Padded shared bounded-capacity reservation array (<c>null</c> when unbounded). Live counter sits
+    /// at <see cref="SubQueue{TElement, TPriority}.BoundedCounterSlot"/> (index 32, 128 bytes from both ends)
+    /// so bounded CAS traffic never false-shares with readonly queue shell metadata.
     /// </summary>
-    private int _boundedCount;
+    private readonly int[]? _boundedCounter;
+
+    /// <summary>Per-stripe hysteresis credit batch size (<c>8</c> when capacity exceeds <c>16 × stripes</c>, else <c>0</c>).</summary>
+    private readonly int _creditBatch;
+
+    /// <summary>Contiguous 128-byte-strided top-publication slab for eager stripe topologies (<c>null</c> when stripes are deferred).</summary>
+    private readonly ulong[]? _topArena;
+
+    /// <summary>Aligned starting word index within <see cref="_topArena"/> for stripe 0.</summary>
+    private readonly int _topArenaBase;
+
+    private readonly bool _localityBias;
+    private readonly int _localityMask;
+    private readonly int _localityCpuShift;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ConcurrentPriorityQueue{TElement, TPriority}"/>
@@ -335,7 +351,14 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// <c>[0, SubQueue.BufferCapacityMax]</c>.
     /// </exception>
     /// <param name="deferStripes">Allocate each physical stripe on first use in short-lived dispatch lanes.</param>
-    internal ConcurrentPriorityQueue(int subQueueCount, int boundedCapacity, IComparer<TPriority>? comparer, int stickiness = DefaultStickiness, int bufferCapacity = 0, bool deferStripes = false)
+    internal ConcurrentPriorityQueue(
+        int subQueueCount,
+        int boundedCapacity,
+        IComparer<TPriority>? comparer,
+        int stickiness = DefaultStickiness,
+        int bufferCapacity = 0,
+        bool deferStripes = false,
+        bool localityBias = false)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(subQueueCount, 1);
 
@@ -351,20 +374,46 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
         _boundedCapacity = boundedCapacity;
         _subQueueMask = count - 1;
+        _boundedCounter = boundedCapacity > 0 ? new int[65] : null;
+        _creditBatch = boundedCapacity >= (16 * count) ? 8 : 0;
 
-        _occupancy = new ulong[(count + 63) >> 6];
+        if (localityBias && count >= 16)
+        {
+            int procPow2 = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, Environment.ProcessorCount));
+            int span = Math.Clamp(count / procPow2, 4, 16);
+            span = (int)BitOperations.RoundUpToPowerOf2((uint)span);
+            _localityBias = true;
+            _localityMask = span - 1;
+            _localityCpuShift = BitOperations.Log2((uint)span);
+        }
+
+        _occupancyWords = (count + 63) >> 6;
+        _occupancy = new ulong[_occupancyWords << OccupancyStrideShift];
 
         _queues = new SubQueue<TElement, TPriority>[count];
         if (deferStripes)
         {
-            _emptyStripe = new(comparer, 0, _occupancy, _bufferCapacity);
+            _emptyStripe = new(comparer, 0, _occupancy, _bufferCapacity, _boundedCounter, boundedCapacity, _creditBatch, occupancyStrideShift: OccupancyStrideShift);
             Array.Fill(_queues, _emptyStripe);
         }
         else
         {
+            ulong[] arena = TopSlotArena.Allocate(count, out int arenaBase);
+            _topArena = arena;
+            _topArenaBase = arenaBase;
             for (int i = 0; i < count; i++)
             {
-                _queues[i] = new(comparer, i, _occupancy, _bufferCapacity);
+                _queues[i] = new(
+                    comparer,
+                    i,
+                    _occupancy,
+                    _bufferCapacity,
+                    _boundedCounter,
+                    boundedCapacity,
+                    _creditBatch,
+                    arena,
+                    arenaBase + (i << TopSlotArena.StrideShift),
+                    OccupancyStrideShift);
             }
         }
     }
@@ -399,12 +448,34 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     internal SubQueue<TElement, TPriority>[] SubQueuesForTest => _queues;
 
     /// <summary>
-    /// TEST-ONLY: a volatile snapshot of the shared atomic capacity gate
-    /// (<see cref="_boundedCount"/>), the number of live reservations against
-    /// <see cref="_boundedCapacity"/>. On an unbounded queue this is permanently zero, because the
-    /// unbounded path never increments the gate.
+    /// TEST-ONLY: a volatile snapshot of net live bounded-capacity reservations
+    /// (global counter minus cached per-stripe idle credits). Permanently zero on an unbounded queue.
     /// </summary>
-    internal int DebugBoundedCountForTest => Volatile.Read(ref _boundedCount);
+    internal int DebugBoundedCountForTest
+    {
+        get
+        {
+            if (_boundedCounter is null)
+            {
+                return 0;
+            }
+
+            int total = Volatile.Read(ref _boundedCounter[SubQueue<TElement, TPriority>.BoundedCounterSlot]);
+            if (_creditBatch > 0)
+            {
+                for (int i = 0; i < _queues.Length; i++)
+                {
+                    var sq = Volatile.Read(ref _queues[i]);
+                    if (sq != _emptyStripe)
+                    {
+                        total -= sq.VolatileBoundedCreditsForTest;
+                    }
+                }
+            }
+
+            return total < 0 ? 0 : total;
+        }
+    }
 
     /// <summary>
     /// Maps a sub-queue index to its word in <see cref="_occupancy"/>: <c>i &gt;&gt; 6</c> (64 bits per
@@ -444,10 +515,10 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     {
         get
         {
-            var snapshot = new ulong[_occupancy.Length];
-            for (int i = 0; i < _occupancy.Length; i++)
+            var snapshot = new ulong[_occupancyWords];
+            for (int i = 0; i < snapshot.Length; i++)
             {
-                snapshot[i] = Volatile.Read(ref _occupancy[i]);
+                snapshot[i] = Volatile.Read(ref _occupancy[i << OccupancyStrideShift]);
             }
 
             return snapshot;
@@ -464,25 +535,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// </summary>
     /// <param name="index">The sub-queue index whose bit to force set.</param>
     internal void DebugForceSetOccupancyBitForTest(int index)
-        => Interlocked.Or(ref _occupancy[OccupancyWord(index)], OccupancyBit(index));
-
-    /// <summary>
-    /// Releases one bounded-capacity reservation after a successful removal: when the queue is
-    /// bounded, atomically decrements the shared gate (<see cref="_boundedCount"/>). Every
-    /// successful-removal path funnels through this single release point: <c>TryPopFrom</c>'s
-    /// success branch (covering both two-choice sampling and the verification scan) and
-    /// <c>TryDequeueBestObserved</c>'s success path. The reservation accounting therefore has exactly one
-    /// decrement site, matching the one increment site in <c>EnqueueCore</c>. On an unbounded queue
-    /// (<c>_boundedCapacity &lt; 0</c>) it is a no-op that runs no
-    /// <see cref="System.Threading.Interlocked"/> instruction.
-    /// </summary>
-    private void OnElementRemovedFromBounded()
-    {
-        if (_boundedCapacity > 0)
-        {
-            Interlocked.Decrement(ref _boundedCount);
-        }
-    }
+        => Interlocked.Or(ref _occupancy[OccupancyWord(index) << OccupancyStrideShift], OccupancyBit(index));
 
     /// <summary>
     /// Validates a public <c>boundedCapacity</c> argument for the bounded constructor and returns

@@ -36,7 +36,7 @@ public class BestObservedContractTests
         using var release = new ManualResetEventSlim();
         var writer = Task.Factory.StartNew(() =>
         {
-            lock (queue.SubQueuesForTest[0].SyncLock)
+            using (queue.SubQueuesForTest[0].EnterLockScope())
             {
                 held.SetResult();
                 release.Wait();

@@ -79,7 +79,7 @@ public class SeqlockTearTests
             while (!storm.IsCancellationRequested)
             {
                 var next = TornDetectPriority.FromSeed(unchecked((ulong)rng.NextInt64()));
-                lock (subQueue.SyncLock)
+                using (subQueue.EnterLockScope())
                 {
                     subQueue.PublishTop(next, empty: false);
                 }
@@ -142,6 +142,122 @@ public class SeqlockTearTests
             $"(validated={validatedReads:N0}, unknown={unknownReads:N0})");
         await Assert.That(validatedReads).IsGreaterThan(NonVacuousReadFloor).Because(
             "the storm must actually exercise the validated-read path, or this test proves nothing");
+    }
+
+    /// <summary>
+    /// Verifies wait-free Packed32 (4-byte) and Atomic64 (8-byte) top publication never return torn
+    /// values or spuriously fail under concurrent write + empty-flip storms.
+    /// </summary>
+    [Test]
+    public async Task Packed32AndAtomic64_UnderWriteAndEmptyStorm_NeverTearOrFail()
+    {
+        var sq32 = new SubQueue<int, PackedCheck32>(comparer: null, index: 0, occupancy: new ulong[1]);
+        var sq64 = new SubQueue<int, PackedCheck64>(comparer: null, index: 0, occupancy: new ulong[1]);
+        using var storm = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+
+        long bad32 = 0;
+        long bad64 = 0;
+        long reads32 = 0;
+        long reads64 = 0;
+
+        var writer = new Thread(() =>
+        {
+            ushort s16 = 1;
+            uint s32 = 1;
+            int step = 0;
+            while (!storm.IsCancellationRequested)
+            {
+                step++;
+                bool makeEmpty = (step & 15) == 0;
+                s16 = unchecked((ushort)(s16 * 251 + 17));
+                s32 = unchecked(s32 * 1664525u + 1013904223u);
+                using (sq32.EnterLockScope())
+                {
+                    sq32.PublishTop(PackedCheck32.FromSeed(s16), empty: makeEmpty);
+                }
+
+                using (sq64.EnterLockScope())
+                {
+                    sq64.PublishTop(PackedCheck64.FromSeed(s32), empty: makeEmpty);
+                }
+            }
+        })
+        { IsBackground = true };
+
+        var readers = new Thread[ReaderCount];
+        for (int i = 0; i < ReaderCount; i++)
+        {
+            readers[i] = new Thread(() =>
+            {
+                long local32 = 0;
+                long local64 = 0;
+                while (!storm.IsCancellationRequested)
+                {
+                    if (!sq32.TryReadTop(out PackedCheck32 v32, out bool e32))
+                    {
+                        Interlocked.Increment(ref bad32);
+                    }
+                    else if (!e32)
+                    {
+                        if (!v32.IsConsistent)
+                        {
+                            Interlocked.Increment(ref bad32);
+                        }
+
+                        local32++;
+                    }
+
+                    if (!sq64.TryReadTop(out PackedCheck64 v64, out bool e64))
+                    {
+                        Interlocked.Increment(ref bad64);
+                    }
+                    else if (!e64)
+                    {
+                        if (!v64.IsConsistent)
+                        {
+                            Interlocked.Increment(ref bad64);
+                        }
+
+                        local64++;
+                    }
+                }
+
+                Interlocked.Add(ref reads32, local32);
+                Interlocked.Add(ref reads64, local64);
+            })
+            { IsBackground = true };
+        }
+
+        writer.Start();
+        foreach (var r in readers)
+        {
+            r.Start();
+        }
+
+        writer.Join();
+        foreach (var r in readers)
+        {
+            r.Join();
+        }
+
+        await Assert.That(bad32).IsEqualTo(0);
+        await Assert.That(bad64).IsEqualTo(0);
+        await Assert.That(reads32).IsGreaterThan(NonVacuousReadFloor);
+        await Assert.That(reads64).IsGreaterThan(NonVacuousReadFloor);
+    }
+
+    public readonly record struct PackedCheck32(ushort A, ushort NotA)
+    {
+        public bool IsConsistent => NotA == unchecked((ushort)~A);
+
+        public static PackedCheck32 FromSeed(ushort seed) => new(seed, unchecked((ushort)~seed));
+    }
+
+    public readonly record struct PackedCheck64(uint A, uint NotA)
+    {
+        public bool IsConsistent => NotA == ~A;
+
+        public static PackedCheck64 FromSeed(uint seed) => new(seed, ~seed);
     }
 
     /// <summary>

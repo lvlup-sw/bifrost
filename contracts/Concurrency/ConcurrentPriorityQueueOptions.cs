@@ -24,4 +24,11 @@ public sealed class ConcurrentPriorityQueueOptions<TPriority>
 
     /// <summary>Gets the priority comparer; null selects Comparer&lt;TPriority&gt;.Default.</summary>
     public IComparer<TPriority>? Comparer { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether routing biases toward the calling processor's local stripe
+    /// neighborhood (7/8 local enqueue bias and 1-local/1-global hybrid two-choice dequeue) to cut
+    /// cross-core and cross-NUMA cache-line transfers on wide stripe topologies.
+    /// </summary>
+    public bool LocalityBias { get; init; }
 }

@@ -283,6 +283,75 @@ public class BoundedCapacityEdgeTests
     }
 
     /// <summary>
+    /// Credit-batched bounded capacity (<c>boundedCapacity &gt;= 16 * subQueueCount</c>, activating
+    /// <c>_creditBatch = 8</c>): exercises per-stripe credit leases, slow-path credit reclamation across
+    /// stripes near the capacity ceiling, exact rejection past the bound, hysteresis credit flush on
+    /// dequeue, comparer-throw rollback, and <see cref="ConcurrentPriorityQueue{TElement, TPriority}.Clear"/>
+    /// conservation.
+    /// </summary>
+    /// <remarks>
+    /// A bound of 64 across 4 stripes satisfies <c>boundedCapacity == 16 * subQueueCount</c> and activates
+    /// <c>_creditBatch = 8</c>. Filling all 64 slots forces the final admissions to reclaim unused leased
+    /// credits from sibling stripes, while the 65th item must be rejected without leaking credits. Draining
+    /// 40 items drives per-stripe credit hysteresis past <c>2 * _creditBatch</c> (16) so excess credits flush
+    /// back to the global counter, after which a throwing push verifies reservation rollback and
+    /// <see cref="ConcurrentPriorityQueue{TElement, TPriority}.Clear"/> plus a full 64-item refill prove
+    /// total capacity conservation.
+    /// </remarks>
+    [Test]
+    public async Task CreditBatchedBoundedQueue_PreservesExactCapacityRollbackAndClearConservation()
+    {
+        const int stripes = 4;
+        const int bound = 64;
+
+        var comparer = new ThrowOnDemandComparer();
+        var queue = new ConcurrentPriorityQueue<int, int>(
+            subQueueCount: stripes,
+            boundedCapacity: bound,
+            comparer: comparer);
+
+        for (int i = 0; i < bound; i++)
+        {
+            await Assert.That(queue.TryEnqueue(i, i)).IsTrue().Because($"slot {i} is within the 64-item bound");
+        }
+
+        await Assert.That(queue.Count).IsEqualTo(bound);
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(bound).Because(
+            "logical bounded count (global counter minus hoarded stripe credits) equals exact occupancy");
+
+        await Assert.That(queue.TryEnqueue(999, 999)).IsFalse();
+        await Assert.That(() => queue.Enqueue(1000, 1000)).Throws<InvalidOperationException>();
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(bound);
+
+        for (int i = 0; i < 40; i++)
+        {
+            await Assert.That(queue.TryDequeue(out _, out _)).IsTrue();
+        }
+
+        await Assert.That(queue.Count).IsEqualTo(bound - 40);
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(bound - 40);
+
+        comparer.Throw = true;
+        await Assert.That(() => queue.Enqueue(500, 500)).Throws<InvalidOperationException>();
+        comparer.Throw = false;
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(bound - 40).Because(
+            "a throwing push returns its credit to the stripe without inflating logical bounded count");
+
+        queue.Clear();
+        await Assert.That(queue.Count).IsEqualTo(0);
+        await Assert.That(queue.IsEmpty).IsTrue();
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(0);
+
+        for (int i = 0; i < bound; i++)
+        {
+            await Assert.That(queue.TryEnqueue(i, i)).IsTrue();
+        }
+
+        await Assert.That(queue.Count).IsEqualTo(bound);
+        await Assert.That(queue.TryEnqueue(2000, 2000)).IsFalse();
+    }
+
+    /// <summary>
     /// A comparer that orders by the integer's natural order but throws an
     /// <see cref="InvalidOperationException"/> from <see cref="Compare"/> while <see cref="Throw"/> is
     /// set, used to drive the enqueue reservation-rollback <c>catch</c>.

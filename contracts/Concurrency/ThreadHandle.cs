@@ -52,10 +52,9 @@ internal sealed class ThreadHandle
     [ThreadStatic]
     private static ThreadHandle? t_current;
 
-    private ulong _s0;
-    private ulong _s1;
-    private ulong _s2;
-    private ulong _s3;
+    private ulong _seed;
+    private int _cpuId;
+    private int _ops;
 
     // Stickiness state (ESA 2021): reuse a sampled sub-queue selection for s consecutive
     // operations before re-sampling, amortizing the per-op sampling cost. These are HINTS
@@ -92,26 +91,14 @@ internal sealed class ThreadHandle
     /// </remarks>
     private ThreadHandle()
     {
-        do
-        {
-            _s0 = unchecked((ulong)Random.Shared.NextInt64());
-            _s1 = unchecked((ulong)Random.Shared.NextInt64());
-            _s2 = unchecked((ulong)Random.Shared.NextInt64());
-            _s3 = unchecked((ulong)Random.Shared.NextInt64());
-        }
-        while ((_s0 | _s1 | _s2 | _s3) == 0UL);
+        _seed = unchecked((ulong)Random.Shared.NextInt64()) | 1UL;
+        _cpuId = Thread.GetCurrentProcessorId();
     }
 
-    /// <summary>
-    /// Initializes a new <see cref="ThreadHandle"/> with explicit state words.
-    /// Used only by tests to exercise known-seed reference vectors.
-    /// </summary>
     private ThreadHandle(ulong s0, ulong s1, ulong s2, ulong s3)
     {
-        _s0 = s0;
-        _s1 = s1;
-        _s2 = s2;
-        _s3 = s3;
+        _seed = (s0 ^ BitOperations.RotateLeft(s1, 17) ^ BitOperations.RotateLeft(s2, 33) ^ BitOperations.RotateLeft(s3, 49)) | 1UL;
+        _cpuId = Thread.GetCurrentProcessorId();
     }
 
     /// <summary>
@@ -153,19 +140,52 @@ internal sealed class ThreadHandle
     /// linear state transition updates <c>_s0</c> to <c>_s3</c>.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal ulong NextUInt64()
+    internal static ulong AdvanceSeed(ref ulong seed)
     {
-        ulong result = BitOperations.RotateLeft(unchecked(_s1 * 5UL), 7) * 9UL;
+        ulong z = unchecked(seed += 0x9E3779B97F4A7C15UL);
+        z = unchecked((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL);
+        z = unchecked((z ^ (z >> 27)) * 0x94D049BB133111EBUL);
+        return z ^ (z >> 31);
+    }
 
-        ulong t = _s1 << 17;
-        _s2 ^= _s0;
-        _s3 ^= _s1;
-        _s1 ^= _s2;
-        _s0 ^= _s3;
-        _s2 ^= t;
-        _s3 = BitOperations.RotateLeft(_s3, 45);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ulong NextUInt64() => AdvanceSeed(ref _seed);
 
-        return result;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int GetProcessorIdHint()
+    {
+        if ((_ops++ & 63) == 0)
+        {
+            RefreshProcessorId();
+        }
+
+        return _cpuId;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RefreshProcessorId() => _cpuId = Thread.GetCurrentProcessorId();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int NextLocalityEnqueueIndex(int mask, int localMask, int cpuShift)
+    {
+        ulong r = AdvanceSeed(ref _seed);
+        if ((r & 7UL) != 0UL)
+        {
+            int clusterBase = (GetProcessorIdHint() << cpuShift) & mask & ~localMask;
+            return clusterBase | ((int)(r >> 3) & localMask);
+        }
+
+        return (int)(r >> 3) & mask;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void NextLocalityTwoDistinct(int mask, int localMask, int cpuShift, out int i, out int j)
+    {
+        ulong r = AdvanceSeed(ref _seed);
+        int clusterBase = (GetProcessorIdHint() << cpuShift) & mask & ~localMask;
+        i = clusterBase | ((int)r & localMask);
+        int offset = (int)(((r >> 32) * (uint)mask) >> 32) + 1;
+        j = (i + offset) & mask;
     }
 
     /// <summary>
@@ -177,34 +197,20 @@ internal sealed class ThreadHandle
     internal int NextIndex(int mask) => (int)(NextUInt64() & (ulong)mask);
 
     /// <summary>
-    /// Draws two distinct random indices in the range <c>[0, mask]</c>.
+    /// Draws two distinct random indices in the range <c>[0, mask]</c> from a single 64-bit RNG draw
+    /// without rejection loops: the low bits pick <paramref name="i"/> uniformly in <c>[0, mask]</c>,
+    /// and Lemire fast-range mapping over the upper 32 bits picks a non-zero offset in <c>[1, mask]</c>.
     /// </summary>
     /// <param name="mask">A power-of-two-minus-one mask (<c>2^k - 1</c>) with <c>mask &gt;= 1</c>.</param>
     /// <param name="i">The first index.</param>
-    /// <param name="j">The second index, distinct from <paramref name="i"/>.</param>
-    /// <remarks>
-    /// With <c>mask &gt;= 1</c> the rejection loop terminates with an expected fewer than two
-    /// draws. A bounded fallback (<c>j = (i + 1) &amp; mask</c>) after eight attempts makes the
-    /// method provably terminating regardless of the RNG stream. The fallback is guaranteed
-    /// distinct when <c>mask &gt;= 1</c>.
-    /// </remarks>
+    /// <param name="j">The second index, guaranteed distinct from <paramref name="i"/>.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void NextTwoDistinct(int mask, out int i, out int j)
     {
-        i = NextIndex(mask);
-        j = NextIndex(mask);
-
-        int attempts = 0;
-        while (j == i)
-        {
-            if (++attempts >= 8)
-            {
-                j = (i + 1) & mask;
-                return;
-            }
-
-            j = NextIndex(mask);
-        }
+        ulong r = NextUInt64();
+        i = (int)r & mask;
+        int offset = (int)(((r >> 32) * (uint)mask) >> 32) + 1;
+        j = (i + offset) & mask;
     }
 
     /// <summary>

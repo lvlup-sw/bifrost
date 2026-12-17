@@ -124,36 +124,179 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// bounded queue by leaking <c>_boundedCount</c>.
     /// </para>
     /// </remarks>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private bool EnqueueCore(TElement element, TPriority priority)
     {
         ThreadHandle handle = ThreadHandle.Current;
+        if (_boundedCapacity <= 0 && _emptyStripe is null && _stickiness == 1 && !_localityBias)
+        {
+            if (_queues[handle.NextIndex(_subQueueMask)].TryLockedPush(element, priority))
+            {
+                return true;
+            }
+        }
+
+        return EnqueueCoreSlow(handle, element, priority);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private bool EnqueueCoreSlow(ThreadHandle handle, TElement element, TPriority priority)
+    {
         SubQueue<TElement, TPriority>[] queues = _queues;
-        bool reserved = false;
+        int mask = _subQueueMask;
+        int stickiness = _stickiness;
+        SubQueue<TElement, TPriority>? emptyStripe = _emptyStripe;
 
         if (_boundedCapacity > 0)
         {
-            int count;
-            do
-            {
-                count = Volatile.Read(ref _boundedCount);
-                if (count >= _boundedCapacity) return false;
-            }
-            while (Interlocked.CompareExchange(ref _boundedCount, count + 1, count) != count);
+            return EnqueueBounded(handle, queues, mask, stickiness, emptyStripe, element, priority);
+        }
 
-            reserved = true;
+        if (emptyStripe is null)
+        {
+            if (stickiness == 1)
+            {
+                if (_localityBias)
+                {
+                    int localIdx = handle.NextLocalityEnqueueIndex(mask, _localityMask, _localityCpuShift);
+                    if (queues[localIdx].TryLockedPush(element, priority))
+                    {
+                        return true;
+                    }
+                }
+
+                int misses = 1;
+                while (true)
+                {
+                    if (queues[handle.NextIndex(mask)].TryLockedPush(element, priority))
+                    {
+                        return true;
+                    }
+
+                    if ((++misses & 3) == 0)
+                    {
+                        Thread.SpinWait(1);
+                    }
+                }
+            }
+
+            int stickyMisses = 0;
+            while (true)
+            {
+                if (queues[handle.NextStickyIndex(mask, stickiness)].TryLockedPush(element, priority))
+                {
+                    return true;
+                }
+
+                handle.ResetStickyEnqueue();
+                if ((++stickyMisses & 3) == 0)
+                {
+                    Thread.SpinWait(1);
+                }
+            }
+        }
+
+        while (true)
+        {
+            int index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
+            var stripe = Volatile.Read(ref queues[index]);
+            if (stripe == emptyStripe)
+            {
+                stripe = MaterializeDeferredStripe(queues, index, emptyStripe);
+            }
+
+            if (stripe.TryLockedPush(element, priority))
+            {
+                return true;
+            }
+
+            if (stickiness > 1)
+            {
+                handle.ResetStickyEnqueue();
+            }
+        }
+    }
+
+    private bool EnqueueBounded(
+        ThreadHandle handle,
+        SubQueue<TElement, TPriority>[] queues,
+        int mask,
+        int stickiness,
+        SubQueue<TElement, TPriority>? emptyStripe,
+        TElement element,
+        TPriority priority)
+    {
+        while (true)
+        {
+            int index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
+            SubQueue<TElement, TPriority> stripe = emptyStripe is null ? queues[index] : Volatile.Read(ref queues[index]);
+            if (stripe == emptyStripe)
+            {
+                stripe = MaterializeDeferredStripe(queues, index, emptyStripe!);
+            }
+
+            if (stripe.TryLockedPushBounded(element, priority, out bool observedFull))
+            {
+                return true;
+            }
+
+            if (observedFull)
+            {
+                return EnqueueBoundedSlow(handle, queues, mask, stickiness, emptyStripe, element, priority);
+            }
+
+            if (stickiness > 1)
+            {
+                handle.ResetStickyEnqueue();
+            }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private bool EnqueueBoundedSlow(
+        ThreadHandle handle,
+        SubQueue<TElement, TPriority>[] queues,
+        int mask,
+        int stickiness,
+        SubQueue<TElement, TPriority>? emptyStripe,
+        TElement element,
+        TPriority priority)
+    {
+        int[] counter = _boundedCounter!;
+        int cap = _boundedCapacity;
+
+        while (true)
+        {
+            int current = Volatile.Read(ref counter[SubQueue<TElement, TPriority>.BoundedCounterSlot]);
+            if (current < cap)
+            {
+                if (Interlocked.CompareExchange(ref counter[SubQueue<TElement, TPriority>.BoundedCounterSlot], current + 1, current) == current)
+                {
+                    break;
+                }
+
+                continue;
+            }
+
+            if (_creditBatch == 0 || ReclaimAllStripeCredits(queues, emptyStripe) == 0)
+            {
+                int recheck = Volatile.Read(ref counter[SubQueue<TElement, TPriority>.BoundedCounterSlot]);
+                if (recheck >= cap)
+                {
+                    return false;
+                }
+            }
         }
 
         try
         {
             while (true)
             {
-                int index = handle.NextStickyIndex(_subQueueMask, _stickiness);
-                var stripe = Volatile.Read(ref queues[index]);
-                if (stripe == _emptyStripe)
+                int index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
+                SubQueue<TElement, TPriority> stripe = emptyStripe is null ? queues[index] : Volatile.Read(ref queues[index]);
+                if (stripe == emptyStripe)
                 {
-                    var candidate = new SubQueue<TElement, TPriority>(_comparer, index, _occupancy, _bufferCapacity);
-                    var previous = Interlocked.CompareExchange(ref queues[index], candidate, stripe);
-                    stripe = previous == stripe ? candidate : previous;
+                    stripe = MaterializeDeferredStripe(queues, index, emptyStripe!);
                 }
 
                 if (stripe.TryLockedPush(element, priority))
@@ -161,17 +304,52 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     return true;
                 }
 
-                handle.ResetStickyEnqueue();
+                if (stickiness > 1)
+                {
+                    handle.ResetStickyEnqueue();
+                }
             }
         }
         catch
         {
-            if (reserved)
-            {
-                Interlocked.Decrement(ref _boundedCount);
-            }
-
+            Interlocked.Decrement(ref counter[SubQueue<TElement, TPriority>.BoundedCounterSlot]);
             throw;
         }
+    }
+
+    private static int ReclaimAllStripeCredits(
+        SubQueue<TElement, TPriority>[] queues,
+        SubQueue<TElement, TPriority>? emptyStripe)
+    {
+        int reclaimed = 0;
+        for (int i = 0; i < queues.Length; i++)
+        {
+            SubQueue<TElement, TPriority> stripe = emptyStripe is null ? queues[i] : Volatile.Read(ref queues[i]);
+            if (stripe != emptyStripe)
+            {
+                reclaimed += stripe.DrainBoundedCredits();
+            }
+        }
+
+        return reclaimed;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private SubQueue<TElement, TPriority> MaterializeDeferredStripe(
+        SubQueue<TElement, TPriority>[] queues,
+        int index,
+        SubQueue<TElement, TPriority> emptyStripe)
+    {
+        var candidate = new SubQueue<TElement, TPriority>(
+            _comparer,
+            index,
+            _occupancy,
+            _bufferCapacity,
+            _boundedCounter,
+            _boundedCapacity,
+            _creditBatch,
+            occupancyStrideShift: OccupancyStrideShift);
+        var previous = Interlocked.CompareExchange(ref queues[index], candidate, emptyStripe);
+        return previous == emptyStripe ? candidate : previous;
     }
 }
