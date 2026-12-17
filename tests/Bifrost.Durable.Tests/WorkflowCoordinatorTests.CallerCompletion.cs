@@ -148,7 +148,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var scope = fixture.OpenEffectScope();
         var services = scope.ServiceProvider;
         var transactions = new WorkflowTransactions(workload, fixture.Documents,
-            services.GetRequiredService<IWolverineRuntime>(), services.GetRequiredService<ILogger<WorkflowTransactions>>(),
+            services, services.GetRequiredService<ILogger<WorkflowTransactions>>(),
             recovery: new(gate, epoch));
         var writer = new DurableOutcomeWriter(transactions, services.GetRequiredService<PostgresAllocator>(),
             services.GetRequiredService<IDurableResultReader>());

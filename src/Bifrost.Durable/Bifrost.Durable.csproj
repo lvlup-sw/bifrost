@@ -12,8 +12,6 @@
     <PackageReference Include="CommunityToolkit.HighPerformance" />
     <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" />
     <PackageReference Include="Npgsql" />
-    <PackageReference Include="WolverineFx.Postgresql" />
-    <PackageReference Include="WolverineFx.RuntimeCompilation" />
     <InternalsVisibleTo Include="Bifrost.Quartz" />
     <InternalsVisibleTo Include="Bifrost.WorkerRunner.Hosting" />
     <InternalsVisibleTo Include="Bifrost.Durable.Tests" />

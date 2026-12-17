@@ -40,7 +40,7 @@ public sealed partial class WorkflowCoordinatorTests
         database.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         database.Pooling = false;
         await using var proxied = NpgsqlDataSource.Create(database.ConnectionString);
-        var transactions = new WorkflowTransactions(proxied, fixture.Documents, services.GetRequiredService<IWolverineRuntime>(),
+        var transactions = new WorkflowTransactions(proxied, fixture.Documents, services,
             NullLogger<WorkflowTransactions>.Instance, observer: cut);
         var uncertain = new DurableCoordinator(transactions, services.GetRequiredService<PostgresAllocator>(), catalog,
             services.GetRequiredService<DurableDispatchRoutes>());

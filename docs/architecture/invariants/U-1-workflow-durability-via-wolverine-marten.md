@@ -1,25 +1,26 @@
-# U-1: Workflows lower into portable service graphs and execute durably via Bifrost.Durable
+# U-1: Workflows lower into portable service graphs and execute durably via pure-SQL Bifrost.Durable
 
-Bifrost has one canonical workflow runtime. Authoring declarations (`[Service]` + `Workflow<TState>` or `Routes.WorkflowDefinition<TState>`) lower at compile time through `Bifrost.Generators` (`ServiceDeclarationPipeline`) into validated portable `ServiceDefinition` graphs and role manifests (`CoordinatorManifest`, `DispatcherManifest`, `WorkerManifest`). Durable execution runs exclusively through `Bifrost.Durable` (`DurableCoordinator`, `DurableDispatcher`, `DurableOutcomeWriter`), backed by PostgreSQL transactional allocation, Marten document storage, the versioned PostgreSQL workflow kernel (`WorkflowKernel` in `src/Bifrost.Durable/Workflow/Kernel/`), and Wolverine outbox messaging.
+Bifrost has one canonical workflow runtime. Authoring declarations (`[Service]` + `Workflow<TState>` or `Routes.WorkflowDefinition<TState>`) lower at compile time through `Bifrost.Generators` (`ServiceDeclarationPipeline`) into validated portable `ServiceDefinition` graphs and role manifests (`CoordinatorManifest`, `DispatcherManifest`, `WorkerManifest`). Durable execution runs exclusively through `Bifrost.Durable` (`DurableCoordinator`, `DurableDispatcher`, `DurableOutcomeWriter`), backed purely by PostgreSQL (`LevelUp.Bifrost.Schema` tables, the versioned PostgreSQL workflow kernel `WorkflowKernel` in `src/Bifrost.Durable/Workflow/Kernel/`, `DurableRecordStore`, and `PostgresDurableMessageTransport`).
 
-On embedded hosts, the PostgreSQL workflow kernel is a second run storage representation entered exclusively through `DurableCoordinator` and the compiled transition tables—never a parallel runtime. Kernel flush lanes commit on their own PostgreSQL connections outside caller-owned and Wolverine outbox transactions, so transitions requiring outbox atomicity or a caller-owned transaction stay on the Marten document and Wolverine outbox path.
+`LevelUp.Bifrost.Durable` takes zero `Marten` or `Wolverine` dependencies. All 11 `NodeKind`s, reverse `Compensation` unwinds, `WorkRerun`, caller-owned `NpgsqlTransaction` admissions/signals (via PostgreSQL `SAVEPOINT`s), and terminal emission receipts execute natively in SQL across `EmbeddedWorkflowKernelService` (`Bifrost.Durable`) and `ServerWorkflowRuntime` (`Bifrost.Server`). External Wolverine PostgreSQL transactional outbox delivery (`End.Emit` via `DatabaseEnvelopeTransaction` + `DurabilityAgent`) and inbound Wolverine envelope deduplication live exclusively in the opt-in adapter package `LevelUp.Bifrost.Durable.Wolverine`.
 
-Core authoring (`src/Bifrost`) takes zero `Wolverine` or `Marten` dependencies. `Bifrost.Durable` takes zero `Bifrost.Platform.Contracts` dependencies. No hand-authored `: Saga` class or ad-hoc `*SagaStore` exists anywhere in the repository.
+Core authoring (`src/Bifrost`) and `src/Bifrost.Durable` take zero `Wolverine` or `Marten` dependencies; `Marten` is absent from `src/` and `Directory.Packages.props`; `Bifrost.Durable` takes zero `Bifrost.Platform.Contracts` dependencies; and no hand-authored `: Saga` class or ad-hoc `*SagaStore` exists anywhere in the repository.
 
 ## Acceptance questions
 
-- Does the proposal introduce durable workflow state outside `Bifrost.Durable`'s PostgreSQL, Marten, and versioned workflow-kernel storage boundary?
-- Does an embedded workflow path bypass `DurableCoordinator` or use a kernel flush lane for a transition that requires atomicity with a caller's transaction or a Wolverine outbox message?
+- Does the proposal introduce durable workflow state outside `Bifrost.Durable`'s `LevelUp.Bifrost.Schema` PostgreSQL tables (`bifrost_server.*` and `bifrost_allocation.*`)?
+- Does any project under `src/` reference `Marten`, or does any project under `src/` other than `src/Bifrost.Durable.Wolverine` reference `Wolverine`?
+- Does an embedded workflow path bypass `DurableCoordinator` or violate caller-transaction `SAVEPOINT` or `ITerminalOutboxEmitter` atomicity?
 - Does it declare a class deriving from Wolverine's `Saga` or introduce a parallel workflow runtime or `*SagaStore`?
-- Does `src/Bifrost/Bifrost.csproj` take a direct `PackageReference` on `Wolverine.*` or `Marten.*`?
-- Do new workflow primitives lower through `ServiceDeclarationPipeline` into `WorkflowDefinition` / `WorkflowTransitionTable` and execute identically across `LocalWorkflowRunner` and `DurableCoordinator`?
+- Do new workflow primitives lower through `ServiceDeclarationPipeline` into `WorkflowDefinition` / `WorkflowTransitionTable` and execute identically across `LocalWorkflowRunner`, `DurableCoordinator` (`EmbeddedWorkflowKernelService`), and `ServerWorkflowRuntime`?
 
 ## Repo-grounded checks
 
 - `src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs` — compiles `[Service]` and `[IncludesWorkflow]` declarations into role manifests and typed handles
-- `src/Bifrost.Durable/Workflow/DurableCoordinator.cs` — durable continuation, kernel start/continuation routing, child calls, forks, approvals, and multi-visit rollback over PostgreSQL + Marten + Wolverine
+- `src/Bifrost.Durable/Workflow/DurableCoordinator.cs` — durable continuation, kernel start/continuation routing, child calls, forks, approvals, signals, and compensation over PostgreSQL
 - `src/Bifrost.Durable/Workflow/Kernel/WorkflowKernel.cs` — shared set-based PostgreSQL workflow kernel owned by `Bifrost.Durable` and versioned by `Bifrost.Schema`
-- `src/Bifrost/Bifrost.csproj` — zero `Wolverine.*` or `Marten.*` `PackageReference` entries
+- `src/Bifrost.Durable/Bifrost.Durable.csproj` — zero `Marten.*` or `Wolverine.*` `PackageReference` entries
+- `src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj` — sole product project referencing `WolverineFx.*`
 
 ## Cross-cutting overlap
 
@@ -27,6 +28,6 @@ Core authoring (`src/Bifrost`) takes zero `Wolverine` or `Marten` dependencies. 
 
 ## Severity guide
 
-- **HIGH:** A file declares `: Saga` or an ad-hoc `*SagaStore`; `src/Bifrost` adds a Wolverine or Marten `PackageReference`; a parallel workflow runtime bypasses `ServiceDeclarationPipeline` and `DurableCoordinator`; workflow-kernel tables are accessed outside `Bifrost.Schema`, `Bifrost.Durable`, and `Bifrost.Server`; or a kernel lane is used where caller-transaction or Wolverine outbox atomicity is required.
-- **MEDIUM:** A workflow construct executes in `LocalWorkflowRunner` without a matching durable transition in `DurableCoordinator` (or vice versa), or produces divergent state/outcome/history between the Marten document path and the workflow kernel.
-- **LOW:** Documentation refers to legacy generated `: Saga` classes instead of compiled role manifests and `DurableCoordinator`.
+- **HIGH:** A file declares `: Saga` or an ad-hoc `*SagaStore`; any `src/` project adds a `Marten` `PackageReference` or any `src/` project outside `src/Bifrost.Durable.Wolverine` adds a `Wolverine` `PackageReference`; a parallel workflow runtime bypasses `ServiceDeclarationPipeline` and `DurableCoordinator`; or workflow-kernel tables are accessed outside `Bifrost.Schema`, `Bifrost.Durable`, and `Bifrost.Server`.
+- **MEDIUM:** A workflow construct executes in `LocalWorkflowRunner` without a matching durable transition in `DurableCoordinator` / `WorkflowKernel` (or vice versa), or produces divergent state/outcome/history across runtimes.
+- **LOW:** Documentation refers to legacy generated `: Saga` classes or states that `LevelUp.Bifrost.Durable` requires Marten or Wolverine.

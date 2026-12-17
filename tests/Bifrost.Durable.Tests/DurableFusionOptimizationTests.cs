@@ -1030,19 +1030,23 @@ public sealed class DurableFusionOptimizationTests
 
     private static WorkflowTransactionContext CreateMockTransactionContext(DurableRecordSession session, Guid invocationId)
     {
-        var emptyServices = new ServiceCollection().BuildServiceProvider();
-        var options = new WolverineOptions();
-        var runtime = CallbackProxy.Create<IWolverineRuntime>((method, _) =>
-            method.Name switch
-            {
-                "get_Services" => emptyServices,
-                "get_Options" => options,
-                "get_DurabilitySettings" => options.Durability,
-                _ => null,
-            });
-        var outbox = new MessageContext(runtime);
+        var outbox = new NoopOutboxSession();
         var ctor = typeof(WorkflowTransactionContext).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic)[0];
         return (WorkflowTransactionContext)ctor.Invoke([null!, session, outbox, ExecutionTransaction.Resume, invocationId, null, null, false]);
+    }
+
+    private sealed class NoopOutboxSession : IDurableOutboxSession
+    {
+        public ValueTask SendAsync<T>(
+            T message,
+            DateTimeOffset? scheduledTime = null,
+            IReadOnlyDictionary<string, string?>? headers = null,
+            CancellationToken cancellationToken = default)
+            where T : class =>
+            ValueTask.CompletedTask;
+
+        public Task FlushOutgoingMessagesAsync(CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
     }
 
     private static string ResolveShortSocketDirectory()

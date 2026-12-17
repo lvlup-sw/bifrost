@@ -370,7 +370,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
                 return;
             }
 
-            await DispatchBuiltInAsync(scope.ServiceProvider, messageKind, payloadJson, cancellationToken);
+            await DispatchBuiltInAsync(scope.ServiceProvider, messageKind, payloadJson, envelope, cancellationToken);
             return;
         }
 
@@ -431,32 +431,33 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         IServiceProvider provider,
         string messageKind,
         string payloadJson,
+        DurableMessageEnvelope envelope,
         CancellationToken cancellationToken) =>
         messageKind switch
         {
             "admission" => provider.GetRequiredService<DurableDispatcher>().DispatchNextAsync(
                 JsonSerializer.Deserialize(payloadJson, DurableDefaultJsonContext.Default.DurableAdmissionMessage)!,
-                incoming: null,
+                envelope,
                 cancellationToken),
             "outcome" => provider.GetRequiredService<DurableCoordinator>().ResumeAsync(
                 JsonSerializer.Deserialize(payloadJson, DurableDefaultJsonContext.Default.DurableOutcomeMessage)!.Notification,
-                incoming: null,
+                envelope,
                 cancellationToken),
             "child_outcome" => provider.GetRequiredService<DurableCoordinator>().ResumeChildAsync(
                 JsonSerializer.Deserialize(payloadJson, DurableDefaultJsonContext.Default.DurableChildOutcomeMessage)!,
-                incoming: null,
+                envelope,
                 cancellationToken),
             "approval_timeout" => provider.GetRequiredService<DurableCoordinator>().ExpireApprovalAsync(
                 JsonSerializer.Deserialize(payloadJson, DurableDefaultJsonContext.Default.DurableApprovalTimeout)!,
-                incoming: null,
+                envelope,
                 cancellationToken),
             "sleep_wake" => provider.GetRequiredService<DurableCoordinator>().CompleteSleepAsync(
                 JsonSerializer.Deserialize(payloadJson, DurableDefaultJsonContext.Default.DurableSleepWake)!,
-                incoming: null,
+                envelope,
                 cancellationToken),
             "signal_timeout" => provider.GetRequiredService<DurableCoordinator>().ExpireSignalAsync(
                 JsonSerializer.Deserialize(payloadJson, DurableDefaultJsonContext.Default.DurableSignalTimeout)!,
-                incoming: null,
+                envelope,
                 cancellationToken),
             _ => throw new NotSupportedException($"Unsupported internal durable message kind '{messageKind}'."),
         };

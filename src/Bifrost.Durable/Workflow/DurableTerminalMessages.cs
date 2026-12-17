@@ -113,12 +113,6 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
         }
 
         await context.ObserveWriteAsync("terminal-receipt", cancellationToken);
-        if (outboxEmitter is LegacyWolverineTerminalOutboxEmitter)
-        {
-            await outboxEmitter.StageInContextAsync(context, message, destination, payloadBytes, cancellationToken);
-            return;
-        }
-
         var handle = await outboxEmitter.StageInTransactionAsync(
             context.Transaction,
             message,

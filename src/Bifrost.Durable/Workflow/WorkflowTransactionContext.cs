@@ -9,7 +9,6 @@ using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Npgsql;
-using Wolverine.Runtime;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -33,7 +32,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     internal WorkflowTransactionContext(
         NpgsqlTransaction transaction,
         DurableRecordSession documents,
-        MessageContext outbox,
+        IDurableOutboxSession outbox,
         ExecutionTransaction step,
         Guid invocationId,
         ITransactionObserver? observer,
@@ -68,19 +67,15 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     /// <summary>The record session enlisted in the same transaction. The boundary saves queued records.</summary>
     public DurableRecordSession Documents { get; }
 
-    /// <summary>The Wolverine context for staging messages on the same database transaction.</summary>
+    /// <summary>The transactional outbox session for staging messages on the same database transaction.</summary>
     /// <remarks>Publish and schedule durable routes. The transaction boundary owns flushing.</remarks>
-    public MessageContext Outbox { get; }
+    public IDurableOutboxSession Outbox { get; }
 
-    internal ValueTask SendTracedAsync<T>(T message) =>
-        this.Outbox.SendAsync(message, DurableTracing.CreateOutboxOptions());
+    internal ValueTask SendTracedAsync<T>(T message) where T : class =>
+        this.Outbox.SendAsync(message, scheduledTime: null, DurableTracing.CaptureOutboxHeaders());
 
-    internal ValueTask ScheduleTracedAsync<T>(T message, DateTimeOffset executionTime)
-    {
-        var options = DurableTracing.CreateOutboxOptions();
-        options.ScheduledTime = executionTime;
-        return this.Outbox.SendAsync(message, options);
-    }
+    internal ValueTask ScheduleTracedAsync<T>(T message, DateTimeOffset executionTime) where T : class =>
+        this.Outbox.SendAsync(message, executionTime, DurableTracing.CaptureOutboxHeaders());
 
     /// <summary>Lets the optional observer interrupt execution after staging a named write.</summary>
     /// <param name="name">The stable name of a staged write.</param>

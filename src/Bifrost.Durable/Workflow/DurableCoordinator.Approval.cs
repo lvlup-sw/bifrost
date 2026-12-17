@@ -6,8 +6,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 
-using Wolverine;
-
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>A committed terminal disposition for an approval cursor.</summary>
@@ -43,19 +41,6 @@ public sealed record DurableApprovalResult(WorkflowApprovalDocument? Receipt, Di
 /// <summary>A durable timeout wake for only the original approval cursor.</summary>
 public sealed record DurableApprovalTimeout(WorkflowRunIdentity Run, Guid CursorId, Guid WakeToken);
 
-/// <summary>Processes durable approval wakes on the same coordinator outcome route.</summary>
-public static class DurableApprovalTimeoutHandler
-{
-    /// <summary>Attempts the timeout within its owning PostgreSQL transaction.</summary>
-    public static Task Handle(
-        DurableApprovalTimeout message, DurableCoordinator coordinator, IMessageContext context, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(coordinator);
-        return coordinator.ExpireApprovalAsync(message, context.Envelope, cancellationToken);
-    }
-}
-
 public sealed partial class DurableCoordinator
 {
     /// <summary>Arbitrates an authenticated approval against its original deadline under the generation lock.</summary>
@@ -72,7 +57,7 @@ public sealed partial class DurableCoordinator
 
     /// <summary>Expires the original window once its recorded database deadline is reached.</summary>
     public Task<DurableApprovalResult> ExpireApprovalAsync(
-        DurableApprovalTimeout message, Envelope? incoming = null, CancellationToken cancellationToken = default)
+        DurableApprovalTimeout message, DurableMessageEnvelope? incoming = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);
         return this.ResolveApprovalAsync(message.Run, message.CursorId, DurableApprovalOutcome.TimedOut, null, message.WakeToken,
@@ -154,7 +139,7 @@ public sealed partial class DurableCoordinator
     // Older unbounded cursors recorded only the workflow position. Persist the recovered evidence with the decision.
     private async Task<DurableApprovalResult> ResolveApprovalAsync(
         WorkflowRunIdentity run, Guid cursorId, DurableApprovalOutcome outcome, WorkflowApprovalDecision? decision, Guid? wakeToken,
-        Envelope? incoming, CancellationToken cancellationToken)
+        DurableMessageEnvelope? incoming, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentOutOfRangeException.ThrowIfEqual(cursorId, Guid.Empty);

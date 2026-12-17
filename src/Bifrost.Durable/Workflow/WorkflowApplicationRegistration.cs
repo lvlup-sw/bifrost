@@ -10,7 +10,6 @@ using Bifrost.Services.Compilation;
 
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using Wolverine;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -63,74 +62,50 @@ public sealed class WorkflowDeployment
     }
 }
 
-/// <summary>Composes an application with the existing durable listeners, supervisor and typed workers.</summary>
+/// <summary>Composes an application with the pure-SQL durable workflow runtime, supervisor and typed workers.</summary>
 public static class WorkflowApplicationRegistration
 {
     /// <summary>Uses a Bifrost-configured PostgreSQL connection. Provision storage explicitly before starting the host.</summary>
-    public static PostgresWorkflowBuilder UsePostgres(this BifrostServiceBuilder builder, WolverineOptions options,
+    public static PostgresWorkflowBuilder UsePostgres(this BifrostServiceBuilder builder,
         string connectionString, DurableWorkflowSchemas schemas)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         ArgumentNullException.ThrowIfNull(schemas);
-        if (!ReferenceEquals(builder.Services, options.Services))
-        {
-            throw new ArgumentException("Call AddBifrost on this Wolverine host's Services.", nameof(options));
-        }
-
-        return new(builder, options, null, null, connectionString, null, schemas);
+        return new(builder, null, null, connectionString, null, schemas, null);
     }
 
     /// <summary>Uses a Bifrost-configured PostgreSQL data source builder. Provision storage explicitly before starting the host.</summary>
-    public static PostgresWorkflowBuilder UsePostgres(this BifrostServiceBuilder builder, WolverineOptions options,
+    public static PostgresWorkflowBuilder UsePostgres(this BifrostServiceBuilder builder,
         string connectionString, Action<IServiceProvider, NpgsqlDataSourceBuilder> configureDataSource,
         DurableWorkflowSchemas schemas)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         ArgumentNullException.ThrowIfNull(configureDataSource);
         ArgumentNullException.ThrowIfNull(schemas);
-        if (!ReferenceEquals(builder.Services, options.Services))
-        {
-            throw new ArgumentException("Call AddBifrost on this Wolverine host's Services.", nameof(options));
-        }
-
-        return new(builder, options, null, null, connectionString, configureDataSource, schemas);
+        return new(builder, null, null, connectionString, configureDataSource, schemas, null);
     }
 
     /// <summary>Uses a PostgreSQL data source resolved from the host container. Provision storage explicitly before starting the host.</summary>
-    public static PostgresWorkflowBuilder UsePostgres(this BifrostServiceBuilder builder, WolverineOptions options,
+    public static PostgresWorkflowBuilder UsePostgres(this BifrostServiceBuilder builder,
         Func<IServiceProvider, NpgsqlDataSource> dataSourceFactory, DurableWorkflowSchemas schemas)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(dataSourceFactory);
         ArgumentNullException.ThrowIfNull(schemas);
-        if (!ReferenceEquals(builder.Services, options.Services))
-        {
-            throw new ArgumentException("Call AddBifrost on this Wolverine host's Services.", nameof(options));
-        }
-
-        return new(builder, options, null, dataSourceFactory, null, null, schemas);
+        return new(builder, null, dataSourceFactory, null, null, schemas, null);
     }
 
     /// <summary>Uses a caller-owned PostgreSQL data source. Provision storage explicitly before starting the host.</summary>
     /// <remarks>Call <see cref="DurableWorkflowRegistration.ApplyBifrostDefaults(NpgsqlDataSourceBuilder)"/> on the host's builder before creating the data source.</remarks>
-    public static PostgresWorkflowBuilder UsePostgres(this BifrostServiceBuilder builder, WolverineOptions options,
+    public static PostgresWorkflowBuilder UsePostgres(this BifrostServiceBuilder builder,
         NpgsqlDataSource dataSource, DurableWorkflowSchemas schemas)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(schemas);
-        if (!ReferenceEquals(builder.Services, options.Services))
-        {
-            throw new ArgumentException("Call AddBifrost on this Wolverine host's Services.", nameof(options));
-        }
-
-        return new(builder, options, dataSource, null, null, null, schemas);
+        return new(builder, dataSource, null, null, null, schemas, null);
     }
 }
 
@@ -138,25 +113,30 @@ public static class WorkflowApplicationRegistration
 public sealed class PostgresWorkflowBuilder
 {
     private readonly BifrostServiceBuilder builder;
-    private readonly WolverineOptions options;
     private readonly NpgsqlDataSource? dataSource;
     private readonly Func<IServiceProvider, NpgsqlDataSource>? dataSourceFactory;
     private readonly string? connectionString;
     private readonly Action<IServiceProvider, NpgsqlDataSourceBuilder>? configureDataSource;
     private readonly DurableWorkflowSchemas schemas;
+    private readonly Action<IServiceCollection, NpgsqlDataSource?, Func<IServiceProvider, NpgsqlDataSource>?, string?, Action<IServiceProvider, NpgsqlDataSourceBuilder>?, DurableWorkflowSchemas, Action<DurableWorkflowOptions>, HostActivationCheck[], SupervisorPollingPolicy>? customRegistration;
     private readonly List<(CompiledService Service, WorkflowDeployment Deployment)> retained = [];
 
-    internal PostgresWorkflowBuilder(BifrostServiceBuilder builder, WolverineOptions options, NpgsqlDataSource? dataSource,
-        Func<IServiceProvider, NpgsqlDataSource>? dataSourceFactory, string? connectionString,
-        Action<IServiceProvider, NpgsqlDataSourceBuilder>? configureDataSource, DurableWorkflowSchemas schemas)
+    internal PostgresWorkflowBuilder(
+        BifrostServiceBuilder builder,
+        NpgsqlDataSource? dataSource,
+        Func<IServiceProvider, NpgsqlDataSource>? dataSourceFactory,
+        string? connectionString,
+        Action<IServiceProvider, NpgsqlDataSourceBuilder>? configureDataSource,
+        DurableWorkflowSchemas schemas,
+        Action<IServiceCollection, NpgsqlDataSource?, Func<IServiceProvider, NpgsqlDataSource>?, string?, Action<IServiceProvider, NpgsqlDataSourceBuilder>?, DurableWorkflowSchemas, Action<DurableWorkflowOptions>, HostActivationCheck[], SupervisorPollingPolicy>? customRegistration)
     {
         this.builder = builder;
-        this.options = options;
         this.dataSource = dataSource;
         this.dataSourceFactory = dataSourceFactory;
         this.connectionString = connectionString;
         this.configureDataSource = configureDataSource;
         this.schemas = schemas;
+        this.customRegistration = customRegistration;
     }
 
     /// <summary>Retains a specific executable for already admitted runs. Supply its routes alongside the current routes.</summary>
@@ -227,29 +207,44 @@ public sealed class PostgresWorkflowBuilder
 
         services.AddBifrostInProcessWorker();
         HostActivationCheck[] roleChecks = [.. checks];
+        if (this.customRegistration is not null)
+        {
+            this.customRegistration(
+                services,
+                this.dataSource,
+                this.dataSourceFactory,
+                this.connectionString,
+                this.configureDataSource,
+                this.schemas,
+                ConfigureWorkflow,
+                roleChecks,
+                polling);
+            return workers;
+        }
+
         if (this.dataSource is { } callerDataSource)
         {
-            this.options.UseBifrostDurableWorkflow(_ => callerDataSource, this.schemas, ConfigureWorkflow, roleChecks);
+            services.AddBifrostDurableWorkflow(_ => callerDataSource, this.schemas, ConfigureWorkflow, roleChecks);
             DurableWorkflowRegistration.UseCallerDataSource(services, callerDataSource);
         }
         else if (this.dataSourceFactory is { } containerFactory)
         {
-            this.options.UseBifrostDurableWorkflow(containerFactory, this.schemas, ConfigureWorkflow, roleChecks);
+            services.AddBifrostDurableWorkflow(containerFactory, this.schemas, ConfigureWorkflow, roleChecks);
         }
         else
         {
             string connection = DurableWorkflowRegistration.SizeConnectionPool(this.connectionString!, Math.Min(128, polling.MaxOwned));
             if (this.configureDataSource is { } dataSourceCallback)
             {
-                this.options.UseBifrostDurableWorkflow(connection, dataSourceCallback, this.schemas, ConfigureWorkflow, roleChecks);
+                services.AddBifrostDurableWorkflow(connection, dataSourceCallback, this.schemas, ConfigureWorkflow, roleChecks);
             }
             else
             {
-                this.options.UseBifrostDurableWorkflow(connection, this.schemas, ConfigureWorkflow, roleChecks);
+                services.AddBifrostDurableWorkflow(connection, this.schemas, ConfigureWorkflow, roleChecks);
             }
         }
 
-        this.options.UseBifrostWorkflowSupervisor(polling);
+        services.AddBifrostWorkflowSupervisor(polling);
         return workers;
     }
 

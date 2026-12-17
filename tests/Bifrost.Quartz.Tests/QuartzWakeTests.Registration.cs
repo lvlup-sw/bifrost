@@ -18,8 +18,6 @@ using Bifrost.Execution.Scheduling;
 using Bifrost.Services;
 using Bifrost.Services.Scheduling;
 
-using Wolverine;
-
 namespace Bifrost.Quartz.Tests;
 
 public sealed partial class QuartzWakeTests
@@ -164,15 +162,14 @@ public sealed partial class QuartzWakeTests
         string suffix = Guid.NewGuid().ToString("N");
         string schema = "quartz_" + suffix;
         string service = "quartz-" + suffix;
-        var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
+        var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).ConfigureServices(services =>
         {
-            options.Discovery.DisableConventionalDiscovery();
-            options.UseBifrostWorkflowPostgresql(connectionString, new DurableWorkflowSchemas
+            services.AddBifrostWorkflowPostgresql(connectionString, new DurableWorkflowSchemas
             {
                 Documents = "qm_" + suffix + "_doc", Messages = "qm_" + suffix + "_msg", Queues = "qm_" + suffix + "_queue",
             });
-            options.Services.AddBifrostPostgresSchedules();
-            options.Services.AddBifrostQuartzWake(wake =>
+            services.AddBifrostPostgresSchedules();
+            services.AddBifrostQuartzWake(wake =>
             {
                 wake.Service = service;
                 wake.ConnectionString = connectionString;

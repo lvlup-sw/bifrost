@@ -8,6 +8,7 @@
     <PackageVersion Include="LevelUp.Bifrost" Version="4.0.1" />
     <PackageVersion Include="LevelUp.Bifrost.Aspire" Version="4.0.1" />
     <PackageVersion Include="LevelUp.Bifrost.Durable" Version="4.0.1" />
+    <PackageVersion Include="LevelUp.Bifrost.Durable.Wolverine" Version="4.0.1" />
     <PackageVersion Include="LevelUp.Bifrost.WorkerRunner.Docker" Version="4.0.1" />
     <PackageVersion Include="LevelUp.Bifrost.WorkerRunner.Hosting" Version="4.0.1" />
     <PackageVersion Include="LevelUp.Bifrost.WorkerRunner.Testing" Version="4.0.1" />
