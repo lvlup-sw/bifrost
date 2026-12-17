@@ -1,0 +1,2678 @@
+{
+  "id": "127",
+  "revision": "5fb7d930e6bbfca66e341f10d4feb0176e22a694",
+  "baseline": "a45368c4682d205726dcb38779f5c51992fe96ee",
+  "binaries": {
+    "A": {
+      "Bifrost.Contracts.dll": "40fde296cdbe088665ab3897b24f5467df00a3f0d01f2af0dab03d9dab68da34",
+      "Bifrost.dll": "eb70f2c7c08018924bc33a2dece553ee9b212dead85ebd7b517b052b775c865f",
+      "Bifrost.Durable.dll": "f3e628a4e07cedf0eab59932d87cf30795b767c13f162ba85e2287b1709a3e05",
+      "Bifrost.Schema.dll": "93b0e97409bc611717a55ef8ef3012d6c6756455c40acc32879e2864c4b6549e",
+      "BifrostBench.dll": "bf069948c01cf54f1049444696a8fdc42fa3d4568013e2a4e0093a82806d5700"
+    },
+    "B": {
+      "Bifrost.Contracts.dll": "5ed2177308bb71f1eb8acb7de539a97443c0b74b400edbc08748df3aefd44824",
+      "Bifrost.Schema.dll": "cbd6f9d6d89fff794ca7aaca1f58f7e967c76e8dadfa79efcab86b5d5f55c8ea",
+      "Bifrost.dll": "d70e94e40fd163464b62db0983321847f09eb100e550da3d4d3afad5316189ea",
+      "Bifrost.Durable.dll": "52beed16ca520cbee58d1b2eca3a4cfc228cf4b1b6393aa4e26a3b9adbf8d38f",
+      "BifrostBench.dll": "bf069948c01cf54f1049444696a8fdc42fa3d4568013e2a4e0093a82806d5700"
+    }
+  },
+  "store": "24,25",
+  "worker": "26,27",
+  "cpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           46 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              13th Gen Intel(R) Core(TM) i9-13900K\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      24\nSocket(s):                               1\nStepping:                                1\nMicrocode version:                       0x137\nCPU(s) scaling MHz:                      70%\nCPU max MHz:                             5800.0000\nCPU min MHz:                             800.0000\nBogoMIPS:                                5990.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf tsc_known_freq pni pclmulqdq dtes64 monitor ds_cpl vmx smx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb intel_pt sha_ni xsaveopt xsavec xgetbv1 xsaves split_lock_detect user_shstk avx_vnni dtherm ida arat pln pts hwp hwp_notify hwp_act_window hwp_epp hwp_pkg_req hfi vnmi umip pku ospke waitpkg gfni vaes vpclmulqdq rdpid movdiri movdir64b fsrm md_clear serialize pconfig arch_lbr ibt flush_l1d arch_capabilities\nVirtualization:                          VT-x\nL1d cache:                               896 KiB (24 instances)\nL1i cache:                               1.3 MiB (24 instances)\nL2 cache:                                32 MiB (12 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Not affected\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Mitigation; IBPB before exit to userspace\n",
+  "cells": [
+    {
+      "pairs": [
+        {
+          "order": "AB",
+          "A": {
+            "id": "127",
+            "screen": false,
+            "jobs": 10,
+            "batch": 1,
+            "interval": 60000,
+            "minutes": 10,
+            "phases": [
+              {
+                "idle": true,
+                "seconds": 600.0113368,
+                "sql": 2390,
+                "wal": 63891,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0193,
+                    "waiting": 0,
+                    "sql": 239,
+                    "wal": 6489
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0242,
+                    "waiting": 0,
+                    "sql": 476,
+                    "wal": 12861
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.137,
+                    "waiting": 0,
+                    "sql": 713,
+                    "wal": 19233
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1218,
+                    "waiting": 0,
+                    "sql": 950,
+                    "wal": 25605
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 3.3515,
+                    "waiting": 0,
+                    "sql": 1186,
+                    "wal": 31977
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.1293,
+                    "waiting": 0,
+                    "sql": 1423,
+                    "wal": 38349
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0271,
+                    "waiting": 0,
+                    "sql": 1668,
+                    "wal": 44775
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.0472,
+                    "waiting": 0,
+                    "sql": 1911,
+                    "wal": 51147
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.021,
+                    "waiting": 0,
+                    "sql": 2154,
+                    "wal": 57519
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 5.5205,
+                    "waiting": 0,
+                    "sql": 2390,
+                    "wal": 63891
+                  }
+                ],
+                "sqlPerMinute": 238.99548425999006,
+                "walPerMinute": 6388.97928236612,
+                "sqlPerJob": null,
+                "walPerJob": null,
+                "storeCpuNs": 1061718000,
+                "workerCpuNs": 1098227000
+              },
+              {
+                "idle": false,
+                "seconds": 600.0082958,
+                "sql": 2206,
+                "wal": 78852,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0356,
+                    "waiting": 0,
+                    "sql": 239,
+                    "wal": 14529
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.024,
+                    "waiting": 0,
+                    "sql": 486,
+                    "wal": 22391
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.0291,
+                    "waiting": 0,
+                    "sql": 731,
+                    "wal": 30199
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1265,
+                    "waiting": 0,
+                    "sql": 974,
+                    "wal": 38028
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 3.8955,
+                    "waiting": 0,
+                    "sql": 1214,
+                    "wal": 45890
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.1199,
+                    "waiting": 0,
+                    "sql": 1455,
+                    "wal": 53819
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0151,
+                    "waiting": 0,
+                    "sql": 1702,
+                    "wal": 61681
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.0129,
+                    "waiting": 0,
+                    "sql": 1947,
+                    "wal": 69554
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0273,
+                    "waiting": 0,
+                    "sql": 2194,
+                    "wal": 77416
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 0.2873,
+                    "waiting": 0,
+                    "sql": 2206,
+                    "wal": 78852
+                  }
+                ],
+                "sqlPerMinute": 220.5969499530376,
+                "walPerMinute": 7885.090978103773,
+                "sqlPerJob": 220.6,
+                "walPerJob": 7885.2,
+                "storeCpuNs": 1525719000,
+                "workerCpuNs": 1368438000
+              }
+            ],
+            "plan": "[\n  {\n    \"Plan\": {\n      \"Node Type\": \"Limit\",\n      \"Parallel Aware\": false,\n      \"Async Capable\": false,\n      \"Startup Cost\": 5.76,\n      \"Total Cost\": 5.76,\n      \"Plan Rows\": 1,\n      \"Plan Width\": 24,\n      \"Plans\": [\n        {\n          \"Node Type\": \"Sort\",\n          \"Parent Relationship\": \"Outer\",\n          \"Parallel Aware\": false,\n          \"Async Capable\": false,\n          \"Startup Cost\": 5.76,\n          \"Total Cost\": 5.76,\n          \"Plan Rows\": 1,\n          \"Plan Width\": 24,\n          \"Sort Key\": [\"\\\"position\\\"\"],\n          \"Plans\": [\n            {\n              \"Node Type\": \"Seq Scan\",\n              \"Parent Relationship\": \"Outer\",\n              \"Parallel Aware\": false,\n              \"Async Capable\": false,\n              \"Relation Name\": \"workflow_pending\",\n              \"Alias\": \"workflow_pending\",\n              \"Startup Cost\": 0.00,\n              \"Total Cost\": 5.75,\n              \"Plan Rows\": 1,\n              \"Plan Width\": 24,\n              \"Filter\": \"(pool = 'bench-pool'::text)\"\n            }\n          ]\n        }\n      ]\n    }\n  }\n]",
+            "pool": 16,
+            "workers": 8,
+            "seed": 140127,
+            "samples": "127-0-A.json.gz",
+            "settled": 10,
+            "p50": 21.3274,
+            "p95": 37.5605,
+            "p99": 37.5605,
+            "sha256": "3d29476e85f4cddf468201a07d07c04dd604e3a5803d916db76289eea3b896a1"
+          },
+          "B": {
+            "id": "127",
+            "screen": false,
+            "jobs": 10,
+            "batch": 1,
+            "interval": 60000,
+            "minutes": 10,
+            "phases": [
+              {
+                "idle": true,
+                "seconds": 600.012901,
+                "sql": 2394,
+                "wal": 63995,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0214,
+                    "waiting": 0,
+                    "sql": 239,
+                    "wal": 6485
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0253,
+                    "waiting": 0,
+                    "sql": 476,
+                    "wal": 12857
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.1191,
+                    "waiting": 0,
+                    "sql": 713,
+                    "wal": 19229
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1257,
+                    "waiting": 0,
+                    "sql": 952,
+                    "wal": 25655
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 3.6195,
+                    "waiting": 0,
+                    "sql": 1188,
+                    "wal": 32027
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.2444,
+                    "waiting": 0,
+                    "sql": 1425,
+                    "wal": 38399
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.018,
+                    "waiting": 0,
+                    "sql": 1670,
+                    "wal": 44825
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.156,
+                    "waiting": 0,
+                    "sql": 1913,
+                    "wal": 51197
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0139,
+                    "waiting": 0,
+                    "sql": 2156,
+                    "wal": 57569
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 6.5743,
+                    "waiting": 0,
+                    "sql": 2394,
+                    "wal": 63995
+                  }
+                ],
+                "sqlPerMinute": 239.3948526116774,
+                "walPerMinute": 6399.36240304273,
+                "sqlPerJob": null,
+                "walPerJob": null,
+                "storeCpuNs": 1079251000,
+                "workerCpuNs": 1245485000
+              },
+              {
+                "idle": false,
+                "seconds": 600.0048452,
+                "sql": 2216,
+                "wal": 79186,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0301,
+                    "waiting": 0,
+                    "sql": 241,
+                    "wal": 14638
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0169,
+                    "waiting": 0,
+                    "sql": 488,
+                    "wal": 22501
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.0331,
+                    "waiting": 0,
+                    "sql": 735,
+                    "wal": 30364
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1356,
+                    "waiting": 0,
+                    "sql": 982,
+                    "wal": 38302
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 6.4689,
+                    "waiting": 0,
+                    "sql": 1222,
+                    "wal": 46165
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.3889,
+                    "waiting": 0,
+                    "sql": 1463,
+                    "wal": 54095
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0233,
+                    "waiting": 0,
+                    "sql": 1710,
+                    "wal": 61958
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.3115,
+                    "waiting": 0,
+                    "sql": 1957,
+                    "wal": 69886
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0099,
+                    "waiting": 0,
+                    "sql": 2204,
+                    "wal": 77749
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 0.2207,
+                    "waiting": 0,
+                    "sql": 2216,
+                    "wal": 79186
+                  }
+                ],
+                "sqlPerMinute": 221.598210520584,
+                "walPerMinute": 7918.536055181843,
+                "sqlPerJob": 221.6,
+                "walPerJob": 7918.6,
+                "storeCpuNs": 1407744000,
+                "workerCpuNs": 1323520000
+              }
+            ],
+            "plan": "[\n  {\n    \"Plan\": {\n      \"Node Type\": \"Limit\",\n      \"Parallel Aware\": false,\n      \"Async Capable\": false,\n      \"Startup Cost\": 5.76,\n      \"Total Cost\": 5.76,\n      \"Plan Rows\": 1,\n      \"Plan Width\": 24,\n      \"Plans\": [\n        {\n          \"Node Type\": \"Sort\",\n          \"Parent Relationship\": \"Outer\",\n          \"Parallel Aware\": false,\n          \"Async Capable\": false,\n          \"Startup Cost\": 5.76,\n          \"Total Cost\": 5.76,\n          \"Plan Rows\": 1,\n          \"Plan Width\": 24,\n          \"Sort Key\": [\"\\\"position\\\"\"],\n          \"Plans\": [\n            {\n              \"Node Type\": \"Seq Scan\",\n              \"Parent Relationship\": \"Outer\",\n              \"Parallel Aware\": false,\n              \"Async Capable\": false,\n              \"Relation Name\": \"workflow_pending\",\n              \"Alias\": \"workflow_pending\",\n              \"Startup Cost\": 0.00,\n              \"Total Cost\": 5.75,\n              \"Plan Rows\": 1,\n              \"Plan Width\": 24,\n              \"Filter\": \"(pool = 'bench-pool'::text)\"\n            }\n          ]\n        }\n      ]\n    }\n  }\n]",
+            "pool": 16,
+            "workers": 8,
+            "seed": 140127,
+            "samples": "127-0-B.json.gz",
+            "settled": 10,
+            "p50": 21.4805,
+            "p95": 37.2985,
+            "p99": 37.2985,
+            "sha256": "7a1829f875105a729cf49109fcaab9ee7fbed5eed30a58964db925e7e43f775f"
+          }
+        },
+        {
+          "order": "BA",
+          "B": {
+            "id": "127",
+            "screen": false,
+            "jobs": 10,
+            "batch": 1,
+            "interval": 60000,
+            "minutes": 10,
+            "phases": [
+              {
+                "idle": true,
+                "seconds": 600.0132316,
+                "sql": 2388,
+                "wal": 63833,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0296,
+                    "waiting": 0,
+                    "sql": 237,
+                    "wal": 6431
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0285,
+                    "waiting": 0,
+                    "sql": 474,
+                    "wal": 12803
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.2001,
+                    "waiting": 0,
+                    "sql": 713,
+                    "wal": 19229
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.5274,
+                    "waiting": 0,
+                    "sql": 950,
+                    "wal": 25601
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 7.9908,
+                    "waiting": 0,
+                    "sql": 1186,
+                    "wal": 31973
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.3455,
+                    "waiting": 0,
+                    "sql": 1423,
+                    "wal": 38345
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0326,
+                    "waiting": 0,
+                    "sql": 1668,
+                    "wal": 44771
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.3943,
+                    "waiting": 0,
+                    "sql": 1911,
+                    "wal": 51143
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0388,
+                    "waiting": 0,
+                    "sql": 2154,
+                    "wal": 57515
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 7.915,
+                    "waiting": 0,
+                    "sql": 2388,
+                    "wal": 63833
+                  }
+                ],
+                "sqlPerMinute": 238.79473393933065,
+                "walPerMinute": 6383.159234317125,
+                "sqlPerJob": null,
+                "walPerJob": null,
+                "storeCpuNs": 1700911000,
+                "workerCpuNs": 1742007000
+              },
+              {
+                "idle": false,
+                "seconds": 600.0071519,
+                "sql": 2214,
+                "wal": 79080,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.013,
+                    "waiting": 0,
+                    "sql": 241,
+                    "wal": 14586
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0124,
+                    "waiting": 0,
+                    "sql": 488,
+                    "wal": 22449
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.0185,
+                    "waiting": 0,
+                    "sql": 735,
+                    "wal": 30312
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1067,
+                    "waiting": 0,
+                    "sql": 980,
+                    "wal": 38196
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 3.6717,
+                    "waiting": 0,
+                    "sql": 1220,
+                    "wal": 46059
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.0083,
+                    "waiting": 0,
+                    "sql": 1461,
+                    "wal": 53989
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0098,
+                    "waiting": 0,
+                    "sql": 1708,
+                    "wal": 61852
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.1232,
+                    "waiting": 0,
+                    "sql": 1955,
+                    "wal": 69780
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0452,
+                    "waiting": 0,
+                    "sql": 2202,
+                    "wal": 77643
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 0.0151,
+                    "waiting": 0,
+                    "sql": 2214,
+                    "wal": 79080
+                  }
+                ],
+                "sqlPerMinute": 221.39736098035667,
+                "walPerMinute": 7907.905739081573,
+                "sqlPerJob": 221.4,
+                "walPerJob": 7908,
+                "storeCpuNs": 1831999000,
+                "workerCpuNs": 1348125000
+              }
+            ],
+            "plan": "[\n  {\n    \"Plan\": {\n      \"Node Type\": \"Limit\",\n      \"Parallel Aware\": false,\n      \"Async Capable\": false,\n      \"Startup Cost\": 5.76,\n      \"Total Cost\": 5.76,\n      \"Plan Rows\": 1,\n      \"Plan Width\": 24,\n      \"Plans\": [\n        {\n          \"Node Type\": \"Sort\",\n          \"Parent Relationship\": \"Outer\",\n          \"Parallel Aware\": false,\n          \"Async Capable\": false,\n          \"Startup Cost\": 5.76,\n          \"Total Cost\": 5.76,\n          \"Plan Rows\": 1,\n          \"Plan Width\": 24,\n          \"Sort Key\": [\"\\\"position\\\"\"],\n          \"Plans\": [\n            {\n              \"Node Type\": \"Seq Scan\",\n              \"Parent Relationship\": \"Outer\",\n              \"Parallel Aware\": false,\n              \"Async Capable\": false,\n              \"Relation Name\": \"workflow_pending\",\n              \"Alias\": \"workflow_pending\",\n              \"Startup Cost\": 0.00,\n              \"Total Cost\": 5.75,\n              \"Plan Rows\": 1,\n              \"Plan Width\": 24,\n              \"Filter\": \"(pool = 'bench-pool'::text)\"\n            }\n          ]\n        }\n      ]\n    }\n  }\n]",
+            "pool": 16,
+            "workers": 8,
+            "seed": 140127,
+            "samples": "127-1-B.json.gz",
+            "settled": 10,
+            "p50": 19.3919,
+            "p95": 31.1526,
+            "p99": 31.1526,
+            "sha256": "97fe829c7cb8c7e9297ebc780c297613212a736eb1cf7ca78a97c3c0cc9c41be"
+          },
+          "A": {
+            "id": "127",
+            "screen": false,
+            "jobs": 10,
+            "batch": 1,
+            "interval": 60000,
+            "minutes": 10,
+            "phases": [
+              {
+                "idle": true,
+                "seconds": 600.0345934,
+                "sql": 2376,
+                "wal": 63450,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0384,
+                    "waiting": 0,
+                    "sql": 237,
+                    "wal": 6372
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0263,
+                    "waiting": 0,
+                    "sql": 472,
+                    "wal": 12690
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.3213,
+                    "waiting": 0,
+                    "sql": 709,
+                    "wal": 19062
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1621,
+                    "waiting": 0,
+                    "sql": 946,
+                    "wal": 25434
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 3.8837,
+                    "waiting": 0,
+                    "sql": 1180,
+                    "wal": 31752
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.1217,
+                    "waiting": 0,
+                    "sql": 1417,
+                    "wal": 38124
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0328,
+                    "waiting": 0,
+                    "sql": 1660,
+                    "wal": 44496
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.1364,
+                    "waiting": 0,
+                    "sql": 1905,
+                    "wal": 50922
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0554,
+                    "waiting": 0,
+                    "sql": 2140,
+                    "wal": 57078
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 14.3573,
+                    "waiting": 0,
+                    "sql": 2376,
+                    "wal": 63450
+                  }
+                ],
+                "sqlPerMinute": 237.5863018033787,
+                "walPerMinute": 6344.634195885681,
+                "sqlPerJob": null,
+                "walPerJob": null,
+                "storeCpuNs": 1692698000,
+                "workerCpuNs": 1754719000
+              },
+              {
+                "idle": false,
+                "seconds": 600.0065471,
+                "sql": 2204,
+                "wal": 78909,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0608,
+                    "waiting": 0,
+                    "sql": 239,
+                    "wal": 14640
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0379,
+                    "waiting": 0,
+                    "sql": 484,
+                    "wal": 22448
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.0461,
+                    "waiting": 0,
+                    "sql": 729,
+                    "wal": 30256
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.3182,
+                    "waiting": 0,
+                    "sql": 974,
+                    "wal": 38139
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 11.8291,
+                    "waiting": 0,
+                    "sql": 1212,
+                    "wal": 45947
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.631,
+                    "waiting": 0,
+                    "sql": 1451,
+                    "wal": 53822
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0115,
+                    "waiting": 0,
+                    "sql": 1698,
+                    "wal": 61684
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.2705,
+                    "waiting": 0,
+                    "sql": 1945,
+                    "wal": 69611
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0114,
+                    "waiting": 0,
+                    "sql": 2192,
+                    "wal": 77473
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 0.1693,
+                    "waiting": 0,
+                    "sql": 2204,
+                    "wal": 78909
+                  }
+                ],
+                "sqlPerMinute": 220.39759505817565,
+                "walPerMinute": 7890.8138967538935,
+                "sqlPerJob": 220.4,
+                "walPerJob": 7890.9,
+                "storeCpuNs": 2067626000,
+                "workerCpuNs": 1840327000
+              }
+            ],
+            "plan": "[\n  {\n    \"Plan\": {\n      \"Node Type\": \"Limit\",\n      \"Parallel Aware\": false,\n      \"Async Capable\": false,\n      \"Startup Cost\": 5.76,\n      \"Total Cost\": 5.76,\n      \"Plan Rows\": 1,\n      \"Plan Width\": 24,\n      \"Plans\": [\n        {\n          \"Node Type\": \"Sort\",\n          \"Parent Relationship\": \"Outer\",\n          \"Parallel Aware\": false,\n          \"Async Capable\": false,\n          \"Startup Cost\": 5.76,\n          \"Total Cost\": 5.76,\n          \"Plan Rows\": 1,\n          \"Plan Width\": 24,\n          \"Sort Key\": [\"\\\"position\\\"\"],\n          \"Plans\": [\n            {\n              \"Node Type\": \"Seq Scan\",\n              \"Parent Relationship\": \"Outer\",\n              \"Parallel Aware\": false,\n              \"Async Capable\": false,\n              \"Relation Name\": \"workflow_pending\",\n              \"Alias\": \"workflow_pending\",\n              \"Startup Cost\": 0.00,\n              \"Total Cost\": 5.75,\n              \"Plan Rows\": 1,\n              \"Plan Width\": 24,\n              \"Filter\": \"(pool = 'bench-pool'::text)\"\n            }\n          ]\n        }\n      ]\n    }\n  }\n]",
+            "pool": 16,
+            "workers": 8,
+            "seed": 140127,
+            "samples": "127-1-A.json.gz",
+            "settled": 10,
+            "p50": 26.0309,
+            "p95": 45.2594,
+            "p99": 45.2594,
+            "sha256": "1c6086071a62615246bc436fd4e040865baa124160a2044b79730385da1f5ac1"
+          }
+        },
+        {
+          "order": "AB",
+          "A": {
+            "id": "127",
+            "screen": false,
+            "jobs": 10,
+            "batch": 1,
+            "interval": 60000,
+            "minutes": 10,
+            "phases": [
+              {
+                "idle": true,
+                "seconds": 600.0064026,
+                "sql": 2388,
+                "wal": 63774,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0251,
+                    "waiting": 0,
+                    "sql": 237,
+                    "wal": 6372
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.071,
+                    "waiting": 0,
+                    "sql": 474,
+                    "wal": 12744
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.1333,
+                    "waiting": 0,
+                    "sql": 711,
+                    "wal": 19116
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1156,
+                    "waiting": 0,
+                    "sql": 948,
+                    "wal": 25488
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 3.6996,
+                    "waiting": 0,
+                    "sql": 1184,
+                    "wal": 31860
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.3517,
+                    "waiting": 0,
+                    "sql": 1421,
+                    "wal": 38232
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0203,
+                    "waiting": 0,
+                    "sql": 1664,
+                    "wal": 44604
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.1196,
+                    "waiting": 0,
+                    "sql": 1907,
+                    "wal": 50976
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0408,
+                    "waiting": 0,
+                    "sql": 2150,
+                    "wal": 57348
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 3.5363,
+                    "waiting": 0,
+                    "sql": 2388,
+                    "wal": 63774
+                  }
+                ],
+                "sqlPerMinute": 238.7974517923919,
+                "walPerMinute": 6377.3319474907885,
+                "sqlPerJob": null,
+                "walPerJob": null,
+                "storeCpuNs": 1484478000,
+                "workerCpuNs": 1543028000
+              },
+              {
+                "idle": false,
+                "seconds": 600.0031534,
+                "sql": 2216,
+                "wal": 79181,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0122,
+                    "waiting": 0,
+                    "sql": 241,
+                    "wal": 14642
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0142,
+                    "waiting": 0,
+                    "sql": 488,
+                    "wal": 22504
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.0109,
+                    "waiting": 0,
+                    "sql": 735,
+                    "wal": 30366
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1333,
+                    "waiting": 0,
+                    "sql": 982,
+                    "wal": 38303
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 4.2169,
+                    "waiting": 0,
+                    "sql": 1222,
+                    "wal": 46165
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.0093,
+                    "waiting": 0,
+                    "sql": 1463,
+                    "wal": 54094
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0117,
+                    "waiting": 0,
+                    "sql": 1710,
+                    "wal": 61956
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.1352,
+                    "waiting": 0,
+                    "sql": 1957,
+                    "wal": 69883
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0116,
+                    "waiting": 0,
+                    "sql": 2204,
+                    "wal": 77745
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 0.1512,
+                    "waiting": 0,
+                    "sql": 2216,
+                    "wal": 79181
+                  }
+                ],
+                "sqlPerMinute": 221.59883535038767,
+                "walPerMinute": 7918.05838532448,
+                "sqlPerJob": 221.6,
+                "walPerJob": 7918.1,
+                "storeCpuNs": 967502000,
+                "workerCpuNs": 856777000
+              }
+            ],
+            "plan": "[\n  {\n    \"Plan\": {\n      \"Node Type\": \"Limit\",\n      \"Parallel Aware\": false,\n      \"Async Capable\": false,\n      \"Startup Cost\": 5.76,\n      \"Total Cost\": 5.76,\n      \"Plan Rows\": 1,\n      \"Plan Width\": 24,\n      \"Plans\": [\n        {\n          \"Node Type\": \"Sort\",\n          \"Parent Relationship\": \"Outer\",\n          \"Parallel Aware\": false,\n          \"Async Capable\": false,\n          \"Startup Cost\": 5.76,\n          \"Total Cost\": 5.76,\n          \"Plan Rows\": 1,\n          \"Plan Width\": 24,\n          \"Sort Key\": [\"\\\"position\\\"\"],\n          \"Plans\": [\n            {\n              \"Node Type\": \"Seq Scan\",\n              \"Parent Relationship\": \"Outer\",\n              \"Parallel Aware\": false,\n              \"Async Capable\": false,\n              \"Relation Name\": \"workflow_pending\",\n              \"Alias\": \"workflow_pending\",\n              \"Startup Cost\": 0.00,\n              \"Total Cost\": 5.75,\n              \"Plan Rows\": 1,\n              \"Plan Width\": 24,\n              \"Filter\": \"(pool = 'bench-pool'::text)\"\n            }\n          ]\n        }\n      ]\n    }\n  }\n]",
+            "pool": 16,
+            "workers": 8,
+            "seed": 140127,
+            "samples": "127-2-A.json.gz",
+            "settled": 10,
+            "p50": 17.0555,
+            "p95": 28.8809,
+            "p99": 28.8809,
+            "sha256": "4d515c17820237a5e02f2b22e59c920b114fc505736e0145508ba69200f6ad2f"
+          },
+          "B": {
+            "id": "127",
+            "screen": false,
+            "jobs": 10,
+            "batch": 1,
+            "interval": 60000,
+            "minutes": 10,
+            "phases": [
+              {
+                "idle": true,
+                "seconds": 600.0081416,
+                "sql": 2394,
+                "wal": 63995,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0218,
+                    "waiting": 0,
+                    "sql": 239,
+                    "wal": 6485
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0306,
+                    "waiting": 0,
+                    "sql": 476,
+                    "wal": 12857
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.1436,
+                    "waiting": 0,
+                    "sql": 713,
+                    "wal": 19229
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1532,
+                    "waiting": 0,
+                    "sql": 952,
+                    "wal": 25655
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 3.7819,
+                    "waiting": 0,
+                    "sql": 1188,
+                    "wal": 32027
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.2663,
+                    "waiting": 0,
+                    "sql": 1425,
+                    "wal": 38399
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0206,
+                    "waiting": 0,
+                    "sql": 1670,
+                    "wal": 44825
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.1946,
+                    "waiting": 0,
+                    "sql": 1913,
+                    "wal": 51197
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0237,
+                    "waiting": 0,
+                    "sql": 2158,
+                    "wal": 57623
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 4.2707,
+                    "waiting": 0,
+                    "sql": 2394,
+                    "wal": 63995
+                  }
+                ],
+                "sqlPerMinute": 239.39675154567934,
+                "walPerMinute": 6399.413164229636,
+                "sqlPerJob": null,
+                "walPerJob": null,
+                "storeCpuNs": 1012491000,
+                "workerCpuNs": 1001701000
+              },
+              {
+                "idle": false,
+                "seconds": 600.0059394,
+                "sql": 2214,
+                "wal": 79079,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0136,
+                    "waiting": 0,
+                    "sql": 241,
+                    "wal": 14586
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0138,
+                    "waiting": 0,
+                    "sql": 488,
+                    "wal": 22449
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.0142,
+                    "waiting": 0,
+                    "sql": 735,
+                    "wal": 30311
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1281,
+                    "waiting": 0,
+                    "sql": 982,
+                    "wal": 38249
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 4.0255,
+                    "waiting": 0,
+                    "sql": 1220,
+                    "wal": 46058
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.2186,
+                    "waiting": 0,
+                    "sql": 1461,
+                    "wal": 53988
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.009,
+                    "waiting": 0,
+                    "sql": 1708,
+                    "wal": 61851
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.1248,
+                    "waiting": 0,
+                    "sql": 1955,
+                    "wal": 69779
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0115,
+                    "waiting": 0,
+                    "sql": 2202,
+                    "wal": 77642
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 0.1075,
+                    "waiting": 0,
+                    "sql": 2214,
+                    "wal": 79079
+                  }
+                ],
+                "sqlPerMinute": 221.39780838309483,
+                "walPerMinute": 7907.821720472789,
+                "sqlPerJob": 221.4,
+                "walPerJob": 7907.9,
+                "storeCpuNs": 938769000,
+                "workerCpuNs": 800307000
+              }
+            ],
+            "plan": "[\n  {\n    \"Plan\": {\n      \"Node Type\": \"Limit\",\n      \"Parallel Aware\": false,\n      \"Async Capable\": false,\n      \"Startup Cost\": 5.76,\n      \"Total Cost\": 5.76,\n      \"Plan Rows\": 1,\n      \"Plan Width\": 24,\n      \"Plans\": [\n        {\n          \"Node Type\": \"Sort\",\n          \"Parent Relationship\": \"Outer\",\n          \"Parallel Aware\": false,\n          \"Async Capable\": false,\n          \"Startup Cost\": 5.76,\n          \"Total Cost\": 5.76,\n          \"Plan Rows\": 1,\n          \"Plan Width\": 24,\n          \"Sort Key\": [\"\\\"position\\\"\"],\n          \"Plans\": [\n            {\n              \"Node Type\": \"Seq Scan\",\n              \"Parent Relationship\": \"Outer\",\n              \"Parallel Aware\": false,\n              \"Async Capable\": false,\n              \"Relation Name\": \"workflow_pending\",\n              \"Alias\": \"workflow_pending\",\n              \"Startup Cost\": 0.00,\n              \"Total Cost\": 5.75,\n              \"Plan Rows\": 1,\n              \"Plan Width\": 24,\n              \"Filter\": \"(pool = 'bench-pool'::text)\"\n            }\n          ]\n        }\n      ]\n    }\n  }\n]",
+            "pool": 16,
+            "workers": 8,
+            "seed": 140127,
+            "samples": "127-2-B.json.gz",
+            "settled": 10,
+            "p50": 16.687,
+            "p95": 29.0114,
+            "p99": 29.0114,
+            "sha256": "abab569f2fb958448e1a080fb34cc2815d2955d4035600425278bf204cdb144f"
+          }
+        },
+        {
+          "order": "BA",
+          "B": {
+            "id": "127",
+            "screen": false,
+            "jobs": 10,
+            "batch": 1,
+            "interval": 60000,
+            "minutes": 10,
+            "phases": [
+              {
+                "idle": true,
+                "seconds": 600.0079038,
+                "sql": 2392,
+                "wal": 63941,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0212,
+                    "waiting": 0,
+                    "sql": 239,
+                    "wal": 6485
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0262,
+                    "waiting": 0,
+                    "sql": 476,
+                    "wal": 12857
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.2663,
+                    "waiting": 0,
+                    "sql": 715,
+                    "wal": 19283
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1393,
+                    "waiting": 0,
+                    "sql": 952,
+                    "wal": 25655
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 6.4164,
+                    "waiting": 0,
+                    "sql": 1188,
+                    "wal": 32027
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.1428,
+                    "waiting": 0,
+                    "sql": 1427,
+                    "wal": 38453
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0206,
+                    "waiting": 0,
+                    "sql": 1670,
+                    "wal": 44825
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.1529,
+                    "waiting": 0,
+                    "sql": 1915,
+                    "wal": 51251
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0222,
+                    "waiting": 0,
+                    "sql": 2158,
+                    "wal": 57623
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 4.101,
+                    "waiting": 0,
+                    "sql": 2392,
+                    "wal": 63941
+                  }
+                ],
+                "sqlPerMinute": 239.19684905990732,
+                "walPerMinute": 6394.01577163024,
+                "sqlPerJob": null,
+                "walPerJob": null,
+                "storeCpuNs": 1041644000,
+                "workerCpuNs": 1007380000
+              },
+              {
+                "idle": false,
+                "seconds": 600.0048631,
+                "sql": 2208,
+                "wal": 78918,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0175,
+                    "waiting": 0,
+                    "sql": 239,
+                    "wal": 14532
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0107,
+                    "waiting": 0,
+                    "sql": 486,
+                    "wal": 22395
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.0145,
+                    "waiting": 0,
+                    "sql": 731,
+                    "wal": 30204
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1096,
+                    "waiting": 0,
+                    "sql": 976,
+                    "wal": 38088
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 6.4508,
+                    "waiting": 0,
+                    "sql": 1216,
+                    "wal": 45951
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.0309,
+                    "waiting": 0,
+                    "sql": 1457,
+                    "wal": 53881
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.027,
+                    "waiting": 0,
+                    "sql": 1704,
+                    "wal": 61744
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.2477,
+                    "waiting": 0,
+                    "sql": 1949,
+                    "wal": 69618
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0109,
+                    "waiting": 0,
+                    "sql": 2196,
+                    "wal": 77481
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 0.1327,
+                    "waiting": 0,
+                    "sql": 2208,
+                    "wal": 78918
+                  }
+                ],
+                "sqlPerMinute": 220.79821039370506,
+                "walPerMinute": 7891.736036164138,
+                "sqlPerJob": 220.8,
+                "walPerJob": 7891.8,
+                "storeCpuNs": 1481745000,
+                "workerCpuNs": 1369396000
+              }
+            ],
+            "plan": "[\n  {\n    \"Plan\": {\n      \"Node Type\": \"Limit\",\n      \"Parallel Aware\": false,\n      \"Async Capable\": false,\n      \"Startup Cost\": 5.76,\n      \"Total Cost\": 5.76,\n      \"Plan Rows\": 1,\n      \"Plan Width\": 24,\n      \"Plans\": [\n        {\n          \"Node Type\": \"Sort\",\n          \"Parent Relationship\": \"Outer\",\n          \"Parallel Aware\": false,\n          \"Async Capable\": false,\n          \"Startup Cost\": 5.76,\n          \"Total Cost\": 5.76,\n          \"Plan Rows\": 1,\n          \"Plan Width\": 24,\n          \"Sort Key\": [\"\\\"position\\\"\"],\n          \"Plans\": [\n            {\n              \"Node Type\": \"Seq Scan\",\n              \"Parent Relationship\": \"Outer\",\n              \"Parallel Aware\": false,\n              \"Async Capable\": false,\n              \"Relation Name\": \"workflow_pending\",\n              \"Alias\": \"workflow_pending\",\n              \"Startup Cost\": 0.00,\n              \"Total Cost\": 5.75,\n              \"Plan Rows\": 1,\n              \"Plan Width\": 24,\n              \"Filter\": \"(pool = 'bench-pool'::text)\"\n            }\n          ]\n        }\n      ]\n    }\n  }\n]",
+            "pool": 16,
+            "workers": 8,
+            "seed": 140127,
+            "samples": "127-3-B.json.gz",
+            "settled": 10,
+            "p50": 20.683,
+            "p95": 63.5899,
+            "p99": 63.5899,
+            "sha256": "84dcf9828de33b6cfffffd8cdd6e3d8c8027ee6f1b99363a11574447fd4ddb4f"
+          },
+          "A": {
+            "id": "127",
+            "screen": false,
+            "jobs": 10,
+            "batch": 1,
+            "interval": 60000,
+            "minutes": 10,
+            "phases": [
+              {
+                "idle": true,
+                "seconds": 600.0123896,
+                "sql": 2388,
+                "wal": 63942,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0225,
+                    "waiting": 0,
+                    "sql": 237,
+                    "wal": 6540
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0359,
+                    "waiting": 0,
+                    "sql": 474,
+                    "wal": 12912
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.1219,
+                    "waiting": 0,
+                    "sql": 711,
+                    "wal": 19284
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.3053,
+                    "waiting": 0,
+                    "sql": 948,
+                    "wal": 25656
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 3.3296,
+                    "waiting": 0,
+                    "sql": 1186,
+                    "wal": 32082
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.3703,
+                    "waiting": 0,
+                    "sql": 1423,
+                    "wal": 38454
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0202,
+                    "waiting": 0,
+                    "sql": 1666,
+                    "wal": 44826
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.1381,
+                    "waiting": 0,
+                    "sql": 1909,
+                    "wal": 51198
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0188,
+                    "waiting": 0,
+                    "sql": 2152,
+                    "wal": 57570
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 6.7878,
+                    "waiting": 0,
+                    "sql": 2388,
+                    "wal": 63942
+                  }
+                ],
+                "sqlPerMinute": 238.795069041021,
+                "walPerMinute": 6394.0679667591985,
+                "sqlPerJob": null,
+                "walPerJob": null,
+                "storeCpuNs": 1148431000,
+                "workerCpuNs": 1322234000
+              },
+              {
+                "idle": false,
+                "seconds": 600.0028549,
+                "sql": 2210,
+                "wal": 78873,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0147,
+                    "waiting": 0,
+                    "sql": 241,
+                    "wal": 14496
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0124,
+                    "waiting": 0,
+                    "sql": 486,
+                    "wal": 22304
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.0132,
+                    "waiting": 0,
+                    "sql": 731,
+                    "wal": 30112
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1969,
+                    "waiting": 0,
+                    "sql": 976,
+                    "wal": 37995
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 7.8714,
+                    "waiting": 0,
+                    "sql": 1216,
+                    "wal": 45857
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.1898,
+                    "waiting": 0,
+                    "sql": 1457,
+                    "wal": 53786
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0077,
+                    "waiting": 0,
+                    "sql": 1704,
+                    "wal": 61648
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.123,
+                    "waiting": 0,
+                    "sql": 1951,
+                    "wal": 69575
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0085,
+                    "waiting": 0,
+                    "sql": 2198,
+                    "wal": 77437
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 0.1301,
+                    "waiting": 0,
+                    "sql": 2210,
+                    "wal": 78873
+                  }
+                ],
+                "sqlPerMinute": 220.99894845017013,
+                "walPerMinute": 7887.262471090619,
+                "sqlPerJob": 221,
+                "walPerJob": 7887.3,
+                "storeCpuNs": 782668000,
+                "workerCpuNs": 764551000
+              }
+            ],
+            "plan": "[\n  {\n    \"Plan\": {\n      \"Node Type\": \"Limit\",\n      \"Parallel Aware\": false,\n      \"Async Capable\": false,\n      \"Startup Cost\": 4.01,\n      \"Total Cost\": 4.01,\n      \"Plan Rows\": 1,\n      \"Plan Width\": 24,\n      \"Plans\": [\n        {\n          \"Node Type\": \"Sort\",\n          \"Parent Relationship\": \"Outer\",\n          \"Parallel Aware\": false,\n          \"Async Capable\": false,\n          \"Startup Cost\": 4.01,\n          \"Total Cost\": 4.01,\n          \"Plan Rows\": 1,\n          \"Plan Width\": 24,\n          \"Sort Key\": [\"\\\"position\\\"\"],\n          \"Plans\": [\n            {\n              \"Node Type\": \"Seq Scan\",\n              \"Parent Relationship\": \"Outer\",\n              \"Parallel Aware\": false,\n              \"Async Capable\": false,\n              \"Relation Name\": \"workflow_pending\",\n              \"Alias\": \"workflow_pending\",\n              \"Startup Cost\": 0.00,\n              \"Total Cost\": 4.00,\n              \"Plan Rows\": 1,\n              \"Plan Width\": 24,\n              \"Filter\": \"(pool = 'bench-pool'::text)\"\n            }\n          ]\n        }\n      ]\n    }\n  }\n]",
+            "pool": 16,
+            "workers": 8,
+            "seed": 140127,
+            "samples": "127-3-A.json.gz",
+            "settled": 10,
+            "p50": 18.5098,
+            "p95": 41.2244,
+            "p99": 41.2244,
+            "sha256": "e65f4628da7fcfd35d28a06e6a3eab59e341274759713269f943e61bd5bdc321"
+          }
+        },
+        {
+          "order": "AB",
+          "A": {
+            "id": "127",
+            "screen": false,
+            "jobs": 10,
+            "batch": 1,
+            "interval": 60000,
+            "minutes": 10,
+            "phases": [
+              {
+                "idle": true,
+                "seconds": 600.0105563,
+                "sql": 2384,
+                "wal": 63666,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0257,
+                    "waiting": 0,
+                    "sql": 237,
+                    "wal": 6372
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0309,
+                    "waiting": 0,
+                    "sql": 474,
+                    "wal": 12744
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.2102,
+                    "waiting": 0,
+                    "sql": 711,
+                    "wal": 19116
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.0242,
+                    "waiting": 0,
+                    "sql": 948,
+                    "wal": 25488
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 6.7174,
+                    "waiting": 0,
+                    "sql": 1182,
+                    "wal": 31806
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.2116,
+                    "waiting": 0,
+                    "sql": 1417,
+                    "wal": 38124
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0204,
+                    "waiting": 0,
+                    "sql": 1660,
+                    "wal": 44496
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.3946,
+                    "waiting": 0,
+                    "sql": 1903,
+                    "wal": 50868
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0252,
+                    "waiting": 0,
+                    "sql": 2146,
+                    "wal": 57240
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 5.4213,
+                    "waiting": 0,
+                    "sql": 2384,
+                    "wal": 63666
+                  }
+                ],
+                "sqlPerMinute": 238.3958057039271,
+                "walPerMinute": 6366.487989071402,
+                "sqlPerJob": null,
+                "walPerJob": null,
+                "storeCpuNs": 1485692000,
+                "workerCpuNs": 1459616000
+              },
+              {
+                "idle": false,
+                "seconds": 600.0047732,
+                "sql": 2210,
+                "wal": 79019,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0148,
+                    "waiting": 0,
+                    "sql": 241,
+                    "wal": 14642
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0187,
+                    "waiting": 0,
+                    "sql": 488,
+                    "wal": 22504
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.0173,
+                    "waiting": 0,
+                    "sql": 731,
+                    "wal": 30258
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1825,
+                    "waiting": 0,
+                    "sql": 978,
+                    "wal": 38195
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 4.7435,
+                    "waiting": 0,
+                    "sql": 1218,
+                    "wal": 46057
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.0181,
+                    "waiting": 0,
+                    "sql": 1459,
+                    "wal": 53986
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0086,
+                    "waiting": 0,
+                    "sql": 1706,
+                    "wal": 61848
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.2534,
+                    "waiting": 0,
+                    "sql": 1953,
+                    "wal": 69775
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0153,
+                    "waiting": 0,
+                    "sql": 2198,
+                    "wal": 77583
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 0.1775,
+                    "waiting": 0,
+                    "sql": 2210,
+                    "wal": 79019
+                  }
+                ],
+                "sqlPerMinute": 220.99824188531971,
+                "walPerMinute": 7901.837138251619,
+                "sqlPerJob": 221,
+                "walPerJob": 7901.9,
+                "storeCpuNs": 1614261000,
+                "workerCpuNs": 1088857000
+              }
+            ],
+            "plan": "[\n  {\n    \"Plan\": {\n      \"Node Type\": \"Limit\",\n      \"Parallel Aware\": false,\n      \"Async Capable\": false,\n      \"Startup Cost\": 5.76,\n      \"Total Cost\": 5.76,\n      \"Plan Rows\": 1,\n      \"Plan Width\": 24,\n      \"Plans\": [\n        {\n          \"Node Type\": \"Sort\",\n          \"Parent Relationship\": \"Outer\",\n          \"Parallel Aware\": false,\n          \"Async Capable\": false,\n          \"Startup Cost\": 5.76,\n          \"Total Cost\": 5.76,\n          \"Plan Rows\": 1,\n          \"Plan Width\": 24,\n          \"Sort Key\": [\"\\\"position\\\"\"],\n          \"Plans\": [\n            {\n              \"Node Type\": \"Seq Scan\",\n              \"Parent Relationship\": \"Outer\",\n              \"Parallel Aware\": false,\n              \"Async Capable\": false,\n              \"Relation Name\": \"workflow_pending\",\n              \"Alias\": \"workflow_pending\",\n              \"Startup Cost\": 0.00,\n              \"Total Cost\": 5.75,\n              \"Plan Rows\": 1,\n              \"Plan Width\": 24,\n              \"Filter\": \"(pool = 'bench-pool'::text)\"\n            }\n          ]\n        }\n      ]\n    }\n  }\n]",
+            "pool": 16,
+            "workers": 8,
+            "seed": 140127,
+            "samples": "127-4-A.json.gz",
+            "settled": 10,
+            "p50": 19.8004,
+            "p95": 34.5066,
+            "p99": 34.5066,
+            "sha256": "81112fc684e7bc9c082c1147d053133f543e6bdee6d38bed460670df3e5feac2"
+          },
+          "B": {
+            "id": "127",
+            "screen": false,
+            "jobs": 10,
+            "batch": 1,
+            "interval": 60000,
+            "minutes": 10,
+            "phases": [
+              {
+                "idle": true,
+                "seconds": 600.0118627,
+                "sql": 2390,
+                "wal": 63887,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0236,
+                    "waiting": 0,
+                    "sql": 235,
+                    "wal": 6377
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0435,
+                    "waiting": 0,
+                    "sql": 474,
+                    "wal": 12803
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.2823,
+                    "waiting": 0,
+                    "sql": 711,
+                    "wal": 19175
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.0993,
+                    "waiting": 0,
+                    "sql": 948,
+                    "wal": 25547
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 9.6749,
+                    "waiting": 0,
+                    "sql": 1184,
+                    "wal": 31919
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.3461,
+                    "waiting": 0,
+                    "sql": 1423,
+                    "wal": 38345
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.023,
+                    "waiting": 0,
+                    "sql": 1666,
+                    "wal": 44717
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.334,
+                    "waiting": 0,
+                    "sql": 1909,
+                    "wal": 51089
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0323,
+                    "waiting": 0,
+                    "sql": 2152,
+                    "wal": 57461
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 6.0187,
+                    "waiting": 0,
+                    "sql": 2390,
+                    "wal": 63887
+                  }
+                ],
+                "sqlPerMinute": 238.99527478458967,
+                "walPerMinute": 6388.573690444803,
+                "sqlPerJob": null,
+                "walPerJob": null,
+                "storeCpuNs": 1380707000,
+                "workerCpuNs": 1447982000
+              },
+              {
+                "idle": false,
+                "seconds": 600.0119728,
+                "sql": 2212,
+                "wal": 79025,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0149,
+                    "waiting": 0,
+                    "sql": 241,
+                    "wal": 14586
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0209,
+                    "waiting": 0,
+                    "sql": 488,
+                    "wal": 22449
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.0377,
+                    "waiting": 0,
+                    "sql": 735,
+                    "wal": 30312
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.3071,
+                    "waiting": 0,
+                    "sql": 978,
+                    "wal": 38142
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 7.254,
+                    "waiting": 0,
+                    "sql": 1218,
+                    "wal": 46005
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.0117,
+                    "waiting": 0,
+                    "sql": 1459,
+                    "wal": 53935
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0151,
+                    "waiting": 0,
+                    "sql": 1706,
+                    "wal": 61798
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.2582,
+                    "waiting": 0,
+                    "sql": 1953,
+                    "wal": 69725
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0196,
+                    "waiting": 0,
+                    "sql": 2200,
+                    "wal": 77588
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 0.4135,
+                    "waiting": 0,
+                    "sql": 2212,
+                    "wal": 79025
+                  }
+                ],
+                "sqlPerMinute": 221.19558611581093,
+                "walPerMinute": 7902.34231139329,
+                "sqlPerJob": 221.2,
+                "walPerJob": 7902.5,
+                "storeCpuNs": 1661515000,
+                "workerCpuNs": 1531245000
+              }
+            ],
+            "plan": "[\n  {\n    \"Plan\": {\n      \"Node Type\": \"Limit\",\n      \"Parallel Aware\": false,\n      \"Async Capable\": false,\n      \"Startup Cost\": 5.76,\n      \"Total Cost\": 5.76,\n      \"Plan Rows\": 1,\n      \"Plan Width\": 24,\n      \"Plans\": [\n        {\n          \"Node Type\": \"Sort\",\n          \"Parent Relationship\": \"Outer\",\n          \"Parallel Aware\": false,\n          \"Async Capable\": false,\n          \"Startup Cost\": 5.76,\n          \"Total Cost\": 5.76,\n          \"Plan Rows\": 1,\n          \"Plan Width\": 24,\n          \"Sort Key\": [\"\\\"position\\\"\"],\n          \"Plans\": [\n            {\n              \"Node Type\": \"Seq Scan\",\n              \"Parent Relationship\": \"Outer\",\n              \"Parallel Aware\": false,\n              \"Async Capable\": false,\n              \"Relation Name\": \"workflow_pending\",\n              \"Alias\": \"workflow_pending\",\n              \"Startup Cost\": 0.00,\n              \"Total Cost\": 5.75,\n              \"Plan Rows\": 1,\n              \"Plan Width\": 24,\n              \"Filter\": \"(pool = 'bench-pool'::text)\"\n            }\n          ]\n        }\n      ]\n    }\n  }\n]",
+            "pool": 16,
+            "workers": 8,
+            "seed": 140127,
+            "samples": "127-4-B.json.gz",
+            "settled": 10,
+            "p50": 21.9168,
+            "p95": 33.7323,
+            "p99": 33.7323,
+            "sha256": "046532c7b03515457e423d25155b4ff0dbb797a0e4a6387d197de5bc403b736a"
+          }
+        },
+        {
+          "order": "BA",
+          "B": {
+            "id": "127",
+            "screen": false,
+            "jobs": 10,
+            "batch": 1,
+            "interval": 60000,
+            "minutes": 10,
+            "phases": [
+              {
+                "idle": true,
+                "seconds": 600.0111899,
+                "sql": 2392,
+                "wal": 63941,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0198,
+                    "waiting": 0,
+                    "sql": 237,
+                    "wal": 6431
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0233,
+                    "waiting": 0,
+                    "sql": 474,
+                    "wal": 12803
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.3372,
+                    "waiting": 0,
+                    "sql": 713,
+                    "wal": 19229
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.1673,
+                    "waiting": 0,
+                    "sql": 950,
+                    "wal": 25601
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 7.1365,
+                    "waiting": 0,
+                    "sql": 1188,
+                    "wal": 32027
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.2506,
+                    "waiting": 0,
+                    "sql": 1425,
+                    "wal": 38399
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0295,
+                    "waiting": 0,
+                    "sql": 1668,
+                    "wal": 44771
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.2333,
+                    "waiting": 0,
+                    "sql": 1911,
+                    "wal": 51143
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0188,
+                    "waiting": 0,
+                    "sql": 2156,
+                    "wal": 57569
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 5.5359,
+                    "waiting": 0,
+                    "sql": 2392,
+                    "wal": 63941
+                  }
+                ],
+                "sqlPerMinute": 239.19553904306278,
+                "walPerMinute": 6393.980753324614,
+                "sqlPerJob": null,
+                "walPerJob": null,
+                "storeCpuNs": 1307218000,
+                "workerCpuNs": 1574093000
+              },
+              {
+                "idle": false,
+                "seconds": 600.0044196,
+                "sql": 2216,
+                "wal": 79186,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0141,
+                    "waiting": 0,
+                    "sql": 241,
+                    "wal": 14638
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0174,
+                    "waiting": 0,
+                    "sql": 488,
+                    "wal": 22501
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.0111,
+                    "waiting": 0,
+                    "sql": 735,
+                    "wal": 30364
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.3855,
+                    "waiting": 0,
+                    "sql": 982,
+                    "wal": 38302
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 3.7432,
+                    "waiting": 0,
+                    "sql": 1222,
+                    "wal": 46165
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.0178,
+                    "waiting": 0,
+                    "sql": 1463,
+                    "wal": 54095
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0139,
+                    "waiting": 0,
+                    "sql": 1710,
+                    "wal": 61958
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.1721,
+                    "waiting": 0,
+                    "sql": 1957,
+                    "wal": 69886
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0211,
+                    "waiting": 0,
+                    "sql": 2204,
+                    "wal": 77749
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 0.1281,
+                    "waiting": 0,
+                    "sql": 2216,
+                    "wal": 79186
+                  }
+                ],
+                "sqlPerMinute": 221.59836770642346,
+                "walPerMinute": 7918.541672022044,
+                "sqlPerJob": 221.6,
+                "walPerJob": 7918.6,
+                "storeCpuNs": 1222123000,
+                "workerCpuNs": 1175165000
+              }
+            ],
+            "plan": "[\n  {\n    \"Plan\": {\n      \"Node Type\": \"Limit\",\n      \"Parallel Aware\": false,\n      \"Async Capable\": false,\n      \"Startup Cost\": 5.76,\n      \"Total Cost\": 5.76,\n      \"Plan Rows\": 1,\n      \"Plan Width\": 24,\n      \"Plans\": [\n        {\n          \"Node Type\": \"Sort\",\n          \"Parent Relationship\": \"Outer\",\n          \"Parallel Aware\": false,\n          \"Async Capable\": false,\n          \"Startup Cost\": 5.76,\n          \"Total Cost\": 5.76,\n          \"Plan Rows\": 1,\n          \"Plan Width\": 24,\n          \"Sort Key\": [\"\\\"position\\\"\"],\n          \"Plans\": [\n            {\n              \"Node Type\": \"Seq Scan\",\n              \"Parent Relationship\": \"Outer\",\n              \"Parallel Aware\": false,\n              \"Async Capable\": false,\n              \"Relation Name\": \"workflow_pending\",\n              \"Alias\": \"workflow_pending\",\n              \"Startup Cost\": 0.00,\n              \"Total Cost\": 5.75,\n              \"Plan Rows\": 1,\n              \"Plan Width\": 24,\n              \"Filter\": \"(pool = 'bench-pool'::text)\"\n            }\n          ]\n        }\n      ]\n    }\n  }\n]",
+            "pool": 16,
+            "workers": 8,
+            "seed": 140127,
+            "samples": "127-5-B.json.gz",
+            "settled": 10,
+            "p50": 18.9987,
+            "p95": 29.2381,
+            "p99": 29.2381,
+            "sha256": "ef3b2cfc0c8423fe3bc93dfdb4d9e6221c92450a2671f59d1a60af0d5eec4e67"
+          },
+          "A": {
+            "id": "127",
+            "screen": false,
+            "jobs": 10,
+            "batch": 1,
+            "interval": 60000,
+            "minutes": 10,
+            "phases": [
+              {
+                "idle": true,
+                "seconds": 600.0152627,
+                "sql": 2394,
+                "wal": 63936,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0391,
+                    "waiting": 0,
+                    "sql": 239,
+                    "wal": 6426
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0351,
+                    "waiting": 0,
+                    "sql": 476,
+                    "wal": 12798
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.0445,
+                    "waiting": 0,
+                    "sql": 715,
+                    "wal": 19224
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.0293,
+                    "waiting": 0,
+                    "sql": 952,
+                    "wal": 25596
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 5.1864,
+                    "waiting": 0,
+                    "sql": 1190,
+                    "wal": 32022
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.2919,
+                    "waiting": 0,
+                    "sql": 1427,
+                    "wal": 38394
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0402,
+                    "waiting": 0,
+                    "sql": 1670,
+                    "wal": 44766
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.4936,
+                    "waiting": 0,
+                    "sql": 1915,
+                    "wal": 51192
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0198,
+                    "waiting": 0,
+                    "sql": 2158,
+                    "wal": 57564
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 7.8964,
+                    "waiting": 0,
+                    "sql": 2394,
+                    "wal": 63936
+                  }
+                ],
+                "sqlPerMinute": 239.39391033760782,
+                "walPerMinute": 6393.437364805887,
+                "sqlPerJob": null,
+                "walPerJob": null,
+                "storeCpuNs": 1285485000,
+                "workerCpuNs": 1471263000
+              },
+              {
+                "idle": false,
+                "seconds": 600.0038452,
+                "sql": 2216,
+                "wal": 79287,
+                "emptySql": 0,
+                "emptyWal": 0,
+                "samples": [
+                  {
+                    "minute": 0,
+                    "backlog": 0,
+                    "poolMs": 0.0118,
+                    "waiting": 0,
+                    "sql": 243,
+                    "wal": 14802
+                  },
+                  {
+                    "minute": 1,
+                    "backlog": 0,
+                    "poolMs": 0.0128,
+                    "waiting": 0,
+                    "sql": 490,
+                    "wal": 22664
+                  },
+                  {
+                    "minute": 2,
+                    "backlog": 0,
+                    "poolMs": 0.0143,
+                    "waiting": 0,
+                    "sql": 737,
+                    "wal": 30526
+                  },
+                  {
+                    "minute": 3,
+                    "backlog": 0,
+                    "poolMs": 0.137,
+                    "waiting": 0,
+                    "sql": 982,
+                    "wal": 38409
+                  },
+                  {
+                    "minute": 4,
+                    "backlog": 0,
+                    "poolMs": 6.553,
+                    "waiting": 0,
+                    "sql": 1222,
+                    "wal": 46271
+                  },
+                  {
+                    "minute": 5,
+                    "backlog": 0,
+                    "poolMs": 0.2769,
+                    "waiting": 0,
+                    "sql": 1463,
+                    "wal": 54200
+                  },
+                  {
+                    "minute": 6,
+                    "backlog": 0,
+                    "poolMs": 0.0108,
+                    "waiting": 0,
+                    "sql": 1710,
+                    "wal": 62062
+                  },
+                  {
+                    "minute": 7,
+                    "backlog": 0,
+                    "poolMs": 0.1615,
+                    "waiting": 0,
+                    "sql": 1957,
+                    "wal": 69989
+                  },
+                  {
+                    "minute": 8,
+                    "backlog": 0,
+                    "poolMs": 0.0193,
+                    "waiting": 0,
+                    "sql": 2204,
+                    "wal": 77851
+                  },
+                  {
+                    "minute": 9,
+                    "backlog": 0,
+                    "poolMs": 0.0171,
+                    "waiting": 0,
+                    "sql": 2216,
+                    "wal": 79287
+                  }
+                ],
+                "sqlPerMinute": 221.59857984856794,
+                "walPerMinute": 7928.6491879302375,
+                "sqlPerJob": 221.6,
+                "walPerJob": 7928.7,
+                "storeCpuNs": 1004888000,
+                "workerCpuNs": 989524000
+              }
+            ],
+            "plan": "[\n  {\n    \"Plan\": {\n      \"Node Type\": \"Limit\",\n      \"Parallel Aware\": false,\n      \"Async Capable\": false,\n      \"Startup Cost\": 5.76,\n      \"Total Cost\": 5.76,\n      \"Plan Rows\": 1,\n      \"Plan Width\": 24,\n      \"Plans\": [\n        {\n          \"Node Type\": \"Sort\",\n          \"Parent Relationship\": \"Outer\",\n          \"Parallel Aware\": false,\n          \"Async Capable\": false,\n          \"Startup Cost\": 5.76,\n          \"Total Cost\": 5.76,\n          \"Plan Rows\": 1,\n          \"Plan Width\": 24,\n          \"Sort Key\": [\"\\\"position\\\"\"],\n          \"Plans\": [\n            {\n              \"Node Type\": \"Seq Scan\",\n              \"Parent Relationship\": \"Outer\",\n              \"Parallel Aware\": false,\n              \"Async Capable\": false,\n              \"Relation Name\": \"workflow_pending\",\n              \"Alias\": \"workflow_pending\",\n              \"Startup Cost\": 0.00,\n              \"Total Cost\": 5.75,\n              \"Plan Rows\": 1,\n              \"Plan Width\": 24,\n              \"Filter\": \"(pool = 'bench-pool'::text)\"\n            }\n          ]\n        }\n      ]\n    }\n  }\n]",
+            "pool": 16,
+            "workers": 8,
+            "seed": 140127,
+            "samples": "127-5-A.json.gz",
+            "settled": 10,
+            "p50": 19.0022,
+            "p95": 30.4379,
+            "p99": 30.4379,
+            "sha256": "5522e8db312c791d277ece26a45ab9a32def35039e54307cbd92955248a03100"
+          }
+        }
+      ],
+      "summary": [
+        {
+          "idle": true,
+          "seconds": {
+            "median": 0.999997694733847,
+            "minimum": 0.9999643990525965,
+            "maximum": 1.0000028983024056,
+            "AB": 1.0000026069507426,
+            "BA": 0.9999925238210448
+          },
+          "storeCpuNs": {
+            "median": 0.9670939882910827,
+            "minimum": 0.6820518727795225,
+            "maximum": 1.0169064594297095,
+            "AB": 0.9293359592701583,
+            "BA": 1.0048520173120072
+          },
+          "workerCpuNs": {
+            "median": 0.9923924728459168,
+            "minimum": 0.6491787576116571,
+            "maximum": 1.1340870330086585,
+            "AB": 0.9920294104750839,
+            "BA": 0.9927555352167498
+          },
+          "sql": {
+            "median": 1.0020938023450587,
+            "minimum": 0.9991645781119465,
+            "maximum": 1.005050505050505,
+            "AB": 1.0025125628140703,
+            "BA": 1.001675041876047
+          },
+          "wal": {
+            "median": 1.0025465671797358,
+            "minimum": 0.9999843608269995,
+            "maximum": 1.0060362490149724,
+            "AB": 1.0034653620597735,
+            "BA": 1.0000782032032032
+          }
+        },
+        {
+          "idle": false,
+          "seconds": {
+            "median": 1.0000021774865377,
+            "minimum": 0.9999942490795141,
+            "maximum": 1.0000119992378753,
+            "AB": 1.0000046433089296,
+            "BA": 1.000001007989001
+          },
+          "storeCpuNs": {
+            "median": 0.9997873538584573,
+            "minimum": 0.8860398350572105,
+            "maximum": 1.893197371043661,
+            "AB": 0.9703018701770125,
+            "BA": 1.2161783203700314
+          },
+          "workerCpuNs": {
+            "median": 1.0773910392402886,
+            "minimum": 0.7325464441917116,
+            "maximum": 1.7911113843288413,
+            "AB": 0.9671757142084625,
+            "BA": 1.1876063642721146
+          },
+          "sql": {
+            "median": 1.0004524886877828,
+            "minimum": 0.9990950226244344,
+            "maximum": 1.0045372050816697,
+            "AB": 1.0009049773755656,
+            "BA": 1.0
+          },
+          "wal": {
+            "median": 1.0003232342757258,
+            "minimum": 0.9987118121771638,
+            "maximum": 1.0042357834931264,
+            "AB": 1.0000759311051772,
+            "BA": 1.0005705374462743
+          },
+          "p95": {
+            "median": 0.985292700726264,
+            "minimum": 0.6883122622040946,
+            "maximum": 1.5425306371954473,
+            "AB": 0.9930245869996406,
+            "BA": 0.9605820375255849
+          }
+        }
+      ]
+    }
+  ],
+  "postgresImage": "a026aff735540e5492c2ac4a782edd7dffa9b3b816dbda710d63b7a84f2c9b82"
+}

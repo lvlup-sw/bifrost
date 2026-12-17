@@ -1,0 +1,7 @@
+Bifrost 5fb7d930e6bbfca66e341f10d4feb0176e22a694
+Warp 128ac1bbc9cf67f121446175766ab0557001d1e7
+TickerQ 10.3.0
+Hangfire 1.8.25 (Hangfire.PostgreSql 1.21.1)
+Restate docker.io/restatedev/restate:1.8.1 (Restate.Sdk 0.5.0 community .NET SDK; restatedev/sdk-go v1.2.0 official Go SDK)
+DBOS dbos-transact-golang v1.10.0
+PostgreSQL docker.io/library/postgres:16

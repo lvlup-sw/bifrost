@@ -1,0 +1,260 @@
+{
+  "started_utc": "2026-12-16T20:16:49+00:00",
+  "bifrost_commit": "5fb7d930e6bbfca66e341f10d4feb0176e22a694",
+  "bifrost_describe": "v4.1.0-rc.8-70-g5fb7d930",
+  "platform": "Linux-7.3.8-300.fc45.x86_64-x86_64-with-glibc2.44",
+  "kernel": "7.3.8-300.fc45.x86_64",
+  "lscpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           46 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              13th Gen Intel(R) Core(TM) i9-13900K\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      24\nSocket(s):                               1\nStepping:                                1\nMicrocode version:                       0x137\nCPU(s) scaling MHz:                      90%\nCPU max MHz:                             5800.0000\nCPU min MHz:                             800.0000\nBogoMIPS:                                5990.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf tsc_known_freq pni pclmulqdq dtes64 monitor ds_cpl vmx smx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb intel_pt sha_ni xsaveopt xsavec xgetbv1 xsaves split_lock_detect user_shstk avx_vnni dtherm ida arat pln pts hwp hwp_notify hwp_act_window hwp_epp hwp_pkg_req hfi vnmi umip pku ospke waitpkg gfni vaes vpclmulqdq rdpid movdiri movdir64b fsrm md_clear serialize pconfig arch_lbr ibt flush_l1d arch_capabilities\nVirtualization:                          VT-x\nL1d cache:                               896 KiB (24 instances)\nL1i cache:                               1.3 MiB (24 instances)\nL2 cache:                                32 MiB (12 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Not affected\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Mitigation; IBPB before exit to userspace",
+  "nproc": 32,
+  "meminfo_total": "MemTotal:       65517852 kB",
+  "disk": "Filesystem     Type   Size  Used Avail Use% Mounted on\n/dev/nvme0n1p3 btrfs  1.9T  838G 1005G  46% /",
+  "block_devices": "NAME    ROTA SIZE MODEL\nzram0      0   8G \nnvme0n1    0 1.8T SHPP41-2000GM\nnvme1n1    0 3.6T WD_BLACK SN850X 4000GB",
+  "container_runtime": "6.2.1",
+  "loadavg_start": "11.98 13.69 15.44 8/4656 1194308",
+  "store_cpus": "4,5",
+  "store_data_dir": null,
+  "worker_cpus": "6,7",
+  "repeats": 5,
+  "block_cooldown_seconds": 0.0,
+  "order_seed": 587,
+  "postgres_settings": {
+    "max_connections": "300",
+    "fsync": "on",
+    "synchronous_commit": "on",
+    "full_page_writes": "on",
+    "wal_compression": "off",
+    "shared_buffers": "1GB",
+    "max_wal_size": "4GB",
+    "checkpoint_timeout": "30min",
+    "shared_preload_libraries": "pg_stat_statements",
+    "pg_stat_statements.track": "top",
+    "pg_stat_statements.track_planning": "off"
+  },
+  "wal_segment_mb": 16,
+  "warm_wal": false,
+  "bifrost_latency_modes": "hosted",
+  "pg_test_fsync": {
+    "pin_mode": "host-taskset+cpus-quota",
+    "single_8kb_write": {
+      "open_datasync": {
+        "ops_per_sec": 147.132,
+        "usecs_per_op": 6797.0
+      },
+      "fdatasync": {
+        "ops_per_sec": 155.785,
+        "usecs_per_op": 6419.0
+      },
+      "fsync": {
+        "ops_per_sec": 154.548,
+        "usecs_per_op": 6470.0
+      },
+      "open_sync": {
+        "ops_per_sec": 74.968,
+        "usecs_per_op": 13339.0
+      }
+    }
+  },
+  "inngest_modes": "inngest-live,inngest-workflow,inngest-latency",
+  "tools": {
+    "dotnet": "11.0.100",
+    "node": "v24.12.0",
+    "inngest": "docker.io/inngest/inngest@sha256:f4d2774e65fc25ddee146878af407da47b08d87e82d0bf90714404cf203bb1c7",
+    "inngest_sdk": "4.28.0",
+    "redis": "docker.io/library/redis@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446",
+    "go": "go1.27.5-X:nodwarf5"
+  },
+  "finished_utc": "2026-12-17T11:24:39+00:00",
+  "loadavg_end": "4.92 8.61 7.91 1/4354 413679",
+  "rounds": [
+    {
+      "round": 1,
+      "order": [
+        "bifrost",
+        "external-latency",
+        "inngest-latency",
+        "bifrost-latency",
+        "dbos-latency",
+        "restate",
+        "bifrost-server-workflow",
+        "bifrost-server",
+        "dbos",
+        "bifrost-server-keyed",
+        "inngest-live",
+        "external",
+        "bifrost-server-latency",
+        "inngest-workflow",
+        "restate-latency",
+        "bifrost-workflow",
+        "warp"
+      ],
+      "kept_from_interrupted_session": true,
+      "failed_blocks": [],
+      "original_failed_blocks": [
+        "external-latency",
+        "bifrost-server-latency"
+      ],
+      "retried_blocks": [
+        "external-latency",
+        "bifrost-server-latency"
+      ]
+    },
+    {
+      "round": 2,
+      "order": [
+        "bifrost-server-workflow",
+        "bifrost-server",
+        "dbos",
+        "restate",
+        "inngest-latency",
+        "bifrost-server-keyed",
+        "bifrost-server-latency",
+        "warp",
+        "external-latency",
+        "external",
+        "bifrost-latency",
+        "inngest-workflow",
+        "inngest-live",
+        "restate-latency",
+        "bifrost",
+        "bifrost-workflow",
+        "dbos-latency"
+      ],
+      "kept_from_interrupted_session": true,
+      "failed_blocks": []
+    },
+    {
+      "round": 3,
+      "order": [
+        "bifrost-server-workflow",
+        "bifrost-server-keyed",
+        "external-latency",
+        "warp",
+        "bifrost-server-latency",
+        "inngest-live",
+        "bifrost-workflow",
+        "dbos",
+        "inngest-latency",
+        "bifrost-server",
+        "dbos-latency",
+        "external",
+        "bifrost",
+        "inngest-workflow",
+        "bifrost-latency",
+        "restate-latency",
+        "restate"
+      ],
+      "started_utc": "2026-12-17T03:40:10+00:00",
+      "failed_blocks": [],
+      "original_failed_blocks": [
+        "external-latency"
+      ],
+      "retried_blocks": [
+        "external-latency"
+      ]
+    },
+    {
+      "round": 4,
+      "order": [
+        "external",
+        "bifrost",
+        "inngest-live",
+        "restate",
+        "inngest-workflow",
+        "inngest-latency",
+        "external-latency",
+        "bifrost-server",
+        "bifrost-latency",
+        "bifrost-server-latency",
+        "warp",
+        "bifrost-workflow",
+        "bifrost-server-workflow",
+        "bifrost-server-keyed",
+        "dbos",
+        "dbos-latency",
+        "restate-latency"
+      ],
+      "started_utc": "2026-12-17T06:32:08+00:00",
+      "failed_blocks": []
+    },
+    {
+      "round": 5,
+      "order": [
+        "dbos-latency",
+        "external-latency",
+        "bifrost-server-latency",
+        "bifrost-latency",
+        "inngest-workflow",
+        "bifrost-server",
+        "inngest-live",
+        "bifrost-workflow",
+        "dbos",
+        "bifrost-server-keyed",
+        "restate",
+        "warp",
+        "bifrost-server-workflow",
+        "inngest-latency",
+        "external",
+        "bifrost",
+        "restate-latency"
+      ],
+      "started_utc": "2026-12-17T09:03:33+00:00",
+      "failed_blocks": []
+    }
+  ],
+  "recovery": {
+    "attempts": [
+      {
+        "block": "external-latency",
+        "round": 1,
+        "driver_sha256": "43c39771fc9749e62c7698fb35cb83411ef3416fcd8d505e73481eb5ba3c90bf",
+        "started": "2026-12-17T11:25:01+00:00",
+        "reason": "child exited",
+        "finished": "2026-12-17T11:39:43+00:00",
+        "returncode": 0,
+        "raw_sha256": {
+          "external-latency.r1.csv": "508a5dc020f64699b2c43c46ed265ea93cc86163943aed20ec427e8a94b4e0ff",
+          "latency/TickerQ__tickerq-latency__100__r1.csv": "02f2eef1760b88d1537606464918d982b3b8c970f5bb683ce7c89b0d5be18c51",
+          "latency/TickerQ__tickerq-latency__1000__r1.csv": "6ed3d5167863369b70fb2608736885cb0093afc11fba7f5cec2e42b2137d307d",
+          "latency/TickerQ__tickerq-latency__4000__r1.csv": "5460018c507e98dca996c6c6fe7b8666ea55f77e2a7a863151d0c24f1f70abf3",
+          "latency/Hangfire__hangfire-latency__100__r1.csv": "1517ea3b4f42343ac0d16dd97d8846548f16714a1b40412365b1fa6158ec68bc",
+          "latency/Hangfire__hangfire-latency__1000__r1.csv": "cb5d9564d6c900aacb76c14b5eb1e03d95be09d58dfdd969e79d1ec1840fc6db",
+          "latency/Hangfire__hangfire-latency__4000__r1.csv": "16f13aee463007d389f089f3b8f4118bd3c5fa160b3834f73776c05d32815273"
+        }
+      },
+      {
+        "block": "bifrost-server-latency",
+        "round": 1,
+        "driver_sha256": "74c758a98cd292fa615aac1871522861c9994aff36d209d25eebc374c4f49112",
+        "started": "2026-12-17T11:39:43+00:00",
+        "reason": "child exited",
+        "finished": "2026-12-17T11:41:14+00:00",
+        "returncode": 0,
+        "raw_sha256": {
+          "latency/BifrostServer__bifrost-server__100__r1.csv": "74d78832fefea14d5bec56e534f611d2723370b9f45471e5b0545ddfc4741de9",
+          "latency/BifrostServer__bifrost-server__1000__r1.csv": "46c81cff74b57b6994273a7cbf9e3f8ec16e1e6b825201e3a271fe5d7a4ed2ef",
+          "latency/BifrostServer__bifrost-server__4000__r1.csv": "2acf3aa598b69631a22af8db883c4274ba89eb348be7d89dbb294a25315f3153"
+        }
+      },
+      {
+        "block": "external-latency",
+        "round": 3,
+        "driver_sha256": "43c39771fc9749e62c7698fb35cb83411ef3416fcd8d505e73481eb5ba3c90bf",
+        "started": "2026-12-17T11:41:14+00:00",
+        "reason": "child exited",
+        "finished": "2026-12-17T11:55:32+00:00",
+        "returncode": 0,
+        "raw_sha256": {
+          "external-latency.r3.csv": "508a5dc020f64699b2c43c46ed265ea93cc86163943aed20ec427e8a94b4e0ff",
+          "latency/TickerQ__tickerq-latency__100__r3.csv": "e7df405d92a92a4ed89dddb7c151727e26593e0080e80bdef73b11df612dcdb6",
+          "latency/TickerQ__tickerq-latency__1000__r3.csv": "d0cb38c1f1bde4cc984b924879319c76c7e5f86c0f13cf18cc79d618390d8da6",
+          "latency/TickerQ__tickerq-latency__4000__r3.csv": "d7c5387a0099bb8a6d656220f78c3ae634f93c2cf11ed57321d7039ebdd6aa3a",
+          "latency/Hangfire__hangfire-latency__100__r3.csv": "354f8a67aab467a81202073187146e03015d0376d8108734d24f8d26c27a91d9",
+          "latency/Hangfire__hangfire-latency__1000__r3.csv": "564dab088e2e6909dcfc94ddf5cba3ff3df23e43f7f8e9c72d6721a49b6f5e5f",
+          "latency/Hangfire__hangfire-latency__4000__r3.csv": "1187356c9c0d52314c4dc86db531108b1c484659c7e04296f6001678ce63dcf1"
+        }
+      }
+    ],
+    "original_host_sha256": "e7d8e1d72013270de4cfd42df0bc6eface7b6629ce5a8ad1a477b6acce50494d",
+    "finished": "2026-12-17T11:55:32+00:00"
+  }
+}
