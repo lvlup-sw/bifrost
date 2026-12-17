@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
@@ -49,7 +50,11 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task FailureCodeCrossesBoundaries()
     {
         var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
-        await using var host = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), supervisedRetry: true);
+        await Assert.ThrowsAsync<ArgumentException>(() => Task.FromResult(new FailureCodePolicy(["bad/code"])));
+        var limits = NewSupervisorLimits() with { SpendLimit = 30 };
+        await using var host = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
+            configureProducer: services => services.AddSingleton(new FailureCodePolicy(["UPSTREAM_TIMEOUT"])),
+            service: Compile(supervisedRetry: true, retryDelay: TimeSpan.FromMilliseconds(100)));
         runner.VerifyAuthority = host.Supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(host);
         var id = (await host.Supervisor.AdvanceAsync(claim)).LaunchId!.Value;
@@ -66,6 +71,15 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(Guid.Parse(detail.WorkId)).IsEqualTo(claim.WorkId);
         await Assert.That((await host.ReadSupervisorLaunchAsync(id)).GetProperty("Failure").GetProperty("Code").GetString())
             .IsEqualTo(detail.Code);
+        await Task.Delay(200);
+        var retry = (await host.Supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        await Assert.That(runner.RequestFor(retry).PreviousFailure!.Code).IsEqualTo(detail.Code);
+        runner.FailWith(retry, RunCustomAction(retry) with { Code = "UNKNOWN_CODE" }, true);
+        await host.Supervisor.AdvanceAsync(claim);
+        var denied = (await host.ReadSupervisorLaunchAsync(retry)).Deserialize<WorkflowSupervisorLaunch>()!;
+        await Assert.That(denied.Failure).IsNotNull();
+        await Assert.That(denied.Failure!.Code).IsNull();
+        await Assert.That((await ReadFailureDetailAsync(host, retry)).Code).IsNull();
     }
 
     [Test]

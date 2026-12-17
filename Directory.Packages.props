@@ -13,6 +13,7 @@
     <PackageVersion Include="System.Numerics.Tensors" Version="11.0.1" />
     <PackageVersion Include="System.Text.Json" Version="11.0.1" />
     <PackageVersion Include="Cronos" Version="0.13.0" />
+    <PackageVersion Include="OpenTelemetry.Exporter.InMemory" Version="1.21.0" />
     <PackageVersion Include="Quartz" Version="4.9.2" />
 
     <PackageVersion Include="Microsoft.Extensions.Caching.Hybrid" Version="11.1.0" />

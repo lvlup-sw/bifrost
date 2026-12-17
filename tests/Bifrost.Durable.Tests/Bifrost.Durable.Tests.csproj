@@ -15,6 +15,7 @@
     <None Include="../../contracts/tests/payment-union.json" Link="payment-union.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../eng/api/workflow-vocabulary.yml" Link="workflow-vocabulary.yml" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="TUnit" />
+    <PackageReference Include="OpenTelemetry.Exporter.InMemory" />
     <ProjectReference Include="../../src/Bifrost.Durable.EntityFrameworkCore/Bifrost.Durable.EntityFrameworkCore.csproj" />
     <ProjectReference Include="../../src/Bifrost.Durable.RabbitMQ/Bifrost.Durable.RabbitMQ.csproj" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />

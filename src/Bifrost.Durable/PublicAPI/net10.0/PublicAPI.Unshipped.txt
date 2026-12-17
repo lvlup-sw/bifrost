@@ -453,3 +453,7 @@ Bifrost.Durable.Workflow.Recovery.RecoveryPartition.LoadDefinitionAsync(Bifrost.
 Bifrost.Durable.Workflow.Recovery.RecoveryPartition.ReadDefinitionAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Text.Json.JsonElement?>!
 Bifrost.Durable.Workflow.Recovery.RecoveryPartition.ReleaseQuarantineAsync(Bifrost.Durable.Workflow.Recovery.RecoveryLease! failed, string! actor, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 Bifrost.Durable.Workflow.Recovery.RecoveryPartition.WaitForLeaseAsync(string! revision, System.TimeSpan duration, int maxAttempts, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Recovery.RecoveryLease?>!
+Bifrost.Durable.Workflow.ExecutionDiagnostics.ReplayPendingAsync(int limit, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<int>!
+Bifrost.Durable.Workflow.ExecutionDiagnostics.ReportLocalAsync(string! tenant, System.Guid workId, System.Exception! error) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.Supervisor.FailureCodePolicy
+Bifrost.Durable.Workflow.Supervisor.FailureCodePolicy.FailureCodePolicy(System.Collections.Generic.IReadOnlyCollection<string!>! codes) -> void

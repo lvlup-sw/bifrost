@@ -30,7 +30,7 @@ public sealed record WorkerFailure(int Version, Guid LaunchId, string? Code, IRe
         return value;
     }
 
-    private static bool ValidCode(string? value) => value is null ||
+    internal static bool ValidCode(string? value) => value is null ||
         (value.Length is > 0 and <= 48 && char.IsAsciiLetterUpper(value[0]) &&
             value.All(c => char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c) || c == '_'));
 
@@ -61,4 +61,22 @@ public sealed record WorkerFailure(int Version, Guid LaunchId, string? Code, IRe
         truncated |= current is not null;
         return causes.ToArray();
     }
+}
+
+/// <summary>Optional host vocabulary. Register as a singleton to discard unrecognized codes at ingestion.</summary>
+public sealed class FailureCodePolicy
+{
+    private readonly HashSet<string> allowed;
+
+    /// <summary>Copies the allowed application codes using ordinal matching.</summary>
+    public FailureCodePolicy(IReadOnlyCollection<string> codes)
+    {
+        ArgumentNullException.ThrowIfNull(codes);
+        if (codes.Count > 256 || codes.Any(c => c is null || !WorkerFailure.ValidCode(c)))
+            throw new ArgumentException("Expected up to 256 uppercase codes.", nameof(codes));
+        this.allowed = new(codes, StringComparer.Ordinal);
+    }
+
+    internal WorkerFailure Apply(WorkerFailure failure) =>
+        failure.Code is null || this.allowed.Contains(failure.Code) ? failure : failure with { Code = null };
 }

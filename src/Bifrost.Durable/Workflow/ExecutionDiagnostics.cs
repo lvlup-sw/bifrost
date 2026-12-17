@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Diagnostics.Metrics;
 
 using Bifrost.Durable.Workflow.Supervisor;
@@ -7,8 +8,8 @@ using Npgsql;
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>Optional post-commit telemetry shared by trusted local and supervised hosts.</summary>
-/// <remarks>Failure and duration notifications are at most once. The receipt is durable before invoking user code.
-/// A crash between those steps can omit a notification. The durable failure remains available for inspection.</remarks>
+/// <remarks>Drain pending failures after restart. Deduplicate external effects by launch ID if the process
+/// exits after the callback but before acknowledgment. Duration observations remain at most once.</remarks>
 public sealed class ExecutionDiagnostics : IDisposable
 {
     private readonly NpgsqlDataSource source;
@@ -42,7 +43,9 @@ public sealed class ExecutionDiagnostics : IDisposable
             CREATE SCHEMA IF NOT EXISTS bifrost_diagnostics;
             CREATE TABLE IF NOT EXISTS bifrost_diagnostics.receipt(
                 tenant text NOT NULL, kind text NOT NULL, id uuid NOT NULL, elapsed interval,
-                recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(), PRIMARY KEY(tenant,kind,id))
+                recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(), PRIMARY KEY(tenant,kind,id));
+            ALTER TABLE bifrost_diagnostics.receipt ADD COLUMN IF NOT EXISTS pending jsonb;
+            CREATE INDEX IF NOT EXISTS pending_failure ON bifrost_diagnostics.receipt(recorded_at) WHERE pending IS NOT NULL
             """);
         await sql.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -68,7 +71,52 @@ public sealed class ExecutionDiagnostics : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         if (WorkerFailure.Validate(failure, failure.LaunchId) is null || failure.LaunchId == Guid.Empty)
             throw new ArgumentException("Invalid failure.", nameof(failure));
-        if (!await this.FirstAsync(tenant, "failure", failure.LaunchId, null, cancellationToken)) return;
+        await this.EnqueueFailureAsync(tenant, failure, cancellationToken);
+        await this.DeliverAsync(tenant, failure.LaunchId, cancellationToken);
+    }
+
+    /// <summary>Connects a local runner to this host's failure policy.</summary>
+    public Task ReportLocalAsync(string tenant, Guid workId, Exception error) =>
+        this.ReportFailureAsync(tenant, WorkerFailure.Capture(workId, error));
+
+    internal async Task EnqueueFailureAsync(string tenant, WorkerFailure failure, CancellationToken token)
+    {
+        await using var insert = this.source.CreateCommand("""
+            INSERT INTO bifrost_diagnostics.receipt(tenant,kind,id,pending) VALUES ($1,'failure',$2,$3::jsonb)
+            ON CONFLICT DO NOTHING
+            """);
+        insert.Parameters.AddWithValue(tenant);
+        insert.Parameters.AddWithValue(failure.LaunchId);
+        insert.Parameters.AddWithValue(JsonSerializer.Serialize(failure));
+        await insert.ExecuteNonQueryAsync(token);
+    }
+
+    /// <summary>Delivers a bounded batch of notifications left pending after receipt by a terminated host.</summary>
+    public async Task<int> ReplayPendingAsync(int limit, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 1000);
+        int count = 0;
+        while (count < limit && await this.DeliverAsync(null, Guid.Empty, cancellationToken)) count++;
+        return count;
+    }
+
+    private async Task<bool> DeliverAsync(string? tenant, Guid id, CancellationToken token)
+    {
+        await using var db = await this.source.OpenConnectionAsync(token);
+        await using var tx = await db.BeginTransactionAsync(token);
+        await using var take = new NpgsqlCommand("""
+            WITH next AS (
+                SELECT tenant,kind,id,pending FROM bifrost_diagnostics.receipt WHERE pending IS NOT NULL AND kind='failure'
+                  AND ($1::text IS NULL OR (tenant=$1 AND id=$2)) ORDER BY recorded_at LIMIT 1 FOR UPDATE SKIP LOCKED
+            )
+            UPDATE bifrost_diagnostics.receipt r SET pending=NULL FROM next n
+            WHERE (r.tenant,r.kind,r.id)=(n.tenant,n.kind,n.id) RETURNING n.pending::text
+            """, db, tx);
+        take.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)tenant ?? DBNull.Value);
+        take.Parameters.AddWithValue(id);
+        if (await take.ExecuteScalarAsync(token) is not string payload) return false;
+        var failure = JsonSerializer.Deserialize<WorkerFailure>(payload)!;
         try
         {
             this.observer(failure);
@@ -76,6 +124,9 @@ public sealed class ExecutionDiagnostics : IDisposable
         catch (Exception)
         {
         }
+
+        await tx.CommitAsync(token);
+        return true;
     }
 
     /// <summary>Reports one interval from committed run timestamps, including waits, irrespective of attempts.</summary>

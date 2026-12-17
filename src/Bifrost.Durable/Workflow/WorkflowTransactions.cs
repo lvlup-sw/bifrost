@@ -28,6 +28,8 @@ public sealed partial class WorkflowTransactions
     private readonly NpgsqlDataSource dataSource;
 
     internal Hosting.DurableWorkerDrain? Drain { get; }
+    internal Supervisor.FailureCodePolicy? FailureCodes { get; }
+
     internal ExecutionDiagnostics? Diagnostics { get; }
     internal DurableTerminalMessages TerminalMessages => this.runtime.Services.GetRequiredService<DurableTerminalMessages>();
 
@@ -129,6 +131,7 @@ public sealed partial class WorkflowTransactions
         this.documents = documents;
         this.runtime = runtime;
         this.Drain = runtime.Services.GetService<Hosting.DurableWorkerDrain>();
+        this.FailureCodes = runtime.Services.GetService<Supervisor.FailureCodePolicy>();
         this.Diagnostics = runtime.Services.GetService<ExecutionDiagnostics>();
         this.recordHistory = runtime.Services.GetService<WorkflowHistoryRecorder>() is not null;
         this.logger = logger;

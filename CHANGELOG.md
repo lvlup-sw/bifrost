@@ -13,6 +13,7 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 - Standalone jobs can commit logical duration receipts with their outcomes through `PostgresAllocator.CompleteAndCommitWithDurationAsync`.
 - Recovery partitions support automatic lease takeover, audited quarantine release and fenced definition promotion. Durable writers hold malformed results and uncertain external effects for review.
+- Hosts can configure a failure-code allowlist, attach local runner exceptions to diagnostics and replay pending notifications after a restart.
 
 ### Durable workload controls
 

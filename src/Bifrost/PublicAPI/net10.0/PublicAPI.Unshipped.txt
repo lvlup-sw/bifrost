@@ -257,3 +257,5 @@ Bifrost.Execution.Continuation.DispatchIntent.ExecutionDeadline.get -> System.Da
 Bifrost.Execution.Continuation.DispatchIntent.ExecutionDeadline.init -> void
 Bifrost.Execution.Continuation.WorkflowActivationInputs.ExecutionDeadline.get -> System.DateTimeOffset?
 Bifrost.Execution.Continuation.WorkflowActivationInputs.ExecutionDeadline.init -> void
+Bifrost.Execution.LocalWorkflowRunner.FailureObserver.get -> System.Func<string!, System.Guid, System.Exception!, System.Threading.Tasks.Task!>?
+Bifrost.Execution.LocalWorkflowRunner.FailureObserver.init -> void

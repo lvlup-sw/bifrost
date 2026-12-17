@@ -694,9 +694,11 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 return null;
             }
 
+            var detail = WorkerFailure.Validate(observation.Failure, launch.Id);
+            if (detail is not null && transactions.FailureCodes is { } policy) detail = policy.Apply(detail);
             var marked = launch with
             {
-                Failure = launch.Failure ?? WorkerFailure.Validate(observation.Failure, launch.Id),
+                Failure = launch.Failure ?? detail,
                 FinalFailureReason = launch.FinalFailureReason ??
                     (observation.IsFinalFailure ? BoundFinalReason(observation.FailureReason) : null),
             };

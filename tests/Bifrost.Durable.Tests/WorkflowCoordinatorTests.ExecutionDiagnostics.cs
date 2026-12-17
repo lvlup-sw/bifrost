@@ -1,3 +1,12 @@
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services.Scheduling;
+using System.Text.Json;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using OpenTelemetry;
+using OpenTelemetry.Trace;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
@@ -26,8 +35,29 @@ public sealed partial class WorkflowCoordinatorTests
             throw new InvalidOperationException("observer unavailable");
         });
         await diagnostics.InstallAsync();
-        var local = RunCustomAction(Guid.NewGuid());
-        await Task.WhenAll(diagnostics.ReportFailureAsync("tenant-test", local), diagnostics.ReportFailureAsync("tenant-test", local));
+        var graph = ParityBilling.CompiledService;
+        var job = new TypedJob<int, ParityPayment>(new VersionedKey("charge", 1), new(Schema), new("payment.decision.v1"));
+        var worker = new WorkerBindings(graph.Worker, graph.Digest).Bind(job, "charge", (_, _, _) =>
+            throw new InvalidOperationException("unavailable")).Build();
+        await using var dispatcher = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest,
+            new Dictionary<string, LocalPoolLimits> { ["billing"] = new() { Pending = 4, PendingPerTenant = 4, Concurrency = 1 } });
+        var local = new LocalWorkflowRunner(graph, new ParityBindings(), dispatcher,
+            new LocalWorkflowJobs().Bind(job, ParityJson.Default.Int32, ParityJson.Default.ParityPayment))
+        {
+            FailureObserver = diagnostics.ReportLocalAsync,
+        };
+        var result = await local.RunAsync(new("pay", 1), new LocalWorkflowScope { Tenant = "tenant-test", Scope = "local" },
+            NewOrder(), ParityJson.Default.ParityOrder);
+        await Assert.That(result.State.Status).IsEqualTo("failed");
+        await Assert.That(seen.Count).IsEqualTo(1);
+        var pending = RunCustomAction(Guid.NewGuid());
+        await diagnostics.EnqueueFailureAsync("tenant-test", pending, default);
+        await using var reopened = NpgsqlDataSource.Create(db.ConnectionString);
+        using var replacement = new ExecutionDiagnostics(reopened, [], failure => seen.Enqueue(failure.LaunchId));
+        var drained = await Task.WhenAll(replacement.ReplayPendingAsync(10), diagnostics.ReplayPendingAsync(10));
+        await Assert.That(drained.Sum()).IsEqualTo(1);
+        await diagnostics.ReportFailureAsync("tenant-test", pending);
+        await Assert.That(seen.Count(id => id == pending.LaunchId)).IsEqualTo(1);
         var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
         foreach (var isolated in new[] { false, true })
         {
@@ -48,7 +78,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(closed.Outcome).IsNotNull();
         }
 
-        await Assert.That(seen.Count).IsEqualTo(3);
+        await Assert.That(seen.Count).IsEqualTo(4);
     }
 
     [Test]
@@ -97,7 +127,6 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
         await using var source = NpgsqlDataSource.Create(db.ConnectionString);
-        var run = Guid.NewGuid();
         var elapsed = new ConcurrentQueue<double>();
         using var listener = new MeterListener
         {
@@ -110,27 +139,40 @@ public sealed partial class WorkflowCoordinatorTests
         listener.Start();
         using var first = new ExecutionDiagnostics(source, [], _ => { });
         await first.InstallAsync();
-        var start = DateTimeOffset.UnixEpoch;
-        var failedAt = start.AddSeconds(5);
-        var resumed = failedAt.AddMinutes(3);
-        var completed = resumed.AddSeconds(8);
-        await using var create = source.CreateCommand("CREATE TABLE timeline(id uuid PRIMARY KEY, started timestamptz, finished timestamptz)");
-        await create.ExecuteNonQueryAsync();
-        await using var timeline = source.CreateCommand("INSERT INTO timeline VALUES ($1,$2,$3)");
-        timeline.Parameters.AddWithValue(run);
-        timeline.Parameters.AddWithValue(start);
-        timeline.Parameters.AddWithValue(completed);
-        await timeline.ExecuteNonQueryAsync();
-        await first.ReportDurationAsync("tenant", run, start, completed);
+        var limits = NewSupervisorLimits();
+        var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
+        await using var host = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
+            service: Compile(supervisedRetry: true, terminalFirst: true, retryDelay: TimeSpan.FromMilliseconds(100)));
+        runner.VerifyAuthority = host.Supervisor.VerifyLaunchAuthorityAsync;
+        var run = host.NewRun();
+        var clock = DateTimeOffset.UtcNow.AddMinutes(-3);
+        var inputs = WorkflowActivationInputs.Capture(clock, JsonSerializer.SerializeToElement(clock.AddMinutes(10)));
+        var intent = (await host.Coordinator.StartAsync(run, Json(2), inputs))!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var work = await host.WaitForAsync("admission", async () => (await host.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId, timeout.Token);
+        var claim = (await host.Supervisor.ClaimAsync(intent.Address, work))!;
+        var original = (await host.Supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        runner.Wait(original);
+        await Assert.That((await host.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+        runner.FailWith(original, RunCustomAction(original), false);
+        await host.Supervisor.AdvanceAsync(claim);
+        await host.ExpireLeaseAsync(claim);
+        var successor = host.NewSupervisor(runner, limits);
+        runner.VerifyAuthority = successor.VerifyLaunchAuthorityAsync;
+        await Task.Delay(200);
+        var takeover = (await successor.ClaimAsync(intent.Address, work))!;
+        var retry = (await successor.AdvanceAsync(takeover)).LaunchId!.Value;
+        await Assert.That(retry).IsNotEqualTo(original);
+        runner.Succeed(retry, 27);
+        await Assert.That((await successor.AdvanceAsync(takeover)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        var document = (await host.ReadRunAsync(run))!;
+        var finish = (await host.FindOutcomeAsync(run.Tenant, work, 1))!.RecordedAt;
+        await first.ReportDurationAsync(run.Tenant, document.Id, document.Inputs.CapturedAt, finish);
         await using var reopened = NpgsqlDataSource.Create(db.ConnectionString);
         using var peer = new ExecutionDiagnostics(reopened, [], _ => { });
-        await peer.ReportDurationAsync("tenant", run, start, completed);
-        await using var check = reopened.CreateCommand("""
-            SELECT extract(epoch FROM t.finished-t.started)::float8 FROM timeline t
-            JOIN bifrost_diagnostics.receipt r ON r.id=t.id AND r.elapsed=t.finished-t.started
-            """);
-        await Assert.That(elapsed.Single()).IsEqualTo((double)(await check.ExecuteScalarAsync())!);
-        await Assert.That(elapsed.Single()).IsEqualTo(193d);
+        await peer.ReportDurationAsync(run.Tenant, document.Id, document.Inputs.CapturedAt, finish);
+        await Assert.That(elapsed.Single()).IsEqualTo((finish - clock).TotalSeconds);
+        await Assert.That(elapsed.Single()).IsGreaterThan(180d);
     }
 
     [Test]
@@ -138,33 +180,26 @@ public sealed partial class WorkflowCoordinatorTests
     [Property("Consumer", "233")]
     public async Task RecurringTracesStayBounded()
     {
-        var traces = new ConcurrentQueue<Activity>();
-        using var listener = new ActivityListener
-        {
-            ShouldListenTo = source => source.Name == BifrostDurableTelemetry.ActivitySourceName,
-            Sample = static (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
-            ActivityStopped = activity =>
-            {
-                if (activity.OperationName == DurableTracing.WorkflowStart) traces.Enqueue(activity);
-            },
-        };
-        ActivitySource.AddActivityListener(listener);
+        var traces = new List<Activity>();
+        using var provider = Sdk.CreateTracerProviderBuilder().AddSource(BifrostDurableTelemetry.ActivitySourceName)
+            .AddInMemoryExporter(traces).Build();
         var parent = Activity.Current;
         try
         {
             Activity.Current = null;
-            for (int i = 0; i < 1000; i++)
+            await ScheduleJournalTests.DeliverRecurringAsync(async (occurrence, index) =>
             {
-                var occurrence = Guid.NewGuid();
-                await DurableTracing.TraceWorkflowStartAsync("weekly", 1, i + 1, occurrence, () => Task.FromResult(occurrence));
+                await DurableTracing.TraceWorkflowStartAsync("weekly", 1, index, occurrence, () => Task.FromResult(occurrence));
                 await Assert.That(Activity.Current).IsNull();
-            }
+            });
         }
         finally
         {
             Activity.Current = parent;
         }
 
+        traces.RemoveAll(a => a.OperationName != DurableTracing.WorkflowStart);
+        await Assert.That(traces.Count).IsEqualTo(1000);
         await Assert.That(traces.Select(a => a.TraceId).Distinct().Count()).IsEqualTo(1000);
         await Assert.That(traces.All(a => a.Parent is null && !a.Links.Any() &&
             a.GetTagItem(DurableTracing.WorkflowTag)?.ToString() == "weekly@1")).IsTrue();
@@ -175,17 +210,18 @@ public sealed partial class WorkflowCoordinatorTests
     [Property("Consumer", "240")]
     public async Task TraceSamplingPreservesLogs()
     {
-        var spans = new ConcurrentQueue<Activity>();
-        using var listener = new ActivityListener
+        var spans = new List<Activity>();
+        using (var control = Sdk.CreateTracerProviderBuilder().AddSource(BifrostDurableTelemetry.ActivitySourceName)
+            .AddInMemoryExporter(spans).Build())
         {
-            ShouldListenTo = source => source.Name == BifrostDurableTelemetry.ActivitySourceName,
-            Sample = static (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
-            ActivityStopped = activity =>
-            {
-                if (activity.Source.Name != BifrostDurableTelemetry.ActivitySourceName) spans.Enqueue(activity);
-            },
-        };
-        ActivitySource.AddActivityListener(listener);
+            await DurableTracing.TraceWorkflowStartAsync("probe", 1, 1, Guid.NewGuid(), () => Task.FromResult(true));
+            await Assert.That(spans.Any(a => a.OperationName == DurableTracing.WorkflowStart)).IsTrue();
+        }
+
+        spans.Clear();
+        var filter = new SuppressExport();
+        using var provider = Sdk.CreateTracerProviderBuilder().AddSource(BifrostDurableTelemetry.ActivitySourceName)
+            .AddProcessor(filter).AddInMemoryExporter(spans).Build();
         var log = new HandlerFaultLog();
         await using var host = await Fixture.StartAsync(supervisedLimits: NewSupervisorLimits() with { SpendLimit = 30 },
             terminalFirst: true, effects: true, effectPlan: new FixtureRerunEffectPlan(),
@@ -201,6 +237,49 @@ public sealed partial class WorkflowCoordinatorTests
 
         await Assert.That(log.Faults.Count(item => item.Id.Id == 1210)).IsEqualTo(3);
         await Assert.That(log.Faults.Any(item => item.Message.Contains("filtered activity", StringComparison.Ordinal))).IsFalse();
+        await Assert.That(filter.Observed).IsGreaterThan(0);
         await Assert.That(spans).IsEmpty();
+    }
+
+    private sealed class SuppressExport : BaseProcessor<Activity>
+    {
+        private int observed;
+
+        internal int Observed => Volatile.Read(ref this.observed);
+
+        public override void OnEnd(Activity data)
+        {
+            Interlocked.Increment(ref this.observed);
+            data.ActivityTraceFlags &= ~ActivityTraceFlags.Recorded;
+        }
+    }
+}
+
+public sealed partial class ScheduleJournalTests
+{
+    internal static async Task DeliverRecurringAsync(Func<Guid, int, Task> deliver)
+    {
+        await using var source = DataSource();
+        var journal = new PostgresWorkflowScheduleJournal(source);
+        await journal.InitializeAsync();
+        var start = DateTimeOffset.UnixEpoch;
+        var seed = ScheduleAt(start);
+        var schedule = seed with
+        {
+            Anchor = start,
+            Definition = seed.Definition with { Cadence = CadenceDefinition.Every(TimeSpan.FromSeconds(1)) },
+        };
+        await journal.RegisterAsync(schedule);
+        var ids = new HashSet<string>();
+        for (int index = 1; index <= 1000; index++)
+        {
+            var now = start.AddSeconds(index);
+            var wake = (await journal.ReadDueAsync(schedule.Scope.Service, now, 1)).Single();
+            await journal.ReconcileAsync(wake, now);
+            var claim = (await journal.ClaimAsync(schedule.Scope.Service, now, Lease))!;
+            await Assert.That(ids.Add(claim.Occurrence.Id)).IsTrue();
+            await deliver(new Guid(Convert.FromHexString(claim.Occurrence.Id.AsSpan(0, 32))), index);
+            await journal.SettleAsync(claim, ScheduleSettlement.Delivered, now);
+        }
     }
 }
