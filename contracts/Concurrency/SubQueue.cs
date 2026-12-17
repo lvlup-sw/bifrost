@@ -2303,25 +2303,40 @@ internal sealed class SubQueue<TElement, TPriority>
             int hole = 0;
             if (typeof(TPriority).IsValueType && _comparer is null)
             {
-                if (count >= 6)
+                if (count == 16)
                 {
                     ref (TElement Element, TPriority Priority) dBase = ref MemoryMarshal.GetReference(original);
-                    int lo = 0;
-                    int hi = count - 1;
-                    while (lo < hi)
+                    if (Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, 1).Priority) < 0)
                     {
-                        int mid = (lo + hi + 1) >> 1;
-                        if (Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, mid).Priority) < 0)
-                        {
-                            lo = mid;
-                        }
-                        else
-                        {
-                            hi = mid - 1;
-                        }
+                        int idx = Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, 8).Priority) < 0 ? 8 : 0;
+                        idx += Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, idx + 4).Priority) < 0 ? 4 : 0;
+                        idx += Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, idx + 2).Priority) < 0 ? 2 : 0;
+                        idx += Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, idx + 1).Priority) < 0 ? 1 : 0;
+                        hole = idx;
                     }
+                }
+                else if (count >= 6)
+                {
+                    ref (TElement Element, TPriority Priority) dBase = ref MemoryMarshal.GetReference(original);
+                    if (Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, 1).Priority) < 0)
+                    {
+                        int lo = 1;
+                        int hi = count - 1;
+                        while (lo < hi)
+                        {
+                            int mid = (lo + hi + 1) >> 1;
+                            if (Comparer<TPriority>.Default.Compare(priority, Unsafe.Add(ref dBase, mid).Priority) < 0)
+                            {
+                                lo = mid;
+                            }
+                            else
+                            {
+                                hi = mid - 1;
+                            }
+                        }
 
-                    hole = lo;
+                        hole = lo;
+                    }
                 }
                 else
                 {

@@ -379,12 +379,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
         if (localityBias && count >= 16)
         {
-            int procPow2 = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, Environment.ProcessorCount));
-            int span = Math.Clamp(count / procPow2, 4, 16);
-            span = (int)BitOperations.RoundUpToPowerOf2((uint)span);
+            int logicalPow2 = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, ThreadHandle.TopologicalLogicalCpuCount));
+            const int span = 4;
             _localityBias = true;
             _localityMask = span - 1;
-            _localityCpuShift = BitOperations.Log2((uint)span);
+            int deltaLog2 = BitOperations.Log2((uint)count) - BitOperations.Log2((uint)logicalPow2);
+            _localityCpuShift = Math.Clamp(4 - Math.Min(deltaLog2, 2), 2, 15);
         }
 
         _occupancyWords = (count + 63) >> 6;

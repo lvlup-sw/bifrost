@@ -42,7 +42,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         {
             _queue = queue;
             _seed = unchecked((ulong)Random.Shared.NextInt64()) | 1UL;
-            _cpuId = Thread.GetCurrentProcessorId();
+            _cpuId = ThreadHandle.MapProcessorToTopologicalRank(Thread.GetCurrentProcessorId());
         }
 
         /// <summary>Adds an element with the specified priority using this session's inline sampling state.</summary>
@@ -213,7 +213,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private int GetProcessorIdHint()
+        private int GetTopologicalRankHint()
         {
             if ((_ops++ & 63) == 0)
             {
@@ -224,7 +224,8 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private void RefreshProcessorId() => _cpuId = Thread.GetCurrentProcessorId();
+        private void RefreshProcessorId()
+            => _cpuId = ThreadHandle.MapProcessorToTopologicalRank(Thread.GetCurrentProcessorId());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private int NextLocalityEnqueueIndex(int mask, int localMask, int cpuShift)
@@ -232,7 +233,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             ulong r = ThreadHandle.AdvanceSeed(ref _seed);
             if ((r & 7UL) != 0UL)
             {
-                int clusterBase = (GetProcessorIdHint() << cpuShift) & mask & ~localMask;
+                int clusterBase = ThreadHandle.ComputeClusterBase(GetTopologicalRankHint(), mask, localMask, cpuShift);
                 return clusterBase | ((int)(r >> 3) & localMask);
             }
 
@@ -252,7 +253,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         private void NextLocalityTwoDistinct(int mask, int localMask, int cpuShift, out int i, out int j)
         {
             ulong r = ThreadHandle.AdvanceSeed(ref _seed);
-            int clusterBase = (GetProcessorIdHint() << cpuShift) & mask & ~localMask;
+            int clusterBase = ThreadHandle.ComputeClusterBase(GetTopologicalRankHint(), mask, localMask, cpuShift);
             i = clusterBase | ((int)r & localMask);
             int offset = (int)(((r >> 32) * (uint)mask) >> 32) + 1;
             j = (i + offset) & mask;
