@@ -22,12 +22,32 @@ internal static class DurableJobs
         HostActivationCheck worker)
     {
         #region durable-in-process-worker
+        var schemas = new DurableWorkflowSchemas { Documents = "documents", Messages = "messages", Queues = "queues" };
         builder.Services.AddBifrostDurableWorker(Documents.CompiledService.Worker, activation, activation.Workers, json)
             .For(Documents.Jobs.RenderV1).Use<PdfRenderer>();
         builder.Services.AddBifrostInProcessWorker();
+        builder.Services.AddBifrostDurableWorkflow(connectionString, schemas, coordinator, dispatcher, worker);
+        builder.Services.AddBifrostWorkflowSupervisor();
+        #endregion
+    }
+
+    internal static void RegisterWithWolverine(
+        HostApplicationBuilder builder,
+        string connectionString,
+        HostActivationCheck coordinator,
+        HostActivationCheck dispatcher,
+        HostActivationCheck worker)
+    {
+        #region durable-wolverine-host
         builder.UseWolverine(options =>
         {
-            var schemas = new DurableWorkflowSchemas { Documents = "documents", Messages = "messages", Queues = "queues" };
+            var schemas = new DurableWorkflowSchemas
+            {
+                Documents = "app_docs",
+                Messages = "app_messages",
+                Queues = "app_queues",
+            };
+
             options.UseBifrostDurableWorkflow(connectionString, schemas, coordinator, dispatcher, worker);
             options.UseBifrostWorkflowSupervisor();
         });

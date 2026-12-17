@@ -6,18 +6,16 @@ title: "Configure durable execution"
 
 1. Choose [embedded execution](/bifrost/guide/workflow-consumption/#choose-the-host) or [HTTP/2 handlers](/bifrost/guide/server/). Keep storage credentials on the trusted side.
 2. For an embedded host, configure `UsePostgres` and supply the activated deployment, routes, reader pins and pool limits. Register prior activations that still own runs.
-3. Run `MigrateBifrostWorkflowStorageAsync` with provisioning credentials before listeners start. The allocator CLI alone cannot create the Marten and Wolverine stores.
+3. Run `MigrateBifrostWorkflowStorageAsync` with provisioning credentials before listeners start to apply all `LevelUp.Bifrost.Schema` stores (and Wolverine tables when `LevelUp.Bifrost.Durable.Wolverine` is installed).
 4. Enable [history](../workflow-history/) before admission if operators need a full timeline. Verify that a fresh process can reconnect to a waiting run.
 
 ## Choose the workflow store
 
-`AddAllRoles` enables the shared PostgreSQL kernel for eligible new runs. The typed client reopens both kernel and document runs. Existing document runs finish in Marten. The kernel requires both the dispatcher and coordinator roles in the same host.
+`AddAllRoles` enables the shared PostgreSQL kernel for all Workflow IR constructs on co-located coordinator and dispatcher hosts: direct and cross-pool dispatches, zero-delay and timed retries, sleeps, signals, approvals, child workflows, forks and joins, compensation unwinds, history recording, caller-owned `NpgsqlTransaction` starts under `SAVEPOINT`s, and terminal emissions. The typed client reopens both kernel runs and `DurableRecordStore` coordinator runs.
 
-During a rolling upgrade, set `configure: options => options.UseWorkflowKernel = false` on `AddAllRoles` until all participating hosts can recover kernel leases. Apply the workflow store migration before enabling the kernel. Drain open kernel runs before removing the last kernel worker. Hosts with history recording, a transaction observer or a recovery session use the document path. New starts inside caller-owned transactions also use documents.
+During a rolling upgrade, set `configure: options => options.UseWorkflowKernel = false` on `AddAllRoles` until all participating hosts have applied the `workflow` and `allocator` migrations and can recover kernel leases. Drain open kernel runs before removing the last kernel worker. Split-role deployments (where coordinator and dispatcher run on separate hosts), supervised isolated worker routes, transaction observers, and independent recovery sessions use `DurableRecordStore`.
 
-Start with consecutive dispatches in one pool and allocation class and a silent end. The eligibility check can follow loop edges. Signal waits, approvals, emitting ends, compensation, multi-attempt dispatches and supervised routes exclude the graph. The invoice tutorial therefore exercises a different path from the benchmark workload.
-
-Compare completed runs, tail latency and WAL bytes on your own route mix. Verify recovery with pending work before widening deployment. See the [kernel checks](https://github.com/lvlup-sw/bifrost/blob/main/src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelService.cs) and [PostgreSQL recovery procedure](https://github.com/lvlup-sw/bifrost/blob/main/docs/operations/postgresql-recovery.md).
+Compare completed runs, tail latency and WAL bytes on your own route mix. Verify recovery with pending work before widening deployment. See the [kernel service](https://github.com/lvlup-sw/bifrost/blob/main/src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelService.cs) and [PostgreSQL recovery procedure](https://github.com/lvlup-sw/bifrost/blob/main/docs/operations/postgresql-recovery.md).
 
 ## Budget PostgreSQL connections
 

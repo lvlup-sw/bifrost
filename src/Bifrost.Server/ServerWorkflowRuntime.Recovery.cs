@@ -772,14 +772,31 @@ public sealed partial class ServerWorkflowRuntime
 
     internal async Task DrainDueTimedWaitsAsync(CancellationToken cancellationToken, bool refreshHorizon = true)
     {
-        if (!await this.timedSweepGate.WaitAsync(0, cancellationToken))
+        if (Volatile.Read(ref this.timersDisposed) || cancellationToken.IsCancellationRequested)
         {
-            Interlocked.Exchange(ref this.pendingTimedResweep, 1);
             return;
         }
 
         try
         {
+            if (!await this.timedSweepGate.WaitAsync(0, cancellationToken))
+            {
+                Interlocked.Exchange(ref this.pendingTimedResweep, 1);
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        try
+        {
+            if (Volatile.Read(ref this.timersDisposed) || cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+
             do
             {
                 Interlocked.Exchange(ref this.pendingTimedResweep, 0);
@@ -789,14 +806,19 @@ public sealed partial class ServerWorkflowRuntime
                     await this.DrainQueuedKernelRunsAsync(cancellationToken);
                 }
 
-                if (refreshHorizon)
+                if (refreshHorizon && !Volatile.Read(ref this.timersDisposed))
                 {
                     await this.RefreshServerTimedWakeHorizonAsync(cancellationToken);
                 }
             }
-            while (Volatile.Read(ref this.pendingTimedResweep) != 0 && !cancellationToken.IsCancellationRequested);
+            while (Volatile.Read(ref this.pendingTimedResweep) != 0 &&
+                   !Volatile.Read(ref this.timersDisposed) &&
+                   !cancellationToken.IsCancellationRequested);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (ObjectDisposedException) when (Volatile.Read(ref this.timersDisposed))
         {
         }
         finally

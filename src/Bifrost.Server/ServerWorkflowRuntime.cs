@@ -63,8 +63,10 @@ public sealed partial class ServerWorkflowRuntime
     private readonly ConcurrentDictionary<Guid, DispatchedGrantPayload> residentPayloadsByInvocation = new(concurrencyLevel: 64, capacity: 256);
     private readonly Guid[] residentPayloadRing = new Guid[ResidentPayloadRingMask + 1];
     private readonly Lock[] residentRingLocks;
+    private readonly SemaphoreSlim[] signalDrainLocks;
     private readonly Lock wakeTimerGate = new();
     private readonly SemaphoreSlim timedSweepGate = new(1, 1);
+    private readonly CancellationTokenSource timerStopCts = new();
     private ITimer? wakeTimer;
     private long armedWakeUtcTicks = long.MaxValue;
     private bool timersDisposed;
@@ -126,12 +128,15 @@ public sealed partial class ServerWorkflowRuntime
         int pendingCap = this.allocationLimits.FairnessKey?.Pending ?? Math.Max(131_072, cap * 1024);
         this.pendingLimits = new WorkflowPendingLimits { Pool = pendingCap, PerTenant = pendingCap };
         var ringLocks = new Lock[64];
+        var sigLocks = new SemaphoreSlim[64];
         for (int i = 0; i < ringLocks.Length; i++)
         {
             ringLocks[i] = new Lock();
+            sigLocks[i] = new SemaphoreSlim(1, 1);
         }
 
         this.residentRingLocks = ringLocks;
+        this.signalDrainLocks = sigLocks;
         this.kernel = new ServerKernel(this);
     }
 
@@ -2613,6 +2618,25 @@ public sealed partial class ServerWorkflowRuntime
         string scope,
         CancellationToken cancellationToken)
     {
+        SemaphoreSlim drainGate = this.signalDrainLocks[(HashCode.Combine(tenant, workflowName, workflowVersion, scope) & 0x7FFFFFFF) & 63];
+        await drainGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await this.DrainBufferedSignalsCoreAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
+        }
+        finally
+        {
+            drainGate.Release();
+        }
+    }
+
+    private async ValueTask<ServerWorkflowSnapshot?> DrainBufferedSignalsCoreAsync(
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        CancellationToken cancellationToken)
+    {
         int observedRevision = -1;
         long lastTriedSequence = 0;
 
@@ -4528,22 +4552,33 @@ public sealed partial class ServerWorkflowRuntime
     internal async ValueTask DisposeTimersAsync()
     {
         ITimer? timer;
+        bool alreadyDisposed;
         lock (this.wakeTimerGate)
         {
-            this.timersDisposed = true;
+            alreadyDisposed = this.timersDisposed;
+            Volatile.Write(ref this.timersDisposed, true);
             this.armedWakeUtcTicks = long.MaxValue;
             timer = this.wakeTimer;
             this.wakeTimer = null;
+        }
+
+        if (!alreadyDisposed)
+        {
+            await this.timerStopCts.CancelAsync();
         }
 
         if (timer is not null)
         {
             await timer.DisposeAsync();
         }
+
+        await this.timedSweepGate.WaitAsync();
+        this.timedSweepGate.Release();
     }
 
     private void OnWakeTimerFired()
     {
+        CancellationToken stopToken;
         lock (this.wakeTimerGate)
         {
             this.armedWakeUtcTicks = long.MaxValue;
@@ -4551,9 +4586,11 @@ public sealed partial class ServerWorkflowRuntime
             {
                 return;
             }
+
+            stopToken = this.timerStopCts.Token;
         }
 
-        _ = Task.Run(() => this.DrainDueTimedWaitsAsync(CancellationToken.None), CancellationToken.None);
+        _ = Task.Run(() => this.DrainDueTimedWaitsAsync(stopToken), CancellationToken.None);
     }
 
     internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(string json)

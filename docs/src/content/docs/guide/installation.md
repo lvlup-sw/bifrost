@@ -21,7 +21,7 @@ Use the same delivery key to recover a receipt after losing a response. Local re
 
 ## Durable hosts
 
-A durable host adds `LevelUp.Bifrost.Durable`, which brings the PostgreSQL, Marten and Wolverine dependencies of the durable coordinator. You do not reference Wolverine or Marten to declare a workflow, and the generator emits no saga.
+A durable host adds `LevelUp.Bifrost.Durable`, which runs directly on PostgreSQL (`Npgsql` and `LevelUp.Bifrost.Schema`) with zero Marten or Wolverine dependencies. Add `LevelUp.Bifrost.Durable.Wolverine` only when the host publishes external `IWorkflowTerminalMessage` envelopes through Wolverine's PostgreSQL transactional outbox or consumes Wolverine queues.
 
 ```bash
 dotnet add package LevelUp.Bifrost
@@ -30,7 +30,7 @@ dotnet add package LevelUp.Bifrost.Durable
 
 ## PostgreSQL Setup
 
-The durable runtime stores its allocator tables and Marten documents in PostgreSQL. The user that applies the schema needs permission to create schemas and tables.
+The durable runtime stores its workflow kernel, allocator, supervisor, and internal transport tables in PostgreSQL. The user that applies the schema needs permission to create schemas and tables.
 
 ### Connection String
 
@@ -42,7 +42,7 @@ The durable runtime stores its allocator tables and Marten documents in PostgreS
 }
 ```
 
-> **Direct session required:** Durable hosts must connect directly to PostgreSQL (typically port `5432`). Transaction poolers such as Cloudflare Hyperdrive, PgBouncer in transaction mode, or PlanetScale's pooled port `6432` are not supported. Even if `PostgresWorkDispatcher.EnableListenNotifyWake` is disabled or replaced with a Redis wake backplane, Wolverine's PostgreSQL queues still require a non-multiplexed session for `LISTEN wolverine_queue_wakeup` and session-level advisory locks (`pg_advisory_lock`). At startup, `DurableSchemaPreflight` verifies `LISTEN`/`NOTIFY` delivery and fails fast if the connection is behind a transaction pooler. A separate edge Worker can still use Hyperdrive for its own data and call Bifrost over HTTP.
+> **Direct session required:** Durable hosts must connect directly to PostgreSQL (typically port `5432`). Transaction poolers such as Cloudflare Hyperdrive, PgBouncer in transaction mode, or PlanetScale's pooled port `6432` are not supported because `PostgresWakeNotifier` uses `LISTEN bifrost_pool_wake` on an unpooled session (and optional `LevelUp.Bifrost.Durable.Wolverine` queues use `LISTEN wolverine_queue_wakeup` plus session advisory locks). At startup, `DurableSchemaPreflight` verifies `LISTEN`/`NOTIFY` delivery and fails fast if the connection is behind a transaction pooler. A separate edge Worker can still use Hyperdrive for its own data and call Bifrost over HTTP.
 
 ### Docker Quick Start
 
@@ -60,7 +60,7 @@ docker run -d \
 
 ### Schema Migrations
 
-Call `MigrateBifrostWorkflowStorageAsync` on the built host's services before the first host starts. It creates the allocator tables, the Marten documents and the Wolverine storage. A host does not change the schema on startup. The `bifrost-schema` tool covers only the allocator schema, so use it for status, planning or a single allocator migration, not as a replacement for this call.
+Call `MigrateBifrostWorkflowStorageAsync` on the built host's services before the first host starts. It applies the `allocator`, `workflow`, and `effects` migrations (and Wolverine storage when `LevelUp.Bifrost.Durable.Wolverine` is registered). A host does not change the schema on startup. The `bifrost-schema` CLI inspects, plans, and applies individual `LevelUp.Bifrost.Schema` stores.
 
 ## Verify the declaration
 
