@@ -156,6 +156,155 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(activated.Bindings.Select(component => component.Name)).IsEquivalentTo(required.Keys);
     }
 
+    /// <summary>Cached type-info slots tolerate partial serializer contexts, round-trip scalars, and emit zero-allocation boolean flags.</summary>
+    /// <returns>A task that completes after verifying scalar, cached, and partial-context behavior.</returns>
+    [Test]
+    public async Task GeneratedBindingsCacheTypeInfoSupportPartialContextsAndZeroAllocFlags()
+    {
+        const string PartialContextCatalog = """
+            #nullable enable
+            using System;
+            using System.Text.Json;
+            using System.Text.Json.Serialization.Metadata;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+            using R = Bifrost.Services.Routes;
+
+            [Service("partial-ctx"), IncludesWorkflow(typeof(PartialFlow)), IncludesWorkflow(typeof(ScalarFlow))]
+            public static partial class PartialCatalog
+            {
+                public static Pool Pool { get; } = new("pool");
+                public static Job<Parcel, Receipt> Send { get; } = new("send", 1)
+                    { InputSchema = "parcel.request", ResultSchema = "parcel.receipt", Pool = Pool, HandlerKey = "send" };
+
+                public static int ResolverLookups => PartialResolver.Lookups;
+
+                public static JsonSerializerOptions CreatePartialOptions()
+                {
+                    PartialResolver.Lookups = 0;
+                    var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+                    {
+                        TypeInfoResolver = new PartialResolver(),
+                    };
+                    options.MakeReadOnly();
+                    return options;
+                }
+
+                private sealed class PartialResolver : IJsonTypeInfoResolver
+                {
+                    public static int Lookups;
+                    private readonly DefaultJsonTypeInfoResolver inner = new();
+
+                    public JsonTypeInfo? GetTypeInfo(Type type, JsonSerializerOptions options)
+                    {
+                        System.Threading.Interlocked.Increment(ref Lookups);
+                        return type == typeof(DispatchFailure) ? null : this.inner.GetTypeInfo(type, options);
+                    }
+                }
+            }
+
+            public sealed record Parcel(string Id, int Weight, string? Note);
+            public sealed record Receipt(string Tracking);
+
+            [Workflow("ship", 1, "parcel")]
+            internal sealed class PartialFlow : R.WorkflowDefinition<Parcel>
+            {
+                public override void Define(WorkflowRoute<Parcel> flow)
+                {
+                    flow.StartWith(Decision).When("heavy", Heavy, Dispatch).Otherwise(Done);
+                    flow.From(Dispatch).IfFailed(Done).FinishWith(Done);
+                }
+
+                [Node("decide")] public Branch Decision { get; } = new();
+                [Node("send")] public Dispatch<Parcel, Parcel, Receipt> Dispatch { get; } = new()
+                {
+                    Job = PartialCatalog.Send,
+                    Request = Request,
+                    OperationKey = Operation,
+                    AdmissionDeadline = Deadline,
+                    OnSuccess = Record,
+                    OnFailure = Failed,
+                };
+                [Node("done")] public End<Parcel> Done { get; } = new();
+
+                [Binding("ship.heavy")] private static bool Heavy(Parcel parcel) => parcel.Weight > 5;
+                [Binding("ship.request")] private static Parcel Request(Parcel parcel) => parcel;
+                [Binding("ship.operation")] private static OperationKey Operation(Parcel parcel) => new("ship:" + parcel.Id);
+                [Binding("ship.deadline")] private static DateTimeOffset Deadline(Parcel parcel) => DateTimeOffset.UnixEpoch;
+                [Binding("ship.record")] private static Parcel Record(Parcel parcel, Receipt receipt) => parcel with { Note = receipt.Tracking };
+                [Binding("ship.failed")] private static Parcel Failed(Parcel parcel, DispatchFailure failure) => parcel with { Note = failure.Code };
+            }
+
+            [Workflow("scalar", 1, "integer")]
+            internal sealed class ScalarFlow : R.WorkflowDefinition<int>
+            {
+                public override void Define(WorkflowRoute<int> flow)
+                {
+                    flow.StartWith(Check).When("heavy-int", HeavyScalar, Bump).Otherwise(Done);
+                    flow.From(Bump).FinishWith(Done);
+                }
+
+                [Node("check")] public Branch Check { get; } = new();
+                [Node("bump")] public Step<int> Bump { get; } = new() { Run = BumpWeight };
+                [Node("done")] public End<int> Done { get; } = new();
+
+                [Binding("ship.heavy.scalar")] private static bool HeavyScalar(int weight) => weight > 5;
+                [Binding("ship.bump")] private static int BumpWeight(int weight) => weight * 10;
+            }
+            """;
+
+        var run = GenerateWithOutput(new RoleOptions("Coordinator"), [("PartialCatalog.cs", PartialContextCatalog)], out var output);
+        await Assert.That(run.Diagnostics.ExceptReviewReducers()).IsEmpty();
+
+        using var stream = new MemoryStream();
+        var emitted = output.Emit(stream);
+        await Assert.That(emitted.Success).IsTrue().Because(string.Join("\n", emitted.Diagnostics));
+
+        var assembly = System.Reflection.Assembly.Load(stream.ToArray());
+        var catalogType = assembly.GetType("PartialCatalog", throwOnError: true)!;
+        var lookupsProp = catalogType.GetProperty("ResolverLookups")!;
+        var partialOptions = (JsonSerializerOptions)catalogType.GetMethod("CreatePartialOptions")!.Invoke(null, null)!;
+
+        var generated = assembly.GetType("PartialCatalogContinuationBindings", throwOnError: true)!;
+        var bindings = (IContinuationBindings)Activator.CreateInstance(generated, partialOptions)!;
+        int lookupsAfterCtor = (int)lookupsProp.GetValue(null)!;
+
+        var heavyRef = new BindingReference("ship.heavy", ["parcel"], PlatformSchemas.Boolean);
+        var heavyScalarRef = new BindingReference("ship.heavy.scalar", ["integer"], PlatformSchemas.Boolean);
+        var operationRef = new BindingReference("ship.operation", ["parcel"], "string");
+        var bumpRef = new BindingReference("ship.bump", ["integer"], "integer");
+        var deadlineRef = new BindingReference("ship.deadline", ["parcel"], PlatformSchemas.Instant);
+        var failedRef = new BindingReference("ship.failed", ["parcel", "failure"], "parcel");
+
+        var parcelHeavy = JsonSerializer.SerializeToElement(new { id = "p1", weight = 8, note = (string?)null });
+        var parcelLight = JsonSerializer.SerializeToElement(new { id = "p2", weight = 2, note = "fragile" });
+        ImmutableArray<JsonElement> heavyArgs = [parcelHeavy];
+        ImmutableArray<JsonElement> lightArgs = [parcelLight];
+        ImmutableArray<JsonElement> scalarTrueArgs = [JsonSerializer.SerializeToElement(8)];
+        ImmutableArray<JsonElement> scalarFalseArgs = [JsonSerializer.SerializeToElement(2)];
+
+        await Assert.That(bindings.Invoke(heavyRef, heavyArgs).GetBoolean()).IsTrue();
+        await Assert.That(bindings.Invoke(heavyRef, lightArgs).GetBoolean()).IsFalse();
+        await Assert.That(bindings.Invoke(heavyScalarRef, scalarTrueArgs).GetBoolean()).IsTrue();
+        await Assert.That(bindings.Invoke(heavyScalarRef, scalarFalseArgs).GetBoolean()).IsFalse();
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var trueSecond = bindings.Invoke(heavyScalarRef, scalarTrueArgs);
+        var falseSecond = bindings.Invoke(heavyScalarRef, scalarFalseArgs);
+        long after = GC.GetAllocatedBytesForCurrentThread();
+        await Assert.That(trueSecond.GetBoolean()).IsTrue();
+        await Assert.That(falseSecond.GetBoolean()).IsFalse();
+        await Assert.That(after - before).IsEqualTo(0L);
+
+        await Assert.That(bindings.Invoke(operationRef, heavyArgs).GetString()).IsEqualTo("ship:p1");
+        await Assert.That(bindings.Invoke(bumpRef, scalarTrueArgs).GetInt64()).IsEqualTo(80L);
+        await Assert.That(bindings.Invoke(deadlineRef, heavyArgs).GetDateTimeOffset()).IsEqualTo(DateTimeOffset.UnixEpoch);
+        await Assert.That((int)lookupsProp.GetValue(null)!).IsEqualTo(lookupsAfterCtor);
+
+        var failureJson = JsonSerializer.SerializeToElement(new { code = "boom" });
+        await Assert.That(() => bindings.Invoke(failedRef, [parcelHeavy, failureJson])).Throws<NotSupportedException>();
+    }
+
     private static string GenericBindingCatalog => BoundCatalog
         .Replace("private static bool Heavy(Parcel parcel) => parcel.Weight > 5;",
             "private static bool Heavy<T>(T parcel) where T : notnull => parcel is Parcel { Weight: > 5 };", StringComparison.Ordinal)

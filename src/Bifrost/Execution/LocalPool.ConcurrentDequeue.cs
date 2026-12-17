@@ -867,6 +867,9 @@ internal sealed partial class LocalPool
 
     internal static object CreateValueSlab<TRequest, TResult>() => new ValueAttemptSlab<TRequest, TResult>();
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Guid NextEphemeralGuid() => FastEphemeralGuid.NewGuid();
+
     private static class FastEphemeralGuid
     {
         private const uint BatchSize = 4096;
