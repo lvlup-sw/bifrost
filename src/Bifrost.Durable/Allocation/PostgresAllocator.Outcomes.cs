@@ -7,7 +7,10 @@ namespace Bifrost.Durable.Allocation;
 
 public sealed partial class PostgresAllocator
 {
-    private const string ClaimWithTimingSql = """
+    // The scope lock pins fast_lease_id. Without it the journal consists solely of physical events.
+    private const string ClaimWithTimingSql = ClaimPrefixSql + " bifrost_allocation.read_attempt_journal($1, $2) " + ClaimSuffixSql;
+    private const string ClaimStoredSql = ClaimPrefixSql + " bifrost_allocation.attempt_event WHERE tenant=$1 AND work_id=$2 " + ClaimSuffixSql;
+    private const string ClaimPrefixSql = """
         WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
         eligible AS MATERIALIZED (
             SELECT i.lease_id AS prior_lease, timing.now, i.fast_lease_id, i.admitted_at AS granted_at
@@ -31,7 +34,10 @@ public sealed partial class PostgresAllocator
                     SELECT 1 FROM bifrost_allocation.attempt_event WHERE tenant = $1 AND work_id = $2) AS virtual_head,
                 c.fast_lease_id, c.granted_at
             FROM claimed c LEFT JOIN LATERAL (
-                SELECT sequence, attempt, lease_fingerprint FROM bifrost_allocation.read_attempt_journal($1, $2)
+                SELECT sequence, attempt, lease_fingerprint FROM
+        """;
+
+    private const string ClaimSuffixSql = """
                 ORDER BY sequence DESC LIMIT 1
             ) a ON true
         ), journal AS (
@@ -170,7 +176,7 @@ public sealed partial class PostgresAllocator
         """;
 
     private const string LockClaimScopeSql = """
-        SELECT g.generation, i.invocation_id, i.pool, p.virtual_policy
+        SELECT g.generation, i.invocation_id, i.pool, p.virtual_policy, i.fast_lease_id IS NOT NULL
         FROM bifrost_allocation.intent AS i
         LEFT JOIN bifrost_allocation.pool p ON p.pool = i.pool
         JOIN bifrost_allocation.generation AS g ON g.tenant = i.tenant AND g.scope = i.scope
@@ -211,7 +217,7 @@ public sealed partial class PostgresAllocator
             !await CanClaimCapacityAsync(transaction, scope.Pool, scope.Policy, workId, cancellationToken)) return default;
 
         var leaseId = Guid.NewGuid();
-        await using var claim = Command(transaction, ClaimWithTimingSql);
+        await using var claim = Command(transaction, scope.HasFastLease ? ClaimWithTimingSql : ClaimStoredSql);
         AddTextParam(claim, tenant);
         AddGuidParam(claim, workId);
         AddGuidParam(claim, leaseId);
@@ -648,11 +654,11 @@ public sealed partial class PostgresAllocator
         var generation = reader.GetInt64(0);
         var invocation = reader.GetGuid(1);
         return forClaim
-            ? new WorkScope(generation, invocation, reader.GetString(2), await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3))
+            ? new WorkScope(generation, invocation, reader.GetString(2), await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3), reader.GetBoolean(4))
             : new WorkScope(generation, invocation);
     }
 
-    private readonly record struct WorkScope(long Generation, Guid InvocationId, string Pool = "", string? Policy = null);
+    private readonly record struct WorkScope(long Generation, Guid InvocationId, string Pool = "", string? Policy = null, bool HasFastLease = false);
 
     // How a cancelled replacement proves that the work never started.
     private enum UnstartedProof : short
