@@ -1,0 +1,98 @@
+using Bifrost.Durable.Hosting;
+
+namespace Bifrost.Durable.Allocation;
+
+public sealed partial class PostgresWorkDispatcher
+{
+    internal void BeginDrain() => this.options.Drain?.BeginDrain();
+
+    private async Task<long> RunHostedAsync(DurableWorkerDrain drain, CancellationToken token)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, drain.Stopping);
+        return await this.RunCoreAsync(false, null, stop.Token);
+    }
+
+    // A prefetched item can have been queued for longer than a lease. Verify before launch.
+    // An in-process handler may ignore cancellation. Never substitute a second execution for uncertain work.
+    private async ValueTask<AllocationOutcome> RunGuardedAsync(AllocatedWorkGrant grant,
+        Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler, DurableWorkerDrain drain)
+    {
+        var unowned = new AllocationOutcome(AllocationOutcomeKind.None);
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(drain.Cutoff);
+        Task<AllocationOutcome>? running = null;
+        try
+        {
+            if (!drain.IsAccepting) return await this.ReturnUnusedAsync(grant);
+            if (!await this.RefreshAsync(grant, attempt.Token)) return unowned;
+            if (!drain.IsAccepting) return await this.ReturnUnusedAsync(grant);
+            running = Task.Run(async () =>
+            {
+                if (!drain.IsAccepting) return await this.ReturnUnusedAsync(grant);
+                return await handler(grant, attempt.Token);
+            }, CancellationToken.None);
+            var interval = TimeSpan.FromTicks(Math.Max(TimeSpan.TicksPerMillisecond, this.options.LeaseDuration.Ticks / 3));
+            using var heartbeat = new PeriodicTimer(interval);
+            while (!running.IsCompleted)
+            {
+                var tick = heartbeat.WaitForNextTickAsync(attempt.Token).AsTask();
+                if (await Task.WhenAny(running, tick) == running) break;
+                if (!await tick || !await this.RefreshAsync(grant, attempt.Token))
+                {
+                    await attempt.CancelAsync();
+                    return unowned;
+                }
+            }
+
+            var result = await running;
+            return drain.Cutoff.IsCancellationRequested && result.Kind != AllocationOutcomeKind.None
+                ? new(AllocationOutcomeKind.ReviewRequired, Reason: "WorkerDrainCutoff") : result;
+        }
+        catch (OperationCanceledException) when (drain.Cutoff.IsCancellationRequested)
+        {
+            if (running is null) return await this.ReturnUnusedAsync(grant);
+            return new(AllocationOutcomeKind.ReviewRequired, Reason: "WorkerDrainCutoff");
+        }
+        catch (Exception) when (running is null || !running.IsCompleted)
+        {
+            await attempt.CancelAsync();
+            return unowned;
+        }
+    }
+
+    private async Task<bool> RefreshAsync(AllocatedWorkGrant grant, CancellationToken token)
+    {
+        await using var command = this.dataSource.CreateCommand("""
+            UPDATE bifrost_allocation.intent
+            SET lease_expires_at = greatest(lease_expires_at, clock_timestamp() + $4)
+            WHERE tenant=$1 AND work_id=$2 AND lease_id=$3 AND lease_expires_at > clock_timestamp()
+              AND outcome_kind IS NULL
+            """);
+        command.Parameters.AddWithValue(grant.Tenant);
+        command.Parameters.AddWithValue(grant.WorkId);
+        command.Parameters.AddWithValue(grant.Lease!.LeaseId);
+        command.Parameters.AddWithValue(this.options.LeaseDuration);
+        return await command.ExecuteNonQueryAsync(token) == 1;
+    }
+
+    // An inaccessible store retains the original fence until expiry.
+    private async Task<AllocationOutcome> ReturnUnusedAsync(AllocatedWorkGrant grant)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            await using var command = this.dataSource.CreateCommand("""
+                UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp()
+                WHERE tenant=$1 AND work_id=$2 AND lease_id=$3 AND outcome_kind IS NULL
+                """);
+            command.Parameters.AddWithValue(grant.Tenant);
+            command.Parameters.AddWithValue(grant.WorkId);
+            command.Parameters.AddWithValue(grant.Lease!.LeaseId);
+            await command.ExecuteNonQueryAsync(timeout.Token);
+        }
+        catch (Exception error) when (error is Npgsql.NpgsqlException or TimeoutException or OperationCanceledException)
+        {
+        }
+
+        return new(AllocationOutcomeKind.None);
+    }
+}

@@ -85,7 +85,7 @@ public static partial class PostgresWorkDispatcherRegistration
                 : DurableWorkflowRegistration.TryGetDataSource(provider)
                     ?? provider.GetRequiredService<NpgsqlDataSource>();
             var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
-            var effectiveOptions = resolved;
+            var effectiveOptions = resolved with { Drain = provider.GetService<DurableWorkerDrain>() };
             if (effectiveOptions.WakeNotifier is null && provider.GetService<IPoolWakeNotifier>() is { } registeredWakeNotifier)
             {
                 effectiveOptions = effectiveOptions with { WakeNotifier = registeredWakeNotifier };
@@ -167,6 +167,7 @@ public static partial class PostgresWorkDispatcherRegistration
 
         public Task StoppingAsync(CancellationToken cancellationToken)
         {
+            dispatcher.BeginDrain();
             deferred?.Stop();
             return Task.CompletedTask;
         }

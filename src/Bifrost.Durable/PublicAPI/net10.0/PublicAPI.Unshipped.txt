@@ -276,3 +276,51 @@ Bifrost.Durable.Workflow.Effects.GroupMemberResult.GroupMemberResult(Bifrost.Dur
 Bifrost.Durable.Workflow.Effects.RetryGroupMember.RetryGroupMember(string! Key, Bifrost.Services.JobRecovery Recovery) -> void
 Bifrost.Durable.Workflow.Effects.RetryGroupResult.RetryGroupResult(Bifrost.Durable.Workflow.Effects.SharedCommandReceipt! Group, System.Guid? Successor) -> void
 Bifrost.Durable.Workflow.DurableSleepOutcome.Expired = 1 -> Bifrost.Durable.Workflow.DurableSleepOutcome
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.NotificationFallback.get -> System.TimeSpan?
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.NotificationFallback.set -> void
+Bifrost.Durable.Hosting.DurableWorkerDrain
+Bifrost.Durable.Hosting.DurableWorkerDrain.BeginDrain() -> void
+Bifrost.Durable.Hosting.DurableWorkerDrain.Cutoff.get -> System.Threading.CancellationToken
+Bifrost.Durable.Hosting.DurableWorkerDrain.Dispose() -> void
+Bifrost.Durable.Hosting.DurableWorkerDrain.IsAccepting.get -> bool
+Bifrost.Durable.Hosting.DurableWorkerDrain.Stopping.get -> System.Threading.CancellationToken
+Bifrost.Durable.Hosting.DurableWorkerDrainRegistration
+static Bifrost.Durable.Hosting.DurableWorkerDrainRegistration.AddBifrostWorkerDrain(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.TimeSpan grace) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.ReviewFailedActivities.get -> bool
+Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.ReviewFailedActivities.init -> void
+Bifrost.Durable.Workflow.DurableCoordinator.DeliverCallbackAsync(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, System.Guid cursor, Bifrost.Execution.WorkflowSignal! signal, System.Text.Json.JsonElement payload, string! actor, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.DurableSignalDeliveryResult!>!
+Bifrost.Durable.Workflow.DurableCoordinator.FindCallbackCursorAsync(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, string! signalName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Guid?>!
+Bifrost.Durable.Workflow.IWorkflowRecoveryAccess
+Bifrost.Durable.Workflow.IWorkflowRecoveryAccess.AllowsAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Execution.Continuation.DispatchIntent! intent, Bifrost.Durable.Workflow.WorkflowRecoveryChange! change, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+Bifrost.Durable.Workflow.WorkflowRecoveryChange
+Bifrost.Durable.Workflow.WorkflowRecoveryChange.Address.get -> Bifrost.Execution.Continuation.DispatchAddress!
+Bifrost.Durable.Workflow.WorkflowRecoveryChange.Address.init -> void
+Bifrost.Durable.Workflow.WorkflowRecoveryChange.DecisionId.get -> System.Guid
+Bifrost.Durable.Workflow.WorkflowRecoveryChange.DecisionId.init -> void
+Bifrost.Durable.Workflow.WorkflowRecoveryChange.ExpectedRunRevision.get -> long
+Bifrost.Durable.Workflow.WorkflowRecoveryChange.ExpectedRunRevision.init -> void
+Bifrost.Durable.Workflow.WorkflowRecoveryChange.Pause.get -> bool
+Bifrost.Durable.Workflow.WorkflowRecoveryChange.Pause.init -> void
+Bifrost.Durable.Workflow.WorkflowRecoveryChange.Reason.get -> string!
+Bifrost.Durable.Workflow.WorkflowRecoveryChange.Reason.init -> void
+Bifrost.Durable.Workflow.WorkflowRecoveryChange.WorkId.get -> System.Guid
+Bifrost.Durable.Workflow.WorkflowRecoveryChange.WorkId.init -> void
+Bifrost.Durable.Workflow.WorkflowRecoveryControl
+Bifrost.Durable.Workflow.WorkflowRecoveryControl.ChangeAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Durable.Workflow.WorkflowRecoveryChange! change, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.WorkflowRecoveryDecision?>!
+Bifrost.Durable.Workflow.WorkflowRecoveryDecision
+Bifrost.Durable.Workflow.WorkflowRecoveryDecision.Actor.get -> string!
+Bifrost.Durable.Workflow.WorkflowRecoveryDecision.Actor.init -> void
+Bifrost.Durable.Workflow.WorkflowRecoveryDecision.Change.get -> Bifrost.Durable.Workflow.WorkflowRecoveryChange!
+Bifrost.Durable.Workflow.WorkflowRecoveryDecision.Change.init -> void
+Bifrost.Durable.Workflow.WorkflowRecoveryDecision.RecordedAt.get -> System.DateTimeOffset
+Bifrost.Durable.Workflow.WorkflowRecoveryDecision.RecordedAt.init -> void
+Bifrost.Durable.Workflow.WorkflowRecoveryDecision.Revision.get -> long
+Bifrost.Durable.Workflow.WorkflowRecoveryDecision.Revision.init -> void
+Bifrost.Durable.Workflow.WorkflowVisitDocument.RecoveryDecisions.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Durable.Workflow.WorkflowRecoveryDecision!>
+Bifrost.Durable.Workflow.WorkflowVisitDocument.RecoveryDecisions.init -> void
+Bifrost.Durable.Workflow.WorkflowRecoveryChange.WorkflowRecoveryChange(Bifrost.Execution.Continuation.DispatchAddress! Address, System.Guid WorkId, System.Guid DecisionId, long ExpectedRunRevision, bool Pause, string! Reason) -> void
+Bifrost.Durable.Workflow.WorkflowRecoveryControl.WorkflowRecoveryControl(Bifrost.Durable.Workflow.WorkflowTransactions! transactions, Bifrost.Durable.Workflow.IWorkflowRecoveryAccess! access) -> void
+Bifrost.Durable.Workflow.WorkflowRecoveryDecision.WorkflowRecoveryDecision(Bifrost.Durable.Workflow.WorkflowRecoveryChange! Change, string! Actor, long Revision, System.DateTimeOffset RecordedAt) -> void
+Bifrost.Durable.Workflow.WorkflowRecoveryControl.ReportDeadLetterAsync(Bifrost.Execution.RemoteJobPrincipal! reader, Bifrost.Execution.Continuation.DispatchAddress! address, System.Guid messageId, long publishedRevision, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.WorkflowRecoveryDecision?>!
+Bifrost.Durable.Hosting.SupervisorHealthChecks
+static Bifrost.Durable.Hosting.SupervisorHealthChecks.AddBifrostSupervisorWatchdog(this Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder! checks, string! pool, int tenantConcurrency, System.TimeSpan stallWindow) -> Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder!

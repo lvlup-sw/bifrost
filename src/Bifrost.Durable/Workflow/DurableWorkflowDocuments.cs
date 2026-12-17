@@ -96,6 +96,10 @@ public sealed record WorkflowVisitDocument(
     bool PendingReserved = false,
     bool PendingOverloaded = false)
 {
+    /// <summary>Ordered operator decisions controlling recovery of this visit.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<WorkflowRecoveryDecision> RecoveryDecisions { get; init; }
+
     /// <summary>Another pool wake may serve this visit before its capacity retry timer fires.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool CapacityRetry { get; init; }

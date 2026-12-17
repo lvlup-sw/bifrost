@@ -22,6 +22,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     internal async Task<SupervisedClaim?> ClaimAsync(DispatchAddress address, Guid workId, CancellationToken cancellationToken,
         IReadOnlyCollection<HostActivationCheck>? roles = null)
     {
+        if (transactions.Drain is { IsAccepting: false }) return null;
         var (claim, delay) = await transactions.ExecuteScopedAsync<(SupervisedClaim?, TimeSpan?)>(
             ExecutionTransaction.Admit, address.InvocationId, null, Scope(address), async (context, cancellationToken) =>
             {
@@ -92,6 +93,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         }
     }
 
+    // A retiring host reconciles existing sends without reserving new launches or retries.
     private Task<BeginResult> ReserveOnceAsync(SupervisedClaim claim, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync<BeginResult>(
             ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
@@ -199,6 +201,14 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     }
 
                     return new(SupervisorDisposition.Waiting, last) { Now = now };
+                }
+
+                if (transactions.Drain is { IsAccepting: false })
+                {
+                    if (last is null && await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction,
+                        address.Tenant, claim.WorkId, claim.LeaseId, now.Value, cancellationToken))
+                        return new(SupervisorDisposition.ScheduledRecheck, null);
+                    return new(SupervisorDisposition.Waiting, null);
                 }
 
                 if (!resume && last is { RetryAt: not null } &&
@@ -362,6 +372,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     PinnedExternalEffect: last is null || last.PinnedExternalEffect == single ? single : null,
                     InheritedWaitUntil: inherited)
                 {
+                    ReviewFailedActivities = last?.ReviewFailedActivities ?? (limits.ReviewFailedActivities && visit.Origin is null),
                     Metered = visit.Route.Operations is not null,
                     DeferredLaunches = (last?.DeferredLaunches ?? 0) + (last?.Deferred == true ? 1 : 0),
                     DeadlineOutcome = visit.Route.ExternalDeadlineOutcome,
@@ -846,6 +857,13 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             }
 
             DateTimeOffset? retryAt = canRetry && (launch.Request.HandlerReentryPolicy is null ? launch.Attempt : launch.Request.DurableProgress!.FailureCount + 1) < launch.MaxAttempts ? now!.Value.Add(launch.RetryDelay) : null;
+            if (retryAt is null && outcome == AllocationOutcomeKind.Failed && launch.ReviewFailedActivities &&
+                launch.EffectFreePlan && !launch.RequiresInferenceEvidence && !launch.Metered &&
+                launch.CompensableEffect is null && reason != AttemptSupervisor.ExternalDeadlineElapsed)
+            {
+                outcome = AllocationOutcomeKind.ReviewRequired;
+            }
+
             var closed = launch with
             {
                 Phase = SupervisorLaunchPhase.Closed,

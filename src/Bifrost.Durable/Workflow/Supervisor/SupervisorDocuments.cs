@@ -22,6 +22,8 @@ internal sealed record WorkflowSupervisorLaunch(
     bool EffectFreePlan = false, WorkflowEffectIntent? PinnedExternalEffect = null, string? WaitReason = null,
     DateTimeOffset? RecheckAt = null, long WaitCount = 0, DateTimeOffset? InheritedWaitUntil = null)
 {
+    public bool ReviewFailedActivities { get; init; }
+
     public bool Metered { get; init; }
 
     public Guid? YieldedLease { get; init; }

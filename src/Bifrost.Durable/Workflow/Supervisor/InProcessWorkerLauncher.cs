@@ -456,7 +456,8 @@ public static class InProcessWorkerRegistration
         services.TryAddSingleton<IStepExecutor>(provider => new InProcessStepExecutor(
             provider.GetRequiredService<DurableWorkerHandlers>(),
             provider.GetService<TimeProvider>(),
-            provider.GetService<ILogger<InProcessStepExecutor>>()));
+            provider.GetService<ILogger<InProcessStepExecutor>>(),
+            provider.GetService<Hosting.DurableWorkerDrain>()));
         services.AddSingleton<InProcessWorkerHosting>();
         return services;
     }

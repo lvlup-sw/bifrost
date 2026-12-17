@@ -146,12 +146,15 @@ public static class BifrostServerRegistration
         var root = endpoints.MapGroup(normalizedPrefix);
         var group = root;
         var options = endpoints.ServiceProvider.GetRequiredService<BifrostServerOptions>();
-        if (endpoints.ServiceProvider.GetKeyedService<DeferredPoolStartup>(options.DefaultPool) is { } startup)
+        var startup = endpoints.ServiceProvider.GetKeyedService<DeferredPoolStartup>(options.DefaultPool);
+        var drain = endpoints.ServiceProvider.GetService<DurableWorkerDrain>();
+        if (startup is not null || drain is not null)
         {
+            bool Ready() => startup is not { Ready: false } && drain is not { IsAccepting: false };
             root.MapGet("/health/live", () => Results.Ok());
-            root.MapGet("/health/ready", () => startup.Ready ? Results.Ok() : Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
+            root.MapGet("/health/ready", () => Ready() ? Results.Ok() : Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
             group = root.MapGroup("");
-            group.AddEndpointFilter((context, next) => startup.Ready
+            group.AddEndpointFilter((context, next) => Ready()
                 ? next(context)
                 : ValueTask.FromResult<object?>(Results.StatusCode(StatusCodes.Status503ServiceUnavailable)));
         }

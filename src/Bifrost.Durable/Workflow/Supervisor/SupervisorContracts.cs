@@ -17,6 +17,10 @@ public sealed record SupervisorLimits
     private static readonly TimeSpan MaxTimerTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
     private static readonly TimeSpan DefaultLauncherCallTimeout = TimeSpan.FromSeconds(30);
 
+    /// <summary>Hold failed effect-free workflow activities for operator review after automatic retries are exhausted.</summary>
+    /// <remarks>Applies to supervised workflow visits with a pinned empty effect plan. Enable on every supervisor before admitting work.</remarks>
+    public bool ReviewFailedActivities { get; init; }
+
     /// <summary>Enroll runners that accept dispatcher-recorded progress in their strict launch payload.</summary>
     public bool IncludeHandlerProgress { get; init; }
 

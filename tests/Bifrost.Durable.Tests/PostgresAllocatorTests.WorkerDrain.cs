@@ -1,0 +1,264 @@
+using System.Diagnostics;
+using System.Globalization;
+
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Hosting;
+
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+using Npgsql;
+
+namespace Bifrost.Durable.Tests;
+
+public sealed partial class PostgresAllocatorTests
+{
+    private const string DrainFolder = "BIFROST_TEST_DRAIN_FOLDER";
+    private const string DrainStore = "BIFROST_TEST_DRAIN_STORE";
+    private const string DrainScenario = "BIFROST_TEST_DRAIN_SCENARIO";
+    private const string DrainReceiver = "BIFROST_TEST_DRAIN_RECEIVER";
+    private const string DrainPool = "draining-test";
+    private static readonly AllocationLimits DrainLimits = new() { Pool = 8, PerTenant = 8, FirstInFirstOut = true };
+    private static readonly WorkflowPendingLimits DrainPending = new() { Pool = 32, PerTenant = 32 };
+
+    [Test]
+    public async Task EvictionHonorsGracePeriod()
+    {
+        await this.EvictAsync("long");
+        await this.EvictAsync("short");
+    }
+
+    [Test]
+    public async Task NoStepLaunchAfterStop()
+    {
+        await this.EvictAsync("prefetch");
+        if (Environment.GetEnvironmentVariable(DrainFolder) is not null) return;
+        await WorkflowCoordinatorTests.AssertWorkflowDrainAsync(false);
+        await WorkflowCoordinatorTests.AssertWorkflowDrainAsync(true);
+    }
+
+    [Test]
+    public async Task DrainFinishesOnlyActiveWork()
+    {
+        await this.EvictAsync("direct");
+        await WorkflowCoordinatorTests.AssertSupervisorDrainAsync();
+    }
+
+    [Test]
+    public Task EvictionDuringDatabaseOutage() => this.EvictAsync("outage");
+
+    // The child test adapter also observes SIGTERM and reports cancellation (10).
+    // Require independent proof that the real host returned from StopAsync.
+    private async Task EvictAsync(string scenario)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        var ct = timeout.Token;
+        if (Environment.GetEnvironmentVariable(DrainFolder) is { } child)
+        {
+            await RunDrainHostAsync(child, Environment.GetEnvironmentVariable(DrainScenario)!, ct);
+            return;
+        }
+
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        await using var receiver = scenario == "outage" ? await EffectReceiver.StartAsync(ct) : null;
+        await using (var seed = new NpgsqlConnection(db.ConnectionString))
+        {
+            await seed.OpenAsync(ct);
+            await using var tx = await seed.BeginTransactionAsync(ct);
+            await this.allocator.InitializeAsync(tx, ct);
+            await this.allocator.SetGenerationAsync(tx, "tenant", DrainPool, 1, ct);
+            if (scenario == "direct")
+            {
+                var warm = new AllocationRequest("tenant", DrainPool, 1, Guid.NewGuid(), DrainPool, "warm", "{\"warm\":true}", DateTimeOffset.UtcNow.AddMinutes(5));
+                await this.allocator.RecordWorkflowIntentAsync(tx, warm, DrainPending, 0, DrainLimits, ct);
+            }
+            else
+            {
+                foreach (var item in DrainRequests(2))
+                    await this.allocator.RecordWorkflowIntentAsync(tx, item, DrainPending, 0, DrainLimits, ct);
+            }
+
+            await tx.CommitAsync(ct);
+        }
+
+        var folder = Directory.CreateTempSubdirectory("bifrost-drain-");
+        var info = new ProcessStartInfo("dotnet") { UseShellExecute = false };
+        info.ArgumentList.Add(typeof(PostgresAllocatorTests).Assembly.Location);
+        info.ArgumentList.Add("--treenode-filter");
+        info.ArgumentList.Add("/*/*/PostgresAllocatorTests/" + nameof(NoStepLaunchAfterStop));
+        info.ArgumentList.Add("--results-directory");
+        info.ArgumentList.Add(folder.FullName);
+        info.Environment[DrainFolder] = folder.FullName;
+        info.Environment[DrainStore] = db.ConnectionString;
+        info.Environment[DrainScenario] = scenario;
+        info.Environment[DrainReceiver] = receiver?.Address.AbsoluteUri.TrimEnd('/');
+        using var process = Process.Start(info)!;
+        try
+        {
+            await MarkerAsync("ready");
+            await MarkerAsync("active");
+            if (receiver is not null)
+            {
+                await receiver.Committed.WaitAsync(ct);
+                await SetDrainAccessAsync(db.ConnectionString, false, ct);
+            }
+
+            using var signal = Process.Start(new ProcessStartInfo("kill")
+            {
+                UseShellExecute = false,
+                ArgumentList = { "-TERM", process.Id.ToString(CultureInfo.InvariantCulture) },
+            })!;
+            await signal.WaitForExitAsync(ct);
+            await Assert.That(signal.ExitCode).IsEqualTo(0);
+            await MarkerAsync("closed");
+            if (receiver is not null)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync(ct);
+                await SetDrainAccessAsync(db.ConnectionString, true, ct);
+                await Task.Delay(2100, ct);
+            }
+            else
+            {
+                if (scenario == "long") await Task.Delay(2400, ct);
+                if (scenario != "short") await File.WriteAllTextAsync(Path.Combine(folder.FullName, "release"), "go", ct);
+                await process.WaitForExitAsync(ct);
+                await Assert.That(process.ExitCode is 0 or 10).IsTrue();
+                await MarkerAsync("stopped");
+            }
+
+            await Assert.That(File.Exists(Path.Combine(folder.FullName, "extra"))).IsFalse();
+            var active = Guid.Parse(await File.ReadAllTextAsync(Path.Combine(folder.FullName, "active"), ct));
+            await using var peer = new NpgsqlConnection(db.ConnectionString);
+            await peer.OpenAsync(ct);
+            var grants = new Dictionary<Guid, Guid>();
+            await using (var command = new NpgsqlCommand("SELECT invocation_id, work_id FROM bifrost_allocation.intent WHERE pool=$1 AND operation_key <> 'warm'", peer))
+            {
+                command.Parameters.AddWithValue(DrainPool);
+                await using var rows = await command.ExecuteReaderAsync(ct);
+                while (await rows.ReadAsync(ct)) grants.Add(rows.GetGuid(0), rows.GetGuid(1));
+            }
+
+            await Assert.That(grants.Count).IsEqualTo(2);
+            foreach (var (invocation, work) in grants)
+            {
+                async Task<AllocationLease?> ClaimAsync() => await InTransactionAsync(peer,
+                    tx => this.allocator.ClaimAsync(tx, "tenant", work, TimeSpan.FromSeconds(30), ct));
+                if (invocation == active && receiver is null)
+                {
+                    var outcome = await InTransactionAsync(peer, tx => this.allocator.FindOutcomeAsync(tx, "tenant", work, 1, ct));
+                    await Assert.That(outcome!.Outcome.Kind).IsEqualTo(scenario == "short"
+                        ? AllocationOutcomeKind.ReviewRequired : AllocationOutcomeKind.Succeeded);
+                    await Assert.That(await ClaimAsync()).IsNull();
+                    continue;
+                }
+
+                var lease = (await ClaimAsync())!;
+                await Assert.That(lease).IsNotNull();
+                await Assert.That(await ClaimAsync()).IsNull();
+                if (invocation == active)
+                {
+                    await receiver!.SendAsync(invocation, ct);
+                    await Assert.That(await receiver.CountAsync(ct)).IsEqualTo(1L);
+                }
+
+                var completed = await InTransactionAsync(peer,
+                    tx => this.allocator.CompleteAsync(tx, "tenant", work, lease.LeaseId, Success, ct));
+                await Assert.That(completed.Status).IsEqualTo(OutcomeStatus.Applied);
+                await Assert.That(await ClaimAsync()).IsNull();
+            }
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync(CancellationToken.None);
+            }
+
+            folder.Delete(recursive: true);
+        }
+
+        async Task MarkerAsync(string name)
+        {
+            while (!File.Exists(Path.Combine(folder.FullName, name)))
+            {
+                if (process.HasExited) throw new InvalidOperationException($"Host exited before {name} with {process.ExitCode}.");
+                await Task.Delay(15, ct);
+            }
+        }
+    }
+
+    private static AllocationRequest[] DrainRequests(int count) => Enumerable.Range(0, count).Select(i =>
+        new AllocationRequest("tenant", DrainPool, 1, Guid.NewGuid(), DrainPool, $"work-{i}", "{}", DateTimeOffset.UtcNow.AddMinutes(5))).ToArray();
+
+    private static async Task RunDrainHostAsync(string path, string scenario, CancellationToken token)
+    {
+        var builder = Host.CreateApplicationBuilder();
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(DrainStore)!));
+        builder.Services.AddHealthChecks().AddBifrostDurableHealth();
+        builder.Services.AddBifrostWorkerDrain(TimeSpan.FromMilliseconds(scenario == "short" ? 300 : 8000));
+        int starts = 0;
+        builder.Services.AddBifrostPostgresWorkDispatcher(DrainPool, DrainLimits, async (_, grant, ct) =>
+        {
+            if (grant.Lease!.Payload.Contains("warm", StringComparison.Ordinal)) return Success;
+            var marker = Interlocked.Increment(ref starts) == 1 ? "active" : "extra";
+            await File.WriteAllTextAsync(Path.Combine(path, marker), grant.InvocationId.ToString("D"), ct);
+            if (scenario == "outage")
+            {
+                using var http = new HttpClient();
+                using var response = await http.PostAsync(new Uri(Environment.GetEnvironmentVariable(DrainReceiver)! +
+                    $"/{grant.InvocationId:D}?action=hold"), null, ct);
+            }
+
+            while (!File.Exists(Path.Combine(path, "release"))) await Task.Delay(20, token);
+            return Success;
+        }, options =>
+        {
+            options.WorkerCount = 1;
+            options.PrefetchPerWorker = 1;
+            options.LeaseDuration = TimeSpan.FromSeconds(2);
+        });
+        using var host = builder.Build();
+        await host.StartAsync(token);
+        var health = host.Services.GetRequiredService<HealthCheckService>();
+        var drain = host.Services.GetRequiredService<DurableWorkerDrain>();
+        await Assert.That((await health.CheckHealthAsync(token)).Status).IsEqualTo(HealthStatus.Healthy);
+        var dispatcher = host.Services.GetRequiredKeyedService<PostgresWorkDispatcher>(DrainPool);
+        if (scenario == "direct")
+        {
+            while (dispatcher.CompletedCount < 1) await Task.Delay(10, token);
+            object? reservation;
+            while (!dispatcher.TryReserveSingleDirectSlot(out reservation)) await Task.Delay(10, token);
+            dispatcher.ReleaseReservedDirectSlot(reservation);
+            var count = await dispatcher.StartAndClaimAsync(DrainRequests(2), DrainPending, token);
+            await Assert.That(count).IsEqualTo(2);
+        }
+
+        await File.WriteAllTextAsync(Path.Combine(path, "ready"), "ready", token);
+        while (drain.IsAccepting) await Task.Delay(10, token);
+        await Assert.That((await health.CheckHealthAsync(token)).Status).IsEqualTo(HealthStatus.Unhealthy);
+        await Assert.That(dispatcher.TryReserveSingleDirectSlot(out _)).IsFalse();
+        await File.WriteAllTextAsync(Path.Combine(path, "closed"), "draining", token);
+        await host.StopAsync(token);
+        await File.WriteAllTextAsync(Path.Combine(path, "stopped"), "stopped", token);
+    }
+
+    private static async Task SetDrainAccessAsync(string connectionString, bool allow, CancellationToken token)
+    {
+        var db = new NpgsqlConnectionStringBuilder(connectionString).Database!;
+        await using var admin = new NpgsqlConnection(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN"));
+        await admin.OpenAsync(token);
+        await using var alter = new NpgsqlCommand($"ALTER DATABASE {new NpgsqlCommandBuilder().QuoteIdentifier(db)} ALLOW_CONNECTIONS {(allow ? "true" : "false")}", admin);
+        await alter.ExecuteNonQueryAsync(token);
+        if (!allow)
+        {
+            await using var cut = new NpgsqlCommand("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1", admin);
+            cut.Parameters.AddWithValue(db);
+            await cut.ExecuteNonQueryAsync(token);
+        }
+    }
+}

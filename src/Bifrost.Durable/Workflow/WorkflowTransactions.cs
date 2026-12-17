@@ -27,6 +27,7 @@ public sealed partial class WorkflowTransactions
 {
     private readonly NpgsqlDataSource dataSource;
 
+    internal Hosting.DurableWorkerDrain? Drain { get; }
     internal DurableTerminalMessages TerminalMessages => this.runtime.Services.GetRequiredService<DurableTerminalMessages>();
 
     internal DurableCapacityWakes? CapacityWakes => this.runtime.Services.GetService<DurableCapacityWakes>();
@@ -126,6 +127,7 @@ public sealed partial class WorkflowTransactions
         this.dataSource = dataSource;
         this.documents = documents;
         this.runtime = runtime;
+        this.Drain = runtime.Services.GetService<Hosting.DurableWorkerDrain>();
         this.recordHistory = runtime.Services.GetService<WorkflowHistoryRecorder>() is not null;
         this.logger = logger;
         this.clock = clock ?? TimeProvider.System;
