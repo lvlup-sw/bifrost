@@ -456,8 +456,8 @@ public static class DurableWorkflowRegistration
             return store;
         });
         options.Services.TryAddSingleton(TimeProvider.System);
-        options.Services.TryAddSingleton<ITerminalOutboxEmitter, WolverineTerminalOutboxEmitter>();
-        options.Services.TryAddSingleton<IDurableInboxTransaction, WolverineDurableInboxTransaction>();
+        options.Services.TryAddSingleton<ITerminalOutboxEmitter, LegacyWolverineTerminalOutboxEmitter>();
+        options.Services.TryAddSingleton<IDurableInboxTransaction, LegacyWolverineDurableInboxTransaction>();
         options.Services.TryAddSingleton<DurableTerminalMessages>();
         options.Services.TryAddSingleton<PostgresAttemptStepMemoizer>(services => new PostgresAttemptStepMemoizer(DataSource(services)));
         options.Services.TryAddSingleton<IAttemptStepMemoizer>(services => services.GetRequiredService<PostgresAttemptStepMemoizer>());

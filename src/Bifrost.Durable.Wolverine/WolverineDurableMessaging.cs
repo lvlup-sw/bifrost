@@ -1,0 +1,316 @@
+// =============================================================================
+// <copyright file="WolverineDurableMessaging.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Diagnostics;
+using Bifrost.Durable.Workflow;
+using Bifrost.Services;
+using JasperFx;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Npgsql;
+using Wolverine;
+using Wolverine.Configuration;
+using Wolverine.Postgresql.Transport;
+using Wolverine.RDBMS;
+using Wolverine.Runtime;
+
+namespace Bifrost.Durable.Wolverine;
+
+/// <summary>
+/// Wolverine implementation of <see cref="ITerminalOutboxEmitter"/> that stages workflow terminal <c>End.Emit</c>
+/// envelopes on an enlisted <see cref="DatabaseEnvelopeTransaction"/> for atomic PostgreSQL commit and
+/// <c>DurabilityAgent</c> recovery.
+/// </summary>
+public sealed class WolverineTerminalOutboxEmitter : ITerminalOutboxEmitter
+{
+    private readonly IWolverineRuntime runtime;
+
+    /// <summary>Initializes a new instance of the <see cref="WolverineTerminalOutboxEmitter"/> class.</summary>
+    public WolverineTerminalOutboxEmitter(IWolverineRuntime runtime)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        this.runtime = runtime;
+    }
+
+    /// <inheritdoc />
+    public Uri ValidateRoute(Type messageType, string schema)
+    {
+        ArgumentNullException.ThrowIfNull(messageType);
+        ArgumentException.ThrowIfNullOrWhiteSpace(schema);
+        var routes = this.runtime.ExplainRoutingFor(messageType).FinalRoutes;
+        var endpoint = routes.Count == 1
+            ? this.runtime.Options.Transports.AllEndpoints().SingleOrDefault(item => item.Uri == routes[0].Endpoint)
+            : null;
+        if (endpoint?.Mode != EndpointMode.Durable || endpoint.Uri.Scheme != "postgresql")
+        {
+            throw new InvalidOperationException($"Terminal message {schema} requires exactly one durable PostgreSQL route.");
+        }
+
+        return endpoint.Uri;
+    }
+
+    /// <inheritdoc />
+    public async Task ConfigureTransportAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var transport = this.runtime.Options.Transports.GetOrCreate<PostgresqlTransport>(null);
+        await transport.ConfigureAsync(this.runtime);
+    }
+
+    /// <inheritdoc />
+    public async Task StageInContextAsync(
+        WorkflowTransactionContext context,
+        IWorkflowTerminalMessage message,
+        Uri expectedDestination,
+        ReadOnlyMemory<byte> expectedBodyUtf8,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(message);
+        ArgumentNullException.ThrowIfNull(expectedDestination);
+        var handle = await this.StageInTransactionAsync(
+            context.Transaction,
+            message,
+            expectedDestination,
+            expectedBodyUtf8,
+            () => context.ObserveWriteAsync("terminal-envelope", cancellationToken),
+            cancellationToken);
+        _ = handle;
+    }
+
+    /// <inheritdoc />
+    public async Task<IOutboxFlushHandle> StageInTransactionAsync(
+        NpgsqlTransaction transaction,
+        IWorkflowTerminalMessage message,
+        Uri expectedDestination,
+        ReadOnlyMemory<byte> expectedBodyUtf8,
+        Func<ValueTask>? observeEnvelopeStaged = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(message);
+        ArgumentNullException.ThrowIfNull(expectedDestination);
+        if (this.runtime.Storage is not MessageDatabase<NpgsqlConnection> database)
+        {
+            throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
+        }
+
+        var outbox = new MessageContext(this.runtime);
+        await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
+        await outbox.SendAsync(message, CreateDeliveryOptions(scheduledTime: null, headers: null));
+        var envelope = outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
+        if (envelope.Destination != expectedDestination || !expectedBodyUtf8.Span.SequenceEqual(envelope.Body.Span))
+        {
+            throw new InvalidDataException("The staged Wolverine envelope differs from the pinned terminal codec or route.");
+        }
+
+        if (observeEnvelopeStaged is not null)
+        {
+            await observeEnvelopeStaged();
+        }
+
+        return new FlushHandle(outbox);
+    }
+
+    internal static DeliveryOptions CreateDeliveryOptions(
+        DateTimeOffset? scheduledTime,
+        IReadOnlyDictionary<string, string?>? headers)
+    {
+        var options = new DeliveryOptions();
+        if (scheduledTime is { } due)
+        {
+            options.ScheduledTime = due;
+        }
+
+        if (headers is not null)
+        {
+            foreach (var pair in headers)
+            {
+                options.Headers[pair.Key] = pair.Value;
+            }
+        }
+        else if (Activity.Current is { IdFormat: ActivityIdFormat.W3C, Id: { Length: > 0 } traceParent } current)
+        {
+            options.Headers["traceparent"] = traceParent;
+            if (!string.IsNullOrWhiteSpace(current.TraceStateString))
+            {
+                options.Headers["tracestate"] = current.TraceStateString;
+            }
+        }
+
+        return options;
+    }
+
+    private sealed class FlushHandle(MessageContext outbox) : IOutboxFlushHandle
+    {
+        public Task FlushAsync(CancellationToken cancellationToken = default)
+        {
+            _ = cancellationToken;
+            return outbox.FlushOutgoingMessagesAsync();
+        }
+    }
+}
+
+/// <summary>
+/// Wolverine implementation of <see cref="IDurableInboxTransaction"/> backed by
+/// <c>MessageDatabase&lt;NpgsqlConnection&gt;.MarkIncomingEnvelopeAsHandledInTransactionAsync</c>.
+/// </summary>
+public sealed class WolverineDurableInboxTransaction : IDurableInboxTransaction
+{
+    private readonly IWolverineRuntime runtime;
+
+    /// <summary>Initializes a new instance of the <see cref="WolverineDurableInboxTransaction"/> class.</summary>
+    public WolverineDurableInboxTransaction(IWolverineRuntime runtime)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        this.runtime = runtime;
+    }
+
+    /// <inheritdoc />
+    public TimeSpan KeepAfterHandling => this.runtime.Options.Durability.KeepAfterMessageHandling;
+
+    /// <inheritdoc />
+    public bool IsValidIncoming(DurableMessageEnvelope incoming) =>
+        incoming is not null &&
+        (incoming.NativeEnvelope is Envelope env
+            ? env.WasPersistedInInbox && env.Destination is not null
+            : incoming.PersistedInInbox && incoming.Destination is not null);
+
+    /// <inheritdoc />
+    public Task MarkHandledAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        DurableMessageEnvelope incoming,
+        DateTimeOffset keepUntil,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(incoming);
+        if (this.runtime.Storage is not MessageDatabase<NpgsqlConnection> database)
+        {
+            throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
+        }
+
+        if (incoming.NativeEnvelope is not Envelope env)
+        {
+            throw new InvalidOperationException("Expected a Wolverine Envelope in DurableMessageEnvelope.NativeEnvelope.");
+        }
+
+        return database.MarkIncomingEnvelopeAsHandledInTransactionAsync(
+            connection,
+            transaction,
+            env,
+            keepUntil,
+            cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public void ConfirmCommitted(DurableMessageEnvelope incoming)
+    {
+        if (incoming?.NativeEnvelope is Envelope env)
+        {
+            env.Status = EnvelopeStatus.Handled;
+        }
+    }
+}
+
+/// <summary>
+/// Wolverine implementation of <see cref="IDurableTransactionOutbox"/> that enlists a Wolverine
+/// <see cref="MessageContext"/> on the active <see cref="NpgsqlTransaction"/>.
+/// </summary>
+public sealed class WolverineTransactionOutbox : IDurableTransactionOutbox
+{
+    private readonly IWolverineRuntime runtime;
+
+    /// <summary>Initializes a new instance of the <see cref="WolverineTransactionOutbox"/> class.</summary>
+    public WolverineTransactionOutbox(IWolverineRuntime runtime)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        this.runtime = runtime;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<IDurableOutboxSession> EnlistAsync(
+        NpgsqlTransaction transaction,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        _ = cancellationToken;
+        if (this.runtime.Storage is not MessageDatabase<NpgsqlConnection> database)
+        {
+            throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
+        }
+
+        var outbox = new MessageContext(this.runtime);
+        await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
+        return new OutboxSession(outbox);
+    }
+
+    private sealed class OutboxSession(MessageContext outbox) : IDurableOutboxSession
+    {
+        public ValueTask SendAsync<T>(
+            T message,
+            DateTimeOffset? scheduledTime = null,
+            IReadOnlyDictionary<string, string?>? headers = null,
+            CancellationToken cancellationToken = default)
+            where T : class
+        {
+            ArgumentNullException.ThrowIfNull(message);
+            _ = cancellationToken;
+            return outbox.SendAsync(message, WolverineTerminalOutboxEmitter.CreateDeliveryOptions(scheduledTime, headers));
+        }
+
+        public Task FlushOutgoingMessagesAsync(CancellationToken cancellationToken = default)
+        {
+            _ = cancellationToken;
+            return outbox.FlushOutgoingMessagesAsync();
+        }
+    }
+}
+
+/// <summary>Registration and conversion extensions for <c>LevelUp.Bifrost.Durable.Wolverine</c>.</summary>
+public static class WolverineDurableServiceCollectionExtensions
+{
+    /// <summary>
+    /// Registers Wolverine's PostgreSQL transactional outbox, durable inbox deduplicator, and Wolverine storage
+    /// migration step for <c>LevelUp.Bifrost.Durable</c>.
+    /// </summary>
+    public static WolverineOptions AddBifrostWolverineMessaging(this WolverineOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Services.Replace(ServiceDescriptor.Singleton<ITerminalOutboxEmitter, WolverineTerminalOutboxEmitter>());
+        options.Services.Replace(ServiceDescriptor.Singleton<IDurableInboxTransaction, WolverineDurableInboxTransaction>());
+        options.Services.Replace(ServiceDescriptor.Singleton<IDurableTransactionOutbox, WolverineTransactionOutbox>());
+        options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IDurableStorageMigration, WolverineStorageMigrationStep>());
+        return options;
+    }
+
+    /// <summary>Wraps a Wolverine <see cref="Envelope"/> as a transport-neutral <see cref="DurableMessageEnvelope"/>.</summary>
+    public static DurableMessageEnvelope CreateDurableEnvelope(Envelope envelope)
+    {
+        ArgumentNullException.ThrowIfNull(envelope);
+        return new DurableMessageEnvelope(
+            envelope.Id,
+            envelope.Destination,
+            envelope.Body,
+            envelope.WasPersistedInInbox,
+            envelope.Headers,
+            envelope);
+    }
+
+    private sealed class WolverineStorageMigrationStep : IDurableStorageMigration
+    {
+        public async ValueTask ApplyAsync(IServiceProvider services, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var runtime = services.GetRequiredService<IWolverineRuntime>();
+            var transport = runtime.Options.Transports.GetOrCreate<PostgresqlTransport>(null);
+            await transport.ConfigureAsync(runtime);
+            await runtime.Storage.Admin.MigrateAsync(AutoCreate.CreateOrUpdate);
+        }
+    }
+}

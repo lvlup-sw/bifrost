@@ -65,7 +65,7 @@ public sealed partial class WorkflowTransactions
 
     internal IDurableInboxTransaction InboxTransaction =>
         this.inboxTransaction ??= this.runtime.Services.GetService<IDurableInboxTransaction>()
-            ?? new WolverineDurableInboxTransaction(this.runtime);
+            ?? new LegacyWolverineDurableInboxTransaction(this.runtime);
 
     internal ITransactionObserver? Observer => this.observer;
 
@@ -220,7 +220,16 @@ public sealed partial class WorkflowTransactions
         }
 
         var inbox = this.InboxTransaction;
-        if (incoming is not null && !inbox.IsValidIncoming(incoming))
+        var incomingEnvelope = incoming is null
+            ? null
+            : new DurableMessageEnvelope(
+                incoming.Id,
+                incoming.Destination,
+                incoming.Body,
+                incoming.WasPersistedInInbox,
+                incoming.Headers,
+                incoming);
+        if (incomingEnvelope is not null && !inbox.IsValidIncoming(incomingEnvelope))
         {
             throw new InvalidOperationException("An inbound workflow envelope must already belong to this durable inbox.");
         }
@@ -270,10 +279,10 @@ public sealed partial class WorkflowTransactions
 
             await session.SaveChangesAsync(cancellationToken);
             await context.ObserveWriteAsync("documents", cancellationToken);
-            if (incoming is not null)
+            if (incomingEnvelope is not null)
             {
                 var keepUntil = this.clock.GetUtcNow().Add(inbox.KeepAfterHandling);
-                await inbox.MarkHandledAsync(connection, transaction, incoming, keepUntil, cancellationToken);
+                await inbox.MarkHandledAsync(connection, transaction, incomingEnvelope, keepUntil, cancellationToken);
                 await context.ObserveWriteAsync("inbox", cancellationToken);
             }
 
@@ -298,9 +307,9 @@ public sealed partial class WorkflowTransactions
             }
 
             await context.RecordChildScopesCommittedAsync();
-            if (incoming is not null)
+            if (incomingEnvelope is not null)
             {
-                inbox.ConfirmCommitted(incoming);
+                inbox.ConfirmCommitted(incomingEnvelope);
             }
 
             await context.ObserveAsync(TransactionMoment.AfterCommit, cancellationToken);
