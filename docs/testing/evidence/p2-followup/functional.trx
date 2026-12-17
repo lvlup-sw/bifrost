@@ -1,0 +1,17 @@
+<Results>
+  <UnitTestResult testName="DefinitionFaultIsQuarantined" outcome="Passed" duration="00:00:03.6272210" startTime="2026-12-17T21:54:08.6425841+00:00" endTime="2026-12-17T21:54:12.2698051+00:00" />
+  <UnitTestResult testName="EvictionLoopStops" outcome="Passed" duration="00:00:03.8295967" startTime="2026-12-17T21:54:08.6428298+00:00" endTime="2026-12-17T21:54:12.4724265+00:00" />
+  <UnitTestResult testName="StalledReplicaIsReplaced" outcome="Passed" duration="00:00:03.8329674" startTime="2026-12-17T21:54:08.6426639+00:00" endTime="2026-12-17T21:54:12.4756313+00:00" />
+  <UnitTestResult testName="FailureCodeCrossesBoundaries" outcome="Passed" duration="00:00:01.9783985" startTime="2026-12-17T21:54:12.4731045+00:00" endTime="2026-12-17T21:54:14.4515030+00:00" />
+  <UnitTestResult testName="ChineseInspectorCoversIncidentFlow" outcome="Passed" duration="00:00:02.4493763" startTime="2026-12-17T21:54:12.4761952+00:00" endTime="2026-12-17T21:54:14.9255715+00:00" />
+  <UnitTestResult testName="QueuePauseFencesAllClaims" outcome="Passed" duration="00:00:01.6284675" startTime="2026-12-17T21:54:14.4516334+00:00" endTime="2026-12-17T21:54:16.0801009+00:00" />
+  <UnitTestResult testName="OfflineFailureBundleIsComplete" outcome="Passed" duration="00:00:01.7622620" startTime="2026-12-17T21:54:16.0802792+00:00" endTime="2026-12-17T21:54:17.8425412+00:00" />
+  <UnitTestResult testName="CentralFailureObserverIsIsolated" outcome="Passed" duration="00:00:07.5461548" startTime="2026-12-17T21:54:12.2723610+00:00" endTime="2026-12-17T21:54:19.8185158+00:00" />
+  <UnitTestResult testName="IsolatedHostIsObservableBeforeTraffic" outcome="Passed" duration="00:00:00.6789730" startTime="2026-12-17T21:54:19.8187033+00:00" endTime="2026-12-17T21:54:20.4976763+00:00" />
+  <UnitTestResult testName="TransientTransitionRecovers" outcome="Passed" duration="00:00:00.7788759" startTime="2026-12-17T21:54:20.4979109+00:00" endTime="2026-12-17T21:54:21.2767868+00:00" />
+  <UnitTestResult testName="RepeatedBranchesStayReadable" outcome="Passed" duration="00:00:03.5681513" startTime="2026-12-17T21:54:17.8428156+00:00" endTime="2026-12-17T21:54:21.4109669+00:00" />
+  <UnitTestResult testName="ExpandedTaskLogsSurviveExit" outcome="Passed" duration="00:00:07.8624950" startTime="2026-12-17T21:54:14.9257091+00:00" endTime="2026-12-17T21:54:22.7882041+00:00" />
+  <UnitTestResult testName="LogicalDurationCountsOnce" outcome="Passed" duration="00:00:03.7787054" startTime="2026-12-17T21:54:22.7891444+00:00" endTime="2026-12-17T21:54:26.5678498+00:00" />
+  <UnitTestResult testName="RecurringTracesStayBounded" outcome="Passed" duration="00:00:18.0471266" startTime="2026-12-17T21:54:26.5683794+00:00" endTime="2026-12-17T21:54:44.6155060+00:00" />
+  <UnitTestResult testName="TraceSamplingPreservesLogs" outcome="Passed" duration="00:00:00.9025161" startTime="2026-12-17T21:54:44.6158407+00:00" endTime="2026-12-17T21:54:45.5183568+00:00" />
+</Results>
