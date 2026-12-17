@@ -1,6 +1,6 @@
 # Stack 587 P2 follow-up
 
-All 16 targeted tests passed on `23592fd5` with no skips, including both modes of the paired benchmark. Together with 34 earlier demonstrations this covers all 50 P2 needs. The resulting catalogue has **260 supported, 125 partial and 115 missing**. This follow-up reran the 16 outstanding cases. The other 34 retain their earlier evidence.
+All 50 P2 cases passed on `54e454eb` with no skips. The 16 previously partial cases include both modes of the paired benchmark. The resulting catalogue has **260 supported, 125 partial and 115 missing**. The [other 34 cases](../testing/evidence/p2-followup/regression/) passed again without changing their dispositions.
 
 This review covers the [16 remaining criteria](../testing/evidence/p2-followup/ledger.csv) from the [P2 plan](../plans/2026-12-17-stack-587-p2.md). The [updated catalogue](../testing/evidence/p2-followup/disposition.csv) preserves the other 484 records. The [original evidence](../testing/evidence/p2-587/candidate/ledger.csv) remains a separate snapshot. Each sample represents one independent GitHub account.
 
@@ -26,15 +26,19 @@ This review covers the [16 remaining criteria](../testing/evidence/p2-followup/l
 
 ## Verification
 
-Run `python3 verification/consumer-needs/p2followup.py docs/testing/evidence/p2-followup` from the repository root. The verifier checks the original set of 16 IDs, exact test names and variants, source locations, retained result digests, both performance modes and all 500 dispositions. The compact TRX extracts omit console output and host identifiers. See the [benchmark protocol](../plans/2026-12-17-stack-587-p2.md#verification-and-exit-criteria) for the original thresholds.
+The repository fast gates passed. Five test projects passed with zero skips. Core (435), Architecture (60) and Transport (68) ran on `54e454eb`. Inspector (27) and Server (81) ran on `23592fd5`. Durable coverage was targeted to the P2 cases and related allocator and recovery regressions.
 
-To repeat this run, use a clean checkout with the evidence layer, a disposable PostgreSQL workload database, the packaged recovery CLI and the Inspector Playwright CLI. Run these commands from the repository root with the test connection and tool paths exported. The benchmark runner creates and removes its own database. Adjust the CPU IDs to your host with `POSTGRES_CPU` and `CLIENT_CPUS`.
+Run `python3 verification/consumer-needs/p2followup.py docs/testing/evidence/p2-followup` from the repository root. The verifier checks the original set of 16 IDs, the 34 regression cases, exact test names and variants, source locations, retained result digests, both performance modes and all 500 dispositions. The compact TRX extracts omit console output and host identifiers. See the [benchmark protocol](../plans/2026-12-17-stack-587-p2.md#verification-and-exit-criteria) for the original thresholds.
+
+To repeat this run, use a clean checkout with the evidence layer, a disposable PostgreSQL workload database, the packaged recovery CLI and the Inspector Playwright CLI. For the regression cases, also provide a separate PostgreSQL recovery database, RabbitMQ, Redis, ElasticMQ and the built incident MCP sample. Run these commands from the repository root with the test connections and tool paths exported. The benchmark runner creates and removes its own database. Adjust the CPU IDs to your host with `POSTGRES_CPU` and `CLIENT_CPUS`.
 
 ```bash
 bash verification/benchmarks/operations/prepare-p2-control.sh /tmp/p2-control
 export BIFROST_BROWSER_CONTROL=/tmp/p2-control
 bash verification/benchmarks/operations/run-p2-followup.sh /tmp/p2-proof
 python3 verification/consumer-needs/p2.py /tmp/p2-proof/functional --ids 111,113,114,120,199,204,233,234,240,245,249,304,316,320,326
+ids=$(PYTHONPATH=verification/consumer-needs python3 -c 'import p2,p2followup;print(",".join(r["id"] for r in p2.cases() if r["id"] not in p2followup.SCOPE))')
+python3 verification/consumer-needs/p2.py /tmp/p2-proof/regression --ids "$ids"
 python3 verification/consumer-needs/p2followup.py /tmp/p2-report --build /tmp/p2-proof
 ```
 
@@ -44,7 +48,7 @@ The runner and follow-up checker are in the evidence layer. For a fresh run at t
 
 The control is the [P1 head](https://github.com/lvlup-sw/bifrost/commit/59a77dda88ace8598725d3982db8a4a3fe16f641). Both arms run the same browser workload on copies of the populated store. The candidate verifies the cumulative duration receipt count after each measured interval when capture is enabled. Timing excludes that verification query.
 
-The first seven follow-up comparisons are retained in [performance](../testing/evidence/p2-followup/performance/). Each folder includes the raw timings, result extract and computed summary. The trial numbers below follow execution order.
+The first nine follow-up comparisons are retained in [performance](../testing/evidence/p2-followup/performance/). Each folder includes the raw timings, result extract and computed summary. The trial numbers below follow execution order.
 
 | Trial | Revision | Capture | Observed behavior |
 | --- | --- | --- | --- |
@@ -52,24 +56,25 @@ The first seven follow-up comparisons are retained in [performance](../testing/e
 | 2–3 | `b6ce3f62` | On, off | Reusing unchanged search rows reduced refresh time. Dispatch throughput still fell below 95% of control. |
 | 4–5 | `4fe18ee3` | On, off | Direct admissions avoided a duplicate capacity scan. Dispatch still missed the floor in one order per mode. |
 | 6–7 | `23592fd5` | On, off | One of the diagnostics throughput groups reached 92.8%. The unpinned database could run on any of 32 logical CPUs. |
+| 8–9 | `23592fd5` | On, off | Both pinned modes passed all groups before local observer registration moved to the job bindings. |
 
 Revision `23592fd5` combines row locking and the first ordinary worker completion in one database statement. It preserves separate reconciliation for virtual outcomes, retries and operator decisions. The two-connection race test requires one applied outcome, one duplicate, one recorded outcome and one duration receipt.
 
-The controlled rerun uses the same candidate and the same driver. Following the [operations benchmark](../../verification/benchmarks/operations/run.sh), PostgreSQL 17.12 runs on logical CPU 16 with 256 MB shared buffers and pg_stat_statements. The browser and .NET processes share CPUs 21–24. Previously PostgreSQL could migrate between different core types with 128 MB shared buffers while the client used CPUs 4–7. Results are specific to these local conditions.
+Trials 8–9 used the same candidate and driver as trials 6–7. The table below shows the repeat on `54e454eb`. Following the [operations benchmark](../../verification/benchmarks/operations/run.sh), PostgreSQL 17.12 runs on logical CPU 16 with 256 MB shared buffers and pg_stat_statements. The browser and .NET processes share CPUs 21–24. Previously PostgreSQL could migrate between different core types with 128 MB shared buffers while the client used CPUs 4–7. Results are specific to these local conditions.
 
 Ratios are candidate divided by control. Lower render and refresh ratios are better. Higher dispatch ratios are better. Each row uses the median of paired ratios and the highest candidate search p95. AB runs the control first. BA runs the candidate first.
 
 | Capture | Scale | Order | Render p95 | Refresh p95 | Dispatch | Search p95 | Gate |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | --- |
-| On | 70 | AB | 0.987× | 0.400× | 1.157× | 6.2 ms | Pass |
-| On | 70 | BA | 1.082× | 0.459× | 1.563× | 4.5 ms | Pass |
-| On | 70 | both | 1.013× | 0.429× | 1.360× | 6.2 ms | Pass |
-| On | 700 | AB | 1.031× | 0.615× | 1.002× | 12.9 ms | Pass |
-| On | 700 | BA | 1.059× | 0.542× | 0.996× | 4.7 ms | Pass |
-| On | 700 | both | 1.045× | 0.544× | 0.999× | 12.9 ms | Pass |
-| Off | 70 | AB | 1.027× | 0.495× | 1.880× | 4.8 ms | Pass |
-| Off | 70 | BA | 1.002× | 0.453× | 1.953× | 4.5 ms | Pass |
-| Off | 70 | both | 1.015× | 0.465× | 1.917× | 4.8 ms | Pass |
-| Off | 700 | AB | 1.054× | 0.548× | 1.296× | 5.0 ms | Pass |
-| Off | 700 | BA | 0.982× | 0.510× | 1.360× | 3.8 ms | Pass |
-| Off | 700 | both | 1.013× | 0.529× | 1.328× | 5.0 ms | Pass |
+| On | 70 | AB | 0.991× | 0.490× | 1.096× | 5.2 ms | Pass |
+| On | 70 | BA | 1.044× | 0.429× | 1.103× | 4.9 ms | Pass |
+| On | 70 | both | 1.014× | 0.470× | 1.099× | 5.2 ms | Pass |
+| On | 700 | AB | 0.954× | 0.522× | 1.443× | 5.3 ms | Pass |
+| On | 700 | BA | 1.062× | 0.451× | 1.533× | 4.4 ms | Pass |
+| On | 700 | both | 1.052× | 0.502× | 1.488× | 5.3 ms | Pass |
+| Off | 70 | AB | 0.972× | 0.440× | 1.514× | 4.7 ms | Pass |
+| Off | 70 | BA | 0.995× | 0.551× | 1.652× | 4.5 ms | Pass |
+| Off | 70 | both | 0.983× | 0.533× | 1.560× | 4.7 ms | Pass |
+| Off | 700 | AB | 1.021× | 0.478× | 1.467× | 4.5 ms | Pass |
+| Off | 700 | BA | 1.027× | 0.500× | 1.593× | 4.4 ms | Pass |
+| Off | 700 | both | 1.024× | 0.486× | 1.530× | 4.5 ms | Pass |

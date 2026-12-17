@@ -54,9 +54,37 @@ def retain_trial(folder, destination):
     (destination / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 
 
+def regressions(root, revision, raw=None):
+    """Verify the other 34 P2 needs at the same commit as the follow-up."""
+    cases = {r["id"]: r for r in p2.cases() if r["id"] not in SCOPE}
+    directory = root / "regression"
+    if raw is not None:
+        p1.exact(list(p2ledger.evidence(raw, revision, cases)), list(cases))
+        directory.mkdir()
+        (directory / "115.json").write_bytes((raw / PROJECT / "115.json").read_bytes())
+    p2ledger.measurements(directory / "115.json", revision)
+    for project in sorted({r["project"] for r in cases.values()}):
+        group = [r for r in cases.values() if r["project"] == project]
+        result = directory / (project + ".trx")
+        discovery = directory / (project + ".txt")
+        if raw is not None:
+            source = raw / project
+            trx = source / "matrix.trx"
+            result.write_bytes(ledger.portable_results(trx))
+            (directory / (project + ".sha256")).write_text(p2.digest(trx) + "\n")
+            names = set(p1.names(group))
+            listing = (source / "discovery.txt").read_text().splitlines()
+            discovery.write_text("".join(s.strip() + "\n" for s in listing if s.strip() in names))
+        p1.results(result, p1.names(group))
+        p2.discover(discovery.read_text(), group)
+        for case in group:
+            ledger.location(case, revision)
+
+
 def rows(root, revision):
     if not re.fullmatch("[a-f0-9]{40}", revision):
         raise ValueError("Invalid revision")
+    regressions(root, revision)
     cases = selected()
     functional = [r for k, r in cases.items() if k != "313"]
     trx = root / "functional.trx"
@@ -110,6 +138,7 @@ def build(root, raw, earlier):
         names = set(p1.names([cases[k] for k in expected]))
         listing = [s.strip() for s in (source / "discovery.txt").read_text().splitlines() if s.strip() in names]
         (destination / "discovery.txt").write_text("\n".join(listing) + "\n")
+    regressions(root, revision, raw / "regression")
     for index, folder in enumerate(earlier, 1):
         retain_trial(folder, root / "performance" / f"earlier-{index}")
     for name, contents in rows(root, revision).items():

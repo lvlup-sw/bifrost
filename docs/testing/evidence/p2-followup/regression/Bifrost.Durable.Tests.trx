@@ -1,0 +1,35 @@
+<Results>
+  <UnitTestResult testName="CheckpointReconnects" outcome="Passed" duration="00:00:02.2827139" startTime="2026-12-17T22:08:00.5758867+00:00" endTime="2026-12-17T22:08:02.8586006+00:00" />
+  <UnitTestResult testName="TransportHealthRecovers" outcome="Passed" duration="00:00:02.2828686" startTime="2026-12-17T22:08:00.5758908+00:00" endTime="2026-12-17T22:08:02.8587594+00:00" />
+  <UnitTestResult testName="RabbitWorkerResumesDelivery" outcome="Passed" duration="00:00:02.2815149" startTime="2026-12-17T22:08:00.5758848+00:00" endTime="2026-12-17T22:08:02.8573997+00:00" />
+  <UnitTestResult testName="SenderRetriesInitialization" outcome="Passed" duration="00:00:02.2827239" startTime="2026-12-17T22:08:00.5758835+00:00" endTime="2026-12-17T22:08:02.8586074+00:00" />
+  <UnitTestResult testName="LongPollRestartsAfterDisconnect" outcome="Passed" duration="00:00:02.4527218" startTime="2026-12-17T22:08:00.5758831+00:00" endTime="2026-12-17T22:08:03.0286049+00:00" />
+  <UnitTestResult testName="AcquiredTriggerSurvivesExit" outcome="Passed" duration="00:00:01.9055386" startTime="2026-12-17T22:08:03.0288654+00:00" endTime="2026-12-17T22:08:04.9344040+00:00" />
+  <UnitTestResult testName="ReconnectRestoresSubscriptions" outcome="Passed" duration="00:00:02.4910892" startTime="2026-12-17T22:08:02.8605263+00:00" endTime="2026-12-17T22:08:05.3516155+00:00" />
+  <UnitTestResult testName="SilentConsumerRaisesAlarm" outcome="Passed" duration="00:00:02.6195206" startTime="2026-12-17T22:08:02.8603354+00:00" endTime="2026-12-17T22:08:05.4798560+00:00" />
+  <UnitTestResult testName="ControlPartitionChangesOwner" outcome="Passed" duration="00:00:03.7932019" startTime="2026-12-17T22:08:02.8610629+00:00" endTime="2026-12-17T22:08:06.6542648+00:00" />
+  <UnitTestResult testName="CliReadsCompleteTaskLog" outcome="Passed" duration="00:00:00.7588858" startTime="2026-12-17T22:08:06.6552195+00:00" endTime="2026-12-17T22:08:07.4141053+00:00" />
+  <UnitTestResult testName="TraceLinksRoundTripOpaqueKeys" outcome="Passed" duration="00:00:02.4006174" startTime="2026-12-17T22:08:05.4800161+00:00" endTime="2026-12-17T22:08:07.8806335+00:00" />
+  <UnitTestResult testName="RenamePreservesEnvironmentIdentity" outcome="Passed" duration="00:00:00.4129744" startTime="2026-12-17T22:08:07.8807745+00:00" endTime="2026-12-17T22:08:08.2937489+00:00" />
+  <UnitTestResult testName="CronEditorExplainsInvalidInput" outcome="Passed" duration="00:00:03.5200671" startTime="2026-12-17T22:08:04.9351192+00:00" endTime="2026-12-17T22:08:08.4551863+00:00" />
+  <UnitTestResult testName="PurgeKeepsQueueAndLateArrivals" outcome="Passed" duration="00:00:00.3837502" startTime="2026-12-17T22:08:08.2939382+00:00" endTime="2026-12-17T22:08:08.6776884+00:00" />
+  <UnitTestResult testName="DevelopmentRemovalIsScoped" outcome="Passed" duration="00:00:00.3782210" startTime="2026-12-17T22:08:08.4557146+00:00" endTime="2026-12-17T22:08:08.8339356+00:00" />
+  <UnitTestResult testName="DefinitionMismatchIsActionable" outcome="Passed" duration="00:00:03.9342713" startTime="2026-12-17T22:08:05.3519502+00:00" endTime="2026-12-17T22:08:09.2862215+00:00" />
+  <UnitTestResult testName="RefreshUsesOneSnapshot" outcome="Passed" duration="00:00:03.3850611" startTime="2026-12-17T22:08:07.4143115+00:00" endTime="2026-12-17T22:08:10.7993726+00:00" />
+  <UnitTestResult testName="MaterializationsResumeAtScale" outcome="Passed" duration="00:00:08.6398661" startTime="2026-12-17T22:08:02.8608300+00:00" endTime="2026-12-17T22:08:11.5006961+00:00" />
+  <UnitTestResult testName="BacklogRecoversWithinBudget" outcome="Passed" duration="00:00:11.6006211" startTime="2026-12-17T22:08:00.5758879+00:00" endTime="2026-12-17T22:08:12.1765090+00:00" />
+  <UnitTestResult testName="DashboardRequeuesSafely" outcome="Passed" duration="00:00:02.7097379" startTime="2026-12-17T22:08:10.7995523+00:00" endTime="2026-12-17T22:08:13.5092902+00:00" />
+  <UnitTestResult testName="RemoteMcpInspectsScopedRuns" outcome="Passed" duration="00:00:01.8516296" startTime="2026-12-17T22:08:12.1766401+00:00" endTime="2026-12-17T22:08:14.0282697+00:00" />
+  <UnitTestResult testName="TerminalCauseAndStackSurvive" outcome="Passed" duration="00:00:01.0626253" startTime="2026-12-17T22:08:13.5094353+00:00" endTime="2026-12-17T22:08:14.5720606+00:00" />
+  <UnitTestResult testName="RetryReceivesPriorFailure" outcome="Passed" duration="00:00:01.0038077" startTime="2026-12-17T22:08:14.0284290+00:00" endTime="2026-12-17T22:08:15.0322367+00:00" />
+  <UnitTestResult testName="OrchestrationResumesAfterLockLoss" outcome="Passed" duration="00:00:03.8889241" startTime="2026-12-17T22:08:11.5009523+00:00" endTime="2026-12-17T22:08:15.3898764+00:00" />
+  <UnitTestResult testName="OriginalActionFailureSurvives" outcome="Passed" duration="00:00:00.9191192" startTime="2026-12-17T22:08:14.5721902+00:00" endTime="2026-12-17T22:08:15.4913094+00:00" />
+  <UnitTestResult testName="CombinedLogsIdentifyTask" outcome="Passed" duration="00:00:00.7430241" startTime="2026-12-17T22:08:15.0324016+00:00" endTime="2026-12-17T22:08:15.7754257+00:00" />
+  <UnitTestResult testName="DependenciesReadyBeforeReplay" outcome="Passed" duration="00:00:00.7570851" startTime="2026-12-17T22:08:15.3900236+00:00" endTime="2026-12-17T22:08:16.1471087+00:00" />
+  <UnitTestResult testName="PostgresJobsManagedInBrowser" outcome="Passed" duration="00:00:12.3037770" startTime="2026-12-17T22:08:09.2864093+00:00" endTime="2026-12-17T22:08:21.5901863+00:00" />
+  <UnitTestResult testName="BulkRetryResumesAfterCrash" outcome="Passed" duration="00:00:29.7301816" startTime="2026-12-17T22:08:08.6779065+00:00" endTime="2026-12-17T22:08:38.4080881+00:00" />
+  <UnitTestResult testName="BulkClearPreservesAudit" outcome="Passed" duration="00:00:30.6065997" startTime="2026-12-17T22:08:08.8341088+00:00" endTime="2026-12-17T22:08:39.4407085+00:00" />
+  <UnitTestResult testName="LogContextStaysScoped" outcome="Passed" duration="00:00:01.0915589" startTime="2026-12-17T22:08:39.4418266+00:00" endTime="2026-12-17T22:08:40.5333855+00:00" />
+  <UnitTestResult testName="ProductionLogsExcludeDebugNoise" outcome="Passed" duration="00:00:00.9832704" startTime="2026-12-17T22:08:40.5337270+00:00" endTime="2026-12-17T22:08:41.5169974+00:00" />
+  <UnitTestResult testName="MetricDimensionsStayBounded" outcome="Passed" duration="00:00:00.0212848" startTime="2026-12-17T22:08:41.5172632+00:00" endTime="2026-12-17T22:08:41.5385480+00:00" />
+</Results>
