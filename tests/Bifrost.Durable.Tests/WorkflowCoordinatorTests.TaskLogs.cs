@@ -1,3 +1,5 @@
+using Marten;
+using Bifrost.Durable.Allocation;
 using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
@@ -39,10 +41,19 @@ public sealed partial class WorkflowCoordinatorTests
         await using var source = NpgsqlDataSource.Create(database.ConnectionString);
         await new TaskLogJournal(source, "deployment", "tenant", x => x).InstallAsync(token);
         var store = new OperationsStore(source, "deployment", RandomNumberGenerator.GetBytes(32));
-        var run = Guid.NewGuid();
+        await using var hostFixture = await Fixture.StartAsync(fork: true, allocationLimits: new() { Pool = 8, PerTenant = 8 });
+        var workflow = hostFixture.NewRun("tenant");
+        await hostFixture.Coordinator.StartAsync(workflow, Json(1), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
+        using var docs = hostFixture.Documents.QuerySession();
+        var frame = await docs.Query<WorkflowForkDocument>().SingleAsync();
+        var run = WorkflowRunDocument.Key(workflow);
         foreach (int attempt in new[] { 1, 2 })
         {
-            var task = new TaskLogIdentity(run, Guid.NewGuid(), Guid.NewGuid(), "branch-" + attempt, "expand", attempt, "worker-" + attempt);
+            var arm = frame.Arms[attempt - 1];
+            var intent = (await hostFixture.ReadVisitAsync(arm.Invocation!.Value))!.Visit.Intent;
+            var work = (await hostFixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!.WorkId;
+            var lease = (await hostFixture.ClaimAsync(workflow.Tenant, work))!;
+            var task = new TaskLogIdentity(run, work, lease.LeaseId, arm.Label, intent.Node, attempt, "worker-" + attempt);
             var start = new ProcessStartInfo("dotnet")
             {
                 UseShellExecute = false,
@@ -69,10 +80,15 @@ public sealed partial class WorkflowCoordinatorTests
                 await worker.WaitForExitAsync();
             }
 
+            var failure = await hostFixture.Writer.CompleteAsync(intent.Address, work, lease.LeaseId,
+                new(AllocationOutcomeKind.Failed, Reason: "branch failure"));
+            await hostFixture.Coordinator.ResumeAsync(new(intent.Address, work, failure.Receipt!.Revision));
             await using var host = await OperationsHostAsync(store, "tenant");
             using var http = new HttpClient { BaseAddress = new(host.Urls.Single()) };
             http.DefaultRequestHeaders.Add("test-diagnostics", "yes");
             var page = await new BifrostClient(http).ReadTaskLogAsync(new() { LaunchId = task.LaunchId.ToString("D") }, token);
+            await Assert.That(page.TaskId).IsEqualTo(work.ToString());
+            await Assert.That(page.RunId).IsEqualTo(run.ToString());
             await Assert.That(page.Branch).IsEqualTo(task.Branch);
             await Assert.That(page.Complete).IsEqualTo(attempt == 2);
             await Assert.That(string.Concat(page.Segments.Select(x => Encoding.UTF8.GetString(Convert.FromBase64String(x.Bytes)))))
@@ -180,13 +196,25 @@ public sealed partial class WorkflowCoordinatorTests
         await writer.InstallAsync(token);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture, token: token);
+        var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!;
+        var run = WorkflowRunDocument.Key(visit.Visit.Intent.Run);
         var launches = new List<string>();
         for (int attempt = 1; attempt <= 2; attempt++)
         {
             var id = (await fixture.Supervisor.AdvanceAsync(claim, token)).LaunchId!.Value;
             launches.Add(id.ToString("D"));
-            var task = new TaskLogIdentity(claim.Address.InvocationId, claim.WorkId, id, "branch", "fetch", attempt, "worker");
-            await writer.AppendAsync(task, 0, "secret-marker", attempt == 2, token);
+            var task = new TaskLogIdentity(run, claim.WorkId, id, "branch", "fetch", attempt, "worker");
+            for (int segment = 0; segment < 22; segment++)
+                await writer.AppendAsync(task, segment, "secret-marker" + segment, attempt == 2 && segment == 21, token);
+            if (attempt == 1)
+            {
+                await using var damage = fixture.Database.CreateCommand("""
+                    DELETE FROM bifrost_diagnostics.segment WHERE launch_id=$1 AND sequence IN (2,3,17,18,19)
+                    """);
+                damage.Parameters.AddWithValue(id);
+                await Assert.That(await damage.ExecuteNonQueryAsync(token)).IsEqualTo(5);
+            }
+
             runner.FailWith(id, RunCustomAction(id), attempt == 2);
             await fixture.Supervisor.AdvanceAsync(claim, token);
             await Task.Delay(250, token);
@@ -198,12 +226,17 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await using (var host = await OperationsHostAsync(new(fixture.Database, schema, RandomNumberGenerator.GetBytes(32)), "tenant-test"))
             {
-                var export = await ToolAsync(true, "failure-bundle", host.Urls.Single(), target, launches[0], launches[1]);
+                await Assert.That((await ToolAsync(false, "run-bundle", host.Urls.Single(), target, run.ToString())).Exit).IsEqualTo(3);
+                var export = await ToolAsync(true, "run-bundle", host.Urls.Single(), target, run.ToString());
                 await Assert.That(export.Exit).IsEqualTo(4);
             }
 
             await Assert.That((await ToolAsync(false, "verify-bundle", target)).Exit).IsEqualTo(4);
             var manifest = await File.ReadAllTextAsync(Path.Combine(target, "manifest.json"), token);
+            await Assert.That(manifest).Contains("\"First\":2,\"Last\":3");
+            await Assert.That(manifest).Contains("\"First\":17,\"Last\":19");
+            await Assert.That(await File.ReadAllTextAsync(Path.Combine(target, Guid.Parse(launches[0]).ToString("N") + ".log"), token))
+                .Contains("[redacted]21");
             await Assert.That(manifest).Contains(launches[0]);
             await Assert.That(manifest).Contains(launches[1]);
             await Assert.That(manifest).Contains("\"Complete\":false");

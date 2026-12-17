@@ -32,6 +32,18 @@ internal static class DiagnosticCommands
                 return report.Complete ? 0 : 4;
             }
 
+            if (args is ["run-bundle", _, var destination, var runKey] && Guid.TryParseExact(runKey, "D", out var run))
+            {
+                using var trace = await PostAsync(http, "trace", new { runId = run }, stop.Token);
+                var root = trace.RootElement;
+                if (root.GetProperty("runId").GetGuid() != run || root.GetProperty("truncated").GetBoolean())
+                    throw new InvalidDataException();
+                var keys = root.GetProperty("visits").EnumerateArray().Where(v => v.GetProperty("failed").GetBoolean())
+                    .Select(v => v.GetProperty("launchId").GetGuid().ToString("D")).ToArray();
+                if (keys.Length == 0) return 2;
+                return await ExportAsync(http, destination, keys, stop.Token, run);
+            }
+
             if (args.Length is < 4 or > 130 || args[0] != "failure-bundle") return 2;
             return await ExportAsync(http, args[2], args[3..], stop.Token);
         }
@@ -59,6 +71,8 @@ internal static class DiagnosticCommands
     {
         string? cursor = null;
         int sequence = 0;
+        int retained = 0;
+        var missing = new List<MissingRange>();
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         do
         {
@@ -69,9 +83,13 @@ internal static class DiagnosticCommands
             foreach (var segment in root.GetProperty("segments").EnumerateArray())
             {
                 var bytes = segment.GetProperty("bytes").GetBytesFromBase64();
-                if (segment.GetProperty("sequence").GetInt32() != sequence++ ||
+                int current = segment.GetProperty("sequence").GetInt32();
+                if (current < sequence || current >= root.GetProperty("expected").GetInt32() ||
                     segment.GetProperty("sha256").GetString() != Convert.ToHexString(SHA256.HashData(bytes)))
                     throw new InvalidDataException();
+                if (current > sequence) missing.Add(new(sequence, current - 1, output.CanSeek ? output.Position : null));
+                sequence = current + 1;
+                retained++;
                 digest.AppendData(bytes);
                 await output.WriteAsync(bytes, token);
             }
@@ -80,9 +98,12 @@ internal static class DiagnosticCommands
             if (cursor is null)
             {
                 var expected = root.GetProperty("expected").GetInt32();
+                if (expected < sequence) throw new InvalidDataException();
+                if (expected > sequence) missing.Add(new(sequence, expected - 1, output.CanSeek ? output.Position : null));
                 return new(launch, root.GetProperty("runId").GetGuid(), root.GetProperty("taskId").GetGuid(),
-                    root.GetProperty("attempt").GetInt32(), sequence, expected,
-                    sequence == expected && root.GetProperty("complete").GetBoolean(), Convert.ToHexString(digest.GetHashAndReset()));
+                    root.GetProperty("attempt").GetInt32(), retained, expected,
+                    missing.Count == 0 && root.GetProperty("complete").GetBoolean(), Convert.ToHexString(digest.GetHashAndReset()),
+                    missing.ToArray(), !root.GetProperty("complete").GetBoolean() && missing.Count == 0);
             }
 
             if (before == sequence) throw new InvalidDataException();
@@ -97,7 +118,7 @@ internal static class DiagnosticCommands
         return await response.Content.ReadFromJsonAsync<JsonDocument>(token) ?? throw new InvalidDataException();
     }
 
-    private static async Task<int> ExportAsync(HttpClient http, string directory, string[] keys, CancellationToken token)
+    private static async Task<int> ExportAsync(HttpClient http, string directory, string[] keys, CancellationToken token, Guid? run = null)
     {
         var ids = keys.Select(x => Guid.ParseExact(x, "D")).Distinct().ToArray();
         if (ids.Length != keys.Length || Directory.Exists(directory)) return 2;
@@ -112,7 +133,8 @@ internal static class DiagnosticCommands
                 var name = Path.Combine(staging.FullName, id.ToString("N"));
                 await using var output = File.Open(name + ".log", FileMode.CreateNew, FileAccess.Write);
                 var log = await ReadAsync(http, id, output, token);
-                if ((manifest.Count > 0 && manifest[0].Log.Run != log.Run) ||
+                if ((run.HasValue && run != log.Run) || failure.RootElement.GetProperty("workId").GetGuid() != log.Task ||
+                    (manifest.Count > 0 && manifest[0].Log.Run != log.Run) ||
                     failure.RootElement.GetProperty("launchId").GetGuid() != id ||
                     failure.RootElement.GetProperty("attempt").GetInt32() != log.Attempt)
                     throw new InvalidDataException();
@@ -140,7 +162,7 @@ internal static class DiagnosticCommands
         if (Convert.ToHexString(SHA256.HashData(bytes)) != await File.ReadAllTextAsync(Path.Combine(directory, "manifest.sha256"), token))
             throw new InvalidDataException();
         var manifest = JsonSerializer.Deserialize<Entry[]>(bytes);
-        if (manifest is not { Length: > 0 and <= 127 }) throw new InvalidDataException();
+        if (manifest is not { Length: > 0 and <= 200 }) throw new InvalidDataException();
         foreach (var item in manifest)
         {
             var name = Path.Combine(directory, item.Log.Launch.ToString("N"));
@@ -154,6 +176,8 @@ internal static class DiagnosticCommands
         return manifest.All(x => x.Log.Complete) ? 0 : 4;
     }
 
-    private sealed record LogInfo(Guid Launch, Guid Run, Guid Task, int Attempt, int Read, int Expected, bool Complete, string Digest);
+    private sealed record LogInfo(Guid Launch, Guid Run, Guid Task, int Attempt, int Read, int Expected, bool Complete, string Digest,
+        MissingRange[]? Missing = null, bool OpenTail = false);
+    private sealed record MissingRange(int First, int Last, long? ByteOffset);
     private sealed record Entry(LogInfo Log, string FailureDigest);
 }

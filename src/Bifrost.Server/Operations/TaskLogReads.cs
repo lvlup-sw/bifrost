@@ -21,13 +21,14 @@ public sealed partial class OperationsStore
                    s.sequence,s.bytes,s.digest,statement_timestamp()
             FROM bifrost_diagnostics.task_log t LEFT JOIN bifrost_diagnostics.segment s
               ON t.deployment=s.deployment AND t.tenant=s.tenant AND t.launch_id=s.launch_id
-              AND s.sequence >= $4 AND s.sequence < $4+16
-            WHERE t.deployment=$1 AND t.tenant=$2 AND t.launch_id=$3 ORDER BY s.sequence
+              AND s.sequence >= $4 AND ($5::int IS NULL OR s.sequence < $5)
+            WHERE t.deployment=$1 AND t.tenant=$2 AND t.launch_id=$3 ORDER BY s.sequence LIMIT 16
             """);
         command.Parameters.AddWithValue(this.schema.Trim('"'));
         command.Parameters.AddWithValue(tenant);
         command.Parameters.AddWithValue(launch);
         command.Parameters.AddWithValue(offset);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Integer, (object?)end ?? DBNull.Value);
         await using var row = await command.ExecuteReaderAsync(token);
         if (!await row.ReadAsync(token)) return null;
         var now = await row.GetFieldValueAsync<DateTimeOffset>(12, token);
@@ -51,7 +52,8 @@ public sealed partial class OperationsStore
         do
         {
             if (offset >= expected || await row.IsDBNullAsync(9, token)) break;
-            if (row.GetInt32(9) != offset) return page;
+            if (row.GetInt32(9) != offset) complete = false;
+            offset = row.GetInt32(9);
             segments.Add(new()
             {
                 Sequence = offset++,

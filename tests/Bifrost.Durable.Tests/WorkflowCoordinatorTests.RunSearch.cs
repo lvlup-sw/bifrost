@@ -215,11 +215,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(error!.StatusCode).IsEqualTo(expected);
     }
 
-    internal static async Task<WebApplication> OperationsHostAsync(OperationsStore store, string tenant, bool fleet = false, bool drillDown = false)
+    internal static async Task<WebApplication> OperationsHostAsync(OperationsStore store, string tenant, bool fleet = false, bool drillDown = false, Action<Microsoft.Extensions.DependencyInjection.IServiceCollection>? configure = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
+        configure?.Invoke(builder.Services);
         var host = builder.Build();
         host.Use(async (context, next) =>
         {

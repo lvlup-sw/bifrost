@@ -1,3 +1,5 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -42,6 +44,14 @@ public static class OperationsEndpoints
 
             var result = await store.ObserveAsync(tenant, query, token);
             return Results.Json(result, OperationsHttpJson.Default.OperationsObservationV1);
+        })));
+        group.MapPost("/ready", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (_, _, token) =>
+        {
+            var checks = context.RequestServices.GetService<HealthCheckService>();
+            if (checks is null) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            var report = await checks.CheckHealthAsync(check => check.Tags.Contains("bifrost.worker"), token);
+            return report.Entries.Count > 0 && report.Status == HealthStatus.Healthy
+                ? Results.NoContent() : Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         })));
         group.MapPost("/trace", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, _, token) =>
         {

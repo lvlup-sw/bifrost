@@ -621,11 +621,17 @@
         const groups = new Map();
         for (const visit of trace.visits) {
           const branch = visit.branch || t("Main path", "主路径");
-          if (!groups.has(branch)) {
-            const section = make("section");
-            section.appendChild(make("h3", null, branch));
-            graph.appendChild(section);
-            groups.set(branch, section);
+          let container = graph;
+          let path = "";
+          for (const label of branch.split(" › ")) {
+            path += " › " + label;
+            if (!groups.has(path)) {
+              const section = make("section");
+              section.appendChild(make(container === graph ? "h3" : "h4", null, label));
+              container.appendChild(section);
+              groups.set(path, section);
+            }
+            container = groups.get(path);
           }
           const button = make("button", "bf-btn bf-btn-outline", [visit.node, visit.invocationId, "#" + visit.attempt,
             visit.failed ? t("Failed", "失败") : ""].filter(Boolean).join(" · "));
@@ -643,7 +649,7 @@
               if (focus === button && !signal.aborted) detail.textContent += "\n" + error.message;
             }
           });
-          groups.get(branch).appendChild(button);
+          container.appendChild(button);
         }
       } catch (error) {
         if (!signal.aborted) status.textContent = error.message;
@@ -773,6 +779,8 @@
       update();
     });
 
+    let previousRows;
+    const formatTime = new Intl.DateTimeFormat(undefined, {dateStyle:"short",timeStyle:"medium"});
     async function loadPage() {
       searchRequest?.abort();
       searchRequest = new AbortController();
@@ -784,28 +792,33 @@
       try {
         const page = await read(collection.value, query, signal);
         if (signal.aborted) return;
-        const fragment = document.createDocumentFragment();
-        for (const run of page.runs) {
-          const row = make("tr");
-          for (const cell of [run.definition, run.runId, run.status, [run.origin, run.source].filter(Boolean).join(" / "),
-              new Date(run.startedAt).toLocaleString(), run.completedAt ? new Date(run.completedAt).toLocaleString() : "—",
-              run.tags.join(" · ")]) {
-            row.appendChild(make("td", null, cell));
+        const fingerprint = JSON.stringify([collection.value, page.runs]);
+        if (previousRows !== fingerprint) {
+          const fragment = document.createDocumentFragment();
+          for (const run of page.runs) {
+            const row = make("tr");
+            for (const cell of [run.definition, run.runId, run.status, [run.origin, run.source].filter(Boolean).join(" / "),
+                formatTime.format(new Date(run.startedAt)), run.completedAt ? formatTime.format(new Date(run.completedAt)) : "—",
+                run.tags.join(" · ")]) {
+              row.appendChild(make("td", null, cell));
+            }
+            if (collection.value === "runs") {
+              const link = make("a", null, run.runId);
+              link.href = "#runId=" + encodeURIComponent(run.runId);
+              row.children[1].replaceChildren(link);
+            }
+            fragment.appendChild(row);
           }
-          if (collection.value === "runs") {
-            const link = make("a", null, run.runId);
-            link.href = "#runId=" + encodeURIComponent(run.runId);
-            row.children[1].replaceChildren(link);
-          }
-          fragment.appendChild(row);
+          matches.replaceChildren(fragment);
+          previousRows = fingerprint;
         }
-        matches.replaceChildren(fragment);
         el("bf-result-table").hidden = !page.runs.length;
         summary.textContent = `${page.runs.length} results on this page · ${page.total ?? "?"} total · As of ${new Date(page.observedAt).toLocaleString()}`;
         query.cursor = page.cursor;
         next.hidden = !page.cursor;
       } catch (error) {
         if (signal.aborted) return;
+        previousRows = undefined;
         clearChildren(matches);
         el("bf-result-table").hidden = true;
         summary.textContent = error.message;
