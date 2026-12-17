@@ -30,3 +30,40 @@ class AcceptanceTests(unittest.TestCase):
         for listing in ("Case(one)", "Case(two)\nCase(two)", "Case(one)\nCase(two)\nCase(three)"):
             with self.assertRaises(ValueError):
                 p2.discover(listing, rows)
+
+    def test_backlog_includes_exactly_the_feed_and_one_warmup(self):
+        import json
+        import p2ledger
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "115.json"
+            sent = list(map(str, range(200)))
+            data = dict(id="115", revision="test", pausedMs=5000, resumeMs=100, clearMs=7000, backlog=100,
+                        produced=sent, received=dict.fromkeys([*sent, "warmup"], "00:00:02"))
+            path.write_text(json.dumps(data))
+            p2ledger.measurements(path, "test")
+            for update in [dict(clearMs=15001), dict(revision="stale"), dict(produced=sent[:-1]),
+                           dict(received={}), dict(resumeMs=5001), dict(backlog=1)]:
+                path.write_text(json.dumps(data | update))
+                with self.assertRaises(ValueError):
+                    p2ledger.measurements(path, "test")
+
+    def test_comparison_checks_each_order_and_all_arms(self):
+        import json
+        import p2ledger
+        import p1
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "313.json"
+            revision = p1.revision()
+            samples = [dict(Scale=scale, Pair=i, Arm=arm, Order="AB" if i % 2 == 0 else "BA",
+                            Render=[1] * 5, Refresh=[1] * 100, Search=[1] * 105, Completed=100, Seconds=1)
+                       for scale in [70, 700] for i in range(6) for arm in "AB"]
+            data = dict(id="313", revision=revision, baseline=p2.CONTROL, results=samples,
+                        hash=p2.digest(p1.ROOT / "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.BenchmarkArm.cs"))
+            path.write_text(json.dumps(data))
+            self.assertEqual(len(p2ledger.measurements(path, revision)), 6)
+            for rows in [samples[:-1], samples + samples[:1],
+                         [s | dict(Completed=92) if s["Arm"] == "B" and s["Order"] == "BA" else s for s in samples],
+                         [samples[0] | dict(Search=[1]), *samples[1:]]]:
+                path.write_text(json.dumps(data | dict(results=rows)))
+                with self.assertRaises(ValueError):
+                    p2ledger.measurements(path, revision)

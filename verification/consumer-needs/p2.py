@@ -57,6 +57,8 @@ def digest(path):
 
 
 def run(out, rows):
+    import p2ledger
+
     revision = p1.revision()
     if not p1.clean():
         raise ValueError("Commit changes before recording acceptance evidence")
@@ -82,6 +84,7 @@ def run(out, rows):
         for row in selected:
             if row["id"] in {"115", "313"}:
                 name = row["id"] + ".json"
+                p2ledger.measurements(folder / name, revision)
                 hashes[project + "/" + name] = digest(folder / name)
     if p1.revision() != revision or not p1.clean():
         raise ValueError("Candidate changed during execution")
