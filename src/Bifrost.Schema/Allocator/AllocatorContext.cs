@@ -178,6 +178,7 @@ internal partial class AllocatorContext : DbContext
 
             entity.HasIndex(e => new { e.Tenant, e.WorkId }, "intent_tenant_work_id_key").IsUnique();
 
+            entity.Property(e => e.IsContinuation).HasColumnName("is_continuation");
             entity.Property(e => e.Tenant)
                 .UseCollation("C")
                 .HasColumnName("tenant");
@@ -423,6 +424,7 @@ internal partial class AllocatorContext : DbContext
                 table.HasCheckConstraint("workflow_key_turn_last_turn_check", "(last_turn >= 0)");
             });
             entity.HasKey(e => new { e.Pool, e.Tenant, e.Key }).HasName("workflow_key_turn_pkey");
+            entity.Property(e => e.ContinuationStreak).HasColumnName("continuation_streak");
             entity.Property(e => e.Pool).HasColumnName("pool").UseCollation("C");
             entity.Property(e => e.Tenant).HasColumnName("tenant").UseCollation("C");
             entity.Property(e => e.Key).HasColumnName("key").UseCollation("C");

@@ -49,6 +49,12 @@ public sealed partial class ProducerStore
                 state text NOT NULL DEFAULT 'pending', attempts integer NOT NULL DEFAULT 0,
                 eligible_at timestamptz NOT NULL DEFAULT clock_timestamp(), lease_id uuid, lease_until timestamptz,
                 FOREIGN KEY (tenant, command_id) REFERENCES bifrost_producer.command);
+            ALTER TABLE bifrost_producer.delivery ADD COLUMN IF NOT EXISTS partition_sequence bigint;
+            CREATE TABLE IF NOT EXISTS bifrost_producer.partition_sequence (
+                tenant text NOT NULL, ordering_key text NOT NULL, position bigint NOT NULL CHECK (position > 0),
+                PRIMARY KEY (tenant, ordering_key));
+            CREATE UNIQUE INDEX IF NOT EXISTS producer_partition_sequence
+                ON bifrost_producer.delivery(tenant, ordering_key, partition_sequence) WHERE partition_sequence IS NOT NULL;
             CREATE INDEX IF NOT EXISTS producer_pending_key ON bifrost_producer.delivery (tenant, ordering_key, sequence)
                 WHERE state <> 'delivered';
             """, connection, transaction);
@@ -88,28 +94,9 @@ public sealed partial class ProducerStore
     }
 
     /// <summary>Retries a deterministic command only after PostgreSQL reports a deadlock victim. An uncertain commit must be reconciled by ID.</summary>
-    public async Task<bool> ExecuteWithRetryAsync(string authenticatedTenant, Guid commandId, int maxAttempts,
-        Func<ProducerSession, Task> write, CancellationToken cancellationToken = default)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxAttempts);
-        if (Transaction.Current is not null)
-        {
-            throw new InvalidOperationException("The ambient owner must retry the whole transaction.");
-        }
-
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                return await this.ExecuteAsync(authenticatedTenant, commandId, write, cancellationToken);
-            }
-            catch (Exception exception) when (attempt < maxAttempts &&
-                exception.GetBaseException() is PostgresException { SqlState: PostgresErrorCodes.DeadlockDetected })
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(10 * Math.Min(attempt, 100)), cancellationToken);
-            }
-        }
-    }
+    public Task<bool> ExecuteWithRetryAsync(string authenticatedTenant, Guid commandId, int maxAttempts,
+        Func<ProducerSession, Task> write, CancellationToken cancellationToken = default) =>
+        this.ExecuteAttemptsAsync(authenticatedTenant, commandId, maxAttempts, write, System.Data.IsolationLevel.ReadCommitted, cancellationToken);
 
     private async Task<bool> EnlistAmbientAsync(Transaction ambient, Guid commandId, Func<ProducerSession, Task> write,
         CancellationToken cancellationToken)

@@ -30,6 +30,8 @@ public sealed partial class WorkflowEffectJournal
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(group);
+        if (group.Provider is not null)
+            throw new ArgumentException("Meter each member send separately.", nameof(group));
         ArgumentNullException.ThrowIfNull(members);
         ArgumentNullException.ThrowIfNull(execute);
         ArgumentOutOfRangeException.ThrowIfLessThan(lease, TimeSpan.FromMilliseconds(1));

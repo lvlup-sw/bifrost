@@ -1,0 +1,76 @@
+using Bifrost.Contracts;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+
+namespace Bifrost.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    [Test]
+    public async Task PartitionOwnerSurvivesParking()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        var schema = "p" + Guid.NewGuid().ToString("N");
+        var service = CompileDurableSleepAndSignalWorkflow(includeSignal: true);
+        Task<Fixture> OpenAsync() => Fixture.StartAsync(providerSchema: schema, service: service,
+            allocationLimits: new() { Pool = 8, PerTenant = 8 }, customBindings: InvokeSleepAndSignalBindings);
+        var actor = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "authenticated" };
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        const string partition = "customer/invoices";
+        try
+        {
+            WorkflowRunIdentity winner;
+            WorkflowRunIdentity loser;
+            await using (var left = await OpenAsync())
+            await using (var right = await OpenAsync())
+            {
+                var candidates = Enumerable.Range(0, 12).Select(_ => left.NewRun()).ToArray();
+                var starts = await Task.WhenAll(candidates.Select((run, i) => AttemptAsync(i % 2 == 0 ? left : right, run)));
+                var started = starts.Single(x => x is not null)!;
+                winner = started.Run;
+                loser = candidates.First(run => run.Scope != winner.Scope);
+                await Assert.That(await left.CountIntentsAsync(loser)).IsZero();
+                await left.Coordinator.ResumeAsync(await CompleteDispatchAsync(left, started, true, 2), cancellationToken: ct);
+                await Assert.That(await right.Coordinator.FindCallbackCursorAsync(winner, "payment.captured", ct)).IsNotNull();
+                await Assert.That(await AttemptAsync(right, loser)).IsNull();
+                await Assert.That((await AttemptAsync(right, winner))!.InvocationId).IsEqualTo(started.InvocationId);
+            }
+
+            await using var peer = await OpenAsync();
+            await Assert.That(await AttemptAsync(peer, loser)).IsNull();
+            var other = await peer.Coordinator.StartPartitionedAsync(actor, "other", peer.NewRun(), Json(1), inputs, ct);
+            await peer.Coordinator.ResumeAsync(await CompleteDispatchAsync(peer, other!, true, 5), cancellationToken: ct);
+            await Assert.That(await peer.Coordinator.FindCallbackCursorAsync(other!.Run, "payment.captured", ct)).IsNotNull();
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => peer.Coordinator.StartPartitionedAsync(
+                actor, partition, peer.NewRun("foreign"), Json(1), inputs, ct));
+            var cursor = (await peer.Coordinator.FindCallbackCursorAsync(winner, "payment.captured", ct))!.Value;
+            var received = await peer.Coordinator.DeliverCallbackAsync(winner, cursor,
+                new WorkflowSignal { Name = "payment.captured", DeliveryKey = "payment", PayloadSchema = Schema }, Json(3), "provider", ct);
+            await Assert.That(await AttemptAsync(peer, loser)).IsNull();
+            await peer.Coordinator.ResumeAsync(await CompleteDispatchAsync(peer, received.NextIntent!, true, 4), cancellationToken: ct);
+            await Assert.That((await peer.ReadRunAsync(winner))!.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That(await AttemptAsync(peer, loser)).IsNotNull();
+            await Assert.That(await AttemptAsync(peer, winner)).IsNotNull();
+            await Assert.That(await AttemptAsync(peer, peer.NewRun())).IsNull();
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+
+        async Task<DispatchIntent?> AttemptAsync(Fixture host, WorkflowRunIdentity run)
+        {
+            try
+            {
+                return await host.Coordinator.StartPartitionedAsync(actor, partition, run, Json(1), inputs, ct);
+            }
+            catch (WorkflowPartitionBusyException)
+            {
+                return null;
+            }
+        }
+    }
+}

@@ -324,3 +324,44 @@ Bifrost.Durable.Workflow.WorkflowRecoveryDecision.WorkflowRecoveryDecision(Bifro
 Bifrost.Durable.Workflow.WorkflowRecoveryControl.ReportDeadLetterAsync(Bifrost.Execution.RemoteJobPrincipal! reader, Bifrost.Execution.Continuation.DispatchAddress! address, System.Guid messageId, long publishedRevision, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.WorkflowRecoveryDecision?>!
 Bifrost.Durable.Hosting.SupervisorHealthChecks
 static Bifrost.Durable.Hosting.SupervisorHealthChecks.AddBifrostSupervisorWatchdog(this Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder! checks, string! pool, int tenantConcurrency, System.TimeSpan stallWindow) -> Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder!
+Bifrost.Durable.Workflow.DurableCoordinator.StartPartitionedAsync(Bifrost.Execution.RemoteJobPrincipal! principal, string! partition, Bifrost.Execution.Continuation.WorkflowRunIdentity! run, System.Text.Json.JsonElement initialState, Bifrost.Execution.Continuation.WorkflowActivationInputs! inputs, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.Continuation.DispatchIntent?>!
+Bifrost.Durable.Workflow.WorkflowPartitionBusyException
+Bifrost.Durable.Workflow.WorkflowRunDocument.Partition.get -> string?
+Bifrost.Durable.Workflow.WorkflowRunDocument.Partition.init -> void
+Bifrost.Durable.Allocation.AllocationLimits.ContinuationBurst.get -> int
+Bifrost.Durable.Allocation.AllocationLimits.ContinuationBurst.init -> void
+Bifrost.Durable.Allocation.AllocationRequest.IsContinuation.get -> bool
+Bifrost.Durable.Allocation.AllocationRequest.IsContinuation.init -> void
+Bifrost.Durable.Workflow.WorkflowVisitDocument.IsContinuation.get -> bool
+Bifrost.Durable.Workflow.WorkflowVisitDocument.IsContinuation.init -> void
+Bifrost.Durable.Workflow.Effects.ProviderBudget
+Bifrost.Durable.Workflow.Effects.ProviderBudget.Quota.get -> Bifrost.Durable.Workflow.DurableDependencyQuota!
+Bifrost.Durable.Workflow.Effects.ProviderBudget.Quota.init -> void
+Bifrost.Durable.Workflow.Effects.ProviderBudget.ReservedForInteractive.get -> int
+Bifrost.Durable.Workflow.Effects.ProviderBudget.ReservedForInteractive.init -> void
+Bifrost.Durable.Workflow.Effects.ProviderBudget.Resource.get -> string!
+Bifrost.Durable.Workflow.Effects.ProviderBudget.Resource.init -> void
+Bifrost.Durable.Workflow.Effects.ProviderPolicy
+Bifrost.Durable.Workflow.Effects.ProviderPolicy.Authority.get -> System.Guid
+Bifrost.Durable.Workflow.Effects.ProviderPolicy.Authority.init -> void
+Bifrost.Durable.Workflow.Effects.ProviderPolicy.Budgets.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Durable.Workflow.Effects.ProviderBudget!>
+Bifrost.Durable.Workflow.Effects.ProviderPolicy.Budgets.init -> void
+Bifrost.Durable.Workflow.Effects.ProviderPolicy.Interactive.get -> bool
+Bifrost.Durable.Workflow.Effects.ProviderPolicy.Interactive.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommand.Provider.get -> Bifrost.Durable.Workflow.Effects.ProviderPolicy?
+Bifrost.Durable.Workflow.Effects.SharedCommand.Provider.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.GrantedAt.get -> System.DateTimeOffset?
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.GrantedAt.init -> void
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.WaitReason.get -> string?
+Bifrost.Durable.Workflow.Effects.SharedCommandReceipt.WaitReason.init -> void
+Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.GetProviderAuthorityAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Guid>!
+Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.RejectThrottledAsync(System.Security.Claims.ClaimsPrincipal! principal, string! queue, Bifrost.Durable.Workflow.Effects.SharedCommandReceipt! receipt, string! resource, System.TimeSpan retryAfter, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Effects.SharedCommandReceipt!>!
+Bifrost.Durable.Workflow.Effects.ProviderBudget.ProviderBudget(string! Resource, Bifrost.Durable.Workflow.DurableDependencyQuota! Quota, int ReservedForInteractive = 0) -> void
+Bifrost.Durable.Workflow.Effects.ProviderPolicy.ProviderPolicy(System.Guid Authority, System.Collections.Immutable.ImmutableArray<Bifrost.Durable.Workflow.Effects.ProviderBudget!> Budgets, bool Interactive = false) -> void
+Bifrost.Durable.Workflow.Effects.DurablePeerMailbox
+Bifrost.Durable.Workflow.Effects.DurablePeerMailbox.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Bifrost.Durable.Workflow.Effects.DurablePeerMailbox.ExchangeAsync<T>(System.Func<System.IO.Stream!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<T>>! exchange, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<T>!
+static Bifrost.Durable.Workflow.Effects.DurablePeerMailbox.TryOpenAsync(Npgsql.NpgsqlDataSource! store, System.Guid authority, string! peer, int capacity, System.Func<long, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<System.IO.Stream!>>! connect, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Effects.DurablePeerMailbox?>!
+static Bifrost.Durable.Allocation.PostgresAllocator.PrepareStatisticsAsync(Npgsql.NpgsqlConnection! connection, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.ReadBoundedResultAsync(System.Security.Claims.ClaimsPrincipal! principal, string! queue, System.Guid commandId, int maximumBytes, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]?>!
+Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.ReconcileProviderAsync(System.Security.Claims.ClaimsPrincipal! principal, string! queue, System.Guid commandId, long revision, System.Func<string!, System.Guid, System.Threading.CancellationToken, System.Threading.Tasks.Task<byte[]?>!>! lookup, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Effects.SharedCommandReceipt!>!

@@ -612,6 +612,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return new(invalidPolicy ? AdmissionStatus.InvalidPolicy : AdmissionStatus.Expired);
         }
 
+        if (limits.ContinuationBurst > 0) await RecordTurnAsync(transaction, grantRequest, limits.ContinuationBurst, cancellationToken);
         await this.ObserveWriteAsync(ExecutionTransaction.Admit, grantRequest.InvocationId, "receipt", cancellationToken);
         return new(AdmissionStatus.Accepted, new AllocationReceipt(grantRequest.InvocationId, workId, AsUtc(admittedAt)));
     }
@@ -897,6 +898,9 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
     private static void ValidateLimits(AllocationLimits limits)
     {
+        if (limits.ContinuationBurst != 0 && (limits.Capacity is null || limits.VirtualPriority is not null ||
+            limits.ContinuationBurst is < 1 or > 1000))
+            throw new ArgumentException("A continuation burst of 1–1000 requires an exact capacity pool with absolute priorities.", nameof(limits));
         if (limits.Capacity is not null) _ = limits.OrderingIdentity;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limits.Pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limits.PerTenant);
@@ -1041,8 +1045,23 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return new(invalidPolicy ? AdmissionStatus.InvalidPolicy : AdmissionStatus.Expired);
         }
 
+        if (limits.ContinuationBurst > 0) await RecordTurnAsync(transaction, request, limits.ContinuationBurst, cancellationToken);
         await this.ObserveWriteAsync(ExecutionTransaction.Admit, request.InvocationId, "receipt", cancellationToken);
         return new(AdmissionStatus.Accepted, new AllocationReceipt(request.InvocationId, workId, AsUtc(admittedAt)));
+    }
+
+    // The pool lock serializes successful grants. Denials and rolled-back grants consume no turn.
+    private static async Task RecordTurnAsync(NpgsqlTransaction tx, GrantTarget request, int burst, CancellationToken token)
+    {
+        await using var update = Command(tx, """
+            UPDATE bifrost_allocation.workflow_key_turn t
+               SET continuation_streak = CASE WHEN i.is_continuation THEN least(t.continuation_streak + 1, $3) ELSE 0 END
+              FROM bifrost_allocation.intent i
+             WHERE i.tenant=$1 AND i.invocation_id=$2 AND t.pool=i.pool AND t.tenant=i.tenant
+               AND t.key=coalesce(i.fairness_key,'')
+            """, request.Tenant, request.InvocationId, burst);
+        if (await update.ExecuteNonQueryAsync(token) != 1)
+            throw new InvalidOperationException("Missing continuation turn for a granted reservation.");
     }
 
     private async Task<AdmissionResult> ExecuteFusedGrantUnderLocksAsync(
@@ -1106,6 +1125,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return new(AdmissionStatus.Expired);
         }
 
+        if (limits.ContinuationBurst > 0) await RecordTurnAsync(transaction, request, limits.ContinuationBurst, cancellationToken);
         await this.ObserveWriteAsync(ExecutionTransaction.Admit, request.InvocationId, "receipt", cancellationToken);
         return new(AdmissionStatus.Accepted, new AllocationReceipt(request.InvocationId, workId, AsUtc(admittedAt)));
     }

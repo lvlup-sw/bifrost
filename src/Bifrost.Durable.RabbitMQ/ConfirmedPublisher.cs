@@ -11,7 +11,12 @@ namespace Bifrost.Durable.RabbitMQ;
 
 /// <summary>Stable wire identity and application payload for an ordered outbox delivery.</summary>
 public sealed record ProducerDelivery(Guid DeliveryId, Guid CommandId, string Tenant, string OrderingKey,
-    string Destination, string Origin, string Payload, string? Occurrence, long? PolicyRevision);
+    string Destination, string Origin, string Payload, string? Occurrence, long? PolicyRevision)
+{
+    /// <summary>Committed position in the tenant's ordered partition, starting at one.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? PartitionSequence { get; init; }
+}
 
 /// <summary>Configures a dedicated sender host. Application writers need no broker connection.</summary>
 public static class ProducerTransport

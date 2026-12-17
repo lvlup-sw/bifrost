@@ -45,3 +45,23 @@ Bifrost.Durable.EntityFrameworkCore.ProducerAdmissionResult.Committed = 0 -> Bif
 Bifrost.Durable.EntityFrameworkCore.ProducerAdmissionResult.Duplicate = 1 -> Bifrost.Durable.EntityFrameworkCore.ProducerAdmissionResult
 Bifrost.Durable.EntityFrameworkCore.ProducerAdmissionResult.Overloaded = 2 -> Bifrost.Durable.EntityFrameworkCore.ProducerAdmissionResult
 Bifrost.Durable.EntityFrameworkCore.ProducerStore.ExecuteBoundedAsync(Bifrost.Durable.EntityFrameworkCore.ProducerAdmission! admission, string! authenticatedTenant, System.Guid commandId, System.Func<Bifrost.Durable.EntityFrameworkCore.ProducerSession!, System.Threading.Tasks.Task!>! write, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.EntityFrameworkCore.ProducerAdmissionResult>!
+Bifrost.Durable.EntityFrameworkCore.ProducerEvent.NotBefore.get -> System.DateTimeOffset?
+Bifrost.Durable.EntityFrameworkCore.ProducerEvent.NotBefore.init -> void
+Bifrost.Durable.EntityFrameworkCore.ProducerEvent.StrictOrder.get -> bool
+Bifrost.Durable.EntityFrameworkCore.ProducerEvent.StrictOrder.init -> void
+Bifrost.Durable.EntityFrameworkCore.ProducerBlocker
+Bifrost.Durable.EntityFrameworkCore.ProducerBlocker.BlockingPid.get -> int
+Bifrost.Durable.EntityFrameworkCore.ProducerBlocker.BlockingPid.init -> void
+Bifrost.Durable.EntityFrameworkCore.ProducerBlocker.BlockingTransaction.get -> string?
+Bifrost.Durable.EntityFrameworkCore.ProducerBlocker.BlockingTransaction.init -> void
+Bifrost.Durable.EntityFrameworkCore.ProducerBlocker.ResourceClass.get -> string!
+Bifrost.Durable.EntityFrameworkCore.ProducerBlocker.ResourceClass.init -> void
+Bifrost.Durable.EntityFrameworkCore.ProducerBlocker.WaitingPid.get -> int
+Bifrost.Durable.EntityFrameworkCore.ProducerBlocker.WaitingPid.init -> void
+Bifrost.Durable.EntityFrameworkCore.ProducerBlocker.WaitingTransaction.get -> string?
+Bifrost.Durable.EntityFrameworkCore.ProducerBlocker.WaitingTransaction.init -> void
+Bifrost.Durable.EntityFrameworkCore.ProducerStore.ExecuteSerializableAsync(string! authenticatedTenant, System.Guid commandId, int maxAttempts, System.Func<Bifrost.Durable.EntityFrameworkCore.ProducerSession!, System.Threading.Tasks.Task!>! write, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+static Bifrost.Durable.EntityFrameworkCore.ProducerStore.ObserveBlockersAsync(Npgsql.NpgsqlDataSource! monitor, System.Collections.Generic.IReadOnlyCollection<int>! backendIds, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Durable.EntityFrameworkCore.ProducerBlocker!>!>!
+Bifrost.Durable.EntityFrameworkCore.ProducerBlocker.ProducerBlocker(int WaitingPid, string? WaitingTransaction, int BlockingPid, string? BlockingTransaction, string! ResourceClass) -> void
+Bifrost.Durable.EntityFrameworkCore.ProducerStore.VerifyWriterSchemaAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.EntityFrameworkCore.ProducerSession.SaveActivitiesAsync<TActivity>(Microsoft.EntityFrameworkCore.DbContext! context, System.Collections.Generic.IEnumerable<TActivity!>! activities, int batchSize, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<int>!

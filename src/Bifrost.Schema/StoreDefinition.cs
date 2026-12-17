@@ -59,6 +59,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000044_BatchedStandalonePermitFenceAndCompactWal", "0ad2b107040f907704ced88020ef040f4d1ad159e09c59f8ff707f063e0066c4"),
                 ("20261204000045_ClaimReplica", "e73577236e37d28987e123a33d95d746b9b9af8395fb76063e445036e92d174d"),
                 ("20261204000046_LastClaim", "1ea3ca98694b685744145ae7e3894b1d22c5d98257ab0d3fcfcd7667e3e313c9"),
+                ("20261204000047_ContinuationTurns", "a675ce21f5059bd431f8d54b60559758ea1fa390be9bd4e0e00bb83dc150bcbe"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
@@ -73,6 +74,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000007_DurableAgentSessions", "86140174abb852ce88982d25c3f0a688681a3074ef8c49d399c5a468b151a21e"),
                 ("20261215000008_SharedCommands", "4bccb1b1b9e598d764709cc4c3f434157630ebc0f8f698c571cc19e213e6d608"),
                 ("20261215000009_CommandTiming", "8bb2222533dc7ce535f6c43b05bb97bfe23ba74cd7e0b400e1daa20a54426ef0"),
+                ("20261216000010_ProviderBudgets", "609d0612ea28ed07f827615b1511fdd02f709114ab695d87401a3100927df9d6"),
             ]),
         "scheduler" => new("scheduler", "bifrost_schedule", "811573072998744127", true,
             connection => new Scheduler.SchedulerContext(new DbContextOptionsBuilder<Scheduler.SchedulerContext>()

@@ -125,7 +125,7 @@ public sealed partial class DurableCoordinator(
 
     private Task<DispatchIntent?> StartAuthorizedAsync(
         WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs, string? ingressActor,
-        CancellationToken cancellationToken, WorkflowWorkClass? workClass = null, bool allowKernel = true)
+        CancellationToken cancellationToken, WorkflowWorkClass? workClass = null, bool allowKernel = true, string? partition = null)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(inputs);
@@ -185,7 +185,7 @@ public sealed partial class DurableCoordinator(
             id,
             () => transactions.ExecuteScopedAsync(
                 ExecutionTransaction.Request, id, null, new RecoveryScope(run.Tenant, run.Scope),
-                (context, ct) => this.StartCoreAsync(context, id, run, initialState, inputs, ingressActor, ct, workClass: workClass), cancellationToken));
+                (context, ct) => this.StartCoreAsync(context, id, run, initialState, inputs, ingressActor, ct, workClass: workClass, partition: partition), cancellationToken));
     }
 
     /// <summary>Advances the currently linked visit from its exact committed outcome.</summary>
@@ -218,14 +218,14 @@ public sealed partial class DurableCoordinator(
     private async Task<DispatchIntent?> StartCoreAsync(
         WorkflowTransactionContext context, Guid id, WorkflowRunIdentity requested, JsonElement initialState,
         WorkflowActivationInputs inputs, string? ingressActor, CancellationToken cancellationToken, WorkflowProducerOrigin? origin = null,
-        GenerationAdvanceResult? approvedGeneration = null, WorkflowWorkClass? workClass = null, bool skipExistingRunCheck = false)
+        GenerationAdvanceResult? approvedGeneration = null, WorkflowWorkClass? workClass = null, bool skipExistingRunCheck = false, string? partition = null)
     {
         var advance = approvedGeneration ?? await allocator.AdvanceGenerationAsync(context.Transaction, requested.Tenant, requested.Scope, requested.Generation,
             cancellationToken);
         var existing = skipExistingRunCheck ? null : await context.Documents.LoadAsync<WorkflowRunDocument>(id, cancellationToken);
         if (existing is not null)
         {
-            if (existing.Run with { ActivationId = requested.ActivationId } != requested ||
+            if (existing.Partition != partition || existing.Run with { ActivationId = requested.ActivationId } != requested ||
                 (requested.ActivationId is not null && existing.Run.ActivationId != requested.ActivationId) ||
                 !await WorkflowActivationStore.MatchesInitialStateAsync(
                     context.Documents, existing, initialState, cancellationToken, ServiceOf(existing)) ||
@@ -252,6 +252,7 @@ public sealed partial class DurableCoordinator(
                 context, requested, initialState, inputs, cancellationToken);
             if (kernelFound)
             {
+                if (partition is not null) throw new WorkflowStartConflictException();
                 return kernelFirstIntent;
             }
         }
@@ -259,6 +260,11 @@ public sealed partial class DurableCoordinator(
         if (!advance.Active)
         {
             return null;
+        }
+
+        if (partition is not null)
+        {
+            await AcquirePartitionAsync(context, requested.Tenant, partition, id, cancellationToken);
         }
 
         if (requested.Generation > 1)
@@ -299,6 +305,7 @@ public sealed partial class DurableCoordinator(
             entry.CursorId, entry.Cursor.Iterations)
         {
             IngressActor = ingressActor,
+            Partition = partition,
             ProducerOrigin = origin,
             WorkClass = workClass,
             TerminalOutcome = entry.Cursor.Node is null ? EdgeKind.Success : null,
@@ -625,9 +632,10 @@ public sealed partial class DurableCoordinator(
 
     private async Task StoreIntentAsync(
         WorkflowTransactionContext context, CoordinatorExecution execution, DispatchIntent intent, DateTimeOffset recordedAt,
-        CancellationToken cancellationToken, WorkflowForkArmAddress? arm = null)
+        CancellationToken cancellationToken, WorkflowForkArmAddress? arm = null, bool continuation = true)
     {
         var visit = routes.CreateVisit(intent, arm, workClass: execution.WorkClass);
+        if (continuation && visit.Route.Limits.ContinuationBurst > 0) visit = visit with { IsContinuation = true };
         var route = visit.Route;
         if (context.BatchDirectLeaseCollector is { } collector &&
             transactions.FastPathEnabled &&

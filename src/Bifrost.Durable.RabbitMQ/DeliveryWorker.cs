@@ -38,15 +38,13 @@ public sealed class DeliveryWorker
     {
         await using var command = this.source.CreateCommand("""
             SELECT pg_advisory_xact_lock(581001);
+            ALTER TABLE bifrost_producer.delivery ADD COLUMN IF NOT EXISTS partition_sequence bigint;
             CREATE INDEX IF NOT EXISTS producer_delivered_retention
                 ON bifrost_producer.delivery (tenant, eligible_at, sequence) WHERE state = 'delivered';
             CREATE TABLE IF NOT EXISTS bifrost_producer.release (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, tenant text NOT NULL, delivery_id uuid NOT NULL,
                 actor text NOT NULL, reason text NOT NULL, attempts integer NOT NULL, released_at timestamptz NOT NULL DEFAULT clock_timestamp());
-            CREATE TABLE IF NOT EXISTS bifrost_producer.inbox (
-                tenant text NOT NULL, delivery_id uuid NOT NULL, received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-                PRIMARY KEY(tenant, delivery_id));
-            """);
+            """ + DeliveryReceiver.InstallSql);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -159,7 +157,7 @@ public sealed class DeliveryWorker
                 lease_id = CASE WHEN attempts < $4 THEN $2 END,
                 lease_until = CASE WHEN attempts < $4 THEN clock_timestamp() + $3 END
             FROM candidate WHERE d.sequence = candidate.sequence
-            RETURNING delivery_id, command_id, tenant, ordering_key, destination, origin, payload, occurrence, policy_revision, lease_id
+            RETURNING delivery_id, command_id, tenant, ordering_key, destination, origin, payload, occurrence, policy_revision, lease_id, partition_sequence
             """);
         command.Parameters.AddWithValue(this.tenant);
         command.Parameters.AddWithValue(lease);
@@ -173,6 +171,9 @@ public sealed class DeliveryWorker
 
         return new ProducerDelivery(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetString(3),
             reader.GetString(4), reader.GetString(5), reader.GetString(6), await reader.IsDBNullAsync(7, cancellationToken) ? null : reader.GetString(7),
-            await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetInt64(8));
+            await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetInt64(8))
+        {
+            PartitionSequence = await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetInt64(10),
+        };
     }
 }

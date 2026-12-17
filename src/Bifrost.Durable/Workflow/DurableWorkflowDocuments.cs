@@ -30,6 +30,10 @@ public sealed record WorkflowRunDocument(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CursorId,
     ImmutableDictionary<string, int> LoopIterations)
 {
+    /// <summary>The logical partition held through nonterminal waits and recovery.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Partition { get; init; }
+
     /// <summary>The original authenticated ingress actor, absent on workflows created without authenticated ingress.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? IngressActor { get; init; }
@@ -99,6 +103,10 @@ public sealed record WorkflowVisitDocument(
     /// <summary>Ordered operator decisions controlling recovery of this visit.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public ImmutableArray<WorkflowRecoveryDecision> RecoveryDecisions { get; init; }
+
+    /// <summary>Whether this visit follows an earlier cursor under a bounded continuation preference.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsContinuation { get; init; }
 
     /// <summary>Another pool wake may serve this visit before its capacity retry timer fires.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -308,6 +316,7 @@ public static class DurableWorkflowDocuments
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Schema.For<WorkflowRunDocument>();
+        options.Schema.For<WorkflowPartitionOwner>();
         options.Schema.For<WorkflowActivationDocument>();
         options.Schema.For<WorkflowRunSeedDocument>();
         options.Schema.For<WorkflowHistoryDocument>().UniqueIndex(Marten.Schema.UniqueIndexType.Computed, row => row.RunId, row => row.Entry.Sequence);

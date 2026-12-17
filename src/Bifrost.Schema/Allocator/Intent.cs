@@ -7,6 +7,8 @@ namespace Bifrost.Schema.Allocator;
 
 internal partial class Intent
 {
+    public bool IsContinuation { get; set; }
+
     public string Tenant { get; set; } = null!;
 
     public Guid InvocationId { get; set; }

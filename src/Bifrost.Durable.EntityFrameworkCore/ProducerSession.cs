@@ -16,7 +16,14 @@ namespace Bifrost.Durable.EntityFrameworkCore;
 
 /// <summary>A serialized domain event captured after flushing generated fields.</summary>
 public sealed record ProducerEvent(string Destination, string OrderingKey, string Origin, string Payload,
-    string? Occurrence = null, long? PolicyRevision = null);
+    string? Occurrence = null, long? PolicyRevision = null)
+{
+    /// <summary>Assign a gapless committed position within this tenant and key. Use one cooperating receiver ledger per key.</summary>
+    public bool StrictOrder { get; init; }
+
+    /// <summary>The earliest database time to publish this event. Later items on this key remain behind it.</summary>
+    public DateTimeOffset? NotBefore { get; init; }
+}
 
 /// <summary>One command on the producer connection. Use within the supplied callback only.</summary>
 public sealed class ProducerSession
@@ -63,6 +70,44 @@ public sealed class ProducerSession
         if (context.GetType() == this.owner)
         {
             this.publisher = this.publisher is null ? context : throw new InvalidOperationException("Only one outbox owner can enlist.");
+        }
+    }
+
+    /// <summary>Stages insert-only activity history in bounded EF batches within the command transaction.</summary>
+    /// <remarks>Supply a fresh, dedicated context on the session connection. Each successful chunk detaches its
+    /// entities. Failure invalidates the whole producer session, including previously flushed chunks.</remarks>
+    public async Task<int> SaveActivitiesAsync<TActivity>(DbContext context, IEnumerable<TActivity> activities, int batchSize,
+        CancellationToken cancellationToken = default)
+        where TActivity : class
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(activities);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(batchSize, 4096);
+        this.RequireActive();
+        if (this.transaction is null || context.ChangeTracker.Entries().Any())
+            throw new InvalidOperationException("Use an explicit producer transaction and a dedicated empty activity context.");
+
+        await this.EnlistAsync(context, cancellationToken);
+        try
+        {
+            int count = 0;
+            foreach (var chunk in activities.Chunk(batchSize))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await context.Set<TActivity>().AddRangeAsync(chunk, cancellationToken);
+                if (await context.SaveChangesAsync(cancellationToken) != chunk.Length)
+                    throw new InvalidOperationException("Each activity must map to one new history entry.");
+                context.ChangeTracker.Clear();
+                count = checked(count + chunk.Length);
+            }
+
+            return count;
+        }
+        catch
+        {
+            this.conflicted = true;
+            throw;
         }
     }
 
@@ -167,10 +212,18 @@ public sealed class ProducerSession
         var identity = string.Create(CultureInfo.InvariantCulture, $"{this.tenant}/{this.commandId:N}/{this.ordinal++}");
         var deliveryId = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(identity)).AsSpan(0, 16));
         await using var command = new NpgsqlCommand("""
-            WITH locked AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended($1 || '/' || $4, 581002)))
+            WITH locked AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended($1 || '/' || $4, 581002))),
+            numbered AS (
+                INSERT INTO bifrost_producer.partition_sequence AS s(tenant, ordering_key, position)
+                SELECT $1, $4, 1 FROM locked WHERE $10
+                ON CONFLICT (tenant, ordering_key) DO UPDATE SET position = s.position + 1
+                RETURNING position
+            )
             INSERT INTO bifrost_producer.delivery
-                (tenant, command_id, delivery_id, ordering_key, destination, origin, payload, occurrence, policy_revision)
-            SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 FROM locked
+                (tenant, command_id, delivery_id, ordering_key, destination, origin, payload, occurrence, policy_revision,
+                 partition_sequence, eligible_at)
+            SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, (SELECT position FROM numbered), coalesce($11, clock_timestamp())
+            FROM locked
             """, this.Connection, this.transaction);
         command.Parameters.AddWithValue(this.tenant);
         command.Parameters.AddWithValue(this.commandId);
@@ -181,6 +234,8 @@ public sealed class ProducerSession
         command.Parameters.AddWithValue(message.Payload);
         command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)message.Occurrence ?? DBNull.Value);
         command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Bigint, (object?)message.PolicyRevision ?? DBNull.Value);
+        command.Parameters.AddWithValue(message.StrictOrder);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)message.NotBefore?.ToUniversalTime() ?? DBNull.Value);
         await command.ExecuteNonQueryAsync(cancellationToken);
         return deliveryId;
     }

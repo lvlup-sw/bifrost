@@ -1,9 +1,16 @@
+src/Bifrost.Durable.EntityFrameworkCore/ProducerStore.cs:            ALTER TABLE bifrost_producer.delivery ADD COLUMN IF NOT EXISTS partition_sequence bigint;
 src/Bifrost.Durable.EntityFrameworkCore/ProducerStore.cs:            CREATE INDEX IF NOT EXISTS producer_pending_key ON bifrost_producer.delivery (tenant, ordering_key, sequence)
 src/Bifrost.Durable.EntityFrameworkCore/ProducerStore.cs:            CREATE SCHEMA IF NOT EXISTS bifrost_producer;
 src/Bifrost.Durable.EntityFrameworkCore/ProducerStore.cs:            CREATE TABLE IF NOT EXISTS bifrost_producer.command (
 src/Bifrost.Durable.EntityFrameworkCore/ProducerStore.cs:            CREATE TABLE IF NOT EXISTS bifrost_producer.delivery (
+src/Bifrost.Durable.EntityFrameworkCore/ProducerStore.cs:            CREATE TABLE IF NOT EXISTS bifrost_producer.partition_sequence (
+src/Bifrost.Durable.EntityFrameworkCore/ProducerStore.cs:            CREATE UNIQUE INDEX IF NOT EXISTS producer_partition_sequence
+src/Bifrost.Durable.RabbitMQ/DeliveryReceiver.cs:            CREATE SCHEMA IF NOT EXISTS bifrost_producer;
+src/Bifrost.Durable.RabbitMQ/DeliveryReceiver.cs:            CREATE TABLE IF NOT EXISTS bifrost_producer.inbox (
+src/Bifrost.Durable.RabbitMQ/DeliveryReceiver.cs:            CREATE TABLE IF NOT EXISTS bifrost_producer.ordered_receipt (
+src/Bifrost.Durable.RabbitMQ/DeliveryReceiver.cs:            CREATE TABLE IF NOT EXISTS bifrost_producer.receiver_checkpoint (
+src/Bifrost.Durable.RabbitMQ/DeliveryWorker.cs:            ALTER TABLE bifrost_producer.delivery ADD COLUMN IF NOT EXISTS partition_sequence bigint;
 src/Bifrost.Durable.RabbitMQ/DeliveryWorker.cs:            CREATE INDEX IF NOT EXISTS producer_delivered_retention
-src/Bifrost.Durable.RabbitMQ/DeliveryWorker.cs:            CREATE TABLE IF NOT EXISTS bifrost_producer.inbox (
 src/Bifrost.Durable.RabbitMQ/DeliveryWorker.cs:            CREATE TABLE IF NOT EXISTS bifrost_producer.release (
 src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs:             ALTER TABLE IF EXISTS {schema}.mt_doc_workflowrundocument SET (fillfactor = 45);
 src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs:             ALTER TABLE {schema}.workflow_run_cursor

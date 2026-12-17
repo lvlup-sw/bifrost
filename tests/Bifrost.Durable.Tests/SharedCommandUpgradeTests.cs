@@ -8,7 +8,9 @@ namespace Bifrost.Durable.Tests;
 public sealed class SharedCommandUpgradeTests
 {
     [Test]
-    public async Task OlderPendingCommandKeepsItsAttemptBudgetAfterTimingUpgrade()
+    [Arguments("20261215000008_SharedCommands")]
+    [Arguments("20261215000009_CommandTiming")]
+    public async Task OlderPendingCommandKeepsItsAttemptBudgetAfterTimingUpgrade(string previous)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         var token = timeout.Token;
@@ -18,7 +20,7 @@ public sealed class SharedCommandUpgradeTests
         await using (var old = await connection.BeginTransactionAsync(token))
         {
             await new PostgresAllocator().InitializeAsync(old, token);
-            await SchemaMigrator.ApplyAsync("effects", "20261215000008_SharedCommands", old, token);
+            await SchemaMigrator.ApplyAsync("effects", previous, old, token);
             await using var seed = new NpgsqlCommand("""
                 INSERT INTO bifrost_effects.shared_command
                     (tenant,queue,business_key,command_id,partition_key,deployment,request_digest,attempt_limit,attempts,retention)
@@ -34,6 +36,8 @@ public sealed class SharedCommandUpgradeTests
             SELECT attempt_limit-attempts FROM bifrost_effects.shared_command
             WHERE business_key='setup' AND policy_revision=0 AND latest_start IS NULL
               AND execution_cutoff IS NULL AND status='ready' AND stop_reason IS NULL
+              AND provider_authority IS NULL AND provider_keys IS NULL AND NOT interactive
+              AND (SELECT count(*) FROM bifrost_effects.provider_authority)=1
             """, connection, tx);
         await Assert.That((int)(await check.ExecuteScalarAsync(token))!).IsEqualTo(2);
         await tx.CommitAsync(token);

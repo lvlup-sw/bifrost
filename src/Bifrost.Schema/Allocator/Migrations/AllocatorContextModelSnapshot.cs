@@ -152,6 +152,7 @@ namespace Bifrost.Schema.Allocator.Migrations
 
             modelBuilder.Entity("Bifrost.Schema.Allocator.Intent", b =>
                 {
+                    b.Property<bool>("IsContinuation").HasColumnType("boolean").HasColumnName("is_continuation");
                     b.Property<string>("Tenant")
                         .HasColumnType("text")
                         .HasColumnName("tenant")
@@ -691,6 +692,7 @@ namespace Bifrost.Schema.Allocator.Migrations
 
             modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowKeyTurn", b =>
                 {
+                    b.Property<int>("ContinuationStreak").HasColumnType("integer").HasColumnName("continuation_streak");
                     b.Property<string>("Pool").HasColumnType("text").HasColumnName("pool").UseCollation("C");
                     b.Property<string>("Tenant").HasColumnType("text").HasColumnName("tenant").UseCollation("C");
                     b.Property<string>("Key").HasColumnType("text").HasColumnName("key").UseCollation("C");

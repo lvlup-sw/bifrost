@@ -15,6 +15,9 @@ public sealed record SharedCommand(string Queue, string BusinessKey, string Part
 {
     /// <summary>Gets the optional resolved policy. Without one the adapter supplies the retry delay.</summary>
     public CommandTiming? Timing { get; init; }
+
+    /// <summary>Gets the trusted provider limits for this single-send command.</summary>
+    public ProviderPolicy? Provider { get; init; }
 }
 
 /// <summary>The durable disposition of a queue command.</summary>
@@ -62,6 +65,12 @@ public sealed record SharedCommandReceipt(Guid CommandId, string Partition, stri
     /// <summary>Gets the reason for stopped work, one of expired, exhausted, permanent or cancelled.</summary>
     public string? StopReason { get; init; }
 
+    /// <summary>Gets the reason a provider grant is pending.</summary>
+    public string? WaitReason { get; init; }
+
+    /// <summary>Gets the database time of the last provider grant.</summary>
+    public DateTimeOffset? GrantedAt { get; init; }
+
     /// <summary>Omits the completion token from diagnostics.</summary>
     public override string ToString() => $"{this.CommandId} {this.Status} (revision {this.Revision})";
 }
@@ -74,7 +83,7 @@ public sealed partial class WorkflowEffectJournal
         c.command_id, c.partition_key, c.deployment, c.status, c.attempts, c.revision, c.eligible_at,
         (SELECT encode(r.digest, 'hex') FROM bifrost_effects.shared_result r
          WHERE r.tenant = c.tenant AND r.command_id = c.command_id),
-        c.policy_revision,c.attempt_limit,c.latest_start,c.execution_cutoff,c.stop_reason
+        c.policy_revision,c.attempt_limit,c.latest_start,c.execution_cutoff,c.stop_reason,c.wait_reason,c.granted_at
         """;
 
     /// <summary>Admits or attaches to a command. Competing callers cannot acquire the current owner's token.</summary>
@@ -98,10 +107,14 @@ public sealed partial class WorkflowEffectJournal
         ArgumentOutOfRangeException.ThrowIfLessThan(command.Retention, TimeSpan.FromMicroseconds(1));
         var timing = command.Timing;
         timing?.Validate();
+        var budgets = ValidateBudgets(command.Provider);
+        var resources = budgets.Select(b => b.Resource).ToArray();
         var digest = SHA256.HashData(request.Span);
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Request, Guid.NewGuid(), null, new RecoveryScope(tenant, command.Queue),
             async (context, token) =>
             {
+                if (command.Provider is { } policy)
+                    await BindBudgetsAsync(context.Transaction, policy.Authority, budgets, token);
                 for (var attempt = 0; attempt < 4; attempt++)
                 {
                     var id = newId();
@@ -109,24 +122,26 @@ public sealed partial class WorkflowEffectJournal
                     await using var insert = Command(context.Transaction, """
                         INSERT INTO bifrost_effects.shared_command
                             (tenant,queue,business_key,command_id,partition_key,deployment,request_digest,attempt_limit,retention,
-                             policy_revision,initial_delay,maximum_delay,eligible_at,latest_start,execution_cutoff)
+                             policy_revision,initial_delay,maximum_delay,eligible_at,latest_start,execution_cutoff,provider_authority,provider_keys,interactive)
                         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,greatest(clock_timestamp(),$13::timestamptz),
-                               $14::timestamptz,$15::timestamptz
+                               $14::timestamptz,$15::timestamptz,$16::uuid,$17::text[],$18
                         ON CONFLICT DO NOTHING
                         """, tenant, command.Queue, command.BusinessKey, id, command.Partition, command.Deployment,
                         digest, command.AttemptLimit, command.Retention,
                         timing?.Revision ?? 0L, timing?.InitialBackoff ?? TimeSpan.Zero, timing?.MaximumBackoff ?? TimeSpan.Zero,
                         (object?)timing?.EligibleAt?.UtcDateTime ?? DBNull.Value,
                         (object?)timing?.LatestStart?.UtcDateTime ?? DBNull.Value,
-                        (object?)timing?.ExecutionCutoff?.UtcDateTime ?? DBNull.Value);
+                        (object?)timing?.ExecutionCutoff?.UtcDateTime ?? DBNull.Value,
+                        (object?)command.Provider?.Authority ?? DBNull.Value, budgets.Length == 0 ? DBNull.Value : resources,
+                        command.Provider?.Interactive ?? false);
                     await insert.ExecuteNonQueryAsync(token);
                     await using var find = Command(context.Transaction, $"""
-                        SELECT {ReceiptColumns}, c.request_digest, c.expires_at <= clock_timestamp()
+                        SELECT {ReceiptColumns}, c.request_digest, c.expires_at <= clock_timestamp(),c.provider_keys,c.interactive
                         FROM bifrost_effects.shared_command c WHERE tenant=$1 AND queue=$2 AND business_key=$3 FOR UPDATE
                         """, tenant, command.Queue, command.BusinessKey);
                     await using var reader = await find.ExecuteReaderAsync(token);
                     if (!await reader.ReadAsync(token)) continue;
-                    if (!await reader.IsDBNullAsync(14, token) && reader.GetBoolean(14))
+                    if (!await reader.IsDBNullAsync(16, token) && reader.GetBoolean(16))
                     {
                         await reader.CloseAsync();
                         await using var expire = Command(context.Transaction, """
@@ -143,9 +158,12 @@ public sealed partial class WorkflowEffectJournal
                         continue;
                     }
 
-                    var admittedDigest = await reader.GetFieldValueAsync<byte[]>(13, token);
+                    var admittedDigest = await reader.GetFieldValueAsync<byte[]>(15, token);
                     if (!CryptographicOperations.FixedTimeEquals(digest, admittedDigest))
                         throw new InvalidOperationException("This queue key was admitted with a different request.");
+                    var pinned = await reader.IsDBNullAsync(17, token) ? Array.Empty<string>() : await reader.GetFieldValueAsync<string[]>(17, token);
+                    if (!resources.SequenceEqual(pinned) || reader.GetBoolean(18) != (command.Provider?.Interactive ?? false))
+                        throw new InvalidOperationException("This command was admitted with different provider requirements.");
                     return ReadReceipt(reader);
                 }
 
@@ -164,6 +182,8 @@ public sealed partial class WorkflowEffectJournal
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, commandId, null, new RecoveryScope(tenant, queue),
             async (context, token) =>
             {
+                if (transactions.Drain is { IsAccepting: false })
+                    return await FindReceiptAsync(context.Transaction, tenant, queue, commandId, token);
                 var owner = Guid.NewGuid();
                 await using var claim = Command(context.Transaction, """
                     WITH locked AS MATERIALIZED (
@@ -186,9 +206,23 @@ public sealed partial class WorkflowEffectJournal
                         lease_until=CASE WHEN d.next='sending' THEN least(d.t+$5::interval,c.execution_cutoff) END,
                         attempts=c.attempts+CASE WHEN d.next='sending' THEN 1 ELSE 0 END, revision=c.revision+1
                     FROM decision d WHERE c.command_id=d.command_id AND c.tenant=$1 AND c.queue=$2
-                    RETURNING c.owner
+                    RETURNING c.owner,c.provider_keys,c.interactive
                     """, tenant, queue, commandId, owner, lease);
-                var obtained = await claim.ExecuteScalarAsync(token) is Guid granted && granted == owner;
+                bool obtained;
+                string[]? resources = null;
+                var interactive = false;
+                await using (var row = await claim.ExecuteReaderAsync(token))
+                {
+                    obtained = await row.ReadAsync(token) && !await row.IsDBNullAsync(0, token) && row.GetGuid(0) == owner;
+                    if (obtained && !await row.IsDBNullAsync(1, token))
+                    {
+                        resources = await row.GetFieldValueAsync<string[]>(1, token);
+                        interactive = row.GetBoolean(2);
+                    }
+                }
+
+                if (resources is not null)
+                    obtained = await MeterAsync(context.Transaction, commandId, resources, interactive, lease, token);
                 var receipt = await FindReceiptAsync(context.Transaction, tenant, queue, commandId, token);
                 return obtained ? receipt with { Owner = owner } : receipt;
             }, cancellationToken);
@@ -196,8 +230,13 @@ public sealed partial class WorkflowEffectJournal
 
     /// <summary>Commits a verified result reference and terminal disposition together.</summary>
     public Task<SharedCommandReceipt> CompleteSharedAsync(ClaimsPrincipal principal, string queue, SharedCommandReceipt receipt,
-        ReadOnlyMemory<byte> result, CancellationToken cancellationToken = default) =>
-        this.FinishSharedAsync(principal, queue, receipt, result.ToArray(), null, TimeSpan.Zero, null, cancellationToken);
+        ReadOnlyMemory<byte> result, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(receipt);
+        var snapshot = result.ToArray();
+        return DurableTracing.TraceResultAsync(receipt.CommandId, snapshot.Length,
+            () => this.FinishSharedAsync(principal, queue, receipt, snapshot, null, TimeSpan.Zero, null, cancellationToken));
+    }
 
     /// <summary>Stops on uncertainty or permanent rejection. Only a proven non-write may schedule another attempt.</summary>
     public Task<SharedCommandReceipt> FailSharedAsync(ClaimsPrincipal principal, string queue, SharedCommandReceipt receipt,
@@ -254,19 +293,26 @@ public sealed partial class WorkflowEffectJournal
     }
 
     /// <summary>Returns a verified copy of the result for this tenant and command, or null when no result is committed.</summary>
-    public async Task<byte[]?> ReadSharedResultAsync(ClaimsPrincipal principal, string queue, Guid commandId,
-        CancellationToken cancellationToken = default)
+    public Task<byte[]?> ReadSharedResultAsync(ClaimsPrincipal principal, string queue, Guid commandId,
+        CancellationToken cancellationToken = default) =>
+        this.ReadBoundedResultAsync(principal, queue, commandId, int.MaxValue, cancellationToken);
+
+    /// <summary>Fetches a result only if it fits the byte budget. Larger results fail before leaving PostgreSQL.</summary>
+    public async Task<byte[]?> ReadBoundedResultAsync(ClaimsPrincipal principal, string queue, Guid commandId,
+        int maximumBytes, CancellationToken cancellationToken = default)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(maximumBytes);
         var tenant = SharedTenant(principal);
         CheckKey(queue);
         await using var read = dataSource.CreateCommand("""
-            SELECT r.payload, r.digest FROM bifrost_effects.shared_result r
+            SELECT CASE WHEN octet_length(r.payload)<=$4 THEN r.payload END, r.digest FROM bifrost_effects.shared_result r
             JOIN bifrost_effects.shared_command c USING (tenant, command_id)
             WHERE c.tenant=$1 AND c.queue=$2 AND c.command_id=$3 AND c.status='succeeded'
             """);
-        Add(read, [tenant, queue, commandId]);
+        Add(read, [tenant, queue, commandId, maximumBytes]);
         await using var reader = await read.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken)) return null;
+        if (await reader.IsDBNullAsync(0, cancellationToken)) throw new InvalidDataException("Result exceeds the requested byte budget.");
         var bytes = await reader.GetFieldValueAsync<byte[]>(0, cancellationToken);
         var expected = await reader.GetFieldValueAsync<byte[]>(1, cancellationToken);
         if (!CryptographicOperations.FixedTimeEquals(expected, SHA256.HashData(bytes)))
@@ -302,7 +348,7 @@ public sealed partial class WorkflowEffectJournal
     // Read the persisted policy under the owner fence. Never trust a caller's copy of it.
     // PostgreSQL intervals have microsecond precision. Round up so Retry-After remains a lower bound.
     private Task<SharedCommandReceipt> FinishSharedAsync(ClaimsPrincipal principal, string queue, SharedCommandReceipt receipt,
-        byte[]? result, SharedCommandFailure? failure, TimeSpan delay, Guid? successor, CancellationToken cancellationToken)
+        byte[]? result, SharedCommandFailure? failure, TimeSpan delay, Guid? successor, CancellationToken cancellationToken, string? cooldown = null)
     {
         var tenant = SharedTenant(principal);
         CheckKey(queue);
@@ -335,6 +381,16 @@ public sealed partial class WorkflowEffectJournal
                 }
 
                 chosen = TimeSpan.FromTicks(checked(((chosen.Ticks + 9) / 10) * 10));
+                if (cooldown is not null)
+                {
+                    await using var extend = Command(context.Transaction, """
+                        UPDATE bifrost_effects.provider_budget b SET cooldown_until=greatest(b.cooldown_until,clock_timestamp()+$3::interval)
+                        FROM bifrost_effects.shared_command c WHERE c.command_id=$1 AND b.resource=$2 AND b.resource=ANY(c.provider_keys)
+                        """, receipt.CommandId, cooldown, TimeSpan.FromTicks(checked(((delay.Ticks + 9) / 10) * 10)));
+                    if (await extend.ExecuteNonQueryAsync(token) != 1)
+                        throw new InvalidOperationException("Cooldown must apply to one of the claimed resources.");
+                }
+
                 await using var finish = Command(context.Transaction, """
                     WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS t), decision AS (
                         SELECT t,CASE WHEN $6::text='failed' THEN 'permanent'
@@ -400,6 +456,8 @@ public sealed partial class WorkflowEffectJournal
             LatestStart = reader.IsDBNull(10) ? null : reader.GetFieldValue<DateTimeOffset>(10),
             ExecutionCutoff = reader.IsDBNull(11) ? null : reader.GetFieldValue<DateTimeOffset>(11),
             StopReason = reader.IsDBNull(12) ? null : reader.GetString(12),
+            WaitReason = reader.IsDBNull(13) ? null : reader.GetString(13),
+            GrantedAt = reader.IsDBNull(14) ? null : reader.GetFieldValue<DateTimeOffset>(14),
         };
 
     private static string SharedTenant(ClaimsPrincipal principal)

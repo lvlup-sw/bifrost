@@ -33,3 +33,8 @@ Bifrost.Durable.RabbitMQ.ProducerDelivery.Tenant.get -> string!
 Bifrost.Durable.RabbitMQ.ProducerDelivery.Tenant.init -> void
 Bifrost.Durable.RabbitMQ.ProducerTransport
 static Bifrost.Durable.RabbitMQ.ProducerTransport.UseProducerRabbitMq(this Wolverine.WolverineOptions! options, System.Uri! broker, System.Collections.Generic.IReadOnlyCollection<string!>! queues) -> Wolverine.WolverineOptions!
+Bifrost.Durable.RabbitMQ.DeliveryGapException
+Bifrost.Durable.RabbitMQ.DeliveryReceiver.InstallAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.RabbitMQ.ProducerDelivery.PartitionSequence.get -> long?
+Bifrost.Durable.RabbitMQ.ProducerDelivery.PartitionSequence.init -> void
+Bifrost.Durable.RabbitMQ.DeliveryGapException.DeliveryGapException() -> void

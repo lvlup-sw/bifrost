@@ -51,6 +51,14 @@ internal sealed class EffectReceiver : IAsyncDisposable
         }
     }
 
+    internal async Task<byte[]?> LookupAsync(string tenant, Guid key, CancellationToken token)
+    {
+        await using var query = this.source.CreateCommand("SELECT EXISTS(SELECT FROM writes WHERE id=$1)");
+        query.Parameters.AddWithValue(key);
+        return await query.ExecuteScalarAsync(token) is true
+            ? System.Text.Encoding.UTF8.GetBytes("accepted:" + key.ToString("N")) : null;
+    }
+
     internal async Task<long> CountAsync(CancellationToken token)
     {
         await using var query = this.source.CreateCommand("SELECT count(*) FROM writes");
@@ -89,10 +97,16 @@ internal sealed class EffectReceiver : IAsyncDisposable
         await this.database.DisposeAsync();
     }
 
-    private async Task<IResult> ReceiveAsync(Guid key, string action, CancellationToken token)
+    private async Task<IResult> ReceiveAsync(Guid key, string action, HttpResponse response, CancellationToken token)
     {
         this.requests.Enqueue(key);
         if (action == "reject") return Results.Conflict();
+        if (action == "throttle")
+        {
+            response.Headers.RetryAfter = "1";
+            return Results.StatusCode(StatusCodes.Status429TooManyRequests);
+        }
+
         await using var insert = this.source.CreateCommand("INSERT INTO writes VALUES ($1) ON CONFLICT DO NOTHING");
         insert.Parameters.AddWithValue(action == "unkeyed" ? Guid.NewGuid() : key);
         await insert.ExecuteNonQueryAsync(token);
