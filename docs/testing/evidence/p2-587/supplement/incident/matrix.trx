@@ -1,0 +1,4 @@
+<Results>
+  <UnitTestResult testName="RemoteMcpInspectsScopedRuns" outcome="Passed" duration="00:00:06.6611902" startTime="2026-12-17T20:51:31.3779003+00:00" endTime="2026-12-17T20:51:38.0390905+00:00" />
+  <UnitTestResult testName="RehearseInterruptedRouteWithRevocationAndOperatorLoss" outcome="Passed" duration="00:00:20.3238788" startTime="2026-12-17T20:51:38.0487660+00:00" endTime="2026-12-17T20:51:58.3726448+00:00" />
+</Results>

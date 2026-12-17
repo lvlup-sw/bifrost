@@ -1,0 +1,55 @@
+<Results>
+  <UnitTestResult testName="FastClaimHistoryMaterializesWhenReclaimedOrOperatorDecided" outcome="Passed" duration="00:00:02.4056859" startTime="2026-12-17T20:55:48.6797180+00:00" endTime="2026-12-17T20:55:51.0854039+00:00" />
+  <UnitTestResult testName="JobTagsAreScoped" outcome="Passed" duration="00:00:02.4170387" startTime="2026-12-17T20:55:48.6788503+00:00" endTime="2026-12-17T20:55:51.0958890+00:00" />
+  <UnitTestResult testName="FanoutHasDisposition" outcome="Passed" duration="00:00:02.4891442" startTime="2026-12-17T20:55:48.6807853+00:00" endTime="2026-12-17T20:55:51.1699295+00:00" />
+  <UnitTestResult testName="PendingIsNotUnknown" outcome="Passed" duration="00:00:00.6153602" startTime="2026-12-17T20:55:51.0988428+00:00" endTime="2026-12-17T20:55:51.7142030+00:00" />
+  <UnitTestResult testName="ClientCountsMatchLedger" outcome="Passed" duration="00:00:01.2568961" startTime="2026-12-17T20:55:51.0982793+00:00" endTime="2026-12-17T20:55:52.3551754+00:00" />
+  <UnitTestResult testName="QueueSamplesAreShared" outcome="Passed" duration="00:00:01.3822151" startTime="2026-12-17T20:55:51.1701353+00:00" endTime="2026-12-17T20:55:52.5523504+00:00" />
+  <UnitTestResult testName="StaleVersionRollsBack" outcome="Passed" duration="00:00:01.4914115" startTime="2026-12-17T20:55:51.7147360+00:00" endTime="2026-12-17T20:55:53.2061475+00:00" />
+  <UnitTestResult testName="OutboxOwnerIsExplicit" outcome="Passed" duration="00:00:00.7315202" startTime="2026-12-17T20:55:52.5530481+00:00" endTime="2026-12-17T20:55:53.2845683+00:00" />
+  <UnitTestResult testName="GeneratedKeyReachesHandler" outcome="Passed" duration="00:00:00.9365568" startTime="2026-12-17T20:55:52.3553524+00:00" endTime="2026-12-17T20:55:53.2919092+00:00" />
+  <UnitTestResult testName="AmbientScopeEnlists" outcome="Passed" duration="00:00:01.5080496" startTime="2026-12-17T20:55:53.2921533+00:00" endTime="2026-12-17T20:55:54.8002029+00:00" />
+  <UnitTestResult testName="ContendedWritesReconcile" outcome="Passed" duration="00:00:01.5615594" startTime="2026-12-17T20:55:53.2853846+00:00" endTime="2026-12-17T20:55:54.8469440+00:00" />
+  <UnitTestResult testName="OrderedTransfersAvoidDeadlock" outcome="Passed" duration="00:00:01.6567177" startTime="2026-12-17T20:55:53.2063846+00:00" endTime="2026-12-17T20:55:54.8631023+00:00" />
+  <UnitTestResult testName="SharedConnectionIsRequired" outcome="Passed" duration="00:00:01.7831186" startTime="2026-12-17T20:55:54.8651904+00:00" endTime="2026-12-17T20:55:56.6483090+00:00" />
+  <UnitTestResult testName="DomainEventsFollowSave" outcome="Passed" duration="00:00:01.8975945" startTime="2026-12-17T20:55:54.8472540+00:00" endTime="2026-12-17T20:55:56.7448485+00:00" />
+  <UnitTestResult testName="PoisonDeliveryIsIsolated" outcome="Passed" duration="00:00:03.1561630" startTime="2026-12-17T20:55:56.6486313+00:00" endTime="2026-12-17T20:55:59.8047943+00:00" />
+  <UnitTestResult testName="WriterDoesNotDrain" outcome="Passed" duration="00:00:03.1461872" startTime="2026-12-17T20:55:56.7453667+00:00" endTime="2026-12-17T20:55:59.8915539+00:00" />
+  <UnitTestResult testName="OutboxWorksWithoutInbox" outcome="Passed" duration="00:00:02.2787545" startTime="2026-12-17T20:55:59.8918432+00:00" endTime="2026-12-17T20:56:02.1705977+00:00" />
+  <UnitTestResult testName="TenantStoreIsPinned" outcome="Passed" duration="00:00:02.4059499" startTime="2026-12-17T20:55:59.8051212+00:00" endTime="2026-12-17T20:56:02.2110711+00:00" />
+  <UnitTestResult testName="ApiCrashDoesNotLosePublish" outcome="Passed" duration="00:00:09.1505131" startTime="2026-12-17T20:55:54.8005075+00:00" endTime="2026-12-17T20:56:03.9510206+00:00" />
+  <UnitTestResult testName="ScopedProducerRejectsIndependentWrites" outcome="Passed" duration="00:00:02.0495116" startTime="2026-12-17T20:56:02.2112668+00:00" endTime="2026-12-17T20:56:04.2607784+00:00" />
+  <UnitTestResult testName="ConfigurationReloadIsAtomic" outcome="Passed" duration="00:00:00.6557841" startTime="2026-12-17T20:56:04.2609816+00:00" endTime="2026-12-17T20:56:04.9167657+00:00" />
+  <UnitTestResult testName="RuntimeCronIsVersioned" outcome="Passed" duration="00:00:00.3020206" startTime="2026-12-17T20:56:04.9169837+00:00" endTime="2026-12-17T20:56:05.2190043+00:00" />
+  <UnitTestResult testName="ImmediateStartOccursOnce" outcome="Passed" duration="00:00:00.0941088" startTime="2026-12-17T20:56:05.2191911+00:00" endTime="2026-12-17T20:56:05.3132999+00:00" />
+  <UnitTestResult testName="FirstTickRespectsActivation" outcome="Passed" duration="00:00:00.1321005" startTime="2026-12-17T20:56:05.3134463+00:00" endTime="2026-12-17T20:56:05.4455468+00:00" />
+  <UnitTestResult testName="DrainIsObservable" outcome="Passed" duration="00:00:03.3546720" startTime="2026-12-17T20:56:02.1708456+00:00" endTime="2026-12-17T20:56:05.5255176+00:00" />
+  <UnitTestResult testName="ReminderInstancesAreIndependent" outcome="Passed" duration="00:00:00.2033939" startTime="2026-12-17T20:56:05.4458261+00:00" endTime="2026-12-17T20:56:05.6492200+00:00" />
+  <UnitTestResult testName="LongPollSkipsMissedTicks" outcome="Passed" duration="00:00:01.1160849" startTime="2026-12-17T20:56:05.6494049+00:00" endTime="2026-12-17T20:56:06.7654898+00:00" />
+  <UnitTestResult testName="OverlapHonorsSharedCap" outcome="Passed" duration="00:00:00.4222837" startTime="2026-12-17T20:56:06.7656243+00:00" endTime="2026-12-17T20:56:07.1879080+00:00" />
+  <UnitTestResult testName="PollDoesNotAccumulate(KeepOnePending)" outcome="Passed" duration="00:00:01.5312787" startTime="2026-12-17T20:56:07.1882848+00:00" endTime="2026-12-17T20:56:08.7195635+00:00" />
+  <UnitTestResult testName="PollDoesNotAccumulate(SkipIfActive)" outcome="Passed" duration="00:00:01.4417439" startTime="2026-12-17T20:56:08.7200950+00:00" endTime="2026-12-17T20:56:10.1618389+00:00" />
+  <UnitTestResult testName="BusyMinuteIsSkipped" outcome="Passed" duration="00:00:00.4645457" startTime="2026-12-17T20:56:10.1620630+00:00" endTime="2026-12-17T20:56:10.6266087+00:00" />
+  <UnitTestResult testName="ScheduledInsertFollowsCommit" outcome="Passed" duration="00:00:06.9393584" startTime="2026-12-17T20:56:03.9514244+00:00" endTime="2026-12-17T20:56:10.8907828+00:00" />
+  <UnitTestResult testName="PodTimingIsTraceable" outcome="Passed" duration="00:00:00.4394594" startTime="2026-12-17T20:56:10.6267936+00:00" endTime="2026-12-17T20:56:11.0662530+00:00" />
+  <UnitTestResult testName="StreamConflictIsVisible" outcome="Passed" duration="00:00:06.6984797" startTime="2026-12-17T20:56:11.0665625+00:00" endTime="2026-12-17T20:56:17.7650422+00:00" />
+  <UnitTestResult testName="RecurringImportSurvivesLostConfirmation(False)" outcome="Passed" duration="00:00:13.5077857" startTime="2026-12-17T20:56:05.5261543+00:00" endTime="2026-12-17T20:56:19.0339400+00:00" />
+  <UnitTestResult testName="RecurringImportSurvivesLostConfirmation(True)" outcome="Passed" duration="00:00:08.5404381" startTime="2026-12-17T20:56:10.8909725+00:00" endTime="2026-12-17T20:56:19.4314106+00:00" />
+  <UnitTestResult testName="ModuleWritesAreAtomic(False)" outcome="Passed" duration="00:00:02.7519961" startTime="2026-12-17T20:56:17.7652171+00:00" endTime="2026-12-17T20:56:20.5172132+00:00" />
+  <UnitTestResult testName="ModuleWritesAreAtomic(True)" outcome="Passed" duration="00:00:04.3446866" startTime="2026-12-17T20:56:19.0341140+00:00" endTime="2026-12-17T20:56:23.3788006+00:00" />
+  <UnitTestResult testName="ThrottlingIsTenantScoped" outcome="Passed" duration="00:00:00.9263532" startTime="2026-12-17T20:56:23.3791171+00:00" endTime="2026-12-17T20:56:24.3054703+00:00" />
+  <UnitTestResult testName="ProviderReasonsAreDistinct" outcome="Passed" duration="00:00:01.8186622" startTime="2026-12-17T20:56:24.3055887+00:00" endTime="2026-12-17T20:56:26.1242509+00:00" />
+  <UnitTestResult testName="EndpointsShareOneBudget" outcome="Passed" duration="00:00:01.8836926" startTime="2026-12-17T20:56:26.1243887+00:00" endTime="2026-12-17T20:56:28.0080813+00:00" />
+  <UnitTestResult testName="RunOrderIsStable(Completed, False)" outcome="Passed" duration="00:00:00.9944758" startTime="2026-12-17T20:56:28.0082435+00:00" endTime="2026-12-17T20:56:29.0027193+00:00" />
+  <UnitTestResult testName="CompletionUsesIssuingStore(True)" outcome="Passed" duration="00:00:09.2884742" startTime="2026-12-17T20:56:20.5177619+00:00" endTime="2026-12-17T20:56:29.8062361+00:00" />
+  <UnitTestResult testName="RunOrderIsStable(Started, False)" outcome="Passed" duration="00:00:01.1051322" startTime="2026-12-17T20:56:29.0029670+00:00" endTime="2026-12-17T20:56:30.1080992+00:00" />
+  <UnitTestResult testName="RunOrderIsStable(Started, True)" outcome="Passed" duration="00:00:00.7415831" startTime="2026-12-17T20:56:29.8064115+00:00" endTime="2026-12-17T20:56:30.5479946+00:00" />
+  <UnitTestResult testName="RunOrderIsStable(Completed, True)" outcome="Passed" duration="00:00:00.7028891" startTime="2026-12-17T20:56:30.1082633+00:00" endTime="2026-12-17T20:56:30.8111524+00:00" />
+  <UnitTestResult testName="TagsFilterWithinScope" outcome="Passed" duration="00:00:01.0758331" startTime="2026-12-17T20:56:30.5481147+00:00" endTime="2026-12-17T20:56:31.6239478+00:00" />
+  <UnitTestResult testName="CompletionUsesIssuingStore(False)" outcome="Passed" duration="00:00:12.3582406" startTime="2026-12-17T20:56:19.4317183+00:00" endTime="2026-12-17T20:56:31.7899589+00:00" />
+  <UnitTestResult testName="NegativeFilterPagesCorrectly" outcome="Passed" duration="00:00:01.3308479" startTime="2026-12-17T20:56:30.8112750+00:00" endTime="2026-12-17T20:56:32.1421229+00:00" />
+  <UnitTestResult testName="OriginSurvivesRetry" outcome="Passed" duration="00:00:02.0310075" startTime="2026-12-17T20:56:31.6241116+00:00" endTime="2026-12-17T20:56:33.6551191+00:00" />
+  <UnitTestResult testName="SingletonSurvivesParking" outcome="Passed" duration="00:00:03.6069639" startTime="2026-12-17T20:56:31.7901735+00:00" endTime="2026-12-17T20:56:35.3971374+00:00" />
+  <UnitTestResult testName="ReplicasShareReadState" outcome="Passed" duration="00:00:03.3002023" startTime="2026-12-17T20:56:32.1422858+00:00" endTime="2026-12-17T20:56:35.4424881+00:00" />
+  <UnitTestResult testName="InspectorShowsActualState" outcome="Passed" duration="00:00:12.8711809" startTime="2026-12-17T20:56:33.6553521+00:00" endTime="2026-12-17T20:56:46.5265330+00:00" />
+</Results>

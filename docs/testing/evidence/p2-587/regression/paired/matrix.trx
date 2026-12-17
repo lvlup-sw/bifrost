@@ -1,0 +1,7 @@
+<Results>
+  <UnitTestResult testName="OnboardingDoesNotDelaySystemJobs" outcome="Passed" duration="00:00:46.6516047" startTime="2026-12-17T20:56:51.8459385+00:00" endTime="2026-12-17T20:57:38.4975432+00:00" />
+  <UnitTestResult testName="FreshStoreHasUsableStatistics" outcome="Passed" duration="00:00:23.2803011" startTime="2026-12-17T20:57:38.5039552+00:00" endTime="2026-12-17T20:58:01.7842563+00:00" />
+  <UnitTestResult testName="CleanupRemainsBounded" outcome="Passed" duration="00:00:54.4028336" startTime="2026-12-17T20:58:01.7851131+00:00" endTime="2026-12-17T20:58:56.1879467+00:00" />
+  <UnitTestResult testName="FiftyStartsShareRoundTrips" outcome="Passed" duration="00:00:14.7808352" startTime="2026-12-17T20:58:56.1886428+00:00" endTime="2026-12-17T20:59:10.9694780+00:00" />
+  <UnitTestResult testName="RegistrationDoesNotPauseExistingWork" outcome="Failed" duration="00:00:53.4008955" startTime="2026-12-17T20:59:10.9696715+00:00" endTime="2026-12-17T21:00:04.3705670+00:00" />
+</Results>
