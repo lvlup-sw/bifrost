@@ -1724,7 +1724,7 @@ internal sealed partial class LocalPool
             }
         }
 
-        internal void EnqueuePriority(int stripe, QueuedAttempt attempt, int perTenantCap, ref ulong poolPendingCounts)
+        internal void EnqueuePriority(int stripe, QueuedAttempt attempt, int perTenantCap, ref int poolPublishedPending)
         {
             var stripes = Volatile.Read(ref this.priorityStripes) ?? this.InitPriorityStripes();
             var bucket = stripes[stripe];
@@ -1741,11 +1741,11 @@ internal sealed partial class LocalPool
 
                 ExecutionTelemetry.ChangePending(1);
                 this.IncrementPublishedPending(perTenantCap);
-                Interlocked.Add(ref poolPendingCounts, FastPoolEngine.OnePublishedPending);
+                Interlocked.Increment(ref poolPublishedPending);
             }
         }
 
-        internal void EnqueueFifo(int stripe, QueuedAttempt attempt, ref long admissionSequence, int perTenantCap, ref ulong poolPendingCounts)
+        internal void EnqueueFifo(int stripe, QueuedAttempt attempt, ref long admissionSequence, int perTenantCap, ref int poolPublishedPending)
         {
             var stripes = Volatile.Read(ref this.fifoStripes) ?? this.InitFifoStripes();
             var bucket = stripes[stripe];
@@ -1764,7 +1764,7 @@ internal sealed partial class LocalPool
 
                 ExecutionTelemetry.ChangePending(1);
                 this.IncrementPublishedPending(perTenantCap);
-                Interlocked.Add(ref poolPendingCounts, FastPoolEngine.OnePublishedPending);
+                Interlocked.Increment(ref poolPublishedPending);
             }
         }
 
@@ -2587,10 +2587,6 @@ internal sealed partial class LocalPool
 
     private sealed class FastPoolEngine
     {
-        internal const ulong OneReservedPending = 1UL;
-        internal const ulong OnePublishedPending = 1UL << 32;
-        internal const ulong OneBothPending = OnePublishedPending | OneReservedPending;
-
         private const int GuardCount = 64;
         private const int WorkerPoolShards = 16;
         private const int WorkerPoolCapPerShard = 8;
@@ -2607,10 +2603,6 @@ internal sealed partial class LocalPool
         private readonly int batchTenantCeiling;
         private readonly int stripeCount;
         private readonly int stripeMask;
-        private readonly bool localityBias;
-        private readonly int localityMask;
-        private readonly int localityCpuShift;
-        private readonly int fifoCpuShift;
         private readonly PaddedFastGuard[] guards = new PaddedFastGuard[GuardCount];
         private readonly FifoStripe[]? fifoStripes;
         private readonly ConcurrentDictionary<string, FastTenantQueue>? tenantMap;
@@ -2628,7 +2620,8 @@ internal sealed partial class LocalPool
         private int gateDepth;
         private int needsDrainCheck;
         private PaddedCounter activeCounter;
-        private PaddedUlong pendingCounts;
+        private PaddedCounter reservedPendingCounter;
+        private PaddedCounter publishedPendingCounter;
 
         internal FastPoolEngine(LocalPool pool, int perTenantConcurrency, LocalPoolLimits limits, PoolOrdering ordering, RelaxedDispatchTopology? topology)
         {
@@ -2645,21 +2638,6 @@ internal sealed partial class LocalPool
                 ? Math.Clamp((int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(2, Math.Min(limits.Pending, Environment.ProcessorCount))), 2, 16)
                 : Math.Min(64, topology!.StripeCount);
             this.stripeMask = this.stripeCount - 1;
-
-            int logicalPow2 = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, ThreadHandle.TopologicalLogicalCpuCount));
-            if (this.isFifo)
-            {
-                int logicalBits = BitOperations.Log2((uint)logicalPow2) + 4;
-                int stripeBits = BitOperations.Log2((uint)this.stripeCount);
-                this.fifoCpuShift = Math.Max(4, logicalBits - stripeBits);
-            }
-            else if (this.stripeCount >= 16)
-            {
-                this.localityBias = true;
-                this.localityMask = 3;
-                int deltaLog2 = BitOperations.Log2((uint)this.stripeCount) - BitOperations.Log2((uint)logicalPow2);
-                this.localityCpuShift = Math.Clamp(4 - Math.Min(deltaLog2, 2), 2, 15);
-            }
 
             if (this.uncappedPoolWideFifo)
             {
@@ -2685,50 +2663,28 @@ internal sealed partial class LocalPool
 
         internal int Active => Volatile.Read(ref this.activeCounter.Value);
 
-        internal int ReservedPending => UnpackReservedPending(Volatile.Read(ref this.pendingCounts.Value));
+        internal int ReservedPending => Volatile.Read(ref this.reservedPendingCounter.Value);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static int UnpackReservedPending(ulong s) => (int)(uint)s;
+        private int ReadPublishedPending() => Volatile.Read(ref this.publishedPendingCounter.Value);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static int UnpackPublishedPending(ulong s) => (int)(s >> 32);
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private int ReadPublishedPending() => UnpackPublishedPending(Volatile.Read(ref this.pendingCounts.Value));
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void DecrementBothPending() => Interlocked.Add(ref this.pendingCounts.Value, unchecked(0UL - OneBothPending));
+        private void DecrementBothPending()
+        {
+            Interlocked.Decrement(ref this.publishedPendingCounter.Value);
+            Interlocked.Decrement(ref this.reservedPendingCounter.Value);
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void DecrementBothPending(int count)
         {
-            ulong delta = ((ulong)(uint)count << 32) | (uint)count;
-            Interlocked.Add(ref this.pendingCounts.Value, unchecked(0UL - delta));
+            Interlocked.Add(ref this.publishedPendingCounter.Value, -count);
+            Interlocked.Add(ref this.reservedPendingCounter.Value, -count);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private bool TryIncrementReservedPending(int ceiling, out int observedOrNew)
-        {
-            ulong s = Volatile.Read(ref this.pendingCounts.Value);
-            while (true)
-            {
-                int current = UnpackReservedPending(s);
-                if (current >= ceiling)
-                {
-                    observedOrNew = current;
-                    return false;
-                }
-
-                ulong observed = Interlocked.CompareExchange(ref this.pendingCounts.Value, s + OneReservedPending, s);
-                if (observed == s)
-                {
-                    observedOrNew = current + 1;
-                    return true;
-                }
-
-                s = observed;
-            }
-        }
+        private bool TryIncrementReservedPending(int ceiling, out int observedOrNew) =>
+            TryIncrementBounded(ref this.reservedPendingCounter.Value, ceiling, out observedOrNew);
 
         internal int RetainedTenantCount => this.tenantMap?.Count ?? 0;
 
@@ -3276,12 +3232,7 @@ internal sealed partial class LocalPool
         {
             if (this.isFifo)
             {
-                return (ThreadHandle.Current.GetTopologicalRankHint() >> this.fifoCpuShift) & this.stripeMask;
-            }
-
-            if (this.localityBias)
-            {
-                return ThreadHandle.Current.NextLocalityEnqueueIndex(this.stripeMask, this.localityMask, this.localityCpuShift);
+                return (int)((uint)(Environment.CurrentManagedThreadId * -1640531527) & (uint)this.stripeMask);
             }
 
             return (int)(FastEphemeralGuid.Mix((ulong)queueSeq) & (uint)this.stripeMask);
@@ -3545,7 +3496,7 @@ internal sealed partial class LocalPool
                     this.nextTenantCompactionCount = (int)Math.Clamp(2L * current.Count, TenantCompactionThreshold, int.MaxValue);
                 }
 
-                var created = new FastTenantQueue(tenantName, this.stripeCount, this.isFifo, this.localityBias, this.localityMask, this.localityCpuShift);
+                var created = new FastTenantQueue(tenantName, this.stripeCount, this.isFifo, localityBias: false, localityMask: 0, localityCpuShift: 0);
                 map[tenantName] = created;
                 var updated = current.Add(created);
                 Volatile.Write(ref this.tenantList, updated);
@@ -3627,11 +3578,11 @@ internal sealed partial class LocalPool
             {
                 if (this.isFifo)
                 {
-                    tenant.EnqueueFifo(stripe, attempt, ref this.pool.admissionSequence, this.perTenantConcurrency, ref this.pendingCounts.Value);
+                    tenant.EnqueueFifo(stripe, attempt, ref this.pool.admissionSequence, this.perTenantConcurrency, ref this.publishedPendingCounter.Value);
                 }
                 else
                 {
-                    tenant.EnqueuePriority(stripe, attempt, this.perTenantConcurrency, ref this.pendingCounts.Value);
+                    tenant.EnqueuePriority(stripe, attempt, this.perTenantConcurrency, ref this.publishedPendingCounter.Value);
                 }
 
                 return;
@@ -3651,7 +3602,7 @@ internal sealed partial class LocalPool
                 }
 
                 ExecutionTelemetry.ChangePending(1);
-                Interlocked.Add(ref this.pendingCounts.Value, OnePublishedPending);
+                Interlocked.Increment(ref this.publishedPendingCounter.Value);
             }
         }
 
@@ -3821,7 +3772,7 @@ internal sealed partial class LocalPool
                 }
 
                 fastTenant.DecrementPublishedPending(1, this.perTenantConcurrency);
-                Interlocked.Add(ref this.pendingCounts.Value, unchecked(0UL - OnePublishedPending));
+                Interlocked.Decrement(ref this.publishedPendingCounter.Value);
                 ExecutionTelemetry.ChangePending(-1);
                 tenant = fastTenant;
                 return true;
@@ -3842,7 +3793,7 @@ internal sealed partial class LocalPool
                 }
             }
 
-            Interlocked.Add(ref this.pendingCounts.Value, unchecked(0UL - OnePublishedPending));
+            Interlocked.Decrement(ref this.publishedPendingCounter.Value);
             ExecutionTelemetry.ChangePending(-1);
             return true;
         }
@@ -3859,7 +3810,7 @@ internal sealed partial class LocalPool
                 tenantIdle = false;
             }
 
-            Interlocked.Add(ref this.pendingCounts.Value, unchecked(0UL - OneReservedPending));
+            Interlocked.Decrement(ref this.reservedPendingCounter.Value);
         }
 
         internal int CancelMatchingQuiesced(CallerRelay? relay)
