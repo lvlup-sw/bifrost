@@ -67,3 +67,24 @@ class AcceptanceTests(unittest.TestCase):
                 path.write_text(json.dumps(data | dict(results=rows)))
                 with self.assertRaises(ValueError):
                     p2ledger.measurements(path, revision)
+
+    def test_retained_companion_requires_exact_pass_and_revision(self):
+        import json
+        import p2ledger
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            trx = folder / "matrix.trx"
+            for outcome in ("Passed", "Skipped", "Failed"):
+                trx.write_text(f'<Results><UnitTestResult testName="PackagedTaskLogFollowsCursorAcrossOriginRestart" outcome="{outcome}" /></Results>')
+                metadata = dict(revision="candidate", original="a" * 64, extract=p2.digest(trx))
+                (folder / "source.json").write_text(json.dumps(metadata))
+                if outcome == "Passed":
+                    self.assertEqual(p2ledger.cli_proof(folder, "candidate"), metadata["extract"])
+                else:
+                    with self.assertRaises(ValueError):
+                        p2ledger.cli_proof(folder, "candidate")
+                with self.assertRaises(ValueError):
+                    p2ledger.cli_proof(folder, "old")
+                trx.write_text("<Results/>")
+                with self.assertRaises(ValueError):
+                    p2ledger.cli_proof(folder, "candidate")

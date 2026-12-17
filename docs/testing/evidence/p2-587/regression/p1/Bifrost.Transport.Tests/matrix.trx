@@ -1,0 +1,4 @@
+<Results>
+  <UnitTestResult testName="SubmissionAndAttachRespectPolicy" outcome="Passed" duration="00:00:00.0550393" startTime="2026-12-17T20:52:25.5828389+00:00" endTime="2026-12-17T20:52:25.6378782+00:00" />
+  <UnitTestResult testName="DevelopmentRespectsRetryAfter" outcome="Passed" duration="00:00:00.1015224" startTime="2026-12-17T20:52:25.5828388+00:00" endTime="2026-12-17T20:52:25.6843612+00:00" />
+</Results>

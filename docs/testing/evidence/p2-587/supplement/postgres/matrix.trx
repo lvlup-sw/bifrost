@@ -1,0 +1,5 @@
+<Results>
+  <UnitTestResult testName="PreparedShardSessionAndStripeShardedSqlInvariantsPreserveRankAssignedShardAndSentinels" outcome="Passed" duration="00:00:00.4958670" startTime="2026-12-17T20:50:37.9771361+00:00" endTime="2026-12-17T20:50:38.4730031+00:00" />
+  <UnitTestResult testName="EagerCoLocatedFastPathFusesTransactionsRespectsOptionsAndBypassesObserverAndRecovery" outcome="Passed" duration="00:00:01.5007551" startTime="2026-12-17T20:50:37.9771353+00:00" endTime="2026-12-17T20:50:39.4778904+00:00" />
+  <UnitTestResult testName="DispatchUpgradePreservesWorkQueuedUnderBothPredecessors" outcome="Passed" duration="00:00:13.4575261" startTime="2026-12-17T20:50:37.9771751+00:00" endTime="2026-12-17T20:50:51.4347012+00:00" />
+</Results>

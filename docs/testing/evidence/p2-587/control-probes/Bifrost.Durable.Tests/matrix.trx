@@ -1,0 +1,5 @@
+<Results>
+  <UnitTestResult testName="MaterializationsResumeAtScale" outcome="Passed" duration="00:00:16.7231280" startTime="2026-12-17T21:02:02.1238876+00:00" endTime="2026-12-17T21:02:18.8470156+00:00" />
+  <UnitTestResult testName="TraceSamplingPreservesLogs" outcome="Passed" duration="00:00:02.9268267" startTime="2026-12-17T21:02:18.8513878+00:00" endTime="2026-12-17T21:02:21.7782145+00:00" />
+  <UnitTestResult testName="RecurringTracesStayBounded" outcome="Passed" duration="00:00:00.0057237" startTime="2026-12-17T21:02:21.7785822+00:00" endTime="2026-12-17T21:02:21.7843059+00:00" />
+</Results>

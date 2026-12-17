@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import subprocess
+import xml.etree.ElementTree as ET
 import json
 import math
 import re
@@ -38,6 +39,8 @@ def measurements(path, revision, require_pass=True):
             if len(values) != size or not all(math.isfinite(x) and x > 0 for x in values):
                 raise ValueError("Invalid or missing timing")
             stats[field] = sorted(values)[math.ceil(.95 * len(values)) - 1]
+        if row["Completed"] <= 0 or row["Seconds"] <= 0:
+            raise ValueError("Invalid dispatch counts or duration")
         stats["Dispatch"] = row["Completed"] / row["Seconds"]
         if not math.isfinite(stats["Dispatch"]) or stats["Dispatch"] <= 0:
             raise ValueError("Invalid dispatch")
@@ -83,12 +86,24 @@ def evidence(folder, revision, cases):
     return found
 
 
+def cli_proof(folder, revision):
+    path = folder / "matrix.trx"
+    source = json.loads((folder / "source.json").read_text())
+    if (source["revision"] != revision or source["extract"] != p2.digest(path)
+            or not re.fullmatch("[a-f0-9]{64}", source["original"])):
+        raise ValueError("Invalid CLI restart evidence")
+    p1.results(path, ["PackagedTaskLogFollowsCursorAcrossOriginRestart"])
+    return source["extract"]
+
+
 def build(output, revision, folders, partial=False, failed=None):
     if not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("Supply a full candidate SHA")
     cases = {r["id"]: r for r in p2.cases()}
     scope = ledger.read_csv(p1.HERE / "p2-scope.csv")
     p1.exact([r["id"] for r in scope], cases.keys())
+    if any(None in row or not all(row.values()) or row["complete"] not in {"yes", "no"} for row in scope):
+        raise ValueError("Malformed scope review")
     notes = {r["id"]: r for r in scope}
     found = {}
     for folder in folders:
@@ -117,18 +132,18 @@ def build(output, revision, folders, partial=False, failed=None):
         location = found[key].name + "/" + case["project"] + "/" if observed else ""
         path = found[key] / case["project"] if observed else None
         timed = observed and key in {"115", "313"}
+        companion = ""
+        if key == "239" and promoted:
+            companion = cli_proof(output.parent / "supplement/cli", revision)
         rows.append(dict(id=key, account=case["account"], source=case["source"], baseline=note["baseline"],
                          test=case["test"], file=file, commit=revision, variants=case["variants"],
                          outcome="Passed" if passed else "Failed" if observed else "Unverified", artifact=location + "matrix.trx" if observed else "",
                          trx_sha256=p2.digest(path / "matrix.trx") if observed else "",
                          samples=location + key + ".json" if timed else "",
                          samples_sha256=p2.digest(path / (key + ".json")) if timed else "",
-                         scope=note["scope"], boundary=note["boundary"], promoted=promoted))
-        if passed:
-            sample.update({"Current fit": "Supported" if promoted else "Partial",
-                           "Disposition": "Demonstrate" if promoted else sample["Disposition"],
-                           "Scope or gap": note["scope"] + " " + note["boundary"],
-                           "Bifrost evidence": file, "Assessment basis": "P2 at " + revision[:12]})
+                         companion_sha256=companion, scope=note["scope"], boundary=note["boundary"], promoted=promoted))
+        if observed:
+            assess(sample, rows[-1], promoted)
     output.mkdir()
     ledger.bundle(output, rows, folders)
     ledger.write_csv(output / "ledger.csv", rows)
@@ -144,8 +159,45 @@ def build(output, revision, folders, partial=False, failed=None):
 
 
 
+def assess(sample, row, promoted):
+    if row["outcome"] == "Passed":
+        sample["Current fit"] = "Supported" if promoted else "Partial"
+        if promoted:
+            sample["Disposition"] = "Demonstrate"
+    sample["Scope or gap"] = row["scope"] + " " + row["boundary"]
+    sample["Bifrost evidence"] = row["file"]
+    sample["Assessment basis"] = "P2 at " + row["commit"][:12]
+
+
+def verify_trials(root, revision):
+    """Validate each retained pair independently, including failed trials on earlier candidates."""
+    trials = root / "performance"
+    if not trials.is_dir():
+        return
+    seen = set()
+    for folder in sorted(trials.iterdir()):
+        report = json.loads((folder / "summary.json").read_text())
+        sample = folder / "313.json"
+        trx = folder / "matrix.trx"
+        if p2.digest(sample) != report["samples"] or p2.digest(trx) != report["extract"]:
+            raise ValueError("Changed trial evidence")
+        metrics = measurements(sample, report["revision"], False)
+        capture = json.loads(sample.read_text()).get("capture", False)
+        if metrics != report["stats"] or capture != report["capture"]:
+            raise ValueError("Trial summary mismatch")
+        expected = "Failed" if any(exceeds(s) for s in metrics.values()) else "Passed"
+        outcomes = ET.parse(trx).findall(".//{*}UnitTestResult")
+        if [(r.get("testName"), r.get("outcome")) for r in outcomes] != [("UpgradeKeepsInspectorResponsive", expected)]:
+            raise ValueError("Unexpected trial result")
+        if revision == report["revision"]:
+            seen.add(capture)
+    if seen != {False, True}:
+        raise ValueError("Both diagnostic modes are required")
+
+
 def verify(output, revision):
     """Replay the portable ledger against the frozen scope and the candidate's test methods."""
+    verify_trials(output.parent, revision)
     cases = {row["id"]: row for row in p2.cases()}
     scope = {r["id"]: r for r in ledger.read_csv(p1.HERE / "p2-scope.csv")}
     rows = ledger.read_csv(output / "ledger.csv")
@@ -158,6 +210,9 @@ def verify(output, revision):
         case = cases[key]
         note = scope[key]
         promoted = row["outcome"] == "Passed" and note["complete"] == "yes"
+        companion = cli_proof(output.parent / "supplement/cli", revision) if key == "239" and promoted else ""
+        if row["companion_sha256"] != companion:
+            raise ValueError("Incorrect companion digest")
         if (row["commit"] != revision or row["file"] != ledger.location(case, revision) or
                 any(row[k] != case[k] for k in ("account", "source", "test", "variants")) or
                 any(row[k] != note[k] for k in ("scope", "boundary", "baseline")) or row["promoted"] != str(promoted)):
@@ -179,14 +234,9 @@ def verify(output, revision):
             measurements(name, revision, row["outcome"] == "Passed")
         if row["outcome"] == "Failed" and key == "313":
             failed_browser(path.parent.parent, revision, case)
-            continue
-        if row["outcome"] != "Passed":
+        elif row["outcome"] != "Passed":
             raise ValueError("Missing pass")
-        sample = before[key]
-        sample.update({"Current fit": "Supported" if promoted else "Partial",
-                       "Disposition": "Demonstrate" if promoted else sample["Disposition"],
-                       "Scope or gap": note["scope"] + " " + note["boundary"],
-                       "Bifrost evidence": row["file"], "Assessment basis": "P2 at " + revision[:12]})
+        assess(before[key], row, promoted)
     for path, selected in groups.items():
         p2.discover(path.with_name("discovery.txt").read_text(), selected)
         if not any(r["artifact"] == str(path.relative_to(output)) and r["outcome"] == "Failed" for r in rows):
@@ -202,7 +252,7 @@ def verify(output, revision):
 def failed_browser(folder, revision, case):
     raw = folder / case["project"]
     p2.discover((raw / "discovery.txt").read_text(), [case])
-    results = ledger.ET.parse(raw / "matrix.trx").findall(".//{*}UnitTestResult")
+    results = ET.parse(raw / "matrix.trx").findall(".//{*}UnitTestResult")
     if [(r.get("testName"), r.get("outcome")) for r in results] != [(case["test"], "Failed")]:
         raise ValueError("Expected one failed browser result")
     stats = measurements(raw / "313.json", revision, False)
@@ -223,6 +273,8 @@ if __name__ == "__main__":
     parser.add_argument("--failed-browser", type=Path)
     parser.add_argument("--verify", action="store_true")
     args = parser.parse_args()
+    if not re.fullmatch("[a-f0-9]{40}", args.revision):
+        parser.error("Supply a full candidate SHA")
     if args.verify:
         verify(args.out, args.revision)
     else:

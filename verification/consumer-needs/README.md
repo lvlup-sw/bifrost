@@ -47,10 +47,36 @@ Add `--portable` to the ledger command for a shareable directory. This copies th
 
 The [P2 matrix](p2.csv) freezes the 50 criteria against the [P1 catalog](../../docs/testing/evidence/p1-587/disposition.csv). Use a clean commit. Run a subset with `python3 verification/consumer-needs/p2.py /tmp/p2-run --ids 98,107` or omit the selection for all 50. Use a new output directory for every run. The runner checks the source join, test discovery and TRX results before recording hashes. A focused run only covers the named cases.
 
-The [control extract](../../docs/testing/evidence/p2-587/control.trx) comes from a source archive of 59a77dda with only ProducerTests.Checkpoint.cs and ScheduleJournalTests.ProcessRecovery.cs copied into the durable test project. PostgreSQL 17.12, RabbitMQ 4, .NET 10 and Chromium were used. Only 98 and 107 were direct acceptance probes. The other four results are controls for prior watchdog, publisher, commit and Inspector behavior. They do not demonstrate subscription recovery.
+The [control extract](../../docs/testing/evidence/p2-587/control.trx) comes from a source archive of 59a77dda with only ProducerTests.Checkpoint.cs and ScheduleJournalTests.ProcessRecovery.cs copied into the durable test project. PostgreSQL 17.12, RabbitMQ 4, .NET 10 and Chromium were used. IDs 98 and 107 were direct acceptance probes in that run. Later [control runs](../../docs/testing/evidence/p2-587/control-probes/) covered 105, 112, 233 and 240 on the same baseline with a fresh database, using the corresponding test methods from the candidate. The other four results are controls for prior watchdog, publisher, commit and Inspector behavior. They do not demonstrate subscription recovery.
 
 Build the [incident sample](../../samples/Bifrost.IncidentMcp/README.md) in Release and set BIFROST_INCIDENT_MCP to its DLL. Set BIFROST_RECOVERY_TOOL to the installed CLI, BIFROST_REDIS_TEST_CONN to a disposable Redis instance and configure the PostgreSQL, recovery, RabbitMQ, ElasticMQ and Playwright variables as for P1. Use a fresh workload database with CREATEDB permission for the tests. Never target a production store.
 
 For 313 run `bash verification/benchmarks/operations/prepare-p2-control.sh /tmp/control-614` in a clean checkout and set BIFROST_BROWSER_CONTROL to that new directory. The script adds the same child process fixture to an archive of #614. The benchmark seeds each scale using the old allocator, clones the populated database, upgrades the clone and alternates the actual hosts in both orders. Run 313 separately on an idle machine. It measures DOM readiness after layout and fetch time to response headers. Keep the measurements even on a failed threshold. Repeat with BIFROST_COMPARE_DIAGNOSTICS=1 and a separate output directory to include the admission counter and post-commit duration receipt in the candidate dispatch loop. The control always runs without these optional hooks.
 
 Use `python3 verification/consumer-needs/p2ledger.py OUTPUT SHA FUNCTIONAL BROWSER` for a passing set. Each input directory must have a distinct basename. For a measured browser failure, replace the final argument with `--partial --failed-browser BROWSER`. Keep the comparison with diagnostics enabled separately. The scope review in [p2-scope.csv](p2-scope.csv) records the remaining gaps even when a test passes. Run `python3 verification/consumer-needs/p2ledger.py OUTPUT SHA --verify` to check a portable report against the catalog, scope, candidate test definitions, discovery, TRX extracts and measurements.
+
+The committed report uses an additional CLI restart test for 239. For a new run, run `PackagedTaskLogFollowsCursorAcrossOriginRestart` on the same clean product with the packaged tool. Place its portable results in `supplement/cli` beside OUTPUT. The following commands prepare that directory. Set ROOT to a new absolute evidence directory, REVISION to the full commit and RAW to the resulting original TRX.
+
+```sh
+dotnet run --project tests/Bifrost.Durable.Tests -c Release -- \
+  --treenode-filter '/*/*/*/PackagedTaskLogFollowsCursorAcrossOriginRestart' \
+  --report-trx --results-directory "$ROOT/cli-run" --report-trx-filename matrix.trx
+RAW="$ROOT/cli-run/matrix.trx"
+PYTHONPATH=verification/consumer-needs python3 - "$ROOT" "$REVISION" "$RAW" <<'PY'
+import json
+import sys
+from pathlib import Path
+import ledger, p1, p2
+root, revision, raw = sys.argv[1:]
+assert p1.clean() and p1.revision() == revision
+dest = Path(root) / "supplement/cli"
+dest.mkdir(parents=True)
+source = Path(raw)
+trx = dest / "matrix.trx"
+trx.write_bytes(ledger.portable_results(source))
+metadata = dict(revision=revision, original=p2.digest(source), extract=p2.digest(trx))
+(dest / "source.json").write_text(json.dumps(metadata, indent=2) + "\n")
+PY
+```
+
+The retained performance directory contains each measured run and its digest, control revision, fixture hash, timings, order summaries and portable outcome. The checker recomputes each budget and requires both modes when this directory is present. Keep comparable runs together and keep unsuccessful runs. The per-ID ledger uses the isolated diagnostics run as the final gate for 313. The performance folder preserves the default-mode result and the earlier concurrent comparisons. For the committed set, run the checker with the candidate output directory and revision as shown in the P2 report.
