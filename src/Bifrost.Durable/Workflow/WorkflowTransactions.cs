@@ -11,8 +11,6 @@ using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
-using Marten;
-using Marten.Services;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -103,11 +101,11 @@ public sealed partial class WorkflowTransactions
 
     internal NpgsqlDataSource DataSource => this.dataSource;
 
-    internal IDocumentStore DocumentStore => this.documents;
+    internal DurableRecordStore DocumentStore => this.documents;
 
-    internal IDocumentSession OpenTransactionDocuments(NpgsqlTransaction transaction) =>
-        this.documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
-    private readonly IDocumentStore documents;
+    internal DurableRecordSession OpenTransactionDocuments(NpgsqlTransaction transaction) =>
+        this.documents.LightweightSession(transaction);
+    private readonly DurableRecordStore documents;
     private readonly bool recordHistory;
     private readonly IWolverineRuntime runtime;
     private readonly ILogger<WorkflowTransactions> logger;
@@ -118,8 +116,8 @@ public sealed partial class WorkflowTransactions
     private volatile bool embeddedKernelResolved;
 
     /// <summary>Initializes the workflow transaction owner for a private PostgreSQL database.</summary>
-    /// <param name="dataSource">The Bifrost data source for the same database as Marten and Wolverine.</param>
-    /// <param name="documents">The Marten document store with pre-provisioned schema.</param>
+    /// <param name="dataSource">The Bifrost data source for the shared PostgreSQL database.</param>
+    /// <param name="documents">The durable record store for the service schema.</param>
     /// <param name="runtime">The Wolverine runtime with durable PostgreSQL storage and routes.</param>
     /// <param name="logger">The logger for post-commit recovery diagnostics.</param>
     /// <param name="clock">The clock for retaining acknowledged inbox messages.</param>
@@ -127,7 +125,7 @@ public sealed partial class WorkflowTransactions
     /// <param name="recovery">The independently issued recovery epoch, when configured.</param>
     public WorkflowTransactions(
         NpgsqlDataSource dataSource,
-        IDocumentStore documents,
+        DurableRecordStore documents,
         IWolverineRuntime runtime,
         ILogger<WorkflowTransactions> logger,
         TimeProvider? clock = null,
@@ -259,8 +257,7 @@ public sealed partial class WorkflowTransactions
         List<IOutboxFlushHandle>? stagedFlushHandles;
         await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
-        await using (var session = this.documents.LightweightSession(
-            SessionOptions.ForTransaction(transaction, shouldAutoCommit: false)))
+        await using (var session = this.documents.LightweightSession(transaction))
         {
             outbox = new MessageContext(this.runtime);
             await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
@@ -273,10 +270,6 @@ public sealed partial class WorkflowTransactions
 
             result = await work(context, cancellationToken);
             await context.WriteHistoryAsync(cancellationToken);
-            if (this.FastPathEnabled)
-            {
-                await MartenBatchDocumentWriter.FlushAsync(this.documents, session, transaction, context.TakeStagedRunCursors(), cancellationToken);
-            }
 
             await session.SaveChangesAsync(cancellationToken);
             await context.ObserveWriteAsync("documents", cancellationToken);

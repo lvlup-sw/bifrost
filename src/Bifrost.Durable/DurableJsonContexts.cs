@@ -81,6 +81,7 @@ internal sealed partial class DurableWebJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(WorkflowDependencyBucket))]
 [JsonSerializable(typeof(WorkflowDependencyTransition))]
 [JsonSerializable(typeof(WorkflowEmissionReceipt))]
+[JsonSerializable(typeof(CarrierCursorRecord))]
 internal sealed partial class DurableDefaultJsonContext : JsonSerializerContext;
 
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]

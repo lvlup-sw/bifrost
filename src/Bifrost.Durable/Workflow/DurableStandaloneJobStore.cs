@@ -5,7 +5,6 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Contracts;
-using Marten;
 using Npgsql;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
@@ -38,7 +37,7 @@ public delegate ValueTask<JobStartResult.Rejected?> PostgresJobAdmissionEffect(
 /// <summary>Issues standalone work through the same PostgreSQL admission and lease authority as workflow visits.</summary>
 public sealed partial class DurableStandaloneJobStore(
     WorkflowTransactions transactions, PostgresAllocator allocator, WorkflowActivationCatalog activations,
-    DurableDispatchRoutes routes, IJobStartPolicy policy, IEnumerable<RemoteJobInput> inputs, IDocumentStore documents,
+    DurableDispatchRoutes routes, IJobStartPolicy policy, IEnumerable<RemoteJobInput> inputs, DurableRecordStore documents,
     NpgsqlDataSource database, DurableProducerCatalog catalog, DurableDispatcher dispatcher, TimeSpan admissionWindow) : IStandaloneJobStore
 {
     private const int MaxWireEnvelopeBytes = 1_048_576;

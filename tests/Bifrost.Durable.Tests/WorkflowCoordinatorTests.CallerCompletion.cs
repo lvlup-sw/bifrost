@@ -6,8 +6,6 @@ using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 

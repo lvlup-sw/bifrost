@@ -1,6 +1,5 @@
 using System.Text;
 using Bifrost.Contracts;
-using Marten.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
@@ -109,7 +108,7 @@ internal sealed partial class DurableRemoteJobAdmission
 
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var tx = await BeginLegacyWorkReadAsync(connection, cancellationToken);
-        await using var session = documents.LightweightSession(SessionOptions.ForTransaction(tx, shouldAutoCommit: false));
+        await using var session = documents.LightweightSession(tx);
         var visit = await this.ReadLineageVisitAsync(tx, session, principal, target.Job, target.WorkId, cancellationToken);
         if (visit is null)
         {

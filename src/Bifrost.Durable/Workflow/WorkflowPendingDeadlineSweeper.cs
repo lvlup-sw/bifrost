@@ -147,7 +147,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         }
 
         var dataSource = DurableWorkflowRegistration.DataSource(rootServices);
-        var documents = rootServices.GetService<Marten.IDocumentStore>();
+        var documents = rootServices.GetService<DurableRecordStore>();
         if (documents is null)
         {
             return;
@@ -179,7 +179,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
 
     internal async Task<int> SweepOverdueAsync(
         NpgsqlDataSource dataSource,
-        Marten.IDocumentStore documents,
+        DurableRecordStore documents,
         CancellationToken cancellationToken)
     {
         await using var scope = scopes.CreateAsyncScope();

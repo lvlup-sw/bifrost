@@ -102,12 +102,12 @@ internal static class PerVisitExternalPolicy
             throw new InvalidOperationException("Closure rewrote a prior held permit snapshot.");
         if (projections != 5) throw new InvalidOperationException("A trusted per-work choice was evaluated again on replay or takeover.");
 
-        await using var dates = new NpgsqlCommand($"""
-            SELECT count(*)=4 AND bool_and((v.data->>'ExternalDeadline')::timestamptz =
+        await using var dates = new NpgsqlCommand("""
+            SELECT count(*)=4 AND bool_and((v.payload->>'ExternalDeadline')::timestamptz =
                 i.admitted_at + CASE WHEN i.work_id=$2 THEN interval '1 microsecond' WHEN i.work_id=$3 THEN interval '90 seconds' ELSE interval '24 seconds' END)
                 AND count(l.launch_id)=3 AND bool_and(l.launch_id IS NULL OR (l.payload->'Request'->'DurableProgress'->>'ExternalDeadline')::timestamptz =
-                    (v.data->>'ExternalDeadline')::timestamptz)
-            FROM bifrost_allocation.intent i JOIN {physicalPool}doc.mt_doc_workflowvisitdocument v ON v.id=i.invocation_id
+                    (v.payload->>'ExternalDeadline')::timestamptz)
+            FROM bifrost_allocation.intent i JOIN bifrost_allocation.visit_record v ON v.service_schema=$4 AND v.invocation_id=i.invocation_id
             LEFT JOIN bifrost_allocation.supervisor_launch l ON l.service_schema=$4 AND l.work_id=i.work_id
             WHERE i.pool=$1
             """, read);

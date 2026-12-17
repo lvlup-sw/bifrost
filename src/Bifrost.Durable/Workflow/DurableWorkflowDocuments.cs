@@ -5,8 +5,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-using Marten;
-
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution.Continuation;
@@ -294,34 +292,8 @@ public sealed record WorkflowReconciliationDocument(
         string.Create(CultureInfo.InvariantCulture, $"{invocation:N}:{revision}");
 }
 
-/// <summary>Registers the documents that share the workflow transaction boundary.</summary>
-public static class DurableWorkflowDocuments
+internal static class DurableWorkflowDocuments
 {
-    /// <summary>Adds the run, visit, result and reconciliation document mappings.</summary>
-    public static void Configure(StoreOptions options)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        options.Schema.For<WorkflowRunDocument>();
-        options.Schema.For<WorkflowActivationDocument>();
-        options.Schema.For<WorkflowRunSeedDocument>();
-        options.Schema.For<WorkflowHistoryDocument>().UniqueIndex(Marten.Schema.UniqueIndexType.Computed, row => row.RunId, row => row.Entry.Sequence);
-        options.Schema.For<WorkflowVisitDocument>();
-        options.Schema.For<WorkflowResultDocument>();
-        options.Schema.For<WorkflowForkDocument>();
-        options.Schema.For<WorkflowChildCallDocument>();
-        options.Schema.For<WorkflowChildTerminalDocument>();
-        options.Schema.For<WorkflowChildWait>().Index(wait => wait.ParentId);
-        options.Schema.For<WorkflowChildConsumption>();
-        options.Schema.For<WorkflowChildSequence>();
-        options.Schema.For<WorkflowApprovalDocument>();
-        options.Schema.For<WorkflowSleepDocument>();
-        options.Schema.For<WorkflowSignalCursorDocument>();
-        options.Schema.For<WorkflowBufferedSignalDocument>();
-        options.Schema.For<WorkflowSignalMailboxDocument>();
-        options.Schema.For<WorkflowCompensationDocument>();
-        options.Schema.For<WorkflowCompensationDecisionDocument>();
-    }
-
     internal static async Task OpenCaseAsync(
         WorkflowTransactionContext context, DispatchAddress address, long revision, string reason,
         DateTimeOffset openedAt, CancellationToken cancellationToken)

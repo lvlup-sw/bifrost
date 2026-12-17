@@ -6,8 +6,6 @@ using Bifrost.AspNetCore;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
-using Marten;
-
 using Bifrost.Agents.Workers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;

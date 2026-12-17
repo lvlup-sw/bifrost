@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 
 using Bifrost.Contracts;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Bifrost.Durable.Workflow.Supervisor;

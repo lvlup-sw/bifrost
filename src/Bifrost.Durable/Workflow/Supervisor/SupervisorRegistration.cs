@@ -1,7 +1,6 @@
 using System.Reflection;
 
 using Bifrost.Durable;
-using Marten;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -162,7 +161,7 @@ public static class SupervisorRegistration
 
             await services.GetRequiredService<AttemptSupervisor>()
                 .VerifyRecoveryConfigurationAsync(services.GetService<RecoveryRuntimeSession>(), cancellationToken);
-            var documentStore = services.GetRequiredService<IDocumentStore>();
+            var documentStore = services.GetRequiredService<DurableRecordStore>();
             foreach (var (key, quota) in routes.NamedDependencies)
             {
                 var bucket = await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(documentStore, key, cancellationToken);

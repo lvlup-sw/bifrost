@@ -5,7 +5,6 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
-using Marten;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Wolverine.RDBMS;
@@ -48,7 +47,7 @@ public sealed class DurableP15Tests
     public async Task DurableCompletionBatch_JoinsAndSplitsOnFailureAcrossSingleAndMultiEntryBatches()
     {
         await using var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=bifrost_p15_unit");
-        var documents = DispatchProxy.Create<IDocumentStore, NoopDocumentStoreProxy>();
+        var documents = new DurableRecordStore(dataSource, "bifrost_p15_docs");
         var runtime = DispatchProxy.Create<IWolverineRuntime, NonPostgresRuntimeProxy>();
         var tx = new WorkflowTransactions(dataSource, documents, runtime, NullLogger<WorkflowTransactions>.Instance);
 
@@ -72,11 +71,6 @@ public sealed class DurableP15Tests
             new DispatchAddress("t1", "s1", 1, Guid.NewGuid()),
             (_, _) => Task.FromResult(new OutcomeResult(OutcomeStatus.Applied)),
             CancellationToken.None));
-    }
-
-    private class NoopDocumentStoreProxy : DispatchProxy
-    {
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => null;
     }
 
     private class NonPostgresRuntimeProxy : DispatchProxy

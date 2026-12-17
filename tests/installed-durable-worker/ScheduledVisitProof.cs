@@ -82,11 +82,12 @@ internal static class ScheduledVisitProof
         await using var read = new NpgsqlConnection(database);
         await read.OpenAsync(ct);
         var invocation = new Guid(Convert.FromHexString(pending.Occurrence.Id[..32]));
-        await using var check = new NpgsqlCommand($"""
-            SELECT NOT EXISTS(SELECT FROM {pool}doc.mt_doc_workflowvisitdocument WHERE id=$1)
+        await using var check = new NpgsqlCommand("""
+            SELECT NOT EXISTS(SELECT FROM bifrost_allocation.visit_record WHERE service_schema=$2 AND invocation_id=$1)
                 AND NOT EXISTS(SELECT FROM bifrost_allocation.intent WHERE invocation_id=$1)
             """,read);
         check.Parameters.AddWithValue(invocation);
+        check.Parameters.AddWithValue(pool + "doc");
         if (await check.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("Failed schedule settlement left an issuance or allocation.");
         if ((await installed.DeliverAsync(journal,pending,DateTimeOffset.UtcNow,delay,ct))?.Status != AdmissionStatus.Full)
             throw new InvalidOperationException("Expected reversible schedule capacity rejection.");

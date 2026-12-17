@@ -3,29 +3,25 @@
 // Copyright (c) Levelup Software. All rights reserved.
 // </copyright>
 // =============================================================================
-
-using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
-using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
-using Bifrost.Execution;
+using Bifrost.Durable.Workflow;
 using Bifrost.Execution.Continuation;
-using Bifrost.Services;
+using Bifrost.Execution;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
-using Marten;
+using Bifrost.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using System.Text.Json;
 using Wolverine;
 
 #pragma warning disable BF113 // Test workflows intentionally exercise multi-pool and zero-dispatch kernel topologies.
-
 namespace Bifrost.Durable.Tests;
-
 internal sealed record KernelMultiPoolOrder(
     int Value,
     DateTimeOffset Deadline,

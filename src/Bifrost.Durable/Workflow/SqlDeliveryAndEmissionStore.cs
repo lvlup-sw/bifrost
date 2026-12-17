@@ -5,7 +5,6 @@
 // =============================================================================
 
 using System.Text.Json;
-using Marten;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -16,7 +15,7 @@ internal static class SqlDeliveryAndEmissionStore
     internal static string SchemaOf(WorkflowTransactionContext context) =>
         context.Documents.DocumentStore.Options.DatabaseSchemaName ?? string.Empty;
 
-    internal static string SchemaOf(IDocumentStore documents) =>
+    internal static string SchemaOf(DurableRecordStore documents) =>
         documents.Options.DatabaseSchemaName ?? string.Empty;
 
     internal static Task<WorkflowDeliveryDocument?> LoadDeliveryAsync(
@@ -31,9 +30,9 @@ internal static class SqlDeliveryAndEmissionStore
     }
 
     internal static async Task<WorkflowDeliveryDocument?> LoadDeliveryAsync(
-        IDocumentStore documents, Guid deliveryId, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, Guid deliveryId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         return await LoadDeliveryAsync(conn, null, SchemaOf(documents), deliveryId, cancellationToken);
     }
@@ -86,17 +85,17 @@ internal static class SqlDeliveryAndEmissionStore
         WriteEmissionAsync(connection, transaction, serviceSchema, receipt, upsert: true, cancellationToken);
 
     internal static async Task StoreDeliveryAsync(
-        IDocumentStore documents, WorkflowDeliveryDocument document, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, WorkflowDeliveryDocument document, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await WriteDeliveryAsync(conn, null, SchemaOf(documents), document, upsert: true, cancellationToken);
     }
 
     internal static async Task<IReadOnlyList<WorkflowDeliveryDocument>> ListDeliveriesAsync(
-        IDocumentStore documents, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await using var check = new NpgsqlCommand(
             "SELECT to_regclass('bifrost_server.workflow_delivery_receipt') IS NOT NULL",
@@ -240,9 +239,9 @@ internal static class SqlDeliveryAndEmissionStore
     }
 
     internal static async Task<int> CountDeliveriesAsync(
-        IDocumentStore documents, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         return await CountDeliveriesOnConnectionAsync(conn, SchemaOf(documents), cancellationToken);
     }
@@ -303,9 +302,9 @@ internal static class SqlDeliveryAndEmissionStore
     }
 
     internal static async Task<WorkflowEmissionReceipt?> LoadEmissionAsync(
-        IDocumentStore documents, Guid emissionId, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, Guid emissionId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         return await LoadEmissionAsync(conn, null, SchemaOf(documents), emissionId, cancellationToken);
     }
@@ -339,9 +338,9 @@ internal static class SqlDeliveryAndEmissionStore
         WriteEmissionAsync(connection, transaction, serviceSchema, receipt, upsert: false, cancellationToken);
 
     internal static async Task StoreEmissionAsync(
-        IDocumentStore documents, WorkflowEmissionReceipt receipt, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, WorkflowEmissionReceipt receipt, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await WriteEmissionAsync(conn, null, SchemaOf(documents), receipt, upsert: true, cancellationToken);
     }
@@ -391,9 +390,9 @@ internal static class SqlDeliveryAndEmissionStore
     }
 
     internal static async Task<IReadOnlyList<WorkflowEmissionReceipt>> ListEmissionsAsync(
-        IDocumentStore documents, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             """
@@ -415,9 +414,9 @@ internal static class SqlDeliveryAndEmissionStore
     }
 
     internal static async Task<int> CountEmissionsAsync(
-        IDocumentStore documents, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::int FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1",

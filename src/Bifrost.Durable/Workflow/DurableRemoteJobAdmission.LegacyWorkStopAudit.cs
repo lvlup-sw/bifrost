@@ -1,7 +1,5 @@
 using Bifrost.Contracts;
 
-using Marten.Services;
-
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -46,7 +44,7 @@ internal sealed partial class DurableRemoteJobAdmission
 
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await BeginLegacyWorkReadAsync(connection, cancellationToken);
-        await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
+        await using var session = documents.LightweightSession(transaction);
         var retained = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, cancellationToken);
         if (retained is null || retained.Document.Route.Pool != physicalPool || retained.Document.StopDecisionId != actionId)
         {

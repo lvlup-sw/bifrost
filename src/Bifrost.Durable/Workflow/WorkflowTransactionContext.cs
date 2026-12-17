@@ -8,7 +8,6 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
-using Marten;
 using Npgsql;
 using Wolverine.Runtime;
 
@@ -24,7 +23,6 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     private List<OutcomeNotification>? stagedOutcomeResumes;
     private List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
     private List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
-    private Dictionary<Guid, WorkflowRunDocument>? stagedRunCursors;
     private List<CarrierRelease>? stagedCarrierReleases;
     private readonly ExecutionTransaction step;
     private readonly string invocationId;
@@ -34,7 +32,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
 
     internal WorkflowTransactionContext(
         NpgsqlTransaction transaction,
-        IDocumentSession documents,
+        DurableRecordSession documents,
         MessageContext outbox,
         ExecutionTransaction step,
         Guid invocationId,
@@ -67,8 +65,8 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     /// <summary>The active PostgreSQL transaction for immediate Bifrost writes.</summary>
     public NpgsqlTransaction Transaction { get; }
 
-    /// <summary>The Marten session enlisted in the same transaction. The boundary saves queued documents.</summary>
-    public IDocumentSession Documents { get; }
+    /// <summary>The record session enlisted in the same transaction. The boundary saves queued records.</summary>
+    public DurableRecordSession Documents { get; }
 
     /// <summary>The Wolverine context for staging messages on the same database transaction.</summary>
     /// <remarks>Publish and schedule durable routes. The transaction boundary owns flushing.</remarks>
@@ -160,16 +158,6 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     internal void StageActivationConfirmed(NpgsqlDataSource dataSource, string schema, string activationId) =>
         (this.stagedActivations ??= []).Add((dataSource, schema, activationId));
 
-    internal void StageRunCursorUpdate(WorkflowRunDocument advanced) =>
-        (this.stagedRunCursors ??= [])[advanced.Id] = advanced;
-
-    internal Dictionary<Guid, WorkflowRunDocument>? TakeStagedRunCursors()
-    {
-        var items = this.stagedRunCursors;
-        this.stagedRunCursors = null;
-        return items;
-    }
-
     internal List<AdmissionResult>? TakeStagedAdmissions()
     {
         var items = this.stagedAdmissions;
@@ -241,7 +229,6 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         this.stagedOutcomeResumes = null;
         this.stagedDirectStepClaims = null;
         this.stagedActivations = null;
-        this.stagedRunCursors = null;
         this.stagedCarrierReleases = null;
     }
 

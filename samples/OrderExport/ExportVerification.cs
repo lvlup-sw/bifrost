@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json;
 
 using Bifrost.Contracts;
-using Marten;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -87,7 +86,7 @@ internal static partial class ExportVerification
         {
             await using var scope = host.Services.CreateAsyncScope();
             var services = scope.ServiceProvider;
-            var documents = services.GetRequiredService<IDocumentStore>();
+            var documents = services.GetRequiredService<DurableRecordStore>();
             var supervisor = services.GetRequiredService<AttemptSupervisor>();
             var runner = services.GetRequiredService<LocalExportWorker>();
             runner.Supervisor = supervisor;
@@ -114,7 +113,7 @@ internal static partial class ExportVerification
     }
 
     // Downstream claim assertions inspect the visit only after the producer has received its committed receipt.
-    private static async Task<DispatchIntent?> StartIssuedAsync(ExportPublication publisher, IDocumentStore documents,
+    private static async Task<DispatchIntent?> StartIssuedAsync(ExportPublication publisher, DurableRecordStore documents,
         WorkflowRunIdentity run, ExportState state, CancellationToken ct)
     {
         var decision = await publisher.StartAsync(run, state, ct);
@@ -142,7 +141,7 @@ internal static partial class ExportVerification
     // Even equal bytes do not change the version pinned by the original generation.
     // Restore the original destination evidence in the fixture.
     private static async Task VerifyFlowAsync(CompiledService graph, string scopeSuffix,
-        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, IDocumentStore documents,
+        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, DurableRecordStore documents,
         IServiceProvider services, string sourcePath, ExportFileDestination destination, string destinationPath,
         WorkflowEffectJournal effects, PublicationFault fault, CancellationToken ct)
     {
@@ -294,7 +293,7 @@ internal static partial class ExportVerification
     }
 
     private static async Task VerifyCandidateFenceAsync(CompiledService graph, string scopeSuffix,
-        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, IDocumentStore documents,
+        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, DurableRecordStore documents,
         string sourcePath, string candidates, CancellationToken ct)
     {
         var oldRun = new WorkflowRunIdentity(Tenant, Scope + ":" + scopeSuffix + ":candidate-fence",
@@ -365,7 +364,7 @@ internal static partial class ExportVerification
     }
 
     private static async Task VerifyConcurrentStartsAsync(CompiledService graph, string suffix,
-        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, IDocumentStore documents,
+        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, DurableRecordStore documents,
         string sourcePath, CancellationToken ct)
     {
         var source = await CaptureSourceAsync(sourcePath, "snapshot/parallel", [new("order-parallel", 1)], ct);
@@ -407,7 +406,7 @@ internal static partial class ExportVerification
     }
 
     private static async Task<WorkflowEffectCase?> ReadCaseAsync(
-        WorkflowEffectJournal effects, IDocumentStore documents, WorkflowRunIdentity run, ExportResult result, CancellationToken ct)
+        WorkflowEffectJournal effects, DurableRecordStore documents, WorkflowRunIdentity run, ExportResult result, CancellationToken ct)
     {
         await using var session = documents.QuerySession();
         var saved = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
@@ -464,7 +463,7 @@ internal static partial class ExportVerification
             requirements.Header.RequiredCapabilities, []), requirements.Header.Role,
             requirements.Header.GraphDigest, HostConfigurationSource.CSharp("OrderExportDefinition.cs", 1));
 
-    private static async Task<Guid> WaitForWorkAsync(IDocumentStore store, Guid id, CancellationToken ct)
+    private static async Task<Guid> WaitForWorkAsync(DurableRecordStore store, Guid id, CancellationToken ct)
     {
         while (true)
         {
@@ -479,7 +478,7 @@ internal static partial class ExportVerification
         }
     }
 
-    private static async Task<ExportResult> WaitForResultAsync(IDocumentStore store, WorkflowRunIdentity run, CancellationToken ct)
+    private static async Task<ExportResult> WaitForResultAsync(DurableRecordStore store, WorkflowRunIdentity run, CancellationToken ct)
     {
         while (true)
         {

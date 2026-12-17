@@ -4,8 +4,6 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-using Marten;
-
 using Bifrost.Builders;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
@@ -560,29 +558,29 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     private static async Task StoreDocumentAsync<T>(Fixture fixture, T document)
-        where T : notnull
+        where T : class
     {
-        await using var session = fixture.Services.GetRequiredService<IDocumentStore>().LightweightSession();
+        await using var session = fixture.Services.GetRequiredService<DurableRecordStore>().LightweightSession();
         session.Store(document);
         await session.SaveChangesAsync();
     }
 
     private static async Task<T?> LoadDocumentAsync<T>(Fixture fixture, Guid id)
-        where T : notnull
+        where T : class
     {
-        await using var session = fixture.Services.GetRequiredService<IDocumentStore>().QuerySession();
+        await using var session = fixture.Services.GetRequiredService<DurableRecordStore>().QuerySession();
         return await session.LoadAsync<T>(id);
     }
 
     private static async Task<WorkflowSleepDocument?> ReadSleepAsync(Fixture fixture, Guid cursorId)
     {
-        await using var session = fixture.Services.GetRequiredService<IDocumentStore>().QuerySession();
+        await using var session = fixture.Services.GetRequiredService<DurableRecordStore>().QuerySession();
         return await session.LoadAsync<WorkflowSleepDocument>(cursorId);
     }
 
     private static async Task<WorkflowSignalCursorDocument?> ReadSignalCursorAsync(Fixture fixture, Guid cursorId)
     {
-        await using var session = fixture.Services.GetRequiredService<IDocumentStore>().QuerySession();
+        await using var session = fixture.Services.GetRequiredService<DurableRecordStore>().QuerySession();
         return await session.LoadAsync<WorkflowSignalCursorDocument>(cursorId);
     }
 }

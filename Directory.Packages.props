@@ -72,19 +72,16 @@
     <PackageVersion Include="CommunityToolkit.HighPerformance" Version="8.4.2" />
     <!-- Model Context Protocol -->
     <PackageVersion Include="ModelContextProtocol" Version="2.4.1" />
-    <!-- Keep production durable workflow messaging and the saga behavioral hosts on
-         the same Wolverine family. The transaction boundary uses the 6.64+ inbox
-         API to acknowledge a message in the caller's PostgreSQL transaction.
-         WolverineFx.Marten 6.68.1 requires Marten 9.58.0 or later. -->
+    <!-- Keep Wolverine package versions aligned for LevelUp.Bifrost.Durable.Wolverine.
+         The transaction boundary uses the 6.64+ inbox API to acknowledge a message
+         in the caller's PostgreSQL transaction. -->
     <PackageVersion Include="WolverineFx" Version="6.68.1" />
-    <PackageVersion Include="WolverineFx.Marten" Version="6.68.1" />
     <PackageVersion Include="WolverineFx.Postgresql" Version="6.68.1" />
     <!-- WolverineFx 6.x dropped the in-box runtime (Roslyn) compiler; the
-         generated saga/handler glue is compiled at runtime in the behavioral
+         generated handler glue is compiled at runtime in the behavioral
          host fixture. RuntimeCompilation auto-registers the IAssemblyGenerator
          so the host can start in TypeLoadMode.Dynamic. -->
     <PackageVersion Include="WolverineFx.RuntimeCompilation" Version="6.68.1" />
-    <PackageVersion Include="Marten" Version="9.64.0" />
     <!-- 4.14.0 lifts transitive SSH.NET to the CVE-2026-48798-patched 2026.0.0 release. -->
     <PackageVersion Include="Testcontainers.PostgreSql" Version="4.17.0" />
   </ItemGroup>

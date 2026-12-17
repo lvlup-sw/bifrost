@@ -1,7 +1,5 @@
 using System.Text.Json;
 
-using Marten;
-
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -13,7 +11,7 @@ using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow.Supervisor;
 
-internal sealed partial class SupervisorStore(WorkflowTransactions transactions, PostgresAllocator allocator, IDocumentStore documents,
+internal sealed partial class SupervisorStore(WorkflowTransactions transactions, PostgresAllocator allocator, DurableRecordStore documents,
     SupervisorLimits limits, IWorkerEffectPlan? effectPlan, RecoveryRuntimeSession? recovery, RecoveryWorkerArtifactRegistrar? recoveryArtifacts)
 {
     // A managed session renews its epoch in process, so every launch reads the current value.

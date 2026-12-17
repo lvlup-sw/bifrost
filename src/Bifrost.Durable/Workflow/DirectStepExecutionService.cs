@@ -710,10 +710,10 @@ internal sealed partial class DirectStepExecutionService(
         }
 
         var allocator = scopedServices.GetRequiredService<PostgresAllocator>();
-        var documents = scopedServices.GetRequiredService<Marten.IDocumentStore>();
+        var documents = scopedServices.GetRequiredService<DurableRecordStore>();
         var activations = scopedServices.GetService<WorkflowActivationCatalog>();
         var routes = scopedServices.GetService<DurableDispatchRoutes>();
-        await using var query = documents.QuerySession();
+        await using var query = documents.QuerySession(tx);
         foreach (var candidate in candidates)
         {
             var visit = await query.LoadAsync<WorkflowVisitDocument>(candidate.Address.InvocationId, cancellationToken);
@@ -920,7 +920,7 @@ internal sealed partial class DirectStepExecutionService(
 
             var effectPlan = rootServices.GetService<IWorkerEffectPlan>();
             bool enforceEffectPlan = effectPlan is not null && !DurableDispatchRoutes.HasCustomWorkerEffectReconciler(rootServices);
-            var documentStore = rootServices.GetService<Marten.IDocumentStore>();
+            var documentStore = rootServices.GetService<DurableRecordStore>();
             int maxAttempts = Math.Max(1, intent.AuthoredRetry?.MaxAttempts ?? 1);
             int currentAttempt = Math.Max(1, item.Attempt);
             Guid effectId = visit.InheritedEffectId ?? claim.WorkId;
@@ -1227,7 +1227,7 @@ internal sealed partial class DirectStepExecutionService(
     private static async Task<int> AdvanceReclaimedAttemptAsync(
         NpgsqlDataSource dataSource,
         NpgsqlTransaction tx,
-        Marten.IDocumentStore documents,
+        DurableRecordStore documents,
         string schema,
         string tenant,
         Guid allocatorWorkId,
@@ -1235,24 +1235,18 @@ internal sealed partial class DirectStepExecutionService(
         AllocatorCarrier? carrier,
         CancellationToken cancellationToken)
     {
-        if (carrier is not null &&
-            await WorkflowActivationStore.EnsureCursorTableReadyAsync(dataSource, documents, tx.Connection!, tx, schema, cancellationToken) &&
-            await WorkflowActivationStore.EnsureCarrierCursorReadyAsync(dataSource, tx, schema, cancellationToken))
+        _ = dataSource;
+        _ = documents;
+        if (carrier is not null)
         {
             Guid runId = WorkflowRunDocument.Key(visit.Visit.Intent.Run);
-            await using var cursorCmd = new NpgsqlCommand(
-                $"""
-                 UPDATE {schema}.workflow_run_cursor
-                 SET step_attempt = step_attempt + 1
-                 WHERE id = $1
-                   AND current_invocation = $2
-                 RETURNING step_attempt
-                 """,
-                tx.Connection,
-                tx);
-            cursorCmd.Parameters.AddWithValue(runId);
-            cursorCmd.Parameters.AddWithValue(visit.Id);
-            if (await cursorCmd.ExecuteScalarAsync(cancellationToken) is int cursorAttempt)
+            if (await WorkflowActivationStore.TryAdvanceCarrierStepAttemptAsync(
+                    tx.Connection!,
+                    tx,
+                    schema,
+                    runId,
+                    visit.Id,
+                    cancellationToken) is int cursorAttempt)
             {
                 return Math.Max(1, cursorAttempt + 1);
             }
@@ -1271,7 +1265,7 @@ internal sealed partial class DirectStepExecutionService(
 
     private static async Task<(Guid LeaseId, DateTimeOffset ExpiresAt)?> TryRotateDirectLeaseForRetryAsync(
         NpgsqlDataSource dataSource,
-        Marten.IDocumentStore? documents,
+        DurableRecordStore? documents,
         SupervisedClaim allocatorClaim,
         WorkflowVisitDocument visit,
         AllocatorCarrier? carrier,
@@ -1305,23 +1299,16 @@ internal sealed partial class DirectStepExecutionService(
 
         if (carrier is not null &&
             documents is not null &&
-            documents.Options.DatabaseSchemaName is { Length: > 0 } schema &&
-            await WorkflowActivationStore.EnsureCursorTableReadyAsync(dataSource, documents, connection, tx, schema, cancellationToken) &&
-            await WorkflowActivationStore.EnsureCarrierCursorReadyAsync(dataSource, tx, schema, cancellationToken))
+            documents.Options.DatabaseSchemaName is { Length: > 0 } schema)
         {
             Guid runId = WorkflowRunDocument.Key(visit.Visit.Intent.Run);
-            await using var stepCmd = new NpgsqlCommand(
-                $"""
-                 UPDATE {schema}.workflow_run_cursor
-                 SET step_attempt = step_attempt + 1
-                 WHERE id = $1
-                   AND current_invocation = $2
-                 """,
+            _ = await WorkflowActivationStore.TryAdvanceCarrierStepAttemptAsync(
                 connection,
-                tx);
-            stepCmd.Parameters.AddWithValue(runId);
-            stepCmd.Parameters.AddWithValue(visit.Id);
-            await stepCmd.ExecuteNonQueryAsync(cancellationToken);
+                tx,
+                schema,
+                runId,
+                visit.Id,
+                cancellationToken);
         }
 
         await tx.CommitAsync(cancellationToken);

@@ -1,7 +1,5 @@
 using Bifrost.Contracts;
 
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -34,7 +32,7 @@ public static partial class DurableRemoteJobRegistration
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddScoped<IWorkflowRunCensusAccess, TAccess>();
         services.TryAddScoped<IWorkflowRunCensus>(provider => new DurableWorkflowRunCensus(
-            provider.GetRequiredService<IDocumentStore>(),
+            provider.GetRequiredService<DurableRecordStore>(),
             provider.GetRequiredService<WorkflowActivationCatalog>(),
             provider.GetRequiredService<IWorkflowRunCensusAccess>(),
             DurableWorkflowRegistration.TryGetDataSource(provider)));
@@ -49,7 +47,7 @@ public static partial class DurableRemoteJobRegistration
 /// activation the host does not serve counts as unfinished with no wait kind.
 /// </remarks>
 internal sealed class DurableWorkflowRunCensus(
-    IDocumentStore documents,
+    DurableRecordStore documents,
     WorkflowActivationCatalog catalog,
     IWorkflowRunCensusAccess access,
     NpgsqlDataSource? dataSource = null)
@@ -73,27 +71,22 @@ internal sealed class DurableWorkflowRunCensus(
         }
 
         await using var session = documents.QuerySession();
-        IQueryable<WorkflowRunDocument> runs = session.Query<WorkflowRunDocument>().Where(run => run.TerminalOutcome == null);
-        if (tenant is not null)
-        {
-            runs = runs.Where(run => run.Run.Tenant == tenant);
-        }
-
-        if (activationId is not null)
-        {
-            runs = runs.Where(run => run.Run.ActivationId == activationId);
-        }
+        var activeRuns = await session.QueryRunsAsync(tenant, scope: null, activeOnly: true, cancellationToken: cancellationToken);
 
         var groups = new Dictionary<(string? Activation, string Graph, string Workflow, long Version), OpenGroup>();
-        await foreach (var run in runs.Select(run => new OpenRun(run.Run.ActivationId, run.Run.GraphDigest, run.Run.Workflow, run.NextNode, run.Rollback))
-            .ToAsyncEnumerable(cancellationToken))
+        foreach (var doc in activeRuns)
         {
-            if (run.NextNode is null && run.Rollback is not { Completed: false })
+            if (activationId is not null && !string.Equals(doc.Run.ActivationId, activationId, StringComparison.Ordinal))
             {
                 continue;
             }
 
-            var key = (run.ActivationId, run.GraphDigest, run.Workflow.Name, run.Workflow.Version);
+            if (doc.NextNode is null && doc.Rollback is not { Completed: false })
+            {
+                continue;
+            }
+
+            var key = (doc.Run.ActivationId, doc.Run.GraphDigest, doc.Run.Workflow.Name, (long)doc.Run.Workflow.Version);
             if (!groups.TryGetValue(key, out var group))
             {
                 if (groups.Count == MaxEntries)
@@ -102,10 +95,10 @@ internal sealed class DurableWorkflowRunCensus(
                         $"The run census has more than {MaxEntries} activation and workflow entries. Filter by tenant or activation.");
                 }
 
-                groups[key] = group = new OpenGroup(run.Workflow);
+                groups[key] = group = new OpenGroup(doc.Run.Workflow);
             }
 
-            group.Add(run.NextNode);
+            group.Add(doc.NextNode);
         }
 
         if (dataSource is not null)
@@ -184,6 +177,4 @@ internal sealed class DurableWorkflowRunCensus(
             }
         }
     }
-
-    private sealed record OpenRun(string? ActivationId, string GraphDigest, VersionedKey Workflow, string? NextNode, WorkflowRollbackState? Rollback);
 }

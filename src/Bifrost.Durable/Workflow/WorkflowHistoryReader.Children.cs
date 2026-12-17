@@ -21,24 +21,32 @@ public sealed partial class WorkflowHistoryReader
         WorkflowRunIdentity parent, Guid? occurrence = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(parent);
-        await using (var session = documents.LightweightSession(IsolationLevel.RepeatableRead))
+        await using var conn = await documents.DataSource.OpenConnectionAsync(cancellationToken);
+        WorkflowRunDocument? run;
+        await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken))
+        await using (var session = documents.LightweightSession(tx))
         {
-            await session.BeginTransactionAsync(cancellationToken);
-            var run = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(parent), cancellationToken);
+            run = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(parent), cancellationToken);
             if (run is not null)
             {
-                if (run.Run != parent) return null;
-                if (occurrence is null && session.Connection is { } connection)
+                if (run.Run != parent)
                 {
-                    run = await WorkflowActivationStore.OverlayRunCursorOnConnectionAsync(
-                        null, documents, connection, null, run, cancellationToken);
+                    return null;
                 }
 
-                if ((occurrence ?? run.CursorId) is not { } id) return null;
+                if ((occurrence ?? run.CursorId) is not { } id)
+                {
+                    return null;
+                }
+
                 var wait = await session.LoadAsync<WorkflowChildWait>(id, cancellationToken);
-                if (wait is null || wait.ParentId != run.Id) return null;
+                if (wait is null || wait.ParentId != run.Id)
+                {
+                    return null;
+                }
+
                 var results = (await session.LoadManyAsync<WorkflowChildTerminalDocument>(cancellationToken,
-                    wait.Members.Select(m => m.CallId))).ToDictionary(o => o.Id);
+                    wait.Members.Select(static m => m.CallId))).ToDictionary(static o => o.Id);
                 var children = ImmutableArray.CreateBuilder<WorkflowChildStatus>(wait.Members.Length);
                 foreach (var member in wait.Members)
                 {
@@ -50,8 +58,6 @@ public sealed partial class WorkflowHistoryReader
             }
         }
 
-        await using var conn = documents.Storage.Database.CreateConnection();
-        await conn.OpenAsync(cancellationToken);
         return await EmbeddedWorkflowKernelStore.TryReadKernelChildSelectionAsync(
             conn,
             documents.Options.DatabaseSchemaName,

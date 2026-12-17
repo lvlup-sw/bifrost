@@ -876,17 +876,17 @@ internal static partial class EmbeddedWorkflowKernelStore
             modes = Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
         }
 
-        if (!string.IsNullOrWhiteSpace(serviceSchema) && IsSafeSqlIdentifier(serviceSchema))
+        if (!string.IsNullOrWhiteSpace(serviceSchema))
         {
             await using var docTableCmd = new NpgsqlCommand(
-                "SELECT to_regclass($1) IS NOT NULL",
+                "SELECT to_regclass('bifrost_server.workflow_delivery_receipt') IS NOT NULL",
                 conn);
-            docTableCmd.Parameters.AddWithValue($"{serviceSchema}.mt_doc_workflowdeliverydocument");
             if (await docTableCmd.ExecuteScalarAsync(cancellationToken) is true)
             {
                 await using var hasDocCmd = new NpgsqlCommand(
-                    $"SELECT EXISTS (SELECT 1 FROM {serviceSchema}.mt_doc_workflowdeliverydocument LIMIT 1)",
+                    "SELECT EXISTS (SELECT 1 FROM bifrost_server.workflow_delivery_receipt WHERE service_schema = $1 LIMIT 1)",
                     conn);
+                hasDocCmd.Parameters.AddWithValue(serviceSchema);
                 if (await hasDocCmd.ExecuteScalarAsync(cancellationToken) is true)
                 {
                     modes |= 8;

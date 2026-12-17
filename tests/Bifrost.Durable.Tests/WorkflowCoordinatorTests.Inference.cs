@@ -2,8 +2,6 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
-using Marten;
-
 using Bifrost.Agents.Workers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;

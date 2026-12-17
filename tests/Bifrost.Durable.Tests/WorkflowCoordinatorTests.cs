@@ -5,8 +5,6 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -567,7 +565,7 @@ public sealed partial class WorkflowCoordinatorTests
             await command.ExecuteNonQueryAsync();
         }
 
-        public IDocumentStore Documents => host.Services.GetRequiredService<IDocumentStore>();
+        public DurableRecordStore Documents => host.Services.GetRequiredService<DurableRecordStore>();
 
         public IServiceProvider Services => host.Services;
 
@@ -724,7 +722,7 @@ public sealed partial class WorkflowCoordinatorTests
             IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null, string? physicalPool = null, WorkflowWorkClass? workClass = null, IRemoteTenantCountAccess? countAccess = null, RemoteJobInput? typedInput = null, bool operatorParity = false,
             Action<IServiceCollection>? configureProducer = null, string? providerSchema = null,
             Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null,
-            Action<WolverineOptions>? configureHost = null, Action<StoreOptions>? configureDocuments = null, string? connectionString = null,
+            Action<WolverineOptions>? configureHost = null, Action<DurableRecordStore>? configureDocuments = null, string? connectionString = null,
             string? coordinatorArtifact = null, WorkflowActivation? retained = null,
             Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customBindings = null,
             bool productionFastPath = false, Func<int, JobAttemptContext, CancellationToken, ValueTask<int>>? inProcessWorker = null,
@@ -934,12 +932,10 @@ public sealed partial class WorkflowCoordinatorTests
                 }
                 else
                 {
-                    options.UseBifrostWorkflowPostgresql(connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
-                        store =>
-                        {
-                            DurableWorkflowDocuments.Configure(store);
-                            configureDocuments?.Invoke(store);
-                        });
+                    options.UseBifrostWorkflowPostgresql(
+                        connection,
+                        new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
+                        configureDocuments);
                     if (compiled.Coordinator.Header.RoleSchemaVersion == 2)
                     {
                         options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Coordinator)));

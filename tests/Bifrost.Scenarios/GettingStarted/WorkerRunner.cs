@@ -2,13 +2,13 @@
 // conformance kit. src/Bifrost.WorkerRunner.Hosting/README.md, src/Bifrost.WorkerRunner.Docker/README.md and
 // src/Bifrost.WorkerRunner.Testing/README.md quote the snippets below.
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Durable.Workflow.Supervisor.Runner;
 using Bifrost.WorkerRunner.Docker;
 using Bifrost.WorkerRunner.Hosting;
 using Bifrost.WorkerRunner.Testing;
-using Marten;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -25,7 +25,7 @@ internal static class WorkerRunnerHost
         builder.Services.AddSingleton<IWorkerIsolationDeployments>(deployments);
         builder.Services.AddScoped(services => new TrustedWorkerRunner(
             workloadDataSource,
-            services.GetRequiredService<IDocumentStore>(),
+            services.GetRequiredService<DurableRecordStore>(),
             services.GetRequiredService<PostgresAllocator>(),
             runnerDataSource,
             services.GetRequiredService<IWorkerIsolationDeployments>(),

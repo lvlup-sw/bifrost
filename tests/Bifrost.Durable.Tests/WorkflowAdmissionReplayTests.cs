@@ -9,7 +9,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 

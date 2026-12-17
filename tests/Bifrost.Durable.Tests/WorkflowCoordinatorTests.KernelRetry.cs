@@ -17,7 +17,6 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -484,7 +483,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(settledKernelTxSnap.Revision).IsEqualTo(3);
             await Assert.That(settledKernelTxState).IsEqualTo(kernelSucceeded!.State);
 
-            var store = host.Services.GetRequiredService<IDocumentStore>();
+            var store = host.Services.GetRequiredService<DurableRecordStore>();
             await using (var verifyQuery = store.QuerySession())
             {
                 int supervisorLaunches = await SqlSupervisorAndBatchStore.CountAllLaunchesAsync(store, ct);
@@ -534,7 +533,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await postCommit.AfterCommitAsync();
             }
 
-            var fallbackStore = fallbackHost.Services.GetRequiredService<IDocumentStore>();
+            var fallbackStore = fallbackHost.Services.GetRequiredService<DurableRecordStore>();
             WorkflowRunDocument? settledTxDoc = null;
             var docKey = WorkflowRunDocument.Key(txRunIdentity);
             while (settledTxDoc?.TerminalOutcome is null)
@@ -1338,7 +1337,7 @@ public sealed partial class WorkflowCoordinatorTests
         bool useWorkflowKernel,
         CancellationToken ct)
     {
-        var store = host.Services.GetRequiredService<IDocumentStore>();
+        var store = host.Services.GetRequiredService<DurableRecordStore>();
         int martenDocs = 0;
         await using (var query = store.QuerySession())
         {
@@ -1661,7 +1660,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             int martenRunDocs = 0;
             int martenVisitDocs = 0;
-            var docStore = host.Services.GetRequiredService<IDocumentStore>();
+            var docStore = host.Services.GetRequiredService<DurableRecordStore>();
             await using (var query = docStore.QuerySession())
             {
                 martenRunDocs = await query.Query<WorkflowRunDocument>().CountAsync(ct);
@@ -1795,22 +1794,18 @@ public sealed partial class WorkflowCoordinatorTests
                     + (SELECT count(*)::integer FROM bifrost_server.workflow_queue WHERE pool = $1)) = 0
                  AND (SELECT count(*)::integer FROM bifrost_server.workflow_run WHERE service_schema = $2 AND status = 'Succeeded') = $3
               """
-            : $"""
+            : """
                /* bench_settled_probe */
                SELECT (COALESCE((SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1), 0)
                      + (SELECT count(*)::integer FROM bifrost_allocation.open_work WHERE pool = $1)) = 0
-                  AND (SELECT count(*)::integer FROM {docSchema}.mt_doc_workflowrundocument) = $2
+                  AND (SELECT count(*)::integer FROM bifrost_allocation.coordinator_record WHERE service_schema = $2 AND record_kind = 'run') = $3
                """;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
             await using var cmd = new NpgsqlCommand(probeSql, probeConn);
             cmd.Parameters.AddWithValue(pool);
-            if (useWorkflowKernel)
-            {
-                cmd.Parameters.AddWithValue(docSchema);
-            }
-
+            cmd.Parameters.AddWithValue(docSchema);
             cmd.Parameters.AddWithValue(expectedTotalSettled);
             if (await cmd.ExecuteScalarAsync(ct) is true)
             {
