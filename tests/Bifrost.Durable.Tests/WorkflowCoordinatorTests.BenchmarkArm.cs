@@ -22,7 +22,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     // Only the candidate defines this hook. The same fixture compiles on the archived control.
     static partial void ConfigureCapture(NpgsqlDataSource source, ref IDisposable? lifetime,
-        ref Func<CancellationToken, Task>? install, ref Func<Guid, DateTimeOffset, CancellationToken, Task>? capture);
+        ref Func<CancellationToken, Task>? install, ref Func<PostgresAllocator, NpgsqlTransaction, AllocationLease, Guid, DateTimeOffset, CancellationToken, Task>? capture);
 
     [Test]
     [RequiresArm]
@@ -52,7 +52,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         IDisposable? lifetime = null;
         Func<CancellationToken, Task>? install = null;
-        Func<Guid, DateTimeOffset, CancellationToken, Task>? capture = null;
+        Func<PostgresAllocator, NpgsqlTransaction, AllocationLease, Guid, DateTimeOffset, CancellationToken, Task>? capture = null;
         if (Environment.GetEnvironmentVariable("BIFROST_ARM_DIAGNOSTICS") == "1")
         {
             ConfigureCapture(source, ref lifetime, ref install, ref capture);
@@ -78,6 +78,7 @@ public sealed partial class WorkflowCoordinatorTests
         await app.StartAsync(token);
         for (int i = 0; i < 100; i++) await DispatchAsync();
         await File.WriteAllTextAsync(root + ".url", app.Urls.Single(), token);
+        int expected = 100;
         for (int i = 0; i < 6; i++)
         {
             string prefix = root + "-" + i;
@@ -90,9 +91,17 @@ public sealed partial class WorkflowCoordinatorTests
                 completed++;
             }
             while (!File.Exists(prefix + ".stop"));
+            var seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
+            expected += completed;
+            if (capture is not null)
+            {
+                await using var check = source.CreateCommand("SELECT count(*) FROM bifrost_diagnostics.receipt WHERE kind='duration' AND tenant='bench'");
+                await Assert.That((long)(await check.ExecuteScalarAsync(token))!).IsEqualTo((long)expected);
+            }
+
             await File.WriteAllTextAsync(prefix + ".dispatch", JsonSerializer.Serialize(new
             {
-                captured = capture is not null, completed, seconds = Stopwatch.GetElapsedTime(start).TotalSeconds,
+                captured = capture is not null, completed, seconds,
             }), token);
         }
 
@@ -105,10 +114,15 @@ public sealed partial class WorkflowCoordinatorTests
             await allocator.RecordIntentAsync(tx, request, token);
             var admitted = await allocator.AdmitAsync(tx, request, new() { Pool = 8, PerTenant = 8 }, token);
             var lease = (await allocator.ClaimAsync(tx, "bench", admitted.Receipt!.WorkId, TimeSpan.FromMinutes(1), token))!;
+            if (capture is not null)
+            {
+                await capture(allocator, tx, lease, id, startedAt, token);
+                return;
+            }
+
             var outcome = await allocator.CompleteAsync(tx, "bench", lease.WorkId, lease.LeaseId, new(AllocationOutcomeKind.Succeeded, "{}"), token);
             if (outcome.Status != OutcomeStatus.Applied) throw new InvalidOperationException("Unexpected allocation disposition.");
             await tx.CommitAsync(token);
-            if (capture is not null) await capture(id, startedAt, token);
         }
     }
 }

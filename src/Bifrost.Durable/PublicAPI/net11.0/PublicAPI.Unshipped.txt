@@ -447,3 +447,4 @@ Bifrost.Durable.Workflow.TaskLogIdentity.TaskLogIdentity(System.Guid RunId, Syst
 Bifrost.Durable.Workflow.Supervisor.WorkerLogPolicy
 Bifrost.Durable.Workflow.Supervisor.WorkerLogPolicy.WorkerLogPolicy() -> void
 Bifrost.Durable.Workflow.Supervisor.WorkerLogPolicy.WorkerLogPolicy(System.Func<string!, string!, bool>! authorize, System.Action<System.Guid, string!, string!, bool>! protectedSink) -> void
+Bifrost.Durable.Allocation.PostgresAllocator.CompleteAndCommitWithDurationAsync(Npgsql.NpgsqlTransaction! transaction, string! tenant, Bifrost.Durable.Allocation.AllocationLease! lease, Bifrost.Durable.Allocation.AllocationOutcome! outcome, Bifrost.Durable.Workflow.ExecutionDiagnostics! diagnostics, System.Guid runId, System.DateTimeOffset startedAt, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Allocation.OutcomeResult>!

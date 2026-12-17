@@ -9,6 +9,10 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### P2 recovery and diagnostics
+
+- Standalone jobs can commit logical duration receipts with their outcomes through `PostgresAllocator.CompleteAndCommitWithDurationAsync`.
+
 ### Durable workload controls
 
 - Meter individual supplier calls with the [operation overload of `RunAsync`](docs/src/content/docs/guide/dispatch-policy.md#limit-each-supplier-request). Completed steps replay from their memo. An uncertain send holds its permit for review.

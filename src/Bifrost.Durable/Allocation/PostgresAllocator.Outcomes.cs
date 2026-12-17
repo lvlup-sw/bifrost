@@ -81,7 +81,7 @@ public sealed partial class PostgresAllocator
           AND pool = $5 AND operation_key = $6 AND work_id IS NOT NULL AND pruned_at IS NULL
         """;
 
-    private const string WriteOutcomeSql = """
+    private const string OutcomeChangesSql = """
         WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now), revised AS MATERIALIZED (
             UPDATE bifrost_allocation.intent i
             SET external_recheck_at = NULL, outcome_kind = $3, revision = revision + 1, lease_id = NULL, lease_expires_at = NULL,
@@ -133,12 +133,23 @@ public sealed partial class PostgresAllocator
             ) a
             WHERE a.lease_fingerprint = sha256(uuid_send(w.lease_id))
         )
+        """;
+
+    private const string WriteOutcomeSql = OutcomeChangesSql + "\nSELECT revised.revision," + OutcomeColumnsSql + " FROM revised";
+    private const string TimedOutcomeSql = OutcomeChangesSql + """
+        , measured AS (
+            INSERT INTO bifrost_diagnostics.receipt(tenant,kind,id,elapsed)
+            SELECT tenant,'duration',$15,greatest(now-$16,interval '0') FROM revised
+            ON CONFLICT DO NOTHING RETURNING elapsed
+        )
         SELECT revised.revision,
+        """ + OutcomeColumnsSql + ", (SELECT elapsed FROM measured) FROM revised";
+
+    private const string OutcomeColumnsSql = """
                $3::smallint AS outcome_kind,
                CASE WHEN $3 = 1 THEN coalesce(NULLIF($4, ''), '{}') ELSE NULLIF($4, '') END AS result_reference,
                NULLIF($5, '') AS reason,
                revised.now AS recorded_at
-        FROM revised
         """;
 
     private const string ReplayOutcomeSql = """
@@ -240,6 +251,40 @@ public sealed partial class PostgresAllocator
 
         ValidateCompleteInputs(leaseId, outcome);
         return this.WriteOutcomeAsync(transaction, tenant, workId, leaseId, outcome, null, cancellationToken);
+    }
+
+    /// <summary>Completes a standalone terminal job and commits its transaction with a logical duration receipt.</summary>
+    /// <remarks>Install diagnostics on the same database. Only Applied commits. Dispose the transaction on all other
+    /// results. Use the same tenant, run ID and original start time across retries. Publish only after commit.</remarks>
+    public async Task<OutcomeResult> CompleteAndCommitWithDurationAsync(
+        NpgsqlTransaction transaction, string tenant, AllocationLease lease, AllocationOutcome outcome,
+        Workflow.ExecutionDiagnostics diagnostics, Guid runId, DateTimeOffset startedAt, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(lease);
+        ArgumentNullException.ThrowIfNull(outcome);
+        ArgumentNullException.ThrowIfNull(diagnostics);
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentOutOfRangeException.ThrowIfEqual(runId, Guid.Empty);
+        ValidateCompleteInputs(lease.LeaseId, outcome);
+        if (outcome.Kind == AllocationOutcomeKind.ReviewRequired)
+            throw new ArgumentException("A review hold is not terminal.", nameof(outcome));
+        if (await LockWorkScopeAsync(transaction, tenant, lease.WorkId, cancellationToken) is not { } scope)
+            return new(OutcomeStatus.UnknownWork);
+        var timing = new LogicalTiming(runId, startedAt);
+        var result = await this.WriteScopedOutcomeAsync(transaction, tenant, lease.WorkId, scope, lease.LeaseId,
+            outcome, null, cancellationToken, timing: timing);
+        if (result.Status == OutcomeStatus.Applied)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            if (timing.Elapsed is { } elapsed) diagnostics.PublishDuration(elapsed);
+        }
+
+        return result;
+    }
+
+    private sealed record LogicalTiming(Guid Id, DateTimeOffset Start)
+    {
+        internal TimeSpan? Elapsed { get; set; }
     }
 
     internal Task<OutcomeResult> CompleteLockedScopeAsync(
@@ -465,11 +510,11 @@ public sealed partial class PostgresAllocator
         CancellationToken cancellationToken,
         bool stop = false,
         UnstartedProof replaceUnstarted = UnstartedProof.None,
-        Guid? repeatReview = null)
+        Guid? repeatReview = null, LogicalTiming? timing = null)
     {
         var decisionId = decision?.DecisionId ?? Guid.Empty;
         AllocationOutcomeReceipt? applied = null;
-        await using (var write = Command(transaction, WriteOutcomeSql))
+        await using (var write = Command(transaction, timing is null ? WriteOutcomeSql : TimedOutcomeSql))
         {
             AddTextParam(write, tenant);
             AddGuidParam(write, workId);
@@ -485,11 +530,17 @@ public sealed partial class PostgresAllocator
             AddBoolParam(write, stop);
             AddShortParam(write, (short)replaceUnstarted);
             AddGuidParam(write, repeatReview ?? Guid.Empty);
+            if (timing is not null)
+            {
+                AddGuidParam(write, timing.Id);
+                AddTimestampParam(write, timing.Start.ToUniversalTime());
+            }
 
             await using var reader = await write.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
                 applied = ReadOutcome(reader);
+                if (timing is not null && !await reader.IsDBNullAsync(5, cancellationToken)) timing.Elapsed = reader.GetTimeSpan(5);
             }
         }
 

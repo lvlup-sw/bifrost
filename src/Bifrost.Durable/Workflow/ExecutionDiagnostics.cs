@@ -87,6 +87,11 @@ public sealed class ExecutionDiagnostics : IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(completedAt, startedAt);
         var elapsed = completedAt - startedAt;
         if (!await this.FirstAsync(tenant, "duration", runId, elapsed, cancellationToken)) return;
+        this.PublishDuration(elapsed);
+    }
+
+    internal void PublishDuration(TimeSpan elapsed)
+    {
         try
         {
             this.duration.Record(elapsed.TotalSeconds);

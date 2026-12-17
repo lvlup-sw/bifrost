@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Npgsql;
 using TUnit.Core;
@@ -11,15 +12,17 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     static partial void ConfigureCapture(NpgsqlDataSource source, ref IDisposable? lifetime,
-        ref Func<CancellationToken, Task>? install, ref Func<Guid, DateTimeOffset, CancellationToken, Task>? capture)
+        ref Func<CancellationToken, Task>? install, ref Func<PostgresAllocator, NpgsqlTransaction, AllocationLease, Guid, DateTimeOffset, CancellationToken, Task>? capture)
     {
         var diagnostics = new ExecutionDiagnostics(source, ["bench"], _ => { });
         lifetime = diagnostics;
         install = diagnostics.InstallAsync;
-        capture = (id, startedAt, token) =>
+        capture = async (allocator, tx, lease, id, startedAt, token) =>
         {
             diagnostics.RecordStart("bench");
-            return diagnostics.ReportDurationAsync("bench", id, startedAt, DateTimeOffset.UtcNow, token);
+            var result = await allocator.CompleteAndCommitWithDurationAsync(tx, "bench", lease,
+                new(AllocationOutcomeKind.Succeeded, "{}"), diagnostics, id, startedAt, token);
+            if (result.Status != OutcomeStatus.Applied) throw new InvalidOperationException("Unexpected allocation disposition.");
         };
     }
 
