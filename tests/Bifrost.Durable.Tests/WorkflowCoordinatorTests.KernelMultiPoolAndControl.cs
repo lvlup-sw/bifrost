@@ -22,7 +22,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using Wolverine;
 
-#pragma warning disable BF113
+#pragma warning disable BF113 // Test workflows intentionally exercise multi-pool and zero-dispatch kernel topologies.
 
 namespace Bifrost.Durable.Tests;
 
@@ -239,6 +239,8 @@ internal sealed class ImperativeZeroDispatchWorkflow : IWorkflow<KernelMultiPool
         return workflow.Finish("zero-dispatch-settled", state);
     }
 }
+
+#pragma warning restore BF113
 
 /// <summary>
 /// Differential parity and slot-accounting suite for v4.2.0 Layer 2 (#593): cross-pool kernel handoffs

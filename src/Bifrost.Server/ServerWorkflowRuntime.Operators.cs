@@ -257,6 +257,7 @@ public sealed partial class ServerWorkflowRuntime
             !string.IsNullOrWhiteSpace(nextNode) &&
             TryParseStoredSleepTicket(rawSleepStagedJson, out resumedSleepCursorId, out resumedSleepWakeAt);
 
+        DateTimeOffset? resumedWaitTimeoutAt = null;
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
@@ -334,6 +335,100 @@ public sealed partial class ServerWorkflowRuntime
                     resumedSleepWakeAt,
                     cancellationToken);
             }
+            else if (nextStatus == ServerWorkflowRunStatus.Waiting && !string.IsNullOrWhiteSpace(nextNode))
+            {
+                await using var rebindApprovalCmd = new NpgsqlCommand(
+                    """
+                    WITH rebound AS (
+                        UPDATE bifrost_server.workflow_approval
+                        SET generation = $7,
+                            revision = $8
+                        WHERE tenant = $1
+                          AND workflow_name = $2
+                          AND workflow_version = $3
+                          AND scope = $4
+                          AND generation = $5
+                          AND node_key = $6
+                          AND status = 'Pending'
+                        RETURNING approval_id, timeout_at
+                    ),
+                    requeued AS (
+                        INSERT INTO bifrost_server.workflow_queue
+                            (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+                        SELECT $9, $1, $2, $3, $4, r.approval_id, clock_timestamp(), r.timeout_at, 4
+                        FROM rebound AS r
+                        WHERE r.timeout_at IS NOT NULL
+                        ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
+                        SET pool = EXCLUDED.pool,
+                            invocation_id = EXCLUDED.invocation_id,
+                            queued_at = EXCLUDED.queued_at,
+                            not_before = EXCLUDED.not_before,
+                            queue_kind = 4
+                    )
+                    SELECT timeout_at FROM rebound LIMIT 1
+                    """,
+                    conn,
+                    tx);
+                rebindApprovalCmd.Parameters.AddWithValue(tenant);
+                rebindApprovalCmd.Parameters.AddWithValue(workflowName);
+                rebindApprovalCmd.Parameters.AddWithValue(workflowVersion);
+                rebindApprovalCmd.Parameters.AddWithValue(scope);
+                rebindApprovalCmd.Parameters.AddWithValue(current.Generation);
+                rebindApprovalCmd.Parameters.AddWithValue(nextNode);
+                rebindApprovalCmd.Parameters.AddWithValue(newGeneration);
+                rebindApprovalCmd.Parameters.AddWithValue(newRevision);
+                rebindApprovalCmd.Parameters.AddWithValue(this.options.DefaultPool);
+                if (await rebindApprovalCmd.ExecuteScalarAsync(cancellationToken) is DateTimeOffset appDue)
+                {
+                    resumedWaitTimeoutAt = appDue;
+                }
+
+                await using var rebindSignalCmd = new NpgsqlCommand(
+                    """
+                    WITH rebound AS (
+                        UPDATE bifrost_server.workflow_signal_cursor
+                        SET generation = $7,
+                            revision = $8
+                        WHERE tenant = $1
+                          AND workflow_name = $2
+                          AND workflow_version = $3
+                          AND scope = $4
+                          AND generation = $5
+                          AND node_key = $6
+                          AND status = 'Pending'
+                        RETURNING cursor_id, timeout_at
+                    ),
+                    requeued AS (
+                        INSERT INTO bifrost_server.workflow_queue
+                            (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+                        SELECT $9, $1, $2, $3, $4, r.cursor_id, clock_timestamp(), r.timeout_at, 5
+                        FROM rebound AS r
+                        WHERE r.timeout_at IS NOT NULL
+                        ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
+                        SET pool = EXCLUDED.pool,
+                            invocation_id = EXCLUDED.invocation_id,
+                            queued_at = EXCLUDED.queued_at,
+                            not_before = EXCLUDED.not_before,
+                            queue_kind = 5
+                    )
+                    SELECT timeout_at FROM rebound LIMIT 1
+                    """,
+                    conn,
+                    tx);
+                rebindSignalCmd.Parameters.AddWithValue(tenant);
+                rebindSignalCmd.Parameters.AddWithValue(workflowName);
+                rebindSignalCmd.Parameters.AddWithValue(workflowVersion);
+                rebindSignalCmd.Parameters.AddWithValue(scope);
+                rebindSignalCmd.Parameters.AddWithValue(current.Generation);
+                rebindSignalCmd.Parameters.AddWithValue(nextNode);
+                rebindSignalCmd.Parameters.AddWithValue(newGeneration);
+                rebindSignalCmd.Parameters.AddWithValue(newRevision);
+                rebindSignalCmd.Parameters.AddWithValue(this.options.DefaultPool);
+                if (await rebindSignalCmd.ExecuteScalarAsync(cancellationToken) is DateTimeOffset sigDue)
+                {
+                    resumedWaitTimeoutAt = sigDue;
+                }
+            }
 
             await RecordOperatorEventAsync(
                 tx,
@@ -380,6 +475,12 @@ public sealed partial class ServerWorkflowRuntime
         }
         else if (nextStatus == ServerWorkflowRunStatus.Waiting)
         {
+            if (resumedWaitTimeoutAt is { } waitDue)
+            {
+                this.kernel.RecordTimedWaitParked();
+                this.ArmLocalWakeTimer(waitDue, notifyPeers: true);
+            }
+
             return await this.DrainBufferedSignalsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken)
                 ?? (await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken))!;
         }

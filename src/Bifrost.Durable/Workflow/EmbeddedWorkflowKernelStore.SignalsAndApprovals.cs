@@ -37,7 +37,8 @@ internal static partial class EmbeddedWorkflowKernelStore
     internal sealed class KernelEmissionContext(
         DurableTerminalMessages? terminalMessages,
         bool recordHistory = false,
-        Func<string, ValueTask>? observeWrite = null)
+        Func<string, ValueTask>? observeWrite = null,
+        Action<Exception>? reportFlushFailure = null)
     {
         internal DurableTerminalMessages? TerminalMessages { get; } = terminalMessages;
 
@@ -50,7 +51,11 @@ internal static partial class EmbeddedWorkflowKernelStore
         internal static KernelEmissionContext Create(
             WorkflowTransactions transactions,
             Func<string, ValueTask>? observeWrite = null) =>
-            new(transactions.TerminalMessages, transactions.RecordHistoryEnabled, observeWrite);
+            new(
+                transactions.TerminalMessages,
+                transactions.RecordHistoryEnabled,
+                observeWrite,
+                ex => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, ex));
 
         internal async Task FlushAllAsync()
         {
@@ -60,8 +65,9 @@ internal static partial class EmbeddedWorkflowKernelStore
                 {
                     await this.FlushHandles[i].FlushAsync();
                 }
-                catch
+                catch (Exception ex)
                 {
+                    reportFlushFailure?.Invoke(ex);
                 }
             }
         }
@@ -354,7 +360,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         DateTimeOffset nowUtc,
         CancellationToken cancellationToken,
         KernelEmissionContext? emissionContext = null,
-        int settledAttempt = 0)
+        int settledAttempt = 0,
+        bool allowFromSucceededRollback = false)
     {
         var current = initialTransition;
         var consumedSignalCursors = new List<Guid>();
@@ -415,6 +422,26 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
 
             consumedSignalCursors.Add(sigCursorId);
+            if (emissionContext?.RecordHistory == true)
+            {
+                Guid runId = WorkflowRunDocument.Key(current.RunIdentity);
+                await AppendKernelHistoryInTxAsync(
+                    conn,
+                    tx,
+                    serviceSchema,
+                    runId,
+                    tenant,
+                    run.Scope,
+                    run.Generation,
+                    "SignalConsumed",
+                    current.NextNode,
+                    recordedAt,
+                    sigCursorId,
+                    attempt: null,
+                    detail: current.SignalName,
+                    cancellationToken);
+            }
+
             using var payloadDoc = JsonDocument.Parse(payloadText ?? "null");
             var nextAfterBuffered = DurableCoordinator.PlanEmbeddedKernelSignalConsumed(
                 activations,
@@ -576,7 +603,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                   AND wr.scope = $4
                   AND wr.generation = $5
                   AND wr.revision = $6
-                  AND wr.status IN ('Running', 'Waiting')
+                  AND (wr.status IN ('Running', 'Waiting') OR ($15 AND wr.status = 'Succeeded'))
                   AND EXISTS (
                       SELECT 1
                       FROM bifrost_allocation.generation AS g
@@ -612,6 +639,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             updateCmd.Parameters.AddWithValue(current.LoopsJson);
             updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = retainedWorkId is { } rw ? rw : DBNull.Value });
             updateCmd.Parameters.AddWithValue(retainedAttempt);
+            updateCmd.Parameters.AddWithValue(allowFromSucceededRollback);
             int updatedCount = Convert.ToInt32(await updateCmd.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
             if (updatedCount == 0)
             {
@@ -822,14 +850,16 @@ internal static partial class EmbeddedWorkflowKernelStore
                 : CallerTransactionCommit.None;
             return (result, commit);
         }
-        catch (Exception) when (transaction.Connection is not null)
+        catch (Exception primary) when (transaction.Connection is not null)
         {
             try
             {
                 await transaction.RollbackAsync(signalSavepoint, CancellationToken.None);
+                await transaction.ReleaseAsync(signalSavepoint, CancellationToken.None);
             }
-            catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException)
+            catch (Exception cleanup) when (cleanup is NpgsqlException or InvalidOperationException)
             {
+                throw new AggregateException(primary, cleanup);
             }
 
             throw;
@@ -1393,10 +1423,13 @@ internal static partial class EmbeddedWorkflowKernelStore
         await using (var existsCmd = new NpgsqlCommand(
             """
             SELECT EXISTS (
-                SELECT 1 FROM bifrost_server.workflow_approval WHERE approval_id = $1
-            ) OR EXISTS (
-                SELECT 1 FROM bifrost_server.workflow_run
-                WHERE tenant = $2 AND workflow_name = $3 AND workflow_version = $4 AND scope = $5
+                SELECT 1
+                FROM bifrost_server.workflow_approval
+                WHERE approval_id = $1
+                  AND tenant = $2
+                  AND workflow_name = $3
+                  AND workflow_version = $4
+                  AND scope = $5
             )
             """,
             conn))
@@ -1473,6 +1506,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             await using var reader = await decCmd.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
             {
+                await reader.CloseAsync();
                 await tx.RollbackAsync(cancellationToken);
                 return new DurableApprovalResult(null);
             }
@@ -1513,7 +1547,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             return new DurableApprovalResult(null);
         }
 
-        if (statusCode == 2)
+        if (statusCode == 2 && stateText is null)
         {
             var savedDoc = BuildApprovalDocument(
                 cursorId,

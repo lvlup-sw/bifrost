@@ -77,15 +77,15 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
         {
             ActivationId = kernelRun.ActivationId,
         };
-        var explicitHistory = await EmbeddedWorkflowKernelStore.ReadKernelHistoryEntriesAsync(
-            conn,
-            tx,
-            runId,
-            after,
-            limit + 1,
-            cancellationToken);
-        if (explicitHistory.Count > 0)
+        if (await EmbeddedWorkflowKernelStore.HasKernelHistoryEntriesAsync(conn, tx, runId, cancellationToken))
         {
+            var explicitHistory = await EmbeddedWorkflowKernelStore.ReadKernelHistoryEntriesAsync(
+                conn,
+                tx,
+                runId,
+                after,
+                limit + 1,
+                cancellationToken);
             return new(runIdentity, kernelRun.CurrentNode, explicitHistory.Take(limit).ToArray(), explicitHistory.Count > limit);
         }
 
@@ -284,7 +284,11 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
 
             string kind = row.NodeKey is not null
                 ? "StepDispatched"
-                : KernelTerminalUpdateKind(classified, kernelRow.Status);
+                : row.TerminalStatus is { Length: > 0 } recordedTerminal
+                    ? KernelTerminalUpdateKind(null, recordedTerminal)
+                    : row.Revision < kernelRow.Revision
+                        ? "WorkflowSucceeded"
+                        : KernelTerminalUpdateKind(classified, kernelRow.Status);
             string node = row.NodeKey ?? kernelRow.WorkflowName;
             updates[i] = new(new(id, row.Revision), kind, node, row.RecordedAt);
         }
@@ -292,7 +296,7 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
         return (updates, terminal, rows.Count > anchor + limit);
     }
 
-    private static string KernelTerminalUpdateKind(WorkflowRunStatus classified, string rawStatus)
+    private static string KernelTerminalUpdateKind(WorkflowRunStatus? classified, string rawStatus)
     {
         if (classified is WorkflowRunStatus.Terminal terminal)
         {

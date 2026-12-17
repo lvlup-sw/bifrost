@@ -95,6 +95,7 @@ internal sealed class StandaloneAndSupervisedVisits : Microsoft.EntityFrameworkC
                 queue_name text COLLATE "C" NOT NULL,
                 message_kind text COLLATE "C" NOT NULL,
                 payload jsonb NOT NULL,
+                headers jsonb NULL,
                 not_before timestamp with time zone NOT NULL DEFAULT clock_timestamp(),
                 attempts integer NOT NULL DEFAULT 0,
                 lease_until timestamp with time zone NULL,

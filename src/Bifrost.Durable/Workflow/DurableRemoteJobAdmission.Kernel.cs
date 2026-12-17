@@ -100,7 +100,7 @@ internal sealed partial class DurableRemoteJobAdmission
             kernelWork = kernelWork with { Pool = resolvedPool };
         }
 
-        if (kernelWork.NextStepNode is { } nextStepNode)
+        if (kernelWork.NextStepNode is { } nextStepNode && !kernelWork.ExplicitStepOutcome)
         {
             kernelWork = kernelWork with
             {
@@ -176,10 +176,17 @@ internal sealed partial class DurableRemoteJobAdmission
         int maxConfiguredAttempts = Math.Max(1, found.Intent.AuthoredRetry?.MaxAttempts ?? 1);
         int rawAttempts = Math.Max(1, found.Work.Attempt + 1);
         int totalAttempts = maxConfiguredAttempts > 1 ? Math.Min(maxConfiguredAttempts, rawAttempts) : rawAttempts;
+        Dictionary<int, DateTimeOffset>? attemptTimestamps = totalAttempts > 1
+            ? await EmbeddedWorkflowKernelStore.ReadKernelAttemptTimestampsAsync(database, principal.TenantId, workId, cancellationToken)
+            : null;
         var allEntries = new List<AttemptHistoryEntry>(totalAttempts + 1);
         for (int attemptNumber = 1; attemptNumber <= totalAttempts; attemptNumber++)
         {
-            DateTimeOffset recordedAt = attemptNumber == 1 ? found.Work.AdmittedAt : found.Work.RunRow.UpdatedAt;
+            DateTimeOffset recordedAt = attemptTimestamps is not null && attemptTimestamps.TryGetValue(attemptNumber, out var persistedAt)
+                ? persistedAt
+                : attemptNumber == 1
+                    ? found.Work.AdmittedAt
+                    : found.Work.RunRow.UpdatedAt;
             allEntries.Add(new AttemptHistoryEntry(attemptNumber, attemptNumber, Kind: 1, recordedAt, OutcomeRevision: null));
         }
 
@@ -241,7 +248,7 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        if (found.Work.RunRow.StopDecisionId != decisionId ||
+        if ((found.Work.StopDecisionId ?? found.Work.RunRow.StopDecisionId) != decisionId ||
             found.Work.TerminalOutcome is not { } outcome ||
             found.Work.StopRecordedAt is not { } recordedAt)
         {
@@ -281,8 +288,8 @@ internal sealed partial class DurableRemoteJobAdmission
 
         var row = found.Work.RunRow;
         var intent = found.Intent;
-        string? queuedTargetPool = null;
-        DateTimeOffset? scheduledWakeAt = null;
+        EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome? appliedContinuation = null;
+        var emissionCtx = EmbeddedWorkflowKernelStore.KernelEmissionContext.Create(transactions);
         var result = await transactions.ExecuteScopedAsync(
             ExecutionTransaction.Outcome,
             intent.InvocationId,
@@ -290,7 +297,10 @@ internal sealed partial class DurableRemoteJobAdmission
             new RecoveryScope(row.Tenant, row.Scope),
             async (context, token) =>
             {
-                var (status, recordedAt, committedRev, savedActor, savedReason, qPool, wakeAt) = await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(
+                var stepEmission = EmbeddedWorkflowKernelStore.KernelEmissionContext.Create(
+                    transactions,
+                    tag => context.ObserveWriteAsync(tag, token));
+                var (status, recordedAt, committedRev, savedActor, savedReason, applied) = await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(
                     context.Transaction,
                     documents.Options.DatabaseSchemaName,
                     row.Tenant,
@@ -306,14 +316,15 @@ internal sealed partial class DurableRemoteJobAdmission
                     activations,
                     dispatchRoutes,
                     transactions.Clock.GetUtcNow(),
-                    token);
+                    token,
+                    stepEmission);
                 if (status != RemoteJobWorkStopStatus.Recorded)
                 {
                     return new RemoteJobWorkStop(status);
                 }
 
-                queuedTargetPool = qPool;
-                scheduledWakeAt = wakeAt;
+                appliedContinuation = applied;
+                emissionCtx.FlushHandles.AddRange(stepEmission.FlushHandles);
                 await context.ObserveWriteAsync("work-stop", token);
                 var receipt = Receipt(job, intent, new AllocationReceipt(intent.InvocationId, workId, found.Work.AdmittedAt));
                 return new RemoteJobWorkStop(
@@ -331,26 +342,21 @@ internal sealed partial class DurableRemoteJobAdmission
             },
             cancellationToken);
 
-        if (result.Status == RemoteJobWorkStopStatus.Recorded && transactions.EmbeddedKernel is { IsReady: true } kernelService)
+        if (result.Status == RemoteJobWorkStopStatus.Recorded)
         {
-            kernelService.CancelActiveLease(workId);
-            if (!string.IsNullOrEmpty(found.Work.Pool))
+            await emissionCtx.FlushAllAsync();
+            if (transactions.EmbeddedKernel is { IsReady: true } kernelService)
             {
-                kernelService.TriggerTimedPoolSweep(found.Work.Pool);
+                kernelService.CancelActiveLease(workId);
+                if (!string.IsNullOrEmpty(found.Work.Pool))
+                {
+                    kernelService.TriggerTimedPoolSweep(found.Work.Pool);
+                }
             }
 
-            if (queuedTargetPool is not null && kernelService.TryGetPoolKernel(queuedTargetPool, out var targetKernel))
+            if (appliedContinuation is { } contOutcome)
             {
-                if (scheduledWakeAt is { } dueWake)
-                {
-                    targetKernel.RecordTimedWaitParked();
-                    targetKernel.ArmLocalWakeTimer(dueWake, notifyPeers: true);
-                }
-                else
-                {
-                    targetKernel.RecordQueuedWaiterAdded();
-                    kernelService.TriggerTimedPoolSweep(queuedTargetPool);
-                }
+                EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, contOutcome);
             }
         }
 

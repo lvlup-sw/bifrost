@@ -73,6 +73,14 @@ internal sealed partial class DurableWebJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(DurableApprovalTimeout))]
 [JsonSerializable(typeof(DurableSleepWake))]
 [JsonSerializable(typeof(DurableSignalTimeout))]
+[JsonSerializable(typeof(WorkflowEffectTransfer))]
+[JsonSerializable(typeof(Dictionary<string, string?>), TypeInfoPropertyName = "DictionaryStringNullableString")]
+[JsonSerializable(typeof(WorkflowReconciliationDocument))]
+[JsonSerializable(typeof(InProcessLaunchOutputDocument))]
+[JsonSerializable(typeof(WorkflowSupervisorBudget))]
+[JsonSerializable(typeof(WorkflowDependencyBucket))]
+[JsonSerializable(typeof(WorkflowDependencyTransition))]
+[JsonSerializable(typeof(WorkflowEmissionReceipt))]
 internal sealed partial class DurableDefaultJsonContext : JsonSerializerContext;
 
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
@@ -121,7 +129,10 @@ internal sealed record EmbeddedKernelStagedDispatch(
     [property: JsonPropertyName("rr"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RollbackReason = null,
     [property: JsonPropertyName("rq"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? QuiescingForkId = null,
     [property: JsonPropertyName("rc"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RollbackCompleted = false,
-    [property: JsonPropertyName("ie"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? InheritedEffectId = null);
+    [property: JsonPropertyName("ie"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? InheritedEffectId = null,
+    [property: JsonPropertyName("et"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkflowEffectTransfer? EffectTransfer = null,
+    [property: JsonPropertyName("po"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PreviousStepOutcome = null,
+    [property: JsonPropertyName("ts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TerminalStatus = null);
 
 internal sealed record KernelChildMemberRecord(
     [property: JsonPropertyName("k")] string Key,

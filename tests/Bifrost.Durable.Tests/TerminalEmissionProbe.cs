@@ -87,7 +87,7 @@ internal static class TerminalEmissionProbe
         if (finished is null)
         {
             var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
-                null!,
+                dataSource: null,
                 context.Transaction.Connection!,
                 context.Transaction,
                 run.Tenant,

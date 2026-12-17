@@ -63,6 +63,8 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
     private readonly SemaphoreSlim wakeSignal = new(0, int.MaxValue);
     private CancellationTokenSource? workerCts;
     private Task? workerLoop;
+    private long lastHandledPurgeTicks;
+    private int disposed;
 
     /// <summary>Initializes a new instance of the <see cref="PostgresDurableMessageTransport"/> class.</summary>
     public PostgresDurableMessageTransport(
@@ -124,7 +126,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             transaction);
         cmd.Parameters.AddWithValue(this.serviceSchema);
         cmd.Parameters.AddWithValue(incoming.Id);
-        cmd.Parameters.AddWithValue(keepUntil);
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = keepUntil.ToUniversalTime() });
         object? inserted = await cmd.ExecuteScalarAsync(cancellationToken);
         if (inserted is null)
         {
@@ -141,6 +143,11 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
     /// <summary>Pulses the background drain loop immediately after a transaction commits.</summary>
     public void Pulse()
     {
+        if (Volatile.Read(ref this.disposed) != 0)
+        {
+            return;
+        }
+
         if (this.wakeSignal.CurrentCount == 0)
         {
             try
@@ -163,6 +170,8 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         {
             return 0;
         }
+
+        await this.MaybePurgeExpiredHandledMessagesAsync(cancellationToken);
 
         List<ClaimedInternalMessage>? claimed = null;
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
@@ -196,7 +205,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
                     lease_until = clock_timestamp() + interval '30 seconds'
                 FROM due
                 WHERE m.service_schema = $1 AND m.message_id = due.message_id
-                RETURNING m.message_id, m.queue_name, m.message_kind, m.payload::text, m.attempts
+                RETURNING m.message_id, m.queue_name, m.message_kind, m.payload::text, m.attempts, m.headers::text
                 """,
                 conn,
                 tx);
@@ -213,7 +222,8 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
                         reader.GetString(1),
                         reader.GetString(2),
                         reader.GetString(3),
-                        reader.GetInt32(4)));
+                        reader.GetInt32(4),
+                        await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetString(5)));
                 }
             }
 
@@ -229,12 +239,21 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         for (int i = 0; i < claimed.Count; i++)
         {
             var item = claimed[i];
+            if (i > 0 && !await this.TryRefreshClaimedLeaseAsync(item.MessageId, item.Attempts, cancellationToken))
+            {
+                continue;
+            }
+
+            IReadOnlyDictionary<string, string?>? parsedHeaders = string.IsNullOrWhiteSpace(item.HeadersJson)
+                ? null
+                : JsonSerializer.Deserialize(item.HeadersJson, DurableDefaultJsonContext.Default.DictionaryStringNullableString);
             byte[] utf8 = Encoding.UTF8.GetBytes(item.PayloadJson);
             var envelope = new DurableMessageEnvelope(
                 item.MessageId,
                 new Uri($"postgresql://bifrost/{item.QueueName}"),
                 utf8,
-                PersistedInInbox: true);
+                PersistedInInbox: true,
+                Headers: parsedHeaders);
             bool deleteFromQueue = false;
             try
             {
@@ -255,7 +274,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
 
             if (deleteFromQueue)
             {
-                await this.DeleteQueueMessageAsync(item.MessageId, CancellationToken.None);
+                await this.DeleteQueueMessageAsync(item.MessageId, item.Attempts, CancellationToken.None);
             }
         }
 
@@ -290,7 +309,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             {
                 await loop.WaitAsync(cancellationToken);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
             }
         }
@@ -299,6 +318,11 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
     /// <inheritdoc />
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref this.disposed, 1) != 0)
+        {
+            return;
+        }
+
         this.workerCts?.Cancel();
         this.workerCts?.Dispose();
         this.wakeSignal.Dispose();
@@ -350,7 +374,57 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             return;
         }
 
-        await this.customDispatcher!(null!, messageKind, payloadJson, envelope, cancellationToken);
+        await this.customDispatcher!(EmptyServiceProvider.Instance, messageKind, payloadJson, envelope, cancellationToken);
+    }
+
+    private async Task<bool> TryRefreshClaimedLeaseAsync(Guid messageId, int attempts, CancellationToken cancellationToken)
+    {
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            """
+            UPDATE bifrost_allocation.internal_message
+            SET lease_until = clock_timestamp() + interval '30 seconds'
+            WHERE service_schema = $1
+              AND message_id = $2
+              AND attempts = $3
+              AND lease_until > clock_timestamp()
+            RETURNING 1
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(this.serviceSchema);
+        cmd.Parameters.AddWithValue(messageId);
+        cmd.Parameters.AddWithValue(attempts);
+        return await cmd.ExecuteScalarAsync(cancellationToken) is not null;
+    }
+
+    private async Task MaybePurgeExpiredHandledMessagesAsync(CancellationToken cancellationToken)
+    {
+        long nowTicks = Environment.TickCount64;
+        long previous = Volatile.Read(ref this.lastHandledPurgeTicks);
+        if (previous != 0 && nowTicks - previous < 60_000)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref this.lastHandledPurgeTicks, nowTicks, previous) != previous)
+        {
+            return;
+        }
+
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var checkCmd = new NpgsqlCommand(
+            "SELECT to_regclass('bifrost_allocation.handled_message') IS NOT NULL",
+            conn);
+        if (await checkCmd.ExecuteScalarAsync(cancellationToken) is not true)
+        {
+            return;
+        }
+
+        await using var delCmd = new NpgsqlCommand(
+            "DELETE FROM bifrost_allocation.handled_message WHERE service_schema = $1 AND keep_until < clock_timestamp()",
+            conn);
+        delCmd.Parameters.AddWithValue(this.serviceSchema);
+        await delCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static Task DispatchBuiltInAsync(
@@ -387,14 +461,15 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             _ => throw new NotSupportedException($"Unsupported internal durable message kind '{messageKind}'."),
         };
 
-    private async Task DeleteQueueMessageAsync(Guid messageId, CancellationToken cancellationToken)
+    private async Task DeleteQueueMessageAsync(Guid messageId, int attempts, CancellationToken cancellationToken)
     {
         await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
-            "DELETE FROM bifrost_allocation.internal_message WHERE service_schema = $1 AND message_id = $2",
+            "DELETE FROM bifrost_allocation.internal_message WHERE service_schema = $1 AND message_id = $2 AND attempts = $3",
             conn);
         cmd.Parameters.AddWithValue(this.serviceSchema);
         cmd.Parameters.AddWithValue(messageId);
+        cmd.Parameters.AddWithValue(attempts);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -407,16 +482,19 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             UPDATE bifrost_allocation.internal_message
             SET lease_until = NULL,
                 not_before = clock_timestamp() + ($3::int * interval '1 millisecond')
-            WHERE service_schema = $1 AND message_id = $2
+            WHERE service_schema = $1
+              AND message_id = $2
+              AND attempts = $4
             """,
             conn);
         cmd.Parameters.AddWithValue(this.serviceSchema);
         cmd.Parameters.AddWithValue(messageId);
         cmd.Parameters.AddWithValue(backoffMs);
+        cmd.Parameters.AddWithValue(attempts);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static (string Queue, string Kind, string Json) ClassifyAndSerialize<T>(T message) where T : class => message switch
+    private (string Queue, string Kind, string Json) ClassifyAndSerialize<T>(T message) where T : class => message switch
     {
         DurableAdmissionMessage m => (AdmissionQueueName, "admission", JsonSerializer.Serialize(m, DurableDefaultJsonContext.Default.DurableAdmissionMessage)),
         DurableOutcomeMessage m => (OutcomeQueueName, "outcome", JsonSerializer.Serialize(m, DurableDefaultJsonContext.Default.DurableOutcomeMessage)),
@@ -424,8 +502,18 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         DurableApprovalTimeout m => (OutcomeQueueName, "approval_timeout", JsonSerializer.Serialize(m, DurableDefaultJsonContext.Default.DurableApprovalTimeout)),
         DurableSleepWake m => (OutcomeQueueName, "sleep_wake", JsonSerializer.Serialize(m, DurableDefaultJsonContext.Default.DurableSleepWake)),
         DurableSignalTimeout m => (OutcomeQueueName, "signal_timeout", JsonSerializer.Serialize(m, DurableDefaultJsonContext.Default.DurableSignalTimeout)),
-        _ => ("custom", typeof(T).FullName ?? typeof(T).Name, JsonSerializer.Serialize(message)),
+        _ when this.customDispatcher is not null && this.subscribedQueues.Contains("custom", StringComparer.Ordinal) =>
+            ("custom", typeof(T).FullName ?? typeof(T).Name, JsonSerializer.Serialize(message)),
+        _ => throw new InvalidOperationException(
+            $"Custom durable message type '{typeof(T).FullName ?? typeof(T).Name}' requires a customDispatcher subscribed to the 'custom' queue."),
     };
+
+    private sealed class EmptyServiceProvider : IServiceProvider
+    {
+        public static readonly EmptyServiceProvider Instance = new();
+
+        public object? GetService(Type serviceType) => null;
+    }
 
     [LoggerMessage(EventId = 1251, Level = LogLevel.Warning,
         Message = "Internal durable message {MessageKind} ({MessageId}, attempt {Attempts}) failed; backing off")]
@@ -441,7 +529,8 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         string QueueName,
         string MessageKind,
         string PayloadJson,
-        int Attempts);
+        int Attempts,
+        string? HeadersJson);
 
     private sealed class Session(PostgresDurableMessageTransport owner, NpgsqlTransaction transaction) : IDurableOutboxSession
     {
@@ -455,14 +544,20 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             where T : class
         {
             ArgumentNullException.ThrowIfNull(message);
-            _ = headers;
-            var (queue, kind, json) = ClassifyAndSerialize(message);
+            var (queue, kind, json) = owner.ClassifyAndSerialize(message);
+            string? headersJson = null;
+            if (headers is { Count: > 0 })
+            {
+                var headerCopy = headers as Dictionary<string, string?> ?? new Dictionary<string, string?>(headers, StringComparer.Ordinal);
+                headersJson = JsonSerializer.Serialize(headerCopy, DurableDefaultJsonContext.Default.DictionaryStringNullableString);
+            }
+
             Guid messageId = Guid.CreateVersion7();
             await using var cmd = new NpgsqlCommand(
                 """
                 INSERT INTO bifrost_allocation.internal_message
-                    (service_schema, message_id, queue_name, message_kind, payload, not_before, attempts, lease_until, created_at)
-                VALUES ($1, $2, $3, $4, $5::jsonb, COALESCE($6, clock_timestamp()), 0, NULL, clock_timestamp())
+                    (service_schema, message_id, queue_name, message_kind, payload, not_before, attempts, lease_until, created_at, headers)
+                VALUES ($1, $2, $3, $4, $5::jsonb, COALESCE($6, clock_timestamp()), 0, NULL, clock_timestamp(), $7::jsonb)
                 """,
                 transaction.Connection!,
                 transaction);
@@ -474,7 +569,12 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
             cmd.Parameters.Add(new NpgsqlParameter
             {
                 NpgsqlDbType = NpgsqlDbType.TimestampTz,
-                Value = scheduledTime is { } due ? due : DBNull.Value,
+                Value = scheduledTime is { } due ? due.ToUniversalTime() : DBNull.Value,
+            });
+            cmd.Parameters.Add(new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlDbType.Jsonb,
+                Value = (object?)headersJson ?? DBNull.Value,
             });
             await cmd.ExecuteNonQueryAsync(cancellationToken);
             this.stagedCount++;

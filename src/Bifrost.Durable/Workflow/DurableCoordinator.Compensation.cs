@@ -77,7 +77,7 @@ public sealed partial class DurableCoordinator
             return new DurableCompensationResult(false, Reason: "The proof does not identify this workflow generation.");
         }
 
-        if (transactions.FastPathEnabled)
+        if (transactions.KernelPathEnabled)
         {
             var kernelComp = await EmbeddedWorkflowKernelStore.TryCancelAndCompensateKernelRunAsync(
                 transactions,
@@ -209,7 +209,7 @@ public sealed partial class DurableCoordinator
             throw new UnauthorizedAccessException("The actor lacks the workflow compensation grant.");
         }
 
-        if (transactions.FastPathEnabled)
+        if (transactions.KernelPathEnabled)
         {
             var kernelRollback = await EmbeddedWorkflowKernelStore.TryRollbackKernelWorkflowAsync(
                 transactions,

@@ -81,8 +81,14 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
     public Task<T?> LoadAsync<T>(string id, CancellationToken cancellationToken = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(id);
-        Guid parsed = typeof(T) == typeof(WorkflowVisitDocument) && Guid.TryParse(id, out Guid g) ? g : Guid.Empty;
-        return this.LoadByKeyAsync<T>(NormalizeStringKey<T>(id), parsed, cancellationToken);
+        if (typeof(T) == typeof(WorkflowVisitDocument))
+        {
+            return Guid.TryParse(id, out Guid visitId)
+                ? this.LoadByKeyAsync<T>(FormatGuidKey<T>(visitId), visitId, cancellationToken)
+                : Task.FromResult<T?>(null);
+        }
+
+        return this.LoadByKeyAsync<T>(NormalizeStringKey<T>(id), Guid.Empty, cancellationToken);
     }
 
     /// <summary>Loads multiple records by <see cref="Guid"/> primary keys.</summary>
@@ -168,6 +174,22 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
     public async Task<IReadOnlyList<T>> LoadManyAsync<T>(IEnumerable<string> ids, CancellationToken cancellationToken = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(ids);
+        if (typeof(T) == typeof(WorkflowVisitDocument))
+        {
+            var parsedVisitIds = new List<Guid>();
+            foreach (string rawVisitId in ids)
+            {
+                if (Guid.TryParse(rawVisitId, out Guid visitGuid))
+                {
+                    parsedVisitIds.Add(visitGuid);
+                }
+            }
+
+            return parsedVisitIds.Count == 0
+                ? []
+                : await this.LoadManyAsync<T>(parsedVisitIds, cancellationToken);
+        }
+
         string kind = KindOf<T>();
         var results = new List<T>();
         List<string>? dbKeys = null;
@@ -231,8 +253,17 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
     public void Delete<T>(string id) where T : class
     {
         ArgumentNullException.ThrowIfNull(id);
-        Guid parsed = typeof(T) == typeof(WorkflowVisitDocument) && Guid.TryParse(id, out Guid g) ? g : Guid.Empty;
-        this.StageDelete(typeof(T), KindOf<T>(), NormalizeStringKey<T>(id), parsed);
+        if (typeof(T) == typeof(WorkflowVisitDocument))
+        {
+            if (Guid.TryParse(id, out Guid visitGuid))
+            {
+                this.StageDelete(typeof(T), KindOf<T>(), FormatGuidKey<T>(visitGuid), visitGuid);
+            }
+
+            return;
+        }
+
+        this.StageDelete(typeof(T), KindOf<T>(), NormalizeStringKey<T>(id), Guid.Empty);
     }
 
     /// <summary>Stages deletion of a record instance.</summary>
@@ -240,7 +271,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
     {
         ArgumentNullException.ThrowIfNull(entity);
         var meta = ExtractMetadata(entity);
-        this.StageDelete(typeof(T), meta.Kind, meta.Key, meta.GuidId);
+        this.StageDelete(entity.GetType(), meta.Kind, meta.Key, meta.GuidId);
     }
 
     /// <summary>Discards all uncommitted writes staged in this session.</summary>
@@ -739,20 +770,19 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
     private void StageWrite<T>(T entity, bool insertOnly) where T : class
     {
         ArgumentNullException.ThrowIfNull(entity);
+        Type runtimeType = entity.GetType();
         var meta = ExtractMetadata(entity);
         if (this.indexByKey.TryGetValue((meta.Kind, meta.Key), out var existing))
         {
-            bool effectiveInsertOnly = !existing.Deleted && existing.InsertOnly && insertOnly
-                ? true
-                : (!existing.Deleted && existing.InsertOnly);
-            var updated = new PendingMutation(typeof(T), meta, entity, Deleted: false, InsertOnly: effectiveInsertOnly);
+            bool effectiveInsertOnly = !existing.Deleted && (existing.InsertOnly || insertOnly);
+            var updated = new PendingMutation(runtimeType, meta, entity, Deleted: false, InsertOnly: effectiveInsertOnly);
             this.mutations[existing.Index] = updated;
             this.indexByKey[(meta.Kind, meta.Key)] = (false, effectiveInsertOnly, existing.Index, entity);
             return;
         }
 
         int idx = this.mutations.Count;
-        this.mutations.Add(new PendingMutation(typeof(T), meta, entity, Deleted: false, InsertOnly: insertOnly));
+        this.mutations.Add(new PendingMutation(runtimeType, meta, entity, Deleted: false, InsertOnly: insertOnly));
         this.indexByKey[(meta.Kind, meta.Key)] = (false, insertOnly, idx, entity);
     }
 
@@ -777,11 +807,11 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         for (int i = 0; i < this.mutations.Count; i++)
         {
             var mutation = this.mutations[i];
-            if (mutation.ClrType == typeof(WorkflowVisitDocument))
+            if (mutation.ClrType == typeof(WorkflowVisitDocument) || mutation.Meta.Kind == "visit")
             {
                 await FlushVisitMutationAsync(conn, tx, schema, mutation, cancellationToken);
             }
-            else if (mutation.ClrType == typeof(WorkflowResultDocument))
+            else if (mutation.ClrType == typeof(WorkflowResultDocument) || mutation.Meta.Kind == "result")
             {
                 await FlushResultMutationAsync(conn, tx, schema, mutation, cancellationToken);
             }

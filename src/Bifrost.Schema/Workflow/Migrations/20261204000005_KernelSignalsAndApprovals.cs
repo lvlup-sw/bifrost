@@ -171,6 +171,8 @@ internal sealed class KernelSignalsAndApprovals : Microsoft.EntityFrameworkCore.
                 RETURN;
             END IF;
 
+            v_now := clock_timestamp();
+
             IF $7 = 'Running' AND $8 <> '' AND $16 AND $17 THEN
                 SELECT greatest(0, $22::integer - (p.active_count + (
                     SELECT count(*)::int FROM (
@@ -869,6 +871,38 @@ internal sealed class KernelSignalsAndApprovals : Microsoft.EntityFrameworkCore.
                     RETURN;
                 END IF;
 
+                IF $7 IN ('Approved', 'Rejected') AND v_wa_decision = $8 THEN
+                    SELECT wr0.run_id, wr0.generation, wr0.revision, wr0.status, wr0.current_node,
+                           wr0.run_origin::text, wr0.deployment_id, wr0.graph_digest
+                    INTO v_run_id, v_run_gen, v_run_rev, v_run_status, v_run_node,
+                         v_run_origin, v_dep_id, v_graph
+                    FROM bifrost_server.workflow_run AS wr0
+                    WHERE wr0.tenant = $2
+                      AND wr0.workflow_name = $3
+                      AND wr0.workflow_version = $4
+                      AND wr0.scope >= $5
+                      AND wr0.scope <= $5
+                    ORDER BY wr0.tenant COLLATE "C", wr0.workflow_name COLLATE "C", wr0.workflow_version, wr0.scope COLLATE "C"
+                    LIMIT 1;
+
+                    IF v_run_id IS NOT NULL
+                       AND v_run_gen = $6
+                       AND v_run_rev = v_wa_rev
+                       AND v_run_status = 'Waiting'
+                       AND v_run_node = v_wa_node THEN
+                        SELECT COALESCE(wc.state_envelope::text, '{}'), COALESCE(wc.loop_iterations::text, '{}')
+                        INTO v_state, v_loops
+                        FROM bifrost_server.workflow_checkpoint AS wc
+                        WHERE wc.run_id = v_run_id
+                        ORDER BY wc.revision DESC
+                        LIMIT 1;
+
+                        RETURN QUERY SELECT 2::smallint, v_run_rev, v_run_node, COALESCE(v_state, '{}'), COALESCE(v_loops, '{}'), v_run_origin, v_dep_id, v_graph,
+                            v_wa_status, v_wa_decision, v_wa_actor, v_wa_opened, v_wa_timeout, v_wa_wake, v_wa_decided, v_wa_succ;
+                        RETURN;
+                    END IF;
+                END IF;
+
                 RETURN QUERY SELECT 2::smallint, v_wa_rev, v_wa_node, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
                     v_wa_status, v_wa_decision, v_wa_actor, v_wa_opened, v_wa_timeout, v_wa_wake, v_wa_decided, v_wa_succ;
                 RETURN;
@@ -995,6 +1029,20 @@ internal sealed class KernelSignalsAndApprovals : Microsoft.EntityFrameworkCore.
                   AND wq.not_before IS NOT NULL
                   AND wq.not_before <= t.now
                   AND wq.queue_kind IN (2, 4, 5)
+                  AND ($5 = '' OR EXISTS (
+                      SELECT 1
+                      FROM (
+                          SELECT 1
+                          FROM bifrost_server.workflow_run AS wr0
+                          WHERE wr0.tenant = wq.tenant
+                            AND wr0.workflow_name = wq.workflow_name
+                            AND wr0.workflow_version = wq.workflow_version
+                            AND wr0.scope >= wq.scope
+                            AND wr0.scope <= wq.scope
+                            AND wr0.service_schema = $5
+                          ORDER BY wr0.tenant COLLATE "C", wr0.workflow_name COLLATE "C", wr0.workflow_version, wr0.scope COLLATE "C"
+                          LIMIT 1
+                      ) AS matching_wait_schema))
                 ORDER BY wq.not_before ASC, wq.queued_seq ASC
                 LIMIT $3::integer
                 FOR UPDATE SKIP LOCKED

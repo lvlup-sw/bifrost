@@ -19,7 +19,10 @@ internal abstract partial class WorkflowKernel
     internal void RecordQueuedWaiterAdded() => Interlocked.Increment(ref this.pendingQueuedStarts);
 
     internal bool HasPotentialQueuedWaiters =>
-        Volatile.Read(ref this.pendingQueuedStarts) > 0 || Volatile.Read(ref this.pendingTimedWaits) > 0;
+        Volatile.Read(ref this.pendingQueuedStarts) > 0;
+
+    internal bool HasPotentialTimedWaits =>
+        Volatile.Read(ref this.pendingTimedWaits) > 0;
 
     internal void ClearPotentialTimedWaits() => Volatile.Write(ref this.pendingTimedWaits, 0);
 
@@ -46,18 +49,35 @@ internal abstract partial class WorkflowKernel
     }
 
     private const string RotateKernelLeaseForRetrySql = """
-        UPDATE bifrost_server.workflow_run
-        SET lease_id = $7,
-            lease_expires_at = clock_timestamp() + $8,
-            attempt = attempt + 1
-        WHERE tenant = $1
-          AND workflow_name = $2
-          AND workflow_version = $3
-          AND scope = $4
-          AND active_work_id = $5
-          AND lease_id = $6
-          AND status = 'Running'
-        RETURNING lease_expires_at
+        WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
+        rotated AS MATERIALIZED (
+            UPDATE bifrost_server.workflow_run AS wr
+            SET lease_id = $7,
+                lease_expires_at = t.now + $8,
+                attempt = wr.attempt + 1
+            FROM timing AS t
+            WHERE wr.tenant = $1
+              AND wr.workflow_name = $2
+              AND wr.workflow_version = $3
+              AND wr.scope = $4
+              AND wr.active_work_id = $5
+              AND wr.lease_id = $6
+              AND wr.status = 'Running'
+            RETURNING wr.lease_expires_at, wr.attempt, t.now
+        ),
+        journal AS (
+            INSERT INTO bifrost_server.workflow_attempt_event (tenant, work_id, attempt, recorded_at)
+            SELECT $1, $5, 1,
+                   COALESCE((SELECT s.taken_at FROM bifrost_server.workflow_slot AS s WHERE s.tenant = $1 AND s.work_id = $5 LIMIT 1), r.now)
+            FROM rotated AS r
+            WHERE r.attempt = 1
+            UNION ALL
+            SELECT $1, $5, r.attempt + 1, r.now
+            FROM rotated AS r
+            ON CONFLICT (tenant, work_id, attempt) DO NOTHING
+        )
+        SELECT r.lease_expires_at
+        FROM rotated AS r
         """;
 
     private const string YieldKernelLeaseSql = """

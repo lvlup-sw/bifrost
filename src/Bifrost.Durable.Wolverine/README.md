@@ -18,8 +18,9 @@ builder.UseWolverine(options =>
     };
 
     options.UseBifrostDurableWorkflow(connectionString, schemas, coordinator, dispatcher, worker);
+    options.AddBifrostWolverineMessaging();
     options.UseBifrostWorkflowSupervisor();
 });
 ```
 
-When `UsePostgres(options, ...)` or `options.UseBifrostDurableWorkflow(...)` is used, `WolverineTransactionOutbox`, `WolverineInboxGuard`, and `WolverineTerminalOutboxEmitter` replace the built-in internal SQL transport, keeping `PostgresDurableMessageTransport`'s background drain loop dormant.
+When `options.AddBifrostWolverineMessaging()` is registered, `WolverineTransactionOutbox`, `WolverineDurableInboxTransaction`, and `WolverineTerminalOutboxEmitter` replace the built-in internal SQL transport, keeping `PostgresDurableMessageTransport`'s background drain loop dormant.

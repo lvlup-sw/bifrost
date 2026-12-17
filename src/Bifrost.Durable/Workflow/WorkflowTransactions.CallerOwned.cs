@@ -77,6 +77,7 @@ public sealed partial class WorkflowTransactions
         List<OutcomeNotification>? stagedOutcomeResumes;
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
         List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
+        List<IOutboxFlushHandle>? stagedFlushHandles;
         await using (var session = this.documents.LightweightSession(
             SessionOptions.ForTransaction(transaction, shouldAutoCommit: false)))
         {
@@ -113,10 +114,11 @@ public sealed partial class WorkflowTransactions
             stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
             stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
             stagedActivations = context.TakeStagedActivations();
+            stagedFlushHandles = TakePostCommitFlushHandles(context);
         }
 
         return (result, new CallerTransactionCommit(
-            () => this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations)));
+            () => this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations, stagedFlushHandles)));
     }
 
     private const string CallerSavepoint = "bifrost_caller_owned";

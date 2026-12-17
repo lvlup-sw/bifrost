@@ -687,6 +687,7 @@ public sealed partial class DurableCoordinator
                         FROM bifrost_server.workflow_queue AS wq
                         WHERE wq.pool = $1 AND wq.tenant = $2 AND wq.queue_kind IN (0, 1, 3)
                     ) < $4
+                    FROM (SELECT pg_advisory_xact_lock(hashtextextended('bifrost.kernel.pending.' || $1, 0))) AS _lock
                     """,
                     conn,
                     transaction);
@@ -800,14 +801,19 @@ public sealed partial class DurableCoordinator
             });
             return (new WorkflowStartResult.Accepted(receipt, false), commit);
         }
-        catch (Exception) when (transaction.Connection is not null)
+        catch (Exception originalError) when (transaction.Connection is not null)
         {
             try
             {
                 await transaction.RollbackAsync(callerKernelSavepoint, CancellationToken.None);
+                await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
             }
-            catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException)
+            catch (Exception cleanupError) when (cleanupError is NpgsqlException or InvalidOperationException)
             {
+                throw new AggregateException(
+                    "Workflow start failed and caller transaction savepoint cleanup did not complete; roll back the outer transaction.",
+                    originalError,
+                    cleanupError);
             }
 
             throw;
@@ -1201,6 +1207,7 @@ public sealed partial class DurableCoordinator
         }
 
         Guid nextCursorId = mutation.NextCursorId ?? Guid.CreateVersion7();
+        int? previousOutcomeCode = outcome.Kind != AllocationOutcomeKind.Succeeded ? (int)outcome.Kind : null;
         return PlanResolvedKernelCursor(
             execution,
             routes,
@@ -1213,7 +1220,8 @@ public sealed partial class DurableCoordinator
             nextCursorId,
             mutation.NextIntent,
             workId,
-            now);
+            now,
+            previousOutcomeCode);
 
         static bool finalIsTerminalOrNonContinuation(AllocationOutcomeKind kind, string? nextNode, DispatchPhase afterPhase) =>
             nextNode is null ||
@@ -1600,13 +1608,15 @@ public sealed partial class DurableCoordinator
         var cursor = ResolveCursor(execution, edge.Target, currentState, currentLoops);
         if (cursor.Node is null)
         {
+            bool isChildRun = EmbeddedWorkflowKernelStore.TryExtractChildCallId(runIdentity.Scope).HasValue;
+            string terminalStatus = isChildRun && edge.Kind != EdgeKind.Approved ? "Failed" : "Succeeded";
             return new EmbeddedKernelTransition(
                 expectedRevision,
                 runIdentity,
                 inputs,
                 origin?.IngressActor,
                 workClass,
-                "Succeeded",
+                terminalStatus,
                 cursor.State,
                 cursor.Iterations,
                 nextCursorId: null,
@@ -1641,7 +1651,8 @@ public sealed partial class DurableCoordinator
         WorkflowWorkClass? workClass,
         Cursor cursor,
         Guid nextCursorId,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        int? previousStepOutcome = null)
     {
         if (cursor.Node is null)
         {
@@ -1668,7 +1679,8 @@ public sealed partial class DurableCoordinator
                 sleepNode: cursor.Node,
                 sleepDuration: dur,
                 sleepWakeAt: wakeAt,
-                waitKind: KernelWaitKind.Sleep);
+                waitKind: KernelWaitKind.Sleep,
+                previousStepOutcome: previousStepOutcome);
         }
 
         if (targetNode.Kind == NodeKind.Signal && targetNode.Signal is { } sigDef)
@@ -1695,7 +1707,8 @@ public sealed partial class DurableCoordinator
                 waitKind: KernelWaitKind.Signal,
                 signalName: sigDef.SignalName,
                 signalPayloadSchema: sigDef.PayloadSchema,
-                wakeToken: wakeToken);
+                wakeToken: wakeToken,
+                previousStepOutcome: previousStepOutcome);
         }
 
         if (targetNode.Kind == NodeKind.Approval)
@@ -1721,7 +1734,8 @@ public sealed partial class DurableCoordinator
                 sleepWakeAt: timeoutAt,
                 waitKind: KernelWaitKind.Approval,
                 approvalRequiredGrant: targetNode.ApprovalGrant ?? string.Empty,
-                wakeToken: wakeToken);
+                wakeToken: wakeToken,
+                previousStepOutcome: previousStepOutcome);
         }
 
         if (targetNode.Kind == NodeKind.Subworkflow)
@@ -1740,7 +1754,8 @@ public sealed partial class DurableCoordinator
                 deterministicRunId: null,
                 originJson: null,
                 sleepNode: cursor.Node,
-                waitKind: KernelWaitKind.Subworkflow);
+                waitKind: KernelWaitKind.Subworkflow,
+                previousStepOutcome: previousStepOutcome);
         }
 
         if (targetNode.Kind == NodeKind.Fork)
@@ -1759,7 +1774,8 @@ public sealed partial class DurableCoordinator
                 deterministicRunId: null,
                 originJson: null,
                 sleepNode: cursor.Node,
-                waitKind: KernelWaitKind.Fork);
+                waitKind: KernelWaitKind.Fork,
+                previousStepOutcome: previousStepOutcome);
         }
 
         if (targetNode.Kind == NodeKind.Join && runIdentity.Scope.Contains("\u001ffork:", StringComparison.Ordinal))
@@ -1776,7 +1792,8 @@ public sealed partial class DurableCoordinator
                 nextCursorId: null,
                 nextIntent: null,
                 deterministicRunId: null,
-                originJson: null);
+                originJson: null,
+                previousStepOutcome: previousStepOutcome);
         }
 
         return null;
@@ -1889,7 +1906,8 @@ public sealed partial class DurableCoordinator
         Guid nextCursorId,
         DispatchIntent? projectedIntent,
         Guid workId,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        int? previousStepOutcome = null)
     {
         if (TryPlanNonDispatchWaitTransition(
             execution,
@@ -1900,7 +1918,8 @@ public sealed partial class DurableCoordinator
             workClass,
             cursor,
             nextCursorId,
-            now) is { } waitTransition)
+            now,
+            previousStepOutcome) is { } waitTransition)
         {
             return waitTransition;
         }
@@ -1911,6 +1930,7 @@ public sealed partial class DurableCoordinator
             return null;
         }
 
+        int? currentPrevOutcome = previousStepOutcome;
         int simulatedRevision = expectedRunRevision + 1;
         for (int hop = 0; hop < 64 && nextIntent.AdmissionDeadline <= now; hop++, simulatedRevision++)
         {
@@ -1940,7 +1960,8 @@ public sealed partial class DurableCoordinator
                     nextCursorId: null,
                     nextIntent: null,
                     deterministicRunId: null,
-                    originJson: null);
+                    originJson: null,
+                    previousStepOutcome: currentPrevOutcome);
             }
 
             cursor = ResolveCursor(execution, expiredMutation.NextNode, expiredMutation.State, cursor.Iterations, stateAlreadyCloned: true);
@@ -1958,9 +1979,13 @@ public sealed partial class DurableCoordinator
                     nextCursorId: null,
                     nextIntent: null,
                     deterministicRunId: null,
-                    originJson: null);
+                    originJson: null,
+                    terminalEndNode: cursor.End,
+                    terminalDispatch: cursor.End is not null ? expiredNotice : null,
+                    previousStepOutcome: currentPrevOutcome);
             }
 
+            currentPrevOutcome = (int)AllocationOutcomeKind.Failed;
             nextCursorId = expiredMutation.NextCursorId ?? Guid.CreateVersion7();
             if (TryPlanNonDispatchWaitTransition(
                 execution,
@@ -1971,7 +1996,8 @@ public sealed partial class DurableCoordinator
                 workClass,
                 cursor,
                 nextCursorId,
-                now) is { } fallbackWaitTransition)
+                now,
+                currentPrevOutcome) is { } fallbackWaitTransition)
             {
                 return fallbackWaitTransition;
             }
@@ -1997,7 +2023,8 @@ public sealed partial class DurableCoordinator
                 nextCursorId: null,
                 nextIntent: null,
                 deterministicRunId: null,
-                originJson: null);
+                originJson: null,
+                previousStepOutcome: currentPrevOutcome);
         }
 
         string? nextTargetPool = routes?.Find(runIdentity.GraphDigest, nextIntent.Job)?.Pool;
@@ -2014,7 +2041,8 @@ public sealed partial class DurableCoordinator
             nextIntent,
             deterministicRunId: null,
             originJson: null,
-            targetPool: nextTargetPool);
+            targetPool: nextTargetPool,
+            previousStepOutcome: currentPrevOutcome);
     }
 
     internal sealed class EmbeddedKernelTransition : WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.Transition
@@ -2046,6 +2074,7 @@ public sealed partial class DurableCoordinator
         private readonly string? terminalApprovalGrant;
         private readonly OutcomeNotification? terminalDispatch;
         private readonly Guid? terminalChildCall;
+        private readonly int? previousStepOutcome;
         private string? cachedStateJson;
         private string? cachedLoopsJson;
         private string? cachedStagedJson;
@@ -2077,7 +2106,8 @@ public sealed partial class DurableCoordinator
             WorkflowApprovalDocument? terminalApproval = null,
             string? terminalApprovalGrant = null,
             OutcomeNotification? terminalDispatch = null,
-            Guid? terminalChildCall = null)
+            Guid? terminalChildCall = null,
+            int? previousStepOutcome = null)
         {
             this.expectedRunRevision = expectedRunRevision;
             this.runIdentity = runIdentity;
@@ -2106,6 +2136,7 @@ public sealed partial class DurableCoordinator
             this.terminalApprovalGrant = terminalApprovalGrant;
             this.terminalDispatch = terminalDispatch;
             this.terminalChildCall = terminalChildCall;
+            this.previousStepOutcome = previousStepOutcome;
         }
 
         internal string? TerminalEndNode => this.terminalEndNode;
@@ -2146,7 +2177,8 @@ public sealed partial class DurableCoordinator
                 approval,
                 grant ?? this.terminalApprovalGrant,
                 this.terminalDispatch,
-                this.terminalChildCall);
+                this.terminalChildCall,
+                this.previousStepOutcome);
 
         internal WorkflowRunIdentity RunIdentity => this.runIdentity;
 
@@ -2201,16 +2233,22 @@ public sealed partial class DurableCoordinator
                         cid,
                         intent.InvocationId,
                         intent.OperationKey,
-                        intent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)),
+                        intent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                        PreviousStepOutcome: this.previousStepOutcome),
                     DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
                 : (this.sleepNode is not null && this.nextCursorId is { } scid
                     ? JsonSerializer.Serialize(
                         new EmbeddedKernelStagedDispatch(
                             scid,
                             WakeAtUtc: this.sleepWakeAt?.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
-                            Duration: this.sleepDuration is { } sd ? sd.ToString("c", CultureInfo.InvariantCulture) : null),
+                            Duration: this.sleepDuration is { } sd ? sd.ToString("c", CultureInfo.InvariantCulture) : null,
+                            PreviousStepOutcome: this.previousStepOutcome),
                         DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
-                    : string.Empty));
+                    : (this.previousStepOutcome is not null
+                        ? JsonSerializer.Serialize(
+                            new EmbeddedKernelStagedDispatch(Guid.Empty, PreviousStepOutcome: this.previousStepOutcome),
+                            DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
+                        : string.Empty)));
 
         internal override Guid? DeterministicRunId => this.deterministicRunId;
 

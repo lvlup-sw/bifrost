@@ -790,40 +790,51 @@ public sealed partial class ServerWorkflowRuntime
             return;
         }
 
-        try
+        while (true)
         {
-            if (Volatile.Read(ref this.timersDisposed) || cancellationToken.IsCancellationRequested)
+            try
             {
-                return;
-            }
-
-            do
-            {
-                Interlocked.Exchange(ref this.pendingTimedResweep, 0);
-                await this.DrainDueSleepsCoreAsync(cancellationToken);
-                if (this.kernel.QueueDeniedStarts || this.kernel.HasPotentialQueuedWaiters)
+                if (Volatile.Read(ref this.timersDisposed) || cancellationToken.IsCancellationRequested)
                 {
-                    await this.DrainQueuedKernelRunsAsync(cancellationToken);
+                    return;
                 }
 
-                if (refreshHorizon && !Volatile.Read(ref this.timersDisposed))
+                do
                 {
-                    await this.RefreshServerTimedWakeHorizonAsync(cancellationToken);
+                    Interlocked.Exchange(ref this.pendingTimedResweep, 0);
+                    await this.DrainDueSleepsCoreAsync(cancellationToken);
+                    if (this.kernel.QueueDeniedStarts || this.kernel.HasPotentialQueuedWaiters)
+                    {
+                        await this.DrainQueuedKernelRunsAsync(cancellationToken);
+                    }
+
+                    if (refreshHorizon && !Volatile.Read(ref this.timersDisposed))
+                    {
+                        await this.RefreshServerTimedWakeHorizonAsync(cancellationToken);
+                    }
                 }
+                while (Volatile.Read(ref this.pendingTimedResweep) != 0 &&
+                       !Volatile.Read(ref this.timersDisposed) &&
+                       !cancellationToken.IsCancellationRequested);
             }
-            while (Volatile.Read(ref this.pendingTimedResweep) != 0 &&
-                   !Volatile.Read(ref this.timersDisposed) &&
-                   !cancellationToken.IsCancellationRequested);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (ObjectDisposedException) when (Volatile.Read(ref this.timersDisposed))
-        {
-        }
-        finally
-        {
-            this.timedSweepGate.Release();
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+            catch (ObjectDisposedException) when (Volatile.Read(ref this.timersDisposed))
+            {
+            }
+            finally
+            {
+                this.timedSweepGate.Release();
+            }
+
+            if (Volatile.Read(ref this.pendingTimedResweep) == 0 ||
+                Volatile.Read(ref this.timersDisposed) ||
+                cancellationToken.IsCancellationRequested ||
+                !await this.timedSweepGate.WaitAsync(0, cancellationToken))
+            {
+                break;
+            }
         }
     }
 
@@ -1129,8 +1140,37 @@ public sealed partial class ServerWorkflowRuntime
             return true;
         }
 
+        bool alreadyTimedOutAndWaiting = false;
+        if (status == 2)
+        {
+            await using var checkCmd = new NpgsqlCommand(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM bifrost_server.workflow_approval AS wa
+                    JOIN bifrost_server.workflow_run AS wr
+                      ON wr.tenant = wa.tenant
+                     AND wr.workflow_name = wa.workflow_name
+                     AND wr.workflow_version = wa.workflow_version
+                     AND wr.scope = wa.scope
+                    WHERE wa.approval_id = $1
+                      AND wa.status = 'TimedOut'
+                      AND wr.generation = $2
+                      AND wr.revision = $3
+                      AND wr.status = 'Waiting'
+                      AND wr.current_node = $4)
+                """,
+                conn,
+                tx);
+            checkCmd.Parameters.AddWithValue(due.CursorId);
+            checkCmd.Parameters.AddWithValue(due.Run.Generation);
+            checkCmd.Parameters.AddWithValue(due.Revision);
+            checkCmd.Parameters.AddWithValue(due.CurrentNode);
+            alreadyTimedOutAndWaiting = await checkCmd.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
         await tx.RollbackAsync(cancellationToken);
-        return false;
+        return alreadyTimedOutAndWaiting;
     }
 
     private async Task<bool> TryMarkServerSignalTimedOutAsync(
@@ -1140,17 +1180,38 @@ public sealed partial class ServerWorkflowRuntime
         await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             """
-            UPDATE bifrost_server.workflow_signal_cursor
-            SET status = 'TimedOut',
-                resolved_at = clock_timestamp()
-            WHERE cursor_id = $1
-              AND status = 'Pending'
-              AND timeout_at IS NOT NULL
-              AND clock_timestamp() >= timeout_at
+            WITH updated AS (
+                UPDATE bifrost_server.workflow_signal_cursor
+                SET status = 'TimedOut',
+                    resolved_at = clock_timestamp()
+                WHERE cursor_id = $1
+                  AND status = 'Pending'
+                  AND timeout_at IS NOT NULL
+                  AND clock_timestamp() >= timeout_at
+                RETURNING 1
+            )
+            SELECT EXISTS (SELECT 1 FROM updated)
+                OR EXISTS (
+                    SELECT 1
+                    FROM bifrost_server.workflow_signal_cursor AS sc
+                    JOIN bifrost_server.workflow_run AS wr
+                      ON wr.tenant = sc.tenant
+                     AND wr.workflow_name = sc.workflow_name
+                     AND wr.workflow_version = sc.workflow_version
+                     AND wr.scope = sc.scope
+                    WHERE sc.cursor_id = $1
+                      AND sc.status = 'TimedOut'
+                      AND wr.generation = $2
+                      AND wr.revision = $3
+                      AND wr.status = 'Waiting'
+                      AND wr.current_node = $4)
             """,
             conn);
         cmd.Parameters.AddWithValue(due.CursorId);
-        return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
+        cmd.Parameters.AddWithValue(due.Run.Generation);
+        cmd.Parameters.AddWithValue(due.Revision);
+        cmd.Parameters.AddWithValue(due.CurrentNode);
+        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     private async Task RefreshServerTimedWakeHorizonAsync(CancellationToken cancellationToken)

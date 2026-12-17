@@ -41,26 +41,35 @@ public sealed record ExtractedTerminalEvent(
 public sealed class ExtractedTerminalInboxCollector
 {
     public ConcurrentBag<ExtractedTerminalEvent> Received { get; } = [];
+
+    public TaskCompletionSource<ExtractedTerminalEvent> FirstCommitted { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Envelope? FirstEnvelope { get; set; }
 }
 
 public static class ExtractedTerminalEventHandler
 {
-    public static Task Handle(
+    public static async Task Handle(
         ExtractedTerminalEvent message,
         Envelope envelope,
         WorkflowTransactions transactions,
         ExtractedTerminalInboxCollector collector,
-        CancellationToken ct) =>
-        transactions.ExecuteAsync(ExecutionTransaction.Resume, message.EmissionId, envelope, async (context, token) =>
+        CancellationToken ct)
+    {
+        bool recorded = await transactions.ExecuteAsync(ExecutionTransaction.Resume, message.EmissionId, envelope, async (context, token) =>
         {
             var verified = await WorkflowEmissionReceipt.ReadCurrentAsync(context, message.EmissionId, envelope.Body, token);
-            if (verified is not null)
-            {
-                collector.Received.Add(message);
-            }
-
-            return true;
+            return verified is not null;
         }, ct);
+
+        if (recorded)
+        {
+            collector.FirstEnvelope ??= envelope;
+            collector.Received.Add(message);
+            collector.FirstCommitted.TrySetResult(message);
+        }
+    }
 }
 
 public sealed class WolverineDurableMessagingTests
@@ -82,113 +91,120 @@ public sealed class WolverineDurableMessagingTests
         await EnsureAllocatorMigratedAsync(dataSource);
 
         string serviceSchema = "drs_" + Guid.NewGuid().ToString("N")[..16];
-        var store = new DurableRecordStore(dataSource, serviceSchema);
-        var run = new WorkflowRunIdentity("tenant-a", "scope-1", 1, new VersionedKey("flow", 1), Digest("graph"))
+        try
         {
-            ActivationId = "act-1",
-        };
-        var intent = new DispatchIntent(
-            run,
-            "work-node",
-            Guid.CreateVersion7(),
-            Guid.CreateVersion7(),
-            new VersionedKey("job", 1),
-            IntSchema,
-            IntSchema,
-            "op-1",
-            DateTimeOffset.UtcNow.AddMinutes(5),
-            [.. Encoding.UTF8.GetBytes("42")]);
-        var route = new DurableJobRoute(run.GraphDigest, intent.Job, "pool-a", new AllocationLimits { Pool = 4, PerTenant = 2 });
-        Guid workId = Guid.CreateVersion7();
-        var visitDoc = new WorkflowVisitDocument(
-            intent.InvocationId,
-            new DispatchVisit(intent, DispatchPhase.AwaitingOutcome) { WorkId = workId },
-            route);
-        var resultDoc = WorkflowResultDocument.ForResult(
-            WorkflowResultDocument.Key(workId, 1),
-            intent.Address,
-            "act-1",
-            IntSchema,
-            CanonicalJsonDigest.ComputeHex(JsonSerializer.SerializeToElement(84)),
-            JsonSerializer.SerializeToElement(84));
+            var store = new DurableRecordStore(dataSource, serviceSchema);
+            var run = new WorkflowRunIdentity("tenant-a", "scope-1", 1, new VersionedKey("flow", 1), Digest("graph"))
+            {
+                ActivationId = "act-1",
+            };
+            var intent = new DispatchIntent(
+                run,
+                "work-node",
+                Guid.CreateVersion7(),
+                Guid.CreateVersion7(),
+                new VersionedKey("job", 1),
+                IntSchema,
+                IntSchema,
+                "op-1",
+                DateTimeOffset.UtcNow.AddMinutes(5),
+                [.. Encoding.UTF8.GetBytes("42")]);
+            var route = new DurableJobRoute(run.GraphDigest, intent.Job, "pool-a", new AllocationLimits { Pool = 4, PerTenant = 2 });
+            Guid workId = Guid.CreateVersion7();
+            var visitDoc = new WorkflowVisitDocument(
+                intent.InvocationId,
+                new DispatchVisit(intent, DispatchPhase.AwaitingOutcome) { WorkId = workId },
+                route);
+            var resultDoc = WorkflowResultDocument.ForResult(
+                WorkflowResultDocument.Key(workId, 1),
+                intent.Address,
+                "act-1",
+                IntSchema,
+                CanonicalJsonDigest.ComputeHex(JsonSerializer.SerializeToElement(84)),
+                JsonSerializer.SerializeToElement(84));
 
-        await using (var session = store.LightweightSession())
-        {
-            session.Insert(visitDoc);
-            session.Store(resultDoc);
-            var inFlight = await session.LoadAsync<WorkflowVisitDocument>(visitDoc.Id);
-            await Assert.That(inFlight).IsNotNull();
-            await session.SaveChangesAsync();
+            await using (var session = store.LightweightSession())
+            {
+                session.Insert(visitDoc);
+                session.Store(resultDoc);
+                var inFlight = await session.LoadAsync<WorkflowVisitDocument>(visitDoc.Id);
+                await Assert.That(inFlight).IsNotNull();
+                await session.SaveChangesAsync();
+            }
+
+            await using (var query = store.QuerySession())
+            {
+                var loadedVisit = await query.LoadAsync<WorkflowVisitDocument>(visitDoc.Id);
+                await Assert.That(loadedVisit).IsNotNull();
+                await Assert.That(loadedVisit!.Visit.WorkId).IsEqualTo(workId);
+                var byWork = await query.FindVisitByWorkIdAsync(workId);
+                await Assert.That(byWork?.Id).IsEqualTo(visitDoc.Id);
+                var byOp = await query.FindVisitByScopeOperationAsync("tenant-a", "scope-1", "op-1");
+                await Assert.That(byOp?.Id).IsEqualTo(visitDoc.Id);
+
+                var loadedResult = await query.LoadAsync<WorkflowResultDocument>(resultDoc.Id);
+                await Assert.That(loadedResult).IsNotNull();
+                await Assert.That(loadedResult!.ReadValue().GetInt32()).IsEqualTo(84);
+            }
+
+            var dispatched = new ConcurrentQueue<string>();
+            using var transport = new PostgresDurableMessageTransport(
+                dataSource,
+                serviceSchema,
+                NullLogger<PostgresDurableMessageTransport>.Instance,
+                customDispatcher: async (_, kind, payload, env, ct) =>
+                {
+                    await using var c = await dataSource.OpenConnectionAsync(ct);
+                    await using var t = await c.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+                    using var verifyTransport = new PostgresDurableMessageTransport(
+                        dataSource,
+                        serviceSchema,
+                        NullLogger<PostgresDurableMessageTransport>.Instance);
+                    await verifyTransport.MarkHandledAsync(c, t, env, DateTimeOffset.UtcNow.AddMinutes(5), ct);
+                    dispatched.Enqueue($"{kind}:{payload.Length}");
+                    await t.CommitAsync(ct);
+                });
+
+            await using (var c1 = await dataSource.OpenConnectionAsync())
+            {
+                await using (var rbTx = await c1.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                {
+                    var rbOutbox = await transport.EnlistAsync(rbTx);
+                    await rbOutbox.SendAsync(new DurableAdmissionMessage(intent.Address));
+                    await rbTx.RollbackAsync();
+                }
+
+                await Assert.That(await transport.DrainOnceAsync()).IsEqualTo(0);
+
+                await using (var okTx = await c1.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                {
+                    var okOutbox = await transport.EnlistAsync(okTx);
+                    await okOutbox.SendAsync(new DurableAdmissionMessage(intent.Address));
+                    await okTx.CommitAsync();
+                }
+
+                await Assert.That(await transport.DrainOnceAsync()).IsEqualTo(1);
+                await Assert.That(dispatched.Count).IsEqualTo(1);
+
+                Guid dupId = Guid.CreateVersion7();
+                var dupEnv = new DurableMessageEnvelope(dupId, new Uri("postgresql://bifrost/test"), ReadOnlyMemory<byte>.Empty, PersistedInInbox: true);
+                await using (var hTx1 = await c1.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                {
+                    await transport.MarkHandledAsync(c1, hTx1, dupEnv, DateTimeOffset.UtcNow.AddMinutes(5));
+                    await hTx1.CommitAsync();
+                }
+
+                await using (var hTx2 = await c1.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                {
+                    await Assert.ThrowsAsync<DuplicateDurableMessageException>(() =>
+                        transport.MarkHandledAsync(c1, hTx2, dupEnv, DateTimeOffset.UtcNow.AddMinutes(5)));
+                    await hTx2.RollbackAsync();
+                }
+            }
         }
-
-        await using (var query = store.QuerySession())
+        finally
         {
-            var loadedVisit = await query.LoadAsync<WorkflowVisitDocument>(visitDoc.Id);
-            await Assert.That(loadedVisit).IsNotNull();
-            await Assert.That(loadedVisit!.Visit.WorkId).IsEqualTo(workId);
-            var byWork = await query.FindVisitByWorkIdAsync(workId);
-            await Assert.That(byWork?.Id).IsEqualTo(visitDoc.Id);
-            var byOp = await query.FindVisitByScopeOperationAsync("tenant-a", "scope-1", "op-1");
-            await Assert.That(byOp?.Id).IsEqualTo(visitDoc.Id);
-
-            var loadedResult = await query.LoadAsync<WorkflowResultDocument>(resultDoc.Id);
-            await Assert.That(loadedResult).IsNotNull();
-            await Assert.That(loadedResult!.ReadValue().GetInt32()).IsEqualTo(84);
-        }
-
-        var dispatched = new ConcurrentQueue<string>();
-        using var transport = new PostgresDurableMessageTransport(
-            dataSource,
-            serviceSchema,
-            NullLogger<PostgresDurableMessageTransport>.Instance,
-            customDispatcher: async (_, kind, payload, env, ct) =>
-            {
-                await using var c = await dataSource.OpenConnectionAsync(ct);
-                await using var t = await c.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-                using var verifyTransport = new PostgresDurableMessageTransport(
-                    dataSource,
-                    serviceSchema,
-                    NullLogger<PostgresDurableMessageTransport>.Instance);
-                await verifyTransport.MarkHandledAsync(c, t, env, DateTimeOffset.UtcNow.AddMinutes(5), ct);
-                dispatched.Enqueue($"{kind}:{payload.Length}");
-                await t.CommitAsync(ct);
-            });
-
-        await using (var c1 = await dataSource.OpenConnectionAsync())
-        {
-            await using (var rbTx = await c1.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-            {
-                var rbOutbox = await transport.EnlistAsync(rbTx);
-                await rbOutbox.SendAsync(new DurableAdmissionMessage(intent.Address));
-                await rbTx.RollbackAsync();
-            }
-
-            await Assert.That(await transport.DrainOnceAsync()).IsEqualTo(0);
-
-            await using (var okTx = await c1.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-            {
-                var okOutbox = await transport.EnlistAsync(okTx);
-                await okOutbox.SendAsync(new DurableAdmissionMessage(intent.Address));
-                await okTx.CommitAsync();
-            }
-
-            await Assert.That(await transport.DrainOnceAsync()).IsEqualTo(1);
-            await Assert.That(dispatched.Count).IsEqualTo(1);
-
-            Guid dupId = Guid.CreateVersion7();
-            var dupEnv = new DurableMessageEnvelope(dupId, new Uri("postgresql://bifrost/test"), ReadOnlyMemory<byte>.Empty, PersistedInInbox: true);
-            await using (var hTx1 = await c1.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-            {
-                await transport.MarkHandledAsync(c1, hTx1, dupEnv, DateTimeOffset.UtcNow.AddMinutes(5));
-                await hTx1.CommitAsync();
-            }
-
-            await using (var hTx2 = await c1.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-            {
-                await Assert.ThrowsAsync<DuplicateDurableMessageException>(() =>
-                    transport.MarkHandledAsync(c1, hTx2, dupEnv, DateTimeOffset.UtcNow.AddMinutes(5)));
-                await hTx2.RollbackAsync();
-            }
+            await CleanupServiceSchemaRowsAsync(dataSource, serviceSchema);
         }
     }
 
@@ -323,17 +339,26 @@ public sealed class WolverineDurableMessagingTests
                 await coordinator.StartAsync(run, JsonSerializer.SerializeToElement(14), inputs);
             }
 
-            var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
-            while (collector.Received.IsEmpty && DateTimeOffset.UtcNow < deadline)
-            {
-                await Task.Delay(40);
-            }
-
+            var received = await collector.FirstCommitted.Task.WaitAsync(TimeSpan.FromSeconds(15));
             await Assert.That(collector.Received.Count).IsEqualTo(1);
-            var received = collector.Received.Single();
             await Assert.That(received.Scope).IsEqualTo("run-1");
             await Assert.That(received.FinalValue).IsEqualTo(42);
             await Assert.That(received.End).IsEqualTo("done");
+            await Assert.That(collector.FirstEnvelope).IsNotNull();
+
+            await using (var dupScope = host.Services.CreateAsyncScope())
+            {
+                var dupTransactions = dupScope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
+                await Assert.ThrowsAsync<DuplicateDurableMessageException>(() =>
+                    ExtractedTerminalEventHandler.Handle(
+                        received,
+                        collector.FirstEnvelope!,
+                        dupTransactions,
+                        collector,
+                        CancellationToken.None));
+            }
+
+            await Assert.That(collector.Received.Count).IsEqualTo(1);
 
             await host.StopAsync();
         }
@@ -380,6 +405,24 @@ public sealed class WolverineDurableMessagingTests
         await tx.CommitAsync();
     }
 
+    private static async Task CleanupServiceSchemaRowsAsync(NpgsqlDataSource dataSource, string serviceSchema)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync();
+        foreach (string table in new[]
+        {
+            "bifrost_allocation.visit_record",
+            "bifrost_allocation.work_result",
+            "bifrost_allocation.coordinator_record",
+            "bifrost_allocation.internal_message",
+            "bifrost_allocation.handled_message",
+        })
+        {
+            await using var cmd = new NpgsqlCommand($"DELETE FROM {table} WHERE service_schema = $1", conn);
+            cmd.Parameters.AddWithValue(serviceSchema);
+            await cmd.ExecuteNonQueryAsync();
+        }
+    }
+
     private static async Task DropSchemasAsync(string connStr, DurableWorkflowSchemas schemas)
     {
         await using var conn = new NpgsqlConnection(connStr);
@@ -388,6 +431,26 @@ public sealed class WolverineDurableMessagingTests
         {
             await using var cmd = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{s}\" CASCADE", conn);
             await cmd.ExecuteNonQueryAsync();
+        }
+
+        foreach (string table in new[]
+        {
+            "bifrost_allocation.visit_record",
+            "bifrost_allocation.work_result",
+            "bifrost_allocation.coordinator_record",
+            "bifrost_allocation.internal_message",
+            "bifrost_allocation.handled_message",
+            "bifrost_allocation.supervisor_budget",
+            "bifrost_allocation.supervisor_launch",
+        })
+        {
+            await using var reg = new NpgsqlCommand($"SELECT to_regclass('{table}') IS NOT NULL", conn);
+            if (await reg.ExecuteScalarAsync() is true)
+            {
+                await using var del = new NpgsqlCommand($"DELETE FROM {table} WHERE service_schema = $1", conn);
+                del.Parameters.AddWithValue(schemas.Documents);
+                await del.ExecuteNonQueryAsync();
+            }
         }
     }
 

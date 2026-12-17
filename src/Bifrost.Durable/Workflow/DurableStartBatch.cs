@@ -285,7 +285,8 @@ internal sealed partial class DurableStartBatch(ILogger<DurableStartBatch>? logg
         {
             if (current is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } pg &&
                 pg.ConstraintName is { } constraint &&
-                constraint.Contains("workflowdeliverydocument", StringComparison.OrdinalIgnoreCase))
+                (constraint.Contains("workflowdeliverydocument", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(constraint, "workflow_delivery_receipt_pkey", StringComparison.Ordinal)))
             {
                 return true;
             }

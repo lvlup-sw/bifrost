@@ -114,7 +114,20 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
         }
 
         await context.ObserveWriteAsync("terminal-receipt", cancellationToken);
-        await outboxEmitter.StageInContextAsync(context, message, destination, payloadBytes, cancellationToken);
+        if (outboxEmitter is LegacyWolverineTerminalOutboxEmitter)
+        {
+            await outboxEmitter.StageInContextAsync(context, message, destination, payloadBytes, cancellationToken);
+            return;
+        }
+
+        var handle = await outboxEmitter.StageInTransactionAsync(
+            context.Transaction,
+            message,
+            destination,
+            payloadBytes,
+            () => context.ObserveWriteAsync("terminal-envelope", cancellationToken),
+            cancellationToken);
+        WorkflowTransactions.RegisterPostCommitFlushHandle(context, handle);
     }
 
     internal async Task<IOutboxFlushHandle> StageKernelAsync(

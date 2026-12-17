@@ -71,6 +71,25 @@ public sealed class WolverineTerminalOutboxEmitter : ITerminalOutboxEmitter
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(expectedDestination);
+        MessageContext? enlisted = (object)context.Outbox switch
+        {
+            MessageContext direct => direct,
+            WolverineTransactionOutbox.OutboxSession session => session.InnerOutbox,
+            _ => null,
+        };
+        if (enlisted is not null)
+        {
+            await enlisted.SendAsync(message, CreateDeliveryOptions(scheduledTime: null, headers: null));
+            var envelope = enlisted.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
+            if (envelope.Destination != expectedDestination || !expectedBodyUtf8.Span.SequenceEqual(envelope.Body.Span))
+            {
+                throw new InvalidDataException("The staged Wolverine envelope differs from the pinned terminal codec or route.");
+            }
+
+            await context.ObserveWriteAsync("terminal-envelope", cancellationToken);
+            return;
+        }
+
         var handle = await this.StageInTransactionAsync(
             context.Transaction,
             message,
@@ -180,7 +199,7 @@ public sealed class WolverineDurableInboxTransaction : IDurableInboxTransaction
             : incoming.PersistedInInbox && incoming.Destination is not null);
 
     /// <inheritdoc />
-    public Task MarkHandledAsync(
+    public async Task MarkHandledAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
         DurableMessageEnvelope incoming,
@@ -200,7 +219,20 @@ public sealed class WolverineDurableInboxTransaction : IDurableInboxTransaction
             throw new InvalidOperationException("Expected a Wolverine Envelope in DurableMessageEnvelope.NativeEnvelope.");
         }
 
-        return database.MarkIncomingEnvelopeAsHandledInTransactionAsync(
+        await using (var lockCmd = new NpgsqlCommand(
+            $"SELECT status FROM \"{database.SchemaName}\".wolverine_incoming_envelopes WHERE id = $1 FOR UPDATE",
+            connection,
+            transaction))
+        {
+            lockCmd.Parameters.AddWithValue(env.Id);
+            if (await lockCmd.ExecuteScalarAsync(cancellationToken) is string currentStatus &&
+                string.Equals(currentStatus, nameof(EnvelopeStatus.Handled), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new DuplicateDurableMessageException(incoming.Id);
+            }
+        }
+
+        await database.MarkIncomingEnvelopeAsHandledInTransactionAsync(
             connection,
             transaction,
             env,
@@ -250,8 +282,10 @@ public sealed class WolverineTransactionOutbox : IDurableTransactionOutbox
         return new OutboxSession(outbox);
     }
 
-    private sealed class OutboxSession(MessageContext outbox) : IDurableOutboxSession
+    internal sealed class OutboxSession(MessageContext outbox) : IDurableOutboxSession
     {
+        internal MessageContext InnerOutbox => outbox;
+
         public ValueTask SendAsync<T>(
             T message,
             DateTimeOffset? scheduledTime = null,

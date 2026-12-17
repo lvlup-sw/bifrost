@@ -958,6 +958,15 @@ internal sealed partial class DirectStepExecutionService(
                     executionDeadline = deadlineCap;
                 }
 
+                if (visit.ExternalDeadline is { } elapsedCap && now >= elapsedCap)
+                {
+                    stepOutcome = new StepExecutionOutcome
+                    {
+                        Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"),
+                    };
+                    break;
+                }
+
                 var request = new StepExecutionRequest
                 {
                     Address = claim.Address,
@@ -1033,16 +1042,28 @@ internal sealed partial class DirectStepExecutionService(
                     return;
                 }
 
-                var rotated = await TryRotateDirectLeaseForRetryAsync(
-                    dataSource,
-                    documentStore,
-                    allocatorClaim,
-                    visit,
-                    item.Carrier,
-                    leaseDuration,
-                    stoppingToken);
+                active.BeginRotation();
+                (Guid LeaseId, DateTimeOffset ExpiresAt)? rotated;
+                try
+                {
+                    rotated = await TryRotateDirectLeaseForRetryAsync(
+                        dataSource,
+                        documentStore,
+                        allocatorClaim,
+                        visit,
+                        item.Carrier,
+                        leaseDuration,
+                        stoppingToken);
+                }
+                catch (Exception)
+                {
+                    active.EndRotation(null, null);
+                    throw;
+                }
+
                 if (rotated is not { } nextLease)
                 {
+                    active.EndRotation(null, null);
                     active.Cancel();
                     return;
                 }
@@ -1050,7 +1071,7 @@ internal sealed partial class DirectStepExecutionService(
                 claim = claim with { LeaseId = nextLease.LeaseId };
                 allocatorClaim = allocatorClaim with { LeaseId = nextLease.LeaseId };
                 item = item with { Claim = claim, LeaseExpiresAt = nextLease.ExpiresAt, Attempt = currentAttempt + 1 };
-                active.RotateClaim(allocatorClaim, nextLease.ExpiresAt.UtcTicks);
+                active.EndRotation(allocatorClaim, nextLease.ExpiresAt.UtcTicks);
                 currentAttempt++;
             }
 
@@ -1120,6 +1141,10 @@ internal sealed partial class DirectStepExecutionService(
             FROM eligible
             WHERE i.tenant = $1
               AND i.work_id = $2
+              AND i.generation = $5
+              AND i.outcome_kind IS NULL
+              AND i.lease_id = $6
+              AND i.lease_expires_at > eligible.now
             RETURNING i.lease_expires_at, eligible.now, eligible.fast_lease_id, eligible.granted_at
         ),
         tracked AS (
@@ -1338,6 +1363,10 @@ internal sealed partial class DirectStepExecutionService(
             FROM eligible
             WHERE i.tenant = $1
               AND i.work_id = $2
+              AND i.generation = $4
+              AND i.outcome_kind IS NULL
+              AND i.lease_id = $5
+              AND i.lease_expires_at > eligible.now
             RETURNING eligible.now, eligible.fast_lease_id, eligible.granted_at
         ),
         journal AS (
@@ -1461,13 +1490,19 @@ internal sealed partial class DirectStepExecutionService(
                 {
                     var liveSnapshot = new List<ActiveLease>(snapshot.Length);
                     var claims = new List<SupervisedClaim>(snapshot.Length);
+                    var epochs = new List<int>(snapshot.Length);
                     for (int i = 0; i < snapshot.Length; i++)
                     {
                         var candidate = snapshot[i];
-                        if (!candidate.Token.IsCancellationRequested)
+                        if (!candidate.Token.IsCancellationRequested && !candidate.IsRotating)
                         {
-                            liveSnapshot.Add(candidate);
-                            claims.Add(candidate.Claim);
+                            int epoch = candidate.RotationEpoch;
+                            if (!candidate.IsRotating)
+                            {
+                                liveSnapshot.Add(candidate);
+                                claims.Add(candidate.Claim);
+                                epochs.Add(epoch);
+                            }
                         }
                     }
 
@@ -1482,7 +1517,7 @@ internal sealed partial class DirectStepExecutionService(
                             {
                                 active.AdvanceConfirmedExpiry(nextConfirmedTicks);
                             }
-                            else if (active.Claim.LeaseId == claims[i].LeaseId)
+                            else if (!active.IsRotating && active.RotationEpoch == epochs[i] && active.Claim.LeaseId == claims[i].LeaseId)
                             {
                                 active.Cancel();
                             }
@@ -1525,6 +1560,8 @@ internal sealed partial class DirectStepExecutionService(
     {
         private SupervisedClaim claim = claim;
         private long confirmedExpiresUtcTicks = confirmedExpiresUtcTicks;
+        private int rotating;
+        private int rotationEpoch;
 
         public SupervisedClaim Claim => Volatile.Read(ref this.claim);
 
@@ -1532,10 +1569,26 @@ internal sealed partial class DirectStepExecutionService(
 
         public long ConfirmedExpiresUtcTicks => Volatile.Read(ref this.confirmedExpiresUtcTicks);
 
-        public void RotateClaim(SupervisedClaim rotatedClaim, long expiresUtcTicks)
+        public bool IsRotating => Volatile.Read(ref this.rotating) != 0;
+
+        public int RotationEpoch => Volatile.Read(ref this.rotationEpoch);
+
+        public void BeginRotation()
         {
-            Volatile.Write(ref this.claim, rotatedClaim);
-            this.AdvanceConfirmedExpiry(expiresUtcTicks);
+            Interlocked.Increment(ref this.rotationEpoch);
+            Volatile.Write(ref this.rotating, 1);
+        }
+
+        public void EndRotation(SupervisedClaim? rotatedClaim, long? expiresUtcTicks)
+        {
+            if (rotatedClaim is not null && expiresUtcTicks is { } ticks)
+            {
+                Volatile.Write(ref this.claim, rotatedClaim);
+                this.AdvanceConfirmedExpiry(ticks);
+            }
+
+            Interlocked.Increment(ref this.rotationEpoch);
+            Volatile.Write(ref this.rotating, 0);
         }
 
         public void AdvanceConfirmedExpiry(long expiresUtcTicks)

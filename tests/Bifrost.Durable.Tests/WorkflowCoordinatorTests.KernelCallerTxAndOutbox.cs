@@ -70,129 +70,146 @@ public sealed partial class WorkflowCoordinatorTests
         string tenant = Guid.NewGuid().ToString("N");
         var policy = new PerDeliveryTransactionPolicy();
         var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" };
+        var pauseCrashOnOriginalHost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        WorkflowStartReceipt unnotifiedReceipt;
 
-        await using (var fixture = await Fixture.StartAsync(
-            service: service,
-            providerSchema: schema,
-            physicalPool: Pool + schema,
-            supervisedLimits: NewSupervisorLimits(),
-            polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
-            effects: true,
-            effectPlan: new FixtureRerunEffectPlan(),
-            productionFastPath: true,
-            useWorkflowKernel: true,
-            configureProducer: s => s.AddSingleton<IDurableWorkflowStartPolicy>(policy),
-            inProcessWorker: static (value, _, _) => ValueTask.FromResult(value + 10)))
+        try
         {
-            string ledgerTable = schema + "doc.order_ledger";
-            await fixture.ExecuteEffectFixtureSqlAsync($"CREATE SCHEMA IF NOT EXISTS {schema}doc; CREATE TABLE {ledgerTable}(order_key text PRIMARY KEY, run_id text NOT NULL)");
-            var client = new DurableWorkflowClient(fixture.Coordinator, policy, principal, JsonSerializerOptions.Web);
-            await using var scope = fixture.OpenEffectScope();
-            var runs = RunClient(scope.ServiceProvider, tenant);
-            await using var conn = await fixture.Database.OpenConnectionAsync();
-
-            await using (var rollbackTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-            {
-                var stagedRollback = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 15, "ord-rb", rollbackTx);
-                await using (var ins = new NpgsqlCommand($"INSERT INTO {ledgerTable}(order_key, run_id) VALUES ('ord-rb', $1)", conn, rollbackTx))
+            await using (var fixture = await Fixture.StartAsync(
+                service: service,
+                providerSchema: schema,
+                physicalPool: Pool + schema,
+                supervisedLimits: NewSupervisorLimits(),
+                polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
+                effects: true,
+                effectPlan: new FixtureRerunEffectPlan(),
+                productionFastPath: true,
+                useWorkflowKernel: true,
+                configureProducer: s => s.AddSingleton<IDurableWorkflowStartPolicy>(policy),
+                inProcessWorker: async (value, _, token) =>
                 {
-                    ins.Parameters.AddWithValue(stagedRollback.Id.Value);
-                    await ins.ExecuteNonQueryAsync();
+                    if (value >= 50)
+                    {
+                        await pauseCrashOnOriginalHost.Task.WaitAsync(token);
+                    }
+
+                    return value + 10;
+                }))
+            {
+                string ledgerTable = schema + "doc.order_ledger";
+                await fixture.ExecuteEffectFixtureSqlAsync($"CREATE SCHEMA IF NOT EXISTS {schema}doc; CREATE TABLE {ledgerTable}(order_key text PRIMARY KEY, run_id text NOT NULL)");
+                var client = new DurableWorkflowClient(fixture.Coordinator, policy, principal, JsonSerializerOptions.Web);
+                await using var scope = fixture.OpenEffectScope();
+                var runs = RunClient(scope.ServiceProvider, tenant);
+                await using var conn = await fixture.Database.OpenConnectionAsync();
+
+                await using (var rollbackTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                {
+                    var stagedRollback = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 15, "ord-rb", rollbackTx);
+                    await using (var ins = new NpgsqlCommand($"INSERT INTO {ledgerTable}(order_key, run_id) VALUES ('ord-rb', $1)", conn, rollbackTx))
+                    {
+                        ins.Parameters.AddWithValue(stagedRollback.Id.Value);
+                        await ins.ExecuteNonQueryAsync();
+                    }
+
+                    await Assert.That(await runs.GetRunAsync(handle, stagedRollback.Id)).IsNull();
+                    await rollbackTx.RollbackAsync();
+                    await Assert.That(await runs.GetRunAsync(handle, stagedRollback.Id)).IsNull();
+                    long rbLedger = (long)(await fixture.ExecuteEffectFixtureSqlAsync($"SELECT count(*) FROM {ledgerTable} WHERE order_key = 'ord-rb'"))!;
+                    await Assert.That(rbLedger).IsEqualTo(0L);
                 }
 
-                await Assert.That(await runs.GetRunAsync(handle, stagedRollback.Id)).IsNull();
-                await rollbackTx.RollbackAsync();
-                await Assert.That(await runs.GetRunAsync(handle, stagedRollback.Id)).IsNull();
-                long rbLedger = (long)(await fixture.ExecuteEffectFixtureSqlAsync($"SELECT count(*) FROM {ledgerTable} WHERE order_key = 'ord-rb'"))!;
-                await Assert.That(rbLedger).IsEqualTo(0L);
-            }
-
-            StagedWorkflowStart<int>.Accepted stagedCommit;
-            await using (var commitTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-            {
-                stagedCommit = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 32, "ord-ok", commitTx);
-                await Assert.That(policy.Seen).IsSameReferenceAs(commitTx);
-                await using (var ins = new NpgsqlCommand($"INSERT INTO {ledgerTable}(order_key, run_id) VALUES ('ord-ok', $1)", conn, commitTx))
+                StagedWorkflowStart<int>.Accepted stagedCommit;
+                await using (var commitTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
                 {
-                    ins.Parameters.AddWithValue(stagedCommit.Id.Value);
-                    await ins.ExecuteNonQueryAsync();
+                    stagedCommit = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 32, "ord-ok", commitTx);
+                    await Assert.That(policy.Seen).IsSameReferenceAs(commitTx);
+                    await using (var ins = new NpgsqlCommand($"INSERT INTO {ledgerTable}(order_key, run_id) VALUES ('ord-ok', $1)", conn, commitTx))
+                    {
+                        ins.Parameters.AddWithValue(stagedCommit.Id.Value);
+                        await ins.ExecuteNonQueryAsync();
+                    }
+
+                    await Assert.That(await runs.GetRunAsync(handle, stagedCommit.Id)).IsNull();
+                    await commitTx.CommitAsync();
+                    await Assert.That(await runs.GetRunAsync(handle, stagedCommit.Id)).IsNotNull();
+                    await stagedCommit.AfterCommitAsync();
                 }
 
-                await Assert.That(await runs.GetRunAsync(handle, stagedCommit.Id)).IsNull();
-                await commitTx.CommitAsync();
-                await Assert.That(await runs.GetRunAsync(handle, stagedCommit.Id)).IsNotNull();
-                await stagedCommit.AfterCommitAsync();
+                var committedRunIdentity = IdentityFromReceipt(stagedCommit.Receipt);
+                await fixture.WaitForAsync("kernel caller-tx completion", async () =>
+                {
+                    var snap = await fixture.ReadRunOrKernelAsync(committedRunIdentity);
+                    return snap?.TerminalOutcome == EdgeKind.Success ? snap.Id : null;
+                });
+
+                var finalSnap = (await fixture.ReadRunOrKernelAsync(committedRunIdentity))!;
+                await Assert.That(finalSnap.State.GetInt32()).IsEqualTo(52);
+
+                await using (var replayTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                {
+                    var readBack = await client.ReadDeliveryAsync(handle, "ord-ok", replayTx);
+                    await Assert.That(readBack).IsNotNull();
+                    await Assert.That(readBack!.InitialState).IsEqualTo(32);
+                    var replaySame = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 32, "ord-ok", replayTx);
+                    await Assert.That(replaySame.Replayed).IsTrue();
+                    await Assert.That(replaySame.Receipt).IsEqualTo(stagedCommit.Receipt);
+                    var replayConflict = (StagedWorkflowStart<int>.Rejected)await client.StageStartAsync(handle, 99, "ord-ok", replayTx);
+                    await Assert.That(replayConflict.Reason).IsEqualTo(JobStartFailure.Conflict);
+                    await replayTx.CommitAsync();
+                }
+
+                await using (var query = fixture.Documents.QuerySession())
+                {
+                    await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(0);
+                    await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(0);
+                }
+
+                long intentCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+                    "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1",
+                    fixture.PhysicalPool))!;
+                await Assert.That(intentCount).IsEqualTo(0L);
+
+                await using (var unnotifiedTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                {
+                    var stagedUnnotified = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 50, "ord-crash", unnotifiedTx);
+                    await unnotifiedTx.CommitAsync();
+                    unnotifiedReceipt = stagedUnnotified.Receipt;
+                }
             }
 
-            var committedRunIdentity = IdentityFromReceipt(stagedCommit.Receipt);
-            await fixture.WaitForAsync("kernel caller-tx completion", async () =>
+            await using (var restarted = await Fixture.StartAsync(
+                service: service,
+                providerSchema: schema,
+                physicalPool: Pool + schema,
+                supervisedLimits: NewSupervisorLimits(),
+                polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
+                effects: true,
+                effectPlan: new FixtureRerunEffectPlan(),
+                productionFastPath: true,
+                useWorkflowKernel: true,
+                configureProducer: s => s.AddSingleton<IDurableWorkflowStartPolicy>(policy),
+                inProcessWorker: static (value, _, _) => ValueTask.FromResult(value + 10)))
             {
-                var snap = await fixture.ReadRunOrKernelAsync(committedRunIdentity);
-                return snap?.TerminalOutcome == EdgeKind.Success ? snap.Id : null;
-            });
+                var crashRunIdentity = IdentityFromReceipt(unnotifiedReceipt);
+                await restarted.WaitForAsync("recovered unnotified caller-tx start before replay", async () =>
+                {
+                    var snap = await restarted.ReadRunOrKernelAsync(crashRunIdentity);
+                    return snap?.TerminalOutcome == EdgeKind.Success ? snap.Id : null;
+                });
+                var recoveredSnap = (await restarted.ReadRunOrKernelAsync(crashRunIdentity))!;
+                await Assert.That(recoveredSnap.State.GetInt32()).IsEqualTo(70);
 
-            var finalSnap = (await fixture.ReadRunOrKernelAsync(committedRunIdentity))!;
-            await Assert.That(finalSnap.State.GetInt32()).IsEqualTo(52);
-
-            await using (var replayTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-            {
-                var readBack = await client.ReadDeliveryAsync(handle, "ord-ok", replayTx);
-                await Assert.That(readBack).IsNotNull();
-                await Assert.That(readBack!.InitialState).IsEqualTo(32);
-                var replaySame = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 32, "ord-ok", replayTx);
-                await Assert.That(replaySame.Replayed).IsTrue();
-                await Assert.That(replaySame.Receipt).IsEqualTo(stagedCommit.Receipt);
-                var replayConflict = (StagedWorkflowStart<int>.Rejected)await client.StageStartAsync(handle, 99, "ord-ok", replayTx);
-                await Assert.That(replayConflict.Reason).IsEqualTo(JobStartFailure.Conflict);
-                await replayTx.CommitAsync();
-            }
-
-            await using (var query = fixture.Documents.QuerySession())
-            {
-                await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(0);
-                await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(0);
-            }
-
-            long intentCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
-                "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1",
-                fixture.PhysicalPool))!;
-            await Assert.That(intentCount).IsEqualTo(0L);
-
-            await using (var unnotifiedTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-            {
-                var stagedUnnotified = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 50, "ord-crash", unnotifiedTx);
-                await unnotifiedTx.CommitAsync();
-                _ = stagedUnnotified;
+                var restartedClient = new DurableWorkflowClient(restarted.Coordinator, policy, principal, JsonSerializerOptions.Web);
+                var replay = (WorkflowStartResult.Accepted)await restartedClient.StartWorkflowAsync(handle, 50, "ord-crash");
+                await Assert.That(replay.Replayed).IsTrue();
             }
         }
-
-        await using (var restarted = await Fixture.StartAsync(
-            service: service,
-            providerSchema: schema,
-            physicalPool: Pool + schema,
-            supervisedLimits: NewSupervisorLimits(),
-            polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
-            effects: true,
-            effectPlan: new FixtureRerunEffectPlan(),
-            productionFastPath: true,
-            useWorkflowKernel: true,
-            configureProducer: s => s.AddSingleton<IDurableWorkflowStartPolicy>(policy),
-            inProcessWorker: static (value, _, _) => ValueTask.FromResult(value + 10)))
+        finally
         {
-            var restartedClient = new DurableWorkflowClient(restarted.Coordinator, policy, principal, JsonSerializerOptions.Web);
-            var replay = (WorkflowStartResult.Accepted)await restartedClient.StartWorkflowAsync(handle, 50, "ord-crash");
-            await Assert.That(replay.Replayed).IsTrue();
-            var crashRunIdentity = IdentityFromReceipt(replay.Receipt);
-            await restarted.WaitForAsync("recovered unnotified caller-tx start", async () =>
-            {
-                var snap = await restarted.ReadRunOrKernelAsync(crashRunIdentity);
-                return snap?.TerminalOutcome == EdgeKind.Success ? snap.Id : null;
-            });
-            var recoveredSnap = (await restarted.ReadRunOrKernelAsync(crashRunIdentity))!;
-            await Assert.That(recoveredSnap.State.GetInt32()).IsEqualTo(70);
+            pauseCrashOnOriginalHost.TrySetCanceled();
+            await DropCarrierSchemasAsync(schema);
         }
-
-        await DropCarrierSchemasAsync(schema);
     }
 
     [Test]
@@ -375,6 +392,9 @@ public sealed partial class WorkflowCoordinatorTests
                 var afterFault = (await fixture.ReadRunOrKernelAsync(approvalRun))!;
                 await Assert.That(afterFault.Revision).IsEqualTo(1L);
                 await Assert.That(await SqlDeliveryAndEmissionStore.CountEmissionsAsync(fixture.Documents)).IsEqualTo(0);
+                long stagedOutboxRows = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+                    $"SELECT count(*) FROM {schema}msg.wolverine_outgoing_envelopes WHERE message_type LIKE '%KernelTerminalNotice%'"))!;
+                await Assert.That(stagedOutboxRows).IsEqualTo(0L);
             }
 
             var resolved = await fixture.Coordinator.DecideApprovalAsync(parked.Run, parked.CursorId!.Value, decision);

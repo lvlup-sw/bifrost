@@ -550,6 +550,29 @@ internal static class NamedDependencies
                 {
                 }
             }
+            await using (var rewind = new NpgsqlCommand("""
+                DROP TABLE IF EXISTS
+                    bifrost_allocation.supervisor_budget,
+                    bifrost_allocation.supervisor_launch,
+                    bifrost_allocation.launch_output,
+                    bifrost_allocation.dependency_bucket,
+                    bifrost_allocation.inline_operation,
+                    bifrost_allocation.dependency_transition,
+                    bifrost_allocation.batch_group,
+                    bifrost_allocation.batch_item,
+                    bifrost_allocation.reconciliation_case,
+                    bifrost_allocation.inference_evidence,
+                    bifrost_allocation.visit_record,
+                    bifrost_allocation.work_result,
+                    bifrost_allocation.coordinator_record,
+                    bifrost_allocation.internal_message,
+                    bifrost_allocation.handled_message;
+                DELETE FROM bifrost_allocation.migration WHERE version >= 45;
+                DELETE FROM bifrost_allocator_history.history WHERE "MigrationId" >= '20261204000045_';
+                """, admin))
+            {
+                await rewind.ExecuteNonQueryAsync(ct);
+            }
             await owner.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await GrantAsync();
             await using var runtime = new NpgsqlConnection(restricted);

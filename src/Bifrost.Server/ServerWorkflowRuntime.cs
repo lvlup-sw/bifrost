@@ -4449,7 +4449,7 @@ public sealed partial class ServerWorkflowRuntime
             await tx.CommitAsync(cancellationToken);
         }
 
-        if (statusCode == 1 && stateText is not null && depId is not null && graphDigest is not null && nodeKey is not null)
+        if (statusCode is 1 or 2 && stateText is not null && depId is not null && graphDigest is not null && nodeKey is not null)
         {
             var currentState = DeserializeStoredStateEnvelope(stateText);
             if (currentState is not null)

@@ -67,7 +67,9 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
                wr.run_origin::text,
                wr.started_at,
                COALESCE(cp.state_envelope::text, '{}'),
-               COALESCE(cp.loop_iterations::text, '{}')
+               COALESCE(cp.loop_iterations::text, '{}'),
+               wr.generation,
+               wr.revision
         FROM bifrost_server.workflow_queue AS wq
         JOIN bifrost_server.workflow_run AS wr
           ON wr.tenant = wq.tenant
@@ -274,6 +276,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
                 cutoff,
                 scope.ServiceProvider.GetService<WorkflowActivationCatalog>(),
                 scope.ServiceProvider.GetService<DurableDispatchRoutes>(),
+                scope.ServiceProvider.GetService<WorkflowTransactions>(),
                 cancellationToken);
         }
 
@@ -286,6 +289,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         DateTimeOffset cutoff,
         WorkflowActivationCatalog? activations,
         DurableDispatchRoutes? routes,
+        WorkflowTransactions? transactions,
         CancellationToken cancellationToken)
     {
         int settled = 0;
@@ -327,7 +331,9 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
                         await reader.IsDBNullAsync(12, cancellationToken) ? null : reader.GetString(12),
                         await reader.GetFieldValueAsync<DateTimeOffset>(13, cancellationToken),
                         reader.GetString(14),
-                        reader.GetString(15)));
+                        reader.GetString(15),
+                        reader.GetInt64(16),
+                        reader.GetInt32(17)));
                 }
             }
 
@@ -346,6 +352,82 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
                     routes);
                 if (!planned.ShouldSettle)
                 {
+                    if (planned.Transition is { } contTransition && activations is not null)
+                    {
+                        var kernelRun = new Kernel.WorkflowKernel.Run(
+                            candidate.WorkflowName,
+                            candidate.WorkflowVersion,
+                            candidate.Scope,
+                            candidate.DeploymentId,
+                            candidate.GraphDigest,
+                            candidate.Generation);
+                        var emissionCtx = transactions is not null
+                            ? EmbeddedWorkflowKernelStore.KernelEmissionContext.Create(transactions)
+                            : null;
+                        await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+                        await using var delCmd = new NpgsqlCommand(
+                            """
+                            DELETE FROM bifrost_server.workflow_queue AS wq
+                            WHERE wq.pool = $1
+                              AND wq.queued_seq = $2
+                              AND wq.tenant = $3
+                              AND wq.workflow_name = $4
+                              AND wq.workflow_version = $5
+                              AND wq.scope = $6
+                              AND wq.queue_kind IN (0, 3)
+                            RETURNING 1
+                            """,
+                            conn,
+                            tx);
+                        delCmd.Parameters.AddWithValue(candidate.Pool);
+                        delCmd.Parameters.AddWithValue(candidate.QueuedSeq);
+                        delCmd.Parameters.AddWithValue(candidate.Tenant);
+                        delCmd.Parameters.AddWithValue(candidate.WorkflowName);
+                        delCmd.Parameters.AddWithValue(candidate.WorkflowVersion);
+                        delCmd.Parameters.AddWithValue(candidate.Scope);
+                        if (await delCmd.ExecuteScalarAsync(cancellationToken) is null)
+                        {
+                            await tx.RollbackAsync(cancellationToken);
+                            continue;
+                        }
+
+                        var applied = await EmbeddedWorkflowKernelStore.ApplyResolvedKernelTransitionInTxAsync(
+                            conn,
+                            tx,
+                            serviceSchema,
+                            candidate.Pool,
+                            candidate.Tenant,
+                            kernelRun,
+                            candidate.Revision,
+                            Guid.Empty,
+                            Guid.Empty,
+                            candidate.RunOriginJson,
+                            contTransition,
+                            activations,
+                            routes,
+                            cutoff,
+                            cancellationToken,
+                            emissionCtx);
+                        if (!applied.Applied)
+                        {
+                            await tx.RollbackAsync(cancellationToken);
+                            continue;
+                        }
+
+                        await tx.CommitAsync(cancellationToken);
+                        if (emissionCtx is not null)
+                        {
+                            await emissionCtx.FlushAllAsync();
+                        }
+
+                        if (transactions is not null)
+                        {
+                            EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
+                        }
+
+                        settled++;
+                    }
+
                     continue;
                 }
 
@@ -375,7 +457,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         return settled;
     }
 
-    private static (bool ShouldSettle, string Status, string StateJson, string LoopsJson) PlanOverdueQueuedStartFailure(
+    private static (bool ShouldSettle, string Status, string StateJson, string LoopsJson, DurableCoordinator.EmbeddedKernelTransition? Transition) PlanOverdueQueuedStartFailure(
         OverdueKernelQueueCandidate candidate,
         DateTimeOffset now,
         WorkflowActivationCatalog? activations,
@@ -386,13 +468,13 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             string.IsNullOrWhiteSpace(candidate.CurrentNode) ||
             activations.Find(candidate.DeploymentId) is not { } activation)
         {
-            return (true, "Failed", candidate.StateJson, candidate.LoopsJson);
+            return (true, "Failed", candidate.StateJson, candidate.LoopsJson, null);
         }
 
         var runIdentity = new WorkflowRunIdentity(
             candidate.Tenant,
             candidate.Scope,
-            1,
+            candidate.Generation,
             new VersionedKey(candidate.WorkflowName, candidate.WorkflowVersion),
             candidate.GraphDigest)
         {
@@ -426,7 +508,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             ingressActor: origin?.IngressActor);
         if (plan.Table.Nodes.GetValueOrDefault(candidate.CurrentNode) is not { Kind: NodeKind.Dispatch })
         {
-            return (true, "Failed", candidate.StateJson, candidate.LoopsJson);
+            return (true, "Failed", candidate.StateJson, candidate.LoopsJson, null);
         }
 
         var prepared = plan.Planner.Prepare(runIdentity, candidate.CurrentNode, cursorId, state);
@@ -443,7 +525,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             inputs,
             origin?.IngressActor,
             workClass,
-            ExpectedRunRevision: 1,
+            ExpectedRunRevision: candidate.Revision,
             state,
             loops,
             intent,
@@ -462,12 +544,15 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             resultAlreadyCloned: true);
         if (transition is null)
         {
-            return (true, "Failed", candidate.StateJson, candidate.LoopsJson);
+            return (true, "Failed", candidate.StateJson, candidate.LoopsJson, null);
         }
 
-        return transition.IsSettled
-            ? (true, transition.Status, transition.StateJson, transition.LoopsJson)
-            : (false, transition.Status, transition.StateJson, transition.LoopsJson);
+        bool needsFullTransition = !transition.IsSettled ||
+            transition.TerminalEndNode is not null ||
+            EmbeddedWorkflowKernelStore.IsCascadingChildOrForkArmScope(candidate.Scope);
+        return needsFullTransition
+            ? (false, transition.Status, transition.StateJson, transition.LoopsJson, transition)
+            : (true, transition.Status, transition.StateJson, transition.LoopsJson, null);
     }
 
     private sealed record OverdueKernelQueueCandidate(
@@ -486,7 +571,9 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         string? RunOriginJson,
         DateTimeOffset StartedAt,
         string StateJson,
-        string LoopsJson);
+        string LoopsJson,
+        long Generation,
+        int Revision);
 
     [LoggerMessage(EventId = 1215, Level = LogLevel.Warning, Message = "Workflow pending deadline sweep failed.")]
     private static partial void LogSweepFailure(ILogger logger, Exception error);

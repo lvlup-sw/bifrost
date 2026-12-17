@@ -75,6 +75,16 @@ internal static class SqlDeliveryAndEmissionStore
         WorkflowDeliveryDocument document, CancellationToken cancellationToken) =>
         WriteDeliveryAsync(connection, transaction, serviceSchema, document, upsert: false, cancellationToken);
 
+    internal static Task StoreDeliveryOnConnectionAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, string serviceSchema,
+        WorkflowDeliveryDocument document, CancellationToken cancellationToken) =>
+        WriteDeliveryAsync(connection, transaction, serviceSchema, document, upsert: true, cancellationToken);
+
+    internal static Task StoreEmissionOnConnectionAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, string serviceSchema,
+        WorkflowEmissionReceipt receipt, CancellationToken cancellationToken) =>
+        WriteEmissionAsync(connection, transaction, serviceSchema, receipt, upsert: true, cancellationToken);
+
     internal static async Task StoreDeliveryAsync(
         IDocumentStore documents, WorkflowDeliveryDocument document, CancellationToken cancellationToken = default)
     {

@@ -716,18 +716,21 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
     private const string RecordBatchSettledKernelAttemptsSql = """
         WITH input AS (
-            SELECT tenant, wf_name, wf_ver, scope, work_id, attempt_val
-            FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::uuid[], $6::int[])
-                AS u(tenant, wf_name, wf_ver, scope, work_id, attempt_val)
+            SELECT tenant, wf_name, wf_ver, scope, expected_gen, settled_rev, work_id, attempt_val
+            FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::bigint[], $6::int[], $7::uuid[], $8::int[])
+                AS u(tenant, wf_name, wf_ver, scope, expected_gen, settled_rev, work_id, attempt_val)
         )
         UPDATE bifrost_server.workflow_run AS wr
-        SET attempt = inp.attempt_val
+        SET active_work_id = COALESCE(wr.active_work_id, inp.work_id),
+            attempt = inp.attempt_val
         FROM input AS inp
         WHERE wr.tenant = inp.tenant
           AND wr.workflow_name = inp.wf_name
           AND wr.workflow_version = inp.wf_ver
           AND wr.scope = inp.scope
-          AND wr.active_work_id = inp.work_id
+          AND wr.generation = inp.expected_gen
+          AND wr.revision = inp.settled_rev
+          AND (wr.active_work_id IS NULL OR wr.active_work_id = inp.work_id)
           AND wr.status NOT IN ('Running', 'Waiting', 'Paused')
         """;
 
@@ -755,6 +758,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var wfNames = new string[count];
         var wfVers = new int[count];
         var scopes = new string[count];
+        var expectedGens = new long[count];
+        var settledRevs = new int[count];
         var workIds = new Guid[count];
         var attempts = new int[count];
         int k = 0;
@@ -770,6 +775,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             wfNames[k] = entry.Run.WorkflowName;
             wfVers[k] = entry.Run.WorkflowVersion;
             scopes[k] = entry.Run.Scope;
+            expectedGens[k] = entry.Run.Generation;
+            settledRevs[k] = checked(entry.Continuation.ExpectedRunRevision + 1);
             workIds[k] = entry.CurrentGrant.WorkId;
             attempts[k] = entry.SettledAttempt;
             k++;
@@ -780,6 +787,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNames });
         cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = wfVers });
         cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
+        cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = expectedGens });
+        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = settledRevs });
         cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = workIds });
         cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = attempts });
         await cmd.ExecuteNonQueryAsync(CancellationToken.None);

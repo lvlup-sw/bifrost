@@ -66,7 +66,7 @@ internal sealed class FluentTimedRetryWorkflow : Workflow<KernelTimedWaitOrder>
             static (s, r) => s with { Value = r, Status = "completed" },
             onFailure: static (s, _) => s with { Status = "failed" },
             ifFailed: Finish("failed-end"),
-            policy: new(Retry: new RetryPolicy(3, TimeSpan.FromMilliseconds(650)))),
+            policy: new(Retry: new RetryPolicy(3, TimeSpan.FromMilliseconds(1500)))),
         Finish("settled"),
     ];
 }
@@ -84,7 +84,7 @@ internal sealed class ImperativeTimedRetryWorkflow : IWorkflow<KernelTimedWaitOr
             KernelTimedWaitCatalog.Execute,
             state.Value,
             state.Deadline,
-            policy: new(Retry: new RetryPolicy(3, TimeSpan.FromMilliseconds(650))));
+            policy: new(Retry: new RetryPolicy(3, TimeSpan.FromMilliseconds(1500))));
         switch (outcome)
         {
             case DispatchOutcome<int>.Succeeded ok:
@@ -396,9 +396,11 @@ public sealed partial class WorkflowCoordinatorTests
             var retryCancelled = await retryStart.Run.WaitForCompletionAsync(ct);
             await Assert.That(retryCancelled is WorkflowCompletion<KernelTimedWaitOrder>.Cancelled).IsTrue();
 
-            await Task.Delay(750, ct);
+            await Task.Delay(1700, ct);
             await Assert.That(Volatile.Read(ref sleepComputeCalls)).IsEqualTo(0);
             await Assert.That(Volatile.Read(ref retryCalls)).IsEqualTo(1);
+            await Assert.That(await sleepingStart.Run.WaitForCompletionAsync(ct) is WorkflowCompletion<KernelTimedWaitOrder>.Cancelled).IsTrue();
+            await Assert.That(await retryStart.Run.WaitForCompletionAsync(ct) is WorkflowCompletion<KernelTimedWaitOrder>.Cancelled).IsTrue();
 
             await using var conn = await source.OpenConnectionAsync(ct);
             await using var queueCountCmd = new NpgsqlCommand(

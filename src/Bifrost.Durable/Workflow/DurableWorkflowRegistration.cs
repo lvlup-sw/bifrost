@@ -555,6 +555,10 @@ public static class DurableWorkflowRegistration
 
         var documents = services.GetRequiredService<IDocumentStore>();
         await documents.Storage.ApplyAllConfiguredChangesToDatabaseAsync(AutoCreate.CreateOrUpdate);
+        await Supervisor.SqlSupervisorAndBatchStore.MigrateLegacyMartenDocumentsAsync(
+            DataSource(services),
+            documents.Options.DatabaseSchemaName,
+            cancellationToken);
         await WorkflowActivationStore.PreseedCatalogAsync(
             DataSource(services),
             documents,

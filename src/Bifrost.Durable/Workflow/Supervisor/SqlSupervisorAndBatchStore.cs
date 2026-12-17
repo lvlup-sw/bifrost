@@ -1519,4 +1519,318 @@ internal static class SqlSupervisorAndBatchStore
     private static WorkflowInferenceEvidenceDocument DeserializeInferenceEvidence(string json) =>
         JsonSerializer.Deserialize(json, DurableDefaultJsonContext.Default.WorkflowInferenceEvidenceDocument)
         ?? throw new InvalidOperationException("Corrupt inference evidence payload.");
+
+    private static readonly DurableDefaultJsonContext LegacyMartenJsonContext =
+        new(new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+    private static bool IsSafeSchemaIdentifier(string identifier)
+    {
+        if (string.IsNullOrEmpty(identifier) || char.IsDigit(identifier[0]))
+        {
+            return false;
+        }
+
+        for (int i = 0; i < identifier.Length; i++)
+        {
+            char c = identifier[i];
+            if (!char.IsLetterOrDigit(c) && c != '_')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal static async Task MigrateLegacyMartenDocumentsAsync(
+        NpgsqlDataSource dataSource,
+        string serviceSchema,
+        CancellationToken cancellationToken)
+    {
+        if (!IsSafeSchemaIdentifier(serviceSchema))
+        {
+            return;
+        }
+
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        var presentTables = new HashSet<string>(StringComparer.Ordinal);
+        await using (var tablesCmd = new NpgsqlCommand(
+            """
+            SELECT tablename
+            FROM pg_catalog.pg_tables
+            WHERE schemaname = $1
+              AND tablename IN (
+                  'mt_doc_workflowreconciliationdocument',
+                  'mt_doc_workflowbatchgroup',
+                  'mt_doc_workflowbatchitem',
+                  'mt_doc_inprocesslaunchoutputdocument',
+                  'mt_doc_workflowsupervisorlaunch',
+                  'mt_doc_workflowsupervisorbudget',
+                  'mt_doc_workflowdependencybucket',
+                  'mt_doc_workflowoperation',
+                  'mt_doc_workflowdependencytransition',
+                  'mt_doc_workflowinferenceevidencedocument',
+                  'mt_doc_workflowdeliverydocument',
+                  'mt_doc_workflowemissionreceipt'
+              )
+            """,
+            conn))
+        {
+            tablesCmd.Parameters.AddWithValue(serviceSchema);
+            await using var reader = await tablesCmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                presentTables.Add(reader.GetString(0));
+            }
+        }
+
+        if (presentTables.Count == 0)
+        {
+            return;
+        }
+
+        if (presentTables.Contains("mt_doc_workflowreconciliationdocument"))
+        {
+            foreach (string json in await ReadLegacyJsonRowsAsync(conn, serviceSchema, "mt_doc_workflowreconciliationdocument", cancellationToken))
+            {
+                if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowReconciliationDocument) is { } doc)
+                {
+                    await using var cmd = new NpgsqlCommand(
+                        """
+                        INSERT INTO bifrost_allocation.reconciliation_case (
+                            service_schema, case_id, tenant, scope, generation, invocation_id,
+                            revision, reason, opened_at, recovered_by, recovered_at
+                        )
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                        ON CONFLICT (service_schema, case_id) DO NOTHING
+                        """,
+                        conn);
+                    cmd.Parameters.AddWithValue(serviceSchema);
+                    cmd.Parameters.AddWithValue(doc.Id);
+                    cmd.Parameters.AddWithValue(doc.Address.Tenant);
+                    cmd.Parameters.AddWithValue(doc.Address.Scope);
+                    cmd.Parameters.AddWithValue(doc.Address.Generation);
+                    cmd.Parameters.AddWithValue(doc.Address.InvocationId);
+                    cmd.Parameters.AddWithValue(doc.Revision);
+                    cmd.Parameters.AddWithValue(doc.Reason);
+                    cmd.Parameters.AddWithValue(doc.OpenedAt);
+                    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)doc.RecoveredBy ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, (object?)doc.RecoveredAt ?? DBNull.Value);
+                    await cmd.ExecuteNonQueryAsync(cancellationToken);
+                }
+            }
+        }
+
+        if (presentTables.Contains("mt_doc_workflowbatchgroup"))
+        {
+            foreach (string json in await ReadLegacyJsonRowsAsync(conn, serviceSchema, "mt_doc_workflowbatchgroup", cancellationToken))
+            {
+                if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowBatchGroup) is { } group)
+                {
+                    await WriteBatchGroupAsync(conn, null, serviceSchema, group, upsert: true, cancellationToken);
+                }
+            }
+        }
+
+        if (presentTables.Contains("mt_doc_workflowbatchitem"))
+        {
+            foreach (string json in await ReadLegacyJsonRowsAsync(conn, serviceSchema, "mt_doc_workflowbatchitem", cancellationToken))
+            {
+                if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowBatchItem) is { } item)
+                {
+                    await WriteBatchItemAsync(conn, null, serviceSchema, item, upsert: true, cancellationToken);
+                }
+            }
+        }
+
+        if (presentTables.Contains("mt_doc_inprocesslaunchoutputdocument"))
+        {
+            foreach (string json in await ReadLegacyJsonRowsAsync(conn, serviceSchema, "mt_doc_inprocesslaunchoutputdocument", cancellationToken))
+            {
+                if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.InProcessLaunchOutputDocument) is { } output)
+                {
+                    await StoreLaunchOutputAsync(conn, serviceSchema, output, cancellationToken);
+                }
+            }
+        }
+
+        if (presentTables.Contains("mt_doc_workflowsupervisorlaunch"))
+        {
+            foreach (string json in await ReadLegacyJsonRowsAsync(conn, serviceSchema, "mt_doc_workflowsupervisorlaunch", cancellationToken))
+            {
+                if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowSupervisorLaunch) is { } launch)
+                {
+                    await WriteLaunchAsync(conn, null, serviceSchema, launch, upsert: true, cancellationToken);
+                }
+            }
+        }
+
+        if (presentTables.Contains("mt_doc_workflowsupervisorbudget"))
+        {
+            foreach (string json in await ReadLegacyJsonRowsAsync(conn, serviceSchema, "mt_doc_workflowsupervisorbudget", cancellationToken))
+            {
+                if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowSupervisorBudget) is { } budget)
+                {
+                    string limitsJson = JsonSerializer.Serialize(budget.Limits, DurableDefaultJsonContext.Default.SupervisorLimits);
+                    await using var cmd = new NpgsqlCommand(
+                        """
+                        INSERT INTO bifrost_allocation.supervisor_budget
+                            (service_schema, budget_id, limits_json, cpu, providers, waits, spend)
+                        VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7)
+                        ON CONFLICT (service_schema, budget_id) DO NOTHING
+                        """,
+                        conn);
+                    cmd.Parameters.AddWithValue(serviceSchema);
+                    cmd.Parameters.AddWithValue(budget.Id);
+                    cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, limitsJson);
+                    cmd.Parameters.AddWithValue(budget.Cpu);
+                    cmd.Parameters.AddWithValue(budget.Providers);
+                    cmd.Parameters.AddWithValue(budget.Waits);
+                    cmd.Parameters.AddWithValue(budget.Spend);
+                    await cmd.ExecuteNonQueryAsync(cancellationToken);
+                }
+            }
+        }
+
+        if (presentTables.Contains("mt_doc_workflowdependencybucket"))
+        {
+            foreach (string json in await ReadLegacyJsonRowsAsync(conn, serviceSchema, "mt_doc_workflowdependencybucket", cancellationToken))
+            {
+                if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowDependencyBucket) is { } bucket)
+                {
+                    await StoreDependencyBucketAsync(conn, null, serviceSchema, bucket, cancellationToken);
+                }
+            }
+        }
+
+        if (presentTables.Contains("mt_doc_workflowoperation"))
+        {
+            foreach (string json in await ReadLegacyJsonRowsAsync(conn, serviceSchema, "mt_doc_workflowoperation", cancellationToken))
+            {
+                if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowOperation) is { } op)
+                {
+                    string payloadJson = JsonSerializer.Serialize(op, DurableDefaultJsonContext.Default.WorkflowOperation);
+                    await using var cmd = new NpgsqlCommand(
+                        """
+                        INSERT INTO bifrost_allocation.inline_operation (
+                            service_schema, operation_id, tenant, work_id, launch_id, resource_key,
+                            phase, holding, reason, retry_at, payload
+                        )
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
+                        ON CONFLICT (service_schema, operation_id) DO NOTHING
+                        """,
+                        conn);
+                    cmd.Parameters.AddWithValue(serviceSchema);
+                    cmd.Parameters.AddWithValue(op.Id);
+                    cmd.Parameters.AddWithValue(op.Tenant);
+                    cmd.Parameters.AddWithValue(op.WorkId);
+                    cmd.Parameters.AddWithValue(op.LaunchId);
+                    cmd.Parameters.AddWithValue(op.Resource);
+                    cmd.Parameters.AddWithValue((int)op.Phase);
+                    cmd.Parameters.AddWithValue(op.Holding);
+                    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)op.Reason ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, (object?)op.RetryAt ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, payloadJson);
+                    await cmd.ExecuteNonQueryAsync(cancellationToken);
+                }
+            }
+        }
+
+        if (presentTables.Contains("mt_doc_workflowdependencytransition"))
+        {
+            foreach (string json in await ReadLegacyJsonRowsAsync(conn, serviceSchema, "mt_doc_workflowdependencytransition", cancellationToken))
+            {
+                if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowDependencyTransition) is { } tr)
+                {
+                    await using var cmd = new NpgsqlCommand(
+                        """
+                        INSERT INTO bifrost_allocation.dependency_transition (
+                            service_schema, work_id, revision, launch_number, recorded_at,
+                            phase, retired, permit_held, wait_count
+                        )
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                        ON CONFLICT DO NOTHING
+                        """,
+                        conn);
+                    cmd.Parameters.AddWithValue(serviceSchema);
+                    cmd.Parameters.AddWithValue(tr.WorkId);
+                    cmd.Parameters.AddWithValue(tr.Revision);
+                    cmd.Parameters.AddWithValue(tr.Launch);
+                    cmd.Parameters.AddWithValue(tr.RecordedAt);
+                    cmd.Parameters.AddWithValue((int)tr.Phase);
+                    cmd.Parameters.AddWithValue(tr.Retired);
+                    cmd.Parameters.AddWithValue(tr.PermitHeld);
+                    cmd.Parameters.AddWithValue(tr.WaitCount);
+                    await cmd.ExecuteNonQueryAsync(cancellationToken);
+                }
+            }
+        }
+
+        if (presentTables.Contains("mt_doc_workflowinferenceevidencedocument"))
+        {
+            foreach (string json in await ReadLegacyJsonRowsAsync(conn, serviceSchema, "mt_doc_workflowinferenceevidencedocument", cancellationToken))
+            {
+                if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowInferenceEvidenceDocument) is { } ev)
+                {
+                    string payloadJson = JsonSerializer.Serialize(ev, DurableDefaultJsonContext.Default.WorkflowInferenceEvidenceDocument);
+                    await using var cmd = new NpgsqlCommand(
+                        """
+                        INSERT INTO bifrost_allocation.inference_evidence (service_schema, evidence_id, payload)
+                        VALUES ($1, $2, $3::jsonb)
+                        ON CONFLICT (service_schema, evidence_id) DO NOTHING
+                        """,
+                        conn);
+                    cmd.Parameters.AddWithValue(serviceSchema);
+                    cmd.Parameters.AddWithValue(ev.Id);
+                    cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, payloadJson);
+                    await cmd.ExecuteNonQueryAsync(cancellationToken);
+                }
+            }
+        }
+
+        await using var wfTablesCheck = new NpgsqlCommand(
+            "SELECT to_regclass('bifrost_server.workflow_delivery_receipt') IS NOT NULL",
+            conn);
+        if (await wfTablesCheck.ExecuteScalarAsync(cancellationToken) is true)
+        {
+            if (presentTables.Contains("mt_doc_workflowdeliverydocument"))
+            {
+                foreach (string json in await ReadLegacyJsonRowsAsync(conn, serviceSchema, "mt_doc_workflowdeliverydocument", cancellationToken))
+                {
+                    if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowDeliveryDocument) is { } del)
+                    {
+                        await SqlDeliveryAndEmissionStore.StoreDeliveryOnConnectionAsync(conn, null, serviceSchema, del, cancellationToken);
+                    }
+                }
+            }
+
+            if (presentTables.Contains("mt_doc_workflowemissionreceipt"))
+            {
+                foreach (string json in await ReadLegacyJsonRowsAsync(conn, serviceSchema, "mt_doc_workflowemissionreceipt", cancellationToken))
+                {
+                    if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowEmissionReceipt) is { } em)
+                    {
+                        await SqlDeliveryAndEmissionStore.StoreEmissionOnConnectionAsync(conn, null, serviceSchema, em, cancellationToken);
+                    }
+                }
+            }
+        }
+    }
+
+    private static async Task<List<string>> ReadLegacyJsonRowsAsync(
+        NpgsqlConnection conn,
+        string serviceSchema,
+        string tableName,
+        CancellationToken cancellationToken)
+    {
+        var rows = new List<string>();
+        await using var cmd = new NpgsqlCommand($"""SELECT data::text FROM "{serviceSchema}"."{tableName}" """, conn);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        return rows;
+    }
 }

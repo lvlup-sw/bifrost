@@ -327,6 +327,7 @@ public sealed partial class DurableCoordinator
                     PendingIds = mailbox.PendingIds.Add(deliveryDocId),
                 });
                 context.Record(run, "SignalBuffered", document.NextNode, now, deliveryDocId, detail: signalName);
+                await context.ObserveWriteAsync("signal-buffer", ct);
                 return new(DurableSignalDeliveryStatus.Buffered);
             },
             cancellationToken);
@@ -533,7 +534,7 @@ public sealed partial class DurableCoordinator
         var run = message.Run;
         var cursorId = message.CursorId;
         var wakeToken = message.WakeToken;
-        if (incoming is null && transactions.FastPathEnabled)
+        if (incoming is null && transactions.KernelPathEnabled)
         {
             var kernelExpired = await EmbeddedWorkflowKernelStore.TryExpireKernelSignalAsync(
                 transactions,

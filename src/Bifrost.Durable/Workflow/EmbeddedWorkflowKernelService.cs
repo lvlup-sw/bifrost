@@ -38,7 +38,8 @@ internal sealed record EmbeddedKernelStepPayload(
     Guid EffectId,
     string EffectScope,
     int Attempt,
-    EmbeddedKernelStagedDispatch? CompensationStaged = null);
+    EmbeddedKernelStagedDispatch? CompensationStaged = null,
+    WorkflowEffectTransfer? EffectTransfer = null);
 
 internal sealed record EmbeddedKernelStartOutcome(
     bool Inserted,
@@ -178,9 +179,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private readonly ConcurrentDictionary<VersionedKey, ScopeModeTracker> scopeModeTrackers = new();
     private readonly ConcurrentDictionary<Guid, ActiveKernelLease> activeLeases = new();
     private readonly ConcurrentDictionary<long, Task> runningTasks = new();
+    private readonly ConcurrentDictionary<string, bool> pendingResweepPools = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim sweepGate = new(1, 1);
     private long nextExecutionId;
-    private int pendingTimerResweep;
     private string? controlPoolName;
 
     private NpgsqlDataSource? dataSource;
@@ -207,7 +208,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         new(
             rootServices.GetService<DurableTerminalMessages>(),
             rootServices.GetService<WorkflowHistoryRecorder>() is not null,
-            observeWrite);
+            observeWrite,
+            ex => LogKernelSweepFailure(logger, "outbox-flush", ex));
 
     private bool HasEmittingTerminalEnd(string? activationId, string workflowName, int workflowVersion, string? endNode) =>
         endNode is not null &&
@@ -790,36 +792,91 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return;
         }
 
+        if (!reclaimExpired)
+        {
+            this.pendingResweepPools.AddOrUpdate(pool, checkTimedHorizon, (_, prev) => prev || checkTimedHorizon);
+        }
+
         if (!await this.sweepGate.WaitAsync(0, cancellationToken))
         {
-            if (checkTimedHorizon)
+            if (reclaimExpired)
             {
-                Interlocked.Exchange(ref this.pendingTimerResweep, 1);
+                this.pendingResweepPools.AddOrUpdate(pool, checkTimedHorizon, (_, prev) => prev || checkTimedHorizon);
             }
 
             return;
         }
 
-        try
+        while (true)
         {
-            do
+            try
             {
-                Interlocked.Exchange(ref this.pendingTimerResweep, 0);
-                await this.SweepSinglePoolCoreAsync(poolKernel, reclaimExpired, cancellationToken, refreshTimedHorizon: checkTimedHorizon);
-                checkTimedHorizon = true;
+                if (reclaimExpired)
+                {
+                    this.pendingResweepPools.TryRemove(pool, out bool extraTimed);
+                    await this.SweepSinglePoolCoreAsync(poolKernel, reclaimExpired: true, cancellationToken, refreshTimedHorizon: checkTimedHorizon || extraTimed);
+                    reclaimExpired = false;
+                }
+
+                await this.DrainPendingPoolResweepsUnderGateAsync(cancellationToken);
             }
-            while (Volatile.Read(ref this.pendingTimerResweep) != 0 && !cancellationToken.IsCancellationRequested);
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception error)
+            {
+                LogKernelSweepFailure(logger, pool, error);
+                poolKernel.ArmLocalWakeTimer(clock.GetUtcNow().AddSeconds(1), notifyPeers: false);
+            }
+            finally
+            {
+                this.sweepGate.Release();
+            }
+
+            if (cancellationToken.IsCancellationRequested ||
+                this.pendingResweepPools.IsEmpty ||
+                !await this.sweepGate.WaitAsync(0, cancellationToken))
+            {
+                break;
+            }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    }
+
+    private async Task DrainPendingPoolResweepsUnderGateAsync(CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested && !this.pendingResweepPools.IsEmpty)
         {
-        }
-        catch (Exception error)
-        {
-            LogKernelSweepFailure(logger, pool, error);
-        }
-        finally
-        {
-            this.sweepGate.Release();
+            foreach (var entry in this.pendingResweepPools)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                if (!this.pendingResweepPools.TryRemove(entry.Key, out bool timed))
+                {
+                    continue;
+                }
+
+                if (!this.poolKernels.TryGetValue(entry.Key, out var pk))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    await this.SweepSinglePoolCoreAsync(pk, reclaimExpired: false, cancellationToken, refreshTimedHorizon: timed);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception error)
+                {
+                    LogKernelSweepFailure(logger, pk.PoolName, error);
+                    pk.ArmLocalWakeTimer(clock.GetUtcNow().AddSeconds(1), notifyPeers: false);
+                }
+            }
         }
     }
 
@@ -834,11 +891,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return;
         }
 
-        try
+        while (true)
         {
-            do
+            try
             {
-                Interlocked.Exchange(ref this.pendingTimerResweep, 0);
+                this.pendingResweepPools.Clear();
                 foreach (var poolKernel in this.poolKernels.Values)
                 {
                     try
@@ -852,14 +909,24 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     catch (Exception error)
                     {
                         LogKernelSweepFailure(logger, poolKernel.PoolName, error);
+                        poolKernel.ArmLocalWakeTimer(clock.GetUtcNow().AddSeconds(1), notifyPeers: false);
                     }
                 }
+
+                reclaimExpired = false;
+                await this.DrainPendingPoolResweepsUnderGateAsync(cancellationToken);
             }
-            while (Volatile.Read(ref this.pendingTimerResweep) != 0 && !cancellationToken.IsCancellationRequested);
-        }
-        finally
-        {
-            this.sweepGate.Release();
+            finally
+            {
+                this.sweepGate.Release();
+            }
+
+            if (cancellationToken.IsCancellationRequested ||
+                this.pendingResweepPools.IsEmpty ||
+                !await this.sweepGate.WaitAsync(0, cancellationToken))
+            {
+                break;
+            }
         }
     }
 
@@ -882,7 +949,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return;
         }
 
-        bool inspectTimed = reclaimExpired || refreshTimedHorizon || poolKernel.HasPotentialQueuedWaiters;
+        bool inspectTimed = reclaimExpired || refreshTimedHorizon || poolKernel.HasPotentialTimedWaits;
         if (inspectTimed)
         {
             await this.DrainDueSleepsOnPoolAsync(poolKernel, cancellationToken);
@@ -1520,7 +1587,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             intent,
             effectId,
             step.EffectScope,
-            Math.Max(1, step.Attempt + 1));
+            Math.Max(1, step.Attempt + 1),
+            EffectTransfer: staged?.EffectTransfer);
         return PayloadReconstructionStatus.Success;
     }
 
@@ -1633,6 +1701,23 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     stepOutcome = new StepExecutionOutcome
                     {
                         Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"),
+                    };
+                }
+                else if (payload.EffectTransfer is { } pinnedTransfer &&
+                    this.effectPlan is not null &&
+                    !this.customEffectReconciler &&
+                    !this.MatchesPinnedKernelEffectTransfer(
+                        payload,
+                        currentGrant.WorkId,
+                        inputBytes,
+                        now.Add(payload.Intent.ExecutionTimeout ?? this.executionTimeout),
+                        pinnedTransfer))
+                {
+                    stepOutcome = new StepExecutionOutcome
+                    {
+                        Outcome = new AllocationOutcome(
+                            AllocationOutcomeKind.ReviewRequired,
+                            Reason: "The replacement worker has lost the original pinned effect plan."),
                     };
                 }
                 else
@@ -2288,7 +2373,24 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         try
         {
             await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-            await using var cmd = new NpgsqlCommand(CrossPoolHandoffSql, conn);
+            await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+            await using (var lockPoolsCmd = new NpgsqlCommand(
+                """
+                SELECT 1
+                FROM bifrost_allocation.pool AS p
+                WHERE p.pool IN ($1, $2)
+                ORDER BY p.pool COLLATE "C"
+                FOR NO KEY UPDATE
+                """,
+                conn,
+                tx))
+            {
+                lockPoolsCmd.Parameters.AddWithValue(sourcePoolKernel.PoolName);
+                lockPoolsCmd.Parameters.AddWithValue(targetPoolKernel.PoolName);
+                await lockPoolsCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await using var cmd = new NpgsqlCommand(CrossPoolHandoffSql, conn, tx);
             cmd.Parameters.AddWithValue(currentGrant.Tenant);
             cmd.Parameters.AddWithValue(kernelRun.WorkflowName);
             cmd.Parameters.AddWithValue(kernelRun.WorkflowVersion);
@@ -2314,17 +2416,26 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             cmd.Parameters.AddWithValue(targetPoolKernel.ConfiguredAllocationLimits.PerTenant);
             cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.leaseDuration });
 
-            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
+            bool admitted;
+            DateTimeOffset committedAt;
+            DateTimeOffset? expiresAt;
+            await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
             {
-                return (false, null);
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    await reader.CloseAsync();
+                    await tx.RollbackAsync(cancellationToken);
+                    return (false, null);
+                }
+
+                admitted = reader.GetBoolean(0);
+                committedAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
+                expiresAt = await reader.IsDBNullAsync(2, cancellationToken)
+                    ? null
+                    : await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
             }
 
-            bool admitted = reader.GetBoolean(0);
-            DateTimeOffset committedAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
-            DateTimeOffset? expiresAt = await reader.IsDBNullAsync(2, cancellationToken)
-                ? null
-                : await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
+            await tx.CommitAsync(cancellationToken);
             if (!admitted || !reservedTargetSlot || expiresAt is not { } validExpires)
             {
                 return (true, null);
@@ -2381,6 +2492,39 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             OperationKey = payload.Intent.OperationKey,
         };
         return this.effectPlan.Describe(workerRequest) is { Count: 0 };
+    }
+
+    private bool MatchesPinnedKernelEffectTransfer(
+        EmbeddedKernelStepPayload payload,
+        Guid workId,
+        ReadOnlyMemory<byte> inputBytes,
+        DateTimeOffset executionDeadline,
+        WorkflowEffectTransfer transfer)
+    {
+        if (this.effectPlan is null || this.customEffectReconciler)
+        {
+            return true;
+        }
+
+        JsonElement input = JsonSerializer.Deserialize(
+            inputBytes.Span,
+            DurableDefaultJsonContext.Default.JsonElement);
+        var workerRequest = new IsolatedWorkerRequest(
+            Guid.CreateVersion7(),
+            payload.Intent.Address,
+            payload.EffectId,
+            payload.RunIdentity.ActivationId!,
+            payload.Intent.Executable!,
+            payload.Intent.InputSchema,
+            payload.Intent.ResultSchema,
+            input,
+            executionDeadline,
+            SpendLimit: 1)
+        {
+            WorkId = workId,
+            OperationKey = payload.Intent.OperationKey,
+        };
+        return this.effectPlan.Describe(workerRequest) is { Count: 1 } items && items.Single() == transfer.Intent;
     }
 
     private async Task HandleFencedKernelTransitionAsync(
