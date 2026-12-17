@@ -784,7 +784,7 @@
       try {
         const page = await read(collection.value, query, signal);
         if (signal.aborted) return;
-        clearChildren(matches);
+        const fragment = document.createDocumentFragment();
         for (const run of page.runs) {
           const row = make("tr");
           for (const cell of [run.definition, run.runId, run.status, [run.origin, run.source].filter(Boolean).join(" / "),
@@ -794,11 +794,12 @@
           }
           if (collection.value === "runs") {
             const link = make("a", null, run.runId);
-            link.href = traceUrl({ runId: run.runId });
+            link.href = "#runId=" + encodeURIComponent(run.runId);
             row.children[1].replaceChildren(link);
           }
-          matches.appendChild(row);
+          fragment.appendChild(row);
         }
+        matches.replaceChildren(fragment);
         el("bf-result-table").hidden = !page.runs.length;
         summary.textContent = `${page.runs.length} results on this page · ${page.total ?? "?"} total · As of ${new Date(page.observedAt).toLocaleString()}`;
         query.cursor = page.cursor;

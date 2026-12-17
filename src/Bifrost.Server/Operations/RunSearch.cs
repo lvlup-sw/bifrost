@@ -30,34 +30,27 @@ public sealed partial class OperationsStore
         var context = JsonSerializer.SerializeToUtf8Bytes(new SearchBinding(jobs ? this.schema + "/jobs" : this.schema, tenant, actor, request with { Cursor = null }),
             OperationsHttpJson.Default.SearchBinding);
         var cursor = request.Cursor is null ? null : this.OpenCursor(request.Cursor, context);
-        await using var connection = await this.source.OpenConnectionAsync(token);
-        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, token);
-        await using var snapshot = new NpgsqlCommand("SELECT statement_timestamp(),pg_current_snapshot()::text", connection, transaction);
-        await using (var reader = await snapshot.ExecuteReaderAsync(token))
-        {
-            await reader.ReadAsync(token);
-            var now = await reader.GetFieldValueAsync<DateTimeOffset>(0, token);
-            cursor ??= new(now, reader.GetString(1), null, null);
-            if (cursor.At.AddMinutes(5) < now)
-            {
-                throw new ArgumentException("Expired search cursor.", nameof(request));
-            }
-        }
-
         bool descending = request.Descending == true;
         string column = request.Sort == "Completed" ? "completed_at" : "started_at";
         string nullOrder = request.Sort == "Completed" ? " NULLS LAST" : string.Empty;
         string direction = descending ? "DESC" : "ASC";
         string op = descending ? "<" : ">";
-        var filters = new List<string>
-        {
-            "tenant=$1",
-            "pg_visible_in_snapshot(born,$2::pg_snapshot)",
-            "(retired IS NULL OR NOT pg_visible_in_snapshot(retired,$2::pg_snapshot))",
-        };
-        await using var command = new NpgsqlCommand { Connection = connection, Transaction = transaction };
+        await using var command = this.source.CreateCommand();
         command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(cursor.Snapshot);
+        var filters = new List<string> { "tenant=$1" };
+        if (cursor is null)
+        {
+            // The single first-page statement already sees only committed rows in its own snapshot.
+            // The current partial indexes can therefore satisfy the page without a visibility function.
+            filters.Add("retired IS NULL");
+        }
+        else
+        {
+            command.Parameters.AddWithValue(cursor.Snapshot);
+            filters.Add("pg_visible_in_snapshot(born,$2::pg_snapshot)");
+            filters.Add("(retired IS NULL OR NOT pg_visible_in_snapshot(retired,$2::pg_snapshot))");
+        }
+
         string Bind(object value)
         {
             command.Parameters.AddWithValue(value);
@@ -76,14 +69,9 @@ public sealed partial class OperationsStore
                     'Admitted'::text status,'Unknown'::text origin,NULL::text source FROM {this.schema}.operations_job_v1) jobs
                 """
             : $"{this.schema}.operations_run_v1";
-        int? total = null;
-        if (request.IncludeTotal == true)
-        {
-            command.CommandText = $"SELECT count(*)::integer FROM {table} WHERE {string.Join(" AND ", filters)}";
-            total = (int?)await command.ExecuteScalarAsync(token);
-        }
-
-        if (cursor.Id is { } id)
+        var count = request.IncludeTotal == true && cursor is null ? "count(*) OVER()::integer" : "NULL::integer";
+        int? total = cursor?.Total;
+        if (cursor?.Id is { } id)
         {
             string last = Bind(id);
             if (cursor.Stamp is { } stamp)
@@ -98,16 +86,28 @@ public sealed partial class OperationsStore
         }
 
         command.CommandText = $"""
-            SELECT run_id,definition,status,started_at,completed_at,origin,source,tags
-            FROM {table} WHERE {string.Join(" AND ", filters)}
-            ORDER BY {column} {direction}{nullOrder},run_id {direction} LIMIT {Bind(request.Limit + 1)}
+            SELECT page.*,stamp.observed,stamp.snapshot
+            FROM (SELECT statement_timestamp() observed,pg_current_snapshot()::text snapshot) stamp
+            LEFT JOIN (
+                SELECT run_id,definition,status,started_at,completed_at,origin,source,tags,{count} AS filtered
+                FROM {table} WHERE {string.Join(" AND ", filters)}
+                ORDER BY {column} {direction}{nullOrder},run_id {direction} LIMIT {Bind(request.Limit + 1)}
+            ) page ON true
+            ORDER BY {column} {direction}{nullOrder},run_id {direction}
             """;
         var runs = new List<RunObservationV1>(request.Limit);
         string? next = null;
         await using (var rows = await command.ExecuteReaderAsync(token))
         {
-            while (await rows.ReadAsync(token))
+            await rows.ReadAsync(token);
+            var now = await rows.GetFieldValueAsync<DateTimeOffset>(9, token);
+            if (cursor is null && request.IncludeTotal == true)
+                total = await rows.IsDBNullAsync(8, token) ? 0 : rows.GetInt32(8);
+            cursor ??= new(now, rows.GetString(10), null, null, total);
+            if (cursor.At.AddMinutes(5) < now) throw new ArgumentException("Expired search cursor.", nameof(request));
+            do
             {
+                if (await rows.IsDBNullAsync(0, token)) break;
                 if (runs.Count == request.Limit)
                 {
                     next = this.SealCursor(cursor, context);
@@ -126,9 +126,9 @@ public sealed partial class OperationsStore
                 });
                 cursor = cursor with { Id = runId, Stamp = request.Sort == "Completed" ? completed : started };
             }
+            while (await rows.ReadAsync(token));
         }
 
-        await transaction.CommitAsync(token);
         return new() { ObservedAt = FormatTime(cursor.At), Runs = runs, Cursor = next, Total = total };
     }
 
@@ -166,7 +166,7 @@ public sealed partial class OperationsStore
     }
 }
 
-internal sealed record SearchPosition(DateTimeOffset At, string Snapshot, Guid? Id, DateTimeOffset? Stamp);
+internal sealed record SearchPosition(DateTimeOffset At, string Snapshot, Guid? Id, DateTimeOffset? Stamp, int? Total = null);
 
 internal sealed record SearchBinding(string Schema, string Tenant, string Actor, RunSearchV1 Query);
 
