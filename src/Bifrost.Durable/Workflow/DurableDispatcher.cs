@@ -8,8 +8,6 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
-using Wolverine;
-
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>The run-scoped allocator row a carried step runs under: its own invocation and work differ from the claim's.</summary>
@@ -27,6 +25,9 @@ internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocu
 
     /// <summary>True when the claim replaced an expired grant of a submission that refuses a replay after expiry.</summary>
     internal bool RefusesReplay { get; init; }
+
+    /// <summary>Gets the 1-based attempt number hydrated when reclaiming an expired lease.</summary>
+    internal int Attempt { get; init; } = 1;
 }
 
 /// <summary>Admits a persisted intent under the original operation key, payload and deadline.</summary>
@@ -49,7 +50,7 @@ public sealed class DurableDispatcher(
 
     /// <summary>Stages a receipt link or a durable deferral or reconciliation case.</summary>
     public Task<AdmissionResult> AdmitAsync(
-        DurableAdmissionMessage message, Envelope? incoming = null, CancellationToken cancellationToken = default) =>
+        DurableAdmissionMessage message, DurableMessageEnvelope? incoming = null, CancellationToken cancellationToken = default) =>
         this.DispatchAsync(message, incoming, null, cancellationToken);
 
     internal async Task<(AdmissionResult Result, CallerTransactionCommit Commit)> AdmitInTransactionAsync(
@@ -69,20 +70,20 @@ public sealed class DurableDispatcher(
         return (result, commit!.Then(() => DurableExecutionTelemetry.RecordAdmission(result)));
     }
 
-    internal Task<AdmissionResult> DispatchNextAsync(DurableAdmissionMessage message, Envelope? incoming, CancellationToken cancellationToken) =>
+    internal Task<AdmissionResult> DispatchNextAsync(DurableAdmissionMessage message, DurableMessageEnvelope? incoming, CancellationToken cancellationToken) =>
         this.DispatchAsync(message, incoming, null, cancellationToken, grantNext: true);
 
     /// <summary>Defers a current admission while the host has paused new allocations.</summary>
     /// <remarks>Retained receipts can still be linked. Expired intents enter reconciliation.</remarks>
     public Task<AdmissionResult> DeferAdmissionAsync(
-        DurableAdmissionMessage message, TimeSpan retryDelay, Envelope? incoming = null, CancellationToken cancellationToken = default)
+        DurableAdmissionMessage message, TimeSpan retryDelay, DurableMessageEnvelope? incoming = null, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(retryDelay, TimeSpan.FromMicroseconds(1));
         return this.DispatchAsync(message, incoming, retryDelay, cancellationToken);
     }
 
     private Task<AdmissionResult> DispatchAsync(
-        DurableAdmissionMessage message, Envelope? incoming, TimeSpan? pausedRetry, CancellationToken cancellationToken,
+        DurableAdmissionMessage message, DurableMessageEnvelope? incoming, TimeSpan? pausedRetry, CancellationToken cancellationToken,
         bool grantNext = false)
     {
         ArgumentNullException.ThrowIfNull(message);

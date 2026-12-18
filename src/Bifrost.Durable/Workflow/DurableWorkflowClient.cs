@@ -281,6 +281,34 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
         return await coordinator.DeliverSignalAsync(run, signal, payloadJson, principal.ActorId, cancellationToken);
     }
 
+    internal async ValueTask<(DurableSignalDeliveryResult Result, CallerTransactionCommit Commit)> SendSignalAsync<TPayload>(
+        WorkflowRunIdentity run,
+        WorkflowSignal signal,
+        TPayload payload,
+        NpgsqlTransaction transaction,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(signal);
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentException.ThrowIfNullOrWhiteSpace(signal.Name, nameof(signal));
+        ArgumentException.ThrowIfNullOrWhiteSpace(signal.PayloadSchema, nameof(signal));
+        ArgumentException.ThrowIfNullOrWhiteSpace(signal.DeliveryKey, nameof(signal));
+        if (string.IsNullOrWhiteSpace(principal.TenantId) || string.IsNullOrWhiteSpace(principal.ActorId))
+        {
+            throw new UnauthorizedAccessException("Signal delivery requires an authenticated principal with tenant and actor identities.");
+        }
+
+        if (!StringComparer.Ordinal.Equals(principal.TenantId, run.Tenant))
+        {
+            throw new UnauthorizedAccessException("Signal delivery cannot cross tenant boundaries.");
+        }
+
+        var payloadJson = JsonSerializer.SerializeToElement(payload, DurableSerializerContracts.Reader<TPayload>(serializers));
+        return await coordinator.DeliverSignalInCallerTransactionAsync(
+            transaction, run, signal, payloadJson, principal.ActorId, cancellationToken);
+    }
+
     private static bool IsValidJobStartKey(JobKeyV1 job, string? deliveryKey) =>
         job.Version is >= 1L and <= 9_007_199_254_740_991L &&
         IsValidWireIdentifier(job.Service) &&

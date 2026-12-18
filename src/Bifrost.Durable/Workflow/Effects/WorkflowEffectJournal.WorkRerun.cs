@@ -4,16 +4,27 @@ namespace Bifrost.Durable.Workflow.Effects;
 
 public sealed partial class WorkflowEffectJournal
 {
-    internal async Task<WorkflowEffectTransfer?> VerifyTransferAsync(WorkflowTransactionContext context, WorkflowVisitDocument parent,
+    internal Task<WorkflowEffectTransfer?> VerifyTransferAsync(WorkflowTransactionContext context, WorkflowVisitDocument parent,
         ReviewedExternalEffect reviewed, WorkflowEffectIntent expected, CancellationToken cancellationToken)
     {
         var address = parent.EffectTransfer?.Original ?? parent.Visit.Intent.Address;
         var workId = parent.EffectTransfer?.OriginalWorkId ?? parent.Visit.WorkId;
         if (workId is null || (parent.EffectTransfer is { } prior && (prior.CaseId != reviewed.CaseId || prior.Intent != expected)))
         {
-            return null;
+            return Task.FromResult<WorkflowEffectTransfer?>(null);
         }
 
+        return this.VerifyTransferAsync(context, address, workId.Value, reviewed, expected, cancellationToken);
+    }
+
+    internal async Task<WorkflowEffectTransfer?> VerifyTransferAsync(
+        WorkflowTransactionContext context,
+        DispatchAddress address,
+        Guid workId,
+        ReviewedExternalEffect reviewed,
+        WorkflowEffectIntent expected,
+        CancellationToken cancellationToken)
+    {
         await using var command = Command(context.Transaction, $"""
             SELECT {Fields} FROM bifrost_effects.review_case
             WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4 AND kind IN ($5, $6, $7)
@@ -35,7 +46,7 @@ public sealed partial class WorkflowEffectJournal
             return null;
         }
 
-        return new(address, workId.Value, effect.Id, expected);
+        return new(address, workId, effect.Id, expected);
     }
 
     internal static async Task<bool> HasVisitEffectCasesAsync(

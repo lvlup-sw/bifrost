@@ -9,8 +9,6 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-using Marten;
-
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Recovery;

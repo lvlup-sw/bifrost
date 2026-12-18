@@ -1,6 +1,5 @@
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
-using Marten;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -56,7 +55,6 @@ internal abstract record WorkflowRunStatus
         return rollback is { Completed: false } ? new RollingBack() : new Open();
     }
 
-    internal static async ValueTask<bool> AwaitingReviewAsync(IQuerySession session, Guid? invocation, CancellationToken token) =>
-        invocation is { } id && await session.Query<WorkflowVisitDocument>()
-            .AnyAsync(row => row.Id == id && row.Visit.Phase == DispatchPhase.AwaitingReview, token);
+    internal static async ValueTask<bool> AwaitingReviewAsync(DurableRecordSession session, Guid? invocation, CancellationToken token) =>
+        invocation is { } id && await session.IsVisitAwaitingReviewAsync(id, token);
 }

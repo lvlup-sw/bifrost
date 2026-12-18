@@ -12,8 +12,6 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -1011,42 +1009,44 @@ public sealed class DurableFusionOptimizationTests
     private static string HashHex(string text) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
-    private static IDocumentSession CreateSingleResultSession(string expectedKey, WorkflowResultDocument? document) =>
-        CallbackProxy.Create<IDocumentSession>((method, args) =>
-        {
-            if (method.Name == nameof(IDocumentSession.LoadAsync) && args.Length > 0 && Equals(args[0], expectedKey))
-            {
-                return Task.FromResult(document);
-            }
-
-            if (method.ReturnType == typeof(ValueTask))
-            {
-                return ValueTask.CompletedTask;
-            }
-
-            if (method.ReturnType == typeof(Task))
-            {
-                return Task.CompletedTask;
-            }
-
-            return null;
-        });
-
-    private static WorkflowTransactionContext CreateMockTransactionContext(IDocumentSession session, Guid invocationId)
+    private static DurableRecordSession CreateSingleResultSession(string expectedKey, WorkflowResultDocument? document)
     {
-        var emptyServices = new ServiceCollection().BuildServiceProvider();
-        var options = new WolverineOptions();
-        var runtime = CallbackProxy.Create<IWolverineRuntime>((method, _) =>
-            method.Name switch
-            {
-                "get_Services" => emptyServices,
-                "get_Options" => options,
-                "get_DurabilitySettings" => options.Durability,
-                _ => null,
-            });
-        var outbox = new MessageContext(runtime);
+        var overrideBackend = new SingleResultOverride(expectedKey, document);
+        var store = new DurableRecordStore("fusion_single", overrideBackend);
+        return store.LightweightSession();
+    }
+
+    private sealed class SingleResultOverride(string expectedKey, WorkflowResultDocument? document) : DurableRecordStore.ITestRecordOverride
+    {
+        public T? TryLoad<T>(string key, Guid guidId) where T : class =>
+            typeof(T) == typeof(WorkflowResultDocument) && string.Equals(key, expectedKey, StringComparison.Ordinal)
+                ? document as T
+                : null;
+
+        void DurableRecordStore.ITestRecordOverride.Store(string kind, string key, Guid guidId, object? entity, bool deleted)
+        {
+        }
+    }
+
+    private static WorkflowTransactionContext CreateMockTransactionContext(DurableRecordSession session, Guid invocationId)
+    {
+        var outbox = new NoopOutboxSession();
         var ctor = typeof(WorkflowTransactionContext).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic)[0];
         return (WorkflowTransactionContext)ctor.Invoke([null!, session, outbox, ExecutionTransaction.Resume, invocationId, null, null, false]);
+    }
+
+    private sealed class NoopOutboxSession : IDurableOutboxSession
+    {
+        public ValueTask SendAsync<T>(
+            T message,
+            DateTimeOffset? scheduledTime = null,
+            IReadOnlyDictionary<string, string?>? headers = null,
+            CancellationToken cancellationToken = default)
+            where T : class =>
+            ValueTask.CompletedTask;
+
+        public Task FlushOutgoingMessagesAsync(CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
     }
 
     private static string ResolveShortSocketDirectory()
@@ -1154,107 +1154,65 @@ public sealed class DurableFusionOptimizationTests
                 : null;
     }
 
-    private sealed class InMemoryMartenStore
+    private sealed class InMemoryMartenStore : DurableRecordStore.ITestRecordOverride
     {
-        private readonly ConcurrentDictionary<(Type DocType, object Id), object> docs = new();
+        private readonly ConcurrentDictionary<(Type DocType, string Key), object> docs = new();
 
         public InMemoryMartenStore()
         {
-            this.Store = CallbackProxy.Create<IDocumentStore>((method, _) =>
-                method.Name switch
-                {
-                    nameof(IDocumentStore.LightweightSession) => this.CreateSession(),
-                    nameof(IDocumentStore.QuerySession) => this.CreateSession(),
-                    nameof(IAsyncDisposable.DisposeAsync) => ValueTask.CompletedTask,
-                    _ => null,
-                });
+            this.Store = new DurableRecordStore("fusion_docs", this);
         }
 
-        public IDocumentStore Store { get; }
+        public DurableRecordStore Store { get; }
 
         public T Get<T>(object id)
-            where T : class =>
-            this.docs.TryGetValue((typeof(T), id), out object? found)
+            where T : class
+        {
+            string normalizedKey = id switch
+            {
+                Guid g => g.ToString("N", CultureInfo.InvariantCulture),
+                string s => s,
+                _ => id.ToString() ?? string.Empty,
+            };
+            return this.docs.TryGetValue((typeof(T), normalizedKey), out object? found)
                 ? (T)found
                 : throw new KeyNotFoundException($"Missing {typeof(T).Name}({id}).");
+        }
 
-        private IDocumentSession CreateSession() =>
-            CallbackProxy.Create<IDocumentSession>((method, args) =>
+        public T? TryLoad<T>(string key, Guid guidId)
+            where T : class
+        {
+            string lookupKey = guidId != Guid.Empty && typeof(T) != typeof(WorkflowResultDocument) && typeof(T) != typeof(WorkflowActivationDocument)
+                ? guidId.ToString("N", CultureInfo.InvariantCulture)
+                : key;
+            return this.docs.TryGetValue((typeof(T), lookupKey), out object? found) ? found as T : null;
+        }
+
+        void DurableRecordStore.ITestRecordOverride.Store(string kind, string key, Guid guidId, object? entity, bool deleted)
+        {
+            Type? clrType = entity?.GetType() ?? kind switch
             {
-                if (method.Name is nameof(IDocumentSession.Insert) or nameof(IDocumentSession.Store) && args.Length > 0 && args[0] is Array arr)
-                {
-                    foreach (object? item in arr)
-                    {
-                        switch (item)
-                        {
-                            case WorkflowRunDocument runDoc:
-                                this.docs[(typeof(WorkflowRunDocument), runDoc.Id)] = runDoc;
-                                break;
-                            case WorkflowRunSeedDocument seedDoc:
-                                this.docs[(typeof(WorkflowRunSeedDocument), seedDoc.Id)] = seedDoc;
-                                break;
-                            case WorkflowActivationDocument activationDoc:
-                                this.docs[(typeof(WorkflowActivationDocument), activationDoc.Id)] = activationDoc;
-                                break;
-                            case WorkflowVisitDocument visitDoc:
-                                this.docs[(typeof(WorkflowVisitDocument), visitDoc.Id)] = visitDoc;
-                                break;
-                            case WorkflowResultDocument resDoc:
-                                this.docs[(typeof(WorkflowResultDocument), resDoc.Id)] = resDoc;
-                                break;
-                        }
-                    }
+                "run" => typeof(WorkflowRunDocument),
+                "run_seed" => typeof(WorkflowRunSeedDocument),
+                "activation" => typeof(WorkflowActivationDocument),
+                "visit" => typeof(WorkflowVisitDocument),
+                "result" => typeof(WorkflowResultDocument),
+                _ => null,
+            };
+            if (clrType is null)
+            {
+                return;
+            }
 
-                    return null;
-                }
-
-                if (method.Name == nameof(IDocumentSession.LoadManyAsync) && method.IsGenericMethod && args.Length > 0)
-                {
-                    Type docType = method.GetGenericArguments()[0];
-                    Type listType = typeof(List<>).MakeGenericType(docType);
-                    var list = (System.Collections.IList)Activator.CreateInstance(listType)!;
-                    foreach (object? arg in args)
-                    {
-                        if (arg is System.Collections.IEnumerable keys && arg is not string)
-                        {
-                            foreach (object? k in keys)
-                            {
-                                if (k is not null && this.docs.TryGetValue((docType, k), out object? found))
-                                {
-                                    list.Add(found);
-                                }
-                            }
-                        }
-                    }
-
-                    Type readOnlyListType = typeof(IReadOnlyList<>).MakeGenericType(docType);
-                    return typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(readOnlyListType).Invoke(null, [list]);
-                }
-
-                if (method.Name == nameof(IDocumentSession.LoadAsync) && method.IsGenericMethod && args.Length > 0 && args[0] is { } key)
-                {
-                    Type docType = method.GetGenericArguments()[0];
-                    this.docs.TryGetValue((docType, key), out object? val);
-                    return typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(docType).Invoke(null, [val]);
-                }
-
-                if (method.Name == nameof(IDocumentSession.SaveChangesAsync))
-                {
-                    return Task.CompletedTask;
-                }
-
-                if (method.ReturnType == typeof(ValueTask))
-                {
-                    return ValueTask.CompletedTask;
-                }
-
-                if (method.ReturnType == typeof(Task))
-                {
-                    return Task.CompletedTask;
-                }
-
-                return null;
-            });
+            if (deleted || entity is null)
+            {
+                this.docs.TryRemove((clrType, key), out _);
+            }
+            else
+            {
+                this.docs[(clrType, key)] = entity;
+            }
+        }
     }
 
     private sealed class CoLocatedTestHost : IDisposable
@@ -1347,7 +1305,7 @@ public sealed class DurableFusionOptimizationTests
                     opts.Durability.ScheduledJobPollingTime = TimeSpan.FromHours(1);
                     opts.Durability.NodeReassignmentPollingTime = TimeSpan.FromHours(1);
                     opts.DisableAllExternalListeners = true;
-                    opts.Services.RemoveAll<IDocumentStore>();
+                    opts.Services.RemoveAll<DurableRecordStore>();
                     opts.Services.AddSingleton(documents.Store);
                     opts.Services.AddSingleton(catalog);
                     opts.Services.AddSingleton(routes);

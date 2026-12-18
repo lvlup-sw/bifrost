@@ -9,7 +9,6 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -28,7 +27,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var coordinator = services.GetRequiredService<DurableCoordinator>();
         var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = actor };
-        var access = new WorkflowRunAccess(services.GetRequiredService<Marten.IDocumentStore>(),
+        var access = new WorkflowRunAccess(services.GetRequiredService<DurableRecordStore>(),
             services.GetRequiredService<WorkflowTransactions>(), services.GetRequiredService<WorkflowActivationCatalog>(),
             principal, authorize ?? (static (p, _, _, _) => ValueTask.FromResult(p.ActorId == "author")));
         return new(new DurableWorkflowClient(coordinator, new ProducerPolicy(), principal, JsonSerializerOptions.Web),

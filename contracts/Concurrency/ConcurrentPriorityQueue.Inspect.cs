@@ -5,6 +5,9 @@
 // =============================================================================
 
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Bifrost.Concurrency;
 
@@ -80,7 +83,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
             SubQueue<TElement, TPriority> subQueue = Volatile.Read(ref queues[winner]);
 
-            if (!subQueue.SyncLock.TryEnter())
+            if (!subQueue.TryEnterLock())
             {
                 continue;
             }
@@ -97,7 +100,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             }
             finally
             {
-                subQueue.SyncLock.Exit();
+                subQueue.ExitLock();
             }
         }
 
@@ -156,19 +159,19 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     public bool TryDequeueBestObserved([MaybeNullWhen(false)] out TElement element, [MaybeNullWhen(false)] out TPriority priority)
     {
         SubQueue<TElement, TPriority>[] queues = _queues;
+        bool eager = _emptyStripe is null;
 
         for (int attempt = 0; attempt < DequeueMinRetryLimit; attempt++)
         {
-            if (!TryScanForMinimum(out int winner, out TPriority scannedMin))
+            int winner = ScanMinAndRunnerUp(out bool hasRunnerUp, out TPriority runnerUp);
+            if (winner < 0)
             {
                 break;
             }
 
-            bool hasRunnerUp = TryScanRunnerUp(winner, out TPriority runnerUp);
+            SubQueue<TElement, TPriority> subQueue = eager ? queues[winner] : Volatile.Read(ref queues[winner]);
 
-            SubQueue<TElement, TPriority> subQueue = Volatile.Read(ref queues[winner]);
-
-            if (!subQueue.SyncLock.TryEnter())
+            if (!subQueue.TryEnterLock())
             {
                 continue;
             }
@@ -186,13 +189,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
                 if (subQueue.PopHeldRoot(out element, out priority) == SubQueuePopStatus.Success)
                 {
-                    OnElementRemovedFromBounded();
                     return true;
                 }
             }
             finally
             {
-                subQueue.SyncLock.Exit();
+                subQueue.ExitLock();
             }
         }
 
@@ -201,56 +203,59 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         return false;
     }
 
-    /// <summary>
-    /// Scans every sub-queue's published top lock-free and reports the index of the sub-queue with
-    /// the minimum priority and that minimum, ordered by the queue-level effective comparer.
-    /// </summary>
-    /// <param name="winner">
-    /// When this method returns <see langword="true"/>, the index of the sub-queue whose published
-    /// top was the minimum; otherwise <c>-1</c>.
-    /// </param>
-    /// <param name="minimum">
-    /// When this method returns <see langword="true"/>, the minimum published priority; otherwise
-    /// the default of <typeparamref name="TPriority"/>.
-    /// </param>
-    /// <returns>
-    /// <see langword="true"/> when at least one sub-queue published a non-empty top during the scan;
-    /// <see langword="false"/> when every sub-queue was observed empty or "unknown" (no candidate).
-    /// </returns>
-    /// <remarks>
-    /// This is a pure lock-free scan: it takes no lock and invokes the comparer only between two
-    /// already-published priorities, never on the seqlock read path itself. A
-    /// <see cref="SubQueue{TElement, TPriority}.TryReadTop"/> result of "unknown" (a returned
-    /// <see langword="false"/>, i.e. a read that raced a writer) and an "empty" snapshot are both
-    /// skipped. The returned <paramref name="winner"/> is only a hint: a concurrent writer may have
-    /// changed that sub-queue by the time a caller locks it, so callers must re-validate under the
-    /// lock. Extracted so that <c>TryDequeueBestObserved</c> reuses the identical minimum-scan
-    /// before its locked pop. An unknown read (one that raced a writer) or an empty read is not a
-    /// candidate in this pass.
-    /// </remarks>
     private bool TryScanForMinimum(out int winner, out TPriority minimum)
     {
+        ulong[] occupancy = _occupancy;
+        int wordCount = _occupancyWords;
         SubQueue<TElement, TPriority>[] queues = _queues;
+        ulong[]? arena = _topArena;
+        int arenaBaseOffset = _topArenaBase;
+        bool eager = _emptyStripe is null;
 
         winner = -1;
         minimum = default!;
         bool found = false;
 
-        for (int i = 0; i < queues.Length; i++)
+        for (int w = 0; w < wordCount; w++)
         {
-            if (!Volatile.Read(ref queues[i]).TryReadTop(out TPriority top, out bool empty) || empty)
-            {
-                continue;
-            }
+            ulong bits = Volatile.Read(ref occupancy[w << OccupancyStrideShift]);
+            int wordBase = w << 6;
 
-            if (found && CompareEffective(top, minimum) >= 0)
+            while (bits != 0)
             {
-                continue;
-            }
+                int i = wordBase + BitOperations.TrailingZeroCount(bits);
+                bits &= bits - 1;
 
-            winner = i;
-            minimum = top;
-            found = true;
+                TPriority top;
+                bool empty;
+                if (TopSlot<TPriority>.UsesInline && arena is not null)
+                {
+                    ref ulong slot = ref Unsafe.Add(
+                        ref MemoryMarshal.GetArrayDataReference(arena),
+                        arenaBaseOffset + (i << TopSlotArena.StrideShift));
+                    if (!TopSlot<TPriority>.TryReadInline(ref slot, out top, out empty) || empty)
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    SubQueue<TElement, TPriority> sq = eager ? queues[i] : Volatile.Read(ref queues[i]);
+                    if (!sq.TryReadTop(out top, out empty) || empty)
+                    {
+                        continue;
+                    }
+                }
+
+                if (found && CompareEffective(top, minimum) >= 0)
+                {
+                    continue;
+                }
+
+                winner = i;
+                minimum = top;
+                found = true;
+            }
         }
 
         if (!found)
@@ -261,61 +266,74 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         return found;
     }
 
-    /// <summary>
-    /// Scans every sub-queue's published top lock-free <i>except</i> the winner's, reporting the
-    /// minimum published top among the rest, the "runner-up" that <see cref="TryDequeueBestObserved"/> uses
-    /// to revalidate the winner's live root under the lock.
-    /// </summary>
-    /// <param name="winner">The winning sub-queue index to exclude from this runner-up scan.</param>
-    /// <param name="runnerUp">
-    /// When this method returns <see langword="true"/>, the smallest published top among the
-    /// non-winner sub-queues; otherwise the default of <typeparamref name="TPriority"/>.
-    /// </param>
-    /// <returns>
-    /// <see langword="true"/> when at least one non-winner sub-queue published a non-empty top during
-    /// the scan; <see langword="false"/> when the winner was the only candidate (no runner-up exists,
-    /// so the winner's root needs no upper bound; any reachable root is acceptable).
-    /// </returns>
-    /// <remarks>
-    /// Like <see cref="TryScanForMinimum"/> this is a pure lock-free scan over the seqlock-published
-    /// tops; it skips the winner and any "unknown" or "empty" snapshot. A returned
-    /// <see langword="false"/> (no runner-up) lets <see cref="TryDequeueBestObserved"/> accept whatever live
-    /// root the winner still holds; there is nowhere better to look.
-    /// </remarks>
-    private bool TryScanRunnerUp(int winner, out TPriority runnerUp)
+    private int ScanMinAndRunnerUp(out bool hasRunnerUp, out TPriority runnerUp)
     {
+        ulong[] occupancy = _occupancy;
+        int wordCount = _occupancyWords;
         SubQueue<TElement, TPriority>[] queues = _queues;
+        ulong[]? arena = _topArena;
+        int arenaBaseOffset = _topArenaBase;
+        bool eager = _emptyStripe is null;
 
-        runnerUp = default!;
-        bool found = false;
+        int winner = -1;
+        TPriority minimum = default!;
+        TPriority second = default!;
+        bool hasSecond = false;
 
-        for (int i = 0; i < queues.Length; i++)
+        for (int w = 0; w < wordCount; w++)
         {
-            if (i == winner)
-            {
-                continue;
-            }
+            ulong bits = Volatile.Read(ref occupancy[w << OccupancyStrideShift]);
+            int wordBase = w << 6;
 
-            if (!Volatile.Read(ref queues[i]).TryReadTop(out TPriority top, out bool empty) || empty)
+            while (bits != 0)
             {
-                continue;
-            }
+                int i = wordBase + BitOperations.TrailingZeroCount(bits);
+                bits &= bits - 1;
 
-            if (found && CompareEffective(top, runnerUp) >= 0)
-            {
-                continue;
-            }
+                TPriority top;
+                bool empty;
+                if (TopSlot<TPriority>.UsesInline && arena is not null)
+                {
+                    ref ulong slot = ref Unsafe.Add(
+                        ref MemoryMarshal.GetArrayDataReference(arena),
+                        arenaBaseOffset + (i << TopSlotArena.StrideShift));
+                    if (!TopSlot<TPriority>.TryReadInline(ref slot, out top, out empty) || empty)
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    SubQueue<TElement, TPriority> sq = eager ? queues[i] : Volatile.Read(ref queues[i]);
+                    if (!sq.TryReadTop(out top, out empty) || empty)
+                    {
+                        continue;
+                    }
+                }
 
-            runnerUp = top;
-            found = true;
+                if (winner < 0)
+                {
+                    winner = i;
+                    minimum = top;
+                }
+                else if (CompareEffective(top, minimum) < 0)
+                {
+                    second = minimum;
+                    hasSecond = true;
+                    minimum = top;
+                    winner = i;
+                }
+                else if (!hasSecond || CompareEffective(top, second) < 0)
+                {
+                    second = top;
+                    hasSecond = true;
+                }
+            }
         }
 
-        if (!found)
-        {
-            runnerUp = default!;
-        }
-
-        return found;
+        runnerUp = second;
+        hasRunnerUp = hasSecond;
+        return winner;
     }
 
     // CompareEffective (the dual-path queue-level comparer helper) is defined once for the

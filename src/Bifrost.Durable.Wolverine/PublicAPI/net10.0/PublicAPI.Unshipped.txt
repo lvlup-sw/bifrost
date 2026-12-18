@@ -1,0 +1,98 @@
+#nullable enable
+Bifrost.Durable.Hosting.Listener
+Bifrost.Durable.Hosting.Listener.DurableInbox.get -> bool
+Bifrost.Durable.Hosting.Listener.DurableInbox.init -> void
+Bifrost.Durable.Hosting.Listener.Listener(Bifrost.Durable.Hosting.PostgresQueue! Queue) -> void
+Bifrost.Durable.Hosting.Listener.Queue.get -> Bifrost.Durable.Hosting.PostgresQueue!
+Bifrost.Durable.Hosting.Listener.Queue.init -> void
+Bifrost.Durable.Hosting.MessagePublication
+Bifrost.Durable.Hosting.MessagePublication.MessagePublication() -> void
+Bifrost.Durable.Hosting.PostgresQueue
+Bifrost.Durable.Hosting.PostgresQueue.Name.get -> string!
+Bifrost.Durable.Hosting.PostgresQueue.Name.init -> void
+Bifrost.Durable.Hosting.PostgresQueue.PostgresQueue(string! Name) -> void
+Bifrost.Durable.Hosting.Publish<T>
+Bifrost.Durable.Hosting.Publish<T>.DurableOutbox.get -> bool
+Bifrost.Durable.Hosting.Publish<T>.DurableOutbox.init -> void
+Bifrost.Durable.Hosting.Publish<T>.Publish(Bifrost.Durable.Hosting.PostgresQueue! destination) -> void
+Bifrost.Durable.Hosting.TerminalRoute
+Bifrost.Durable.Hosting.TerminalRoute.TerminalRoute() -> void
+Bifrost.Durable.Hosting.TerminalRoutes
+Bifrost.Durable.Hosting.TerminalRoutes.Contracts.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Durable.Hosting.TerminalRoute!>
+Bifrost.Durable.Hosting.TerminalRoutes.Contracts.init -> void
+Bifrost.Durable.Hosting.TerminalRoutes.Json.get -> System.Text.Json.JsonSerializerOptions!
+Bifrost.Durable.Hosting.TerminalRoutes.Json.init -> void
+Bifrost.Durable.Hosting.TerminalRoutes.ReaderDigest.get -> System.Func<string!, string!>!
+Bifrost.Durable.Hosting.TerminalRoutes.ReaderDigest.init -> void
+Bifrost.Durable.Hosting.TerminalRoutes.TerminalRoutes(Bifrost.Durable.Hosting.PostgresQueue! destination) -> void
+Bifrost.Durable.Hosting.WolverineRole
+Bifrost.Durable.Hosting.WolverineRole.Apply(Wolverine.WolverineOptions! options) -> void
+Bifrost.Durable.Hosting.WolverineRole.Handlers.get -> System.Collections.Immutable.ImmutableArray<System.Type!>
+Bifrost.Durable.Hosting.WolverineRole.Handlers.init -> void
+Bifrost.Durable.Hosting.WolverineRole.Listen.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Durable.Hosting.Listener!>
+Bifrost.Durable.Hosting.WolverineRole.Listen.init -> void
+Bifrost.Durable.Hosting.WolverineRole.Publish.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Durable.Hosting.MessagePublication!>
+Bifrost.Durable.Hosting.WolverineRole.Publish.init -> void
+Bifrost.Durable.Hosting.WolverineRole.TerminalMessages.get -> Bifrost.Durable.Hosting.TerminalRoutes?
+Bifrost.Durable.Hosting.WolverineRole.TerminalMessages.init -> void
+Bifrost.Durable.Hosting.WolverineRole.WolverineRole() -> void
+Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction
+Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction.ConfirmCommitted(Bifrost.Durable.Workflow.DurableMessageEnvelope! incoming) -> void
+Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction.IsValidIncoming(Bifrost.Durable.Workflow.DurableMessageEnvelope! incoming) -> bool
+Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction.KeepAfterHandling.get -> System.TimeSpan
+Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction.MarkHandledAsync(Npgsql.NpgsqlConnection! connection, Npgsql.NpgsqlTransaction! transaction, Bifrost.Durable.Workflow.DurableMessageEnvelope! incoming, System.DateTimeOffset keepUntil, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction.WolverineDurableInboxTransaction(Wolverine.Runtime.IWolverineRuntime! runtime) -> void
+Bifrost.Durable.Wolverine.WolverineDurableServiceCollectionExtensions
+Bifrost.Durable.Wolverine.WolverineTerminalOutboxEmitter
+Bifrost.Durable.Wolverine.WolverineTerminalOutboxEmitter.ConfigureTransportAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Wolverine.WolverineTerminalOutboxEmitter.StageInContextAsync(Bifrost.Durable.Workflow.WorkflowTransactionContext! context, Bifrost.Services.IWorkflowTerminalMessage! message, System.Uri! expectedDestination, System.ReadOnlyMemory<byte> expectedBodyUtf8, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Wolverine.WolverineTerminalOutboxEmitter.StageInTransactionAsync(Npgsql.NpgsqlTransaction! transaction, Bifrost.Services.IWorkflowTerminalMessage! message, System.Uri! expectedDestination, System.ReadOnlyMemory<byte> expectedBodyUtf8, System.Func<System.Threading.Tasks.ValueTask>? observeEnvelopeStaged = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.IOutboxFlushHandle!>!
+Bifrost.Durable.Wolverine.WolverineTerminalOutboxEmitter.ValidateRoute(System.Type! messageType, string! schema) -> System.Uri!
+Bifrost.Durable.Wolverine.WolverineTerminalOutboxEmitter.WolverineTerminalOutboxEmitter(Wolverine.Runtime.IWolverineRuntime! runtime) -> void
+Bifrost.Durable.Wolverine.WolverineTransactionOutbox
+Bifrost.Durable.Wolverine.WolverineTransactionOutbox.EnlistAsync(Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.IDurableOutboxSession!>
+Bifrost.Durable.Wolverine.WolverineTransactionOutbox.WolverineTransactionOutbox(Wolverine.Runtime.IWolverineRuntime! runtime) -> void
+Bifrost.Durable.Workflow.DurableAdmissionHandler
+Bifrost.Durable.Workflow.DurableApprovalTimeoutHandler
+Bifrost.Durable.Workflow.DurableChildOutcomeHandler
+Bifrost.Durable.Workflow.DurableOutcomeHandler
+Bifrost.Durable.Workflow.DurableSignalTimeoutHandler
+Bifrost.Durable.Workflow.DurableSleepWakeHandler
+Bifrost.Durable.Workflow.Supervisor.WolverineSupervisorRegistration
+Bifrost.Durable.Workflow.WolverineEnvelopeExecutionExtensions
+Bifrost.Durable.Workflow.WolverineWorkflowRegistration
+static Bifrost.Durable.Hosting.TerminalRoute.For<T>(Bifrost.Services.Routes.MessageContract<T!>! contract) -> Bifrost.Durable.Hosting.TerminalRoute!
+static Bifrost.Durable.Wolverine.WolverineDurableServiceCollectionExtensions.AddBifrostWolverineMessaging(this Wolverine.WolverineOptions! options) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Wolverine.WolverineDurableServiceCollectionExtensions.CreateDurableEnvelope(Wolverine.Envelope! envelope) -> Bifrost.Durable.Workflow.DurableMessageEnvelope!
+static Bifrost.Durable.Workflow.DurableAdmissionHandler.Handle(Bifrost.Durable.Workflow.DurableAdmissionMessage! message, Bifrost.Durable.Workflow.DurableDispatcher! dispatcher, Wolverine.IMessageContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+static Bifrost.Durable.Workflow.DurableApprovalTimeoutHandler.Handle(Bifrost.Durable.Workflow.DurableApprovalTimeout! message, Bifrost.Durable.Workflow.DurableCoordinator! coordinator, Wolverine.IMessageContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+static Bifrost.Durable.Workflow.DurableChildOutcomeHandler.Handle(Bifrost.Durable.Workflow.DurableChildOutcomeMessage! message, Bifrost.Durable.Workflow.DurableCoordinator! coordinator, Wolverine.IMessageContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+static Bifrost.Durable.Workflow.DurableOutcomeHandler.Handle(Bifrost.Durable.Workflow.DurableOutcomeMessage! message, Bifrost.Durable.Workflow.DurableCoordinator! coordinator, Wolverine.IMessageContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+static Bifrost.Durable.Workflow.DurableSignalTimeoutHandler.Handle(Bifrost.Durable.Workflow.DurableSignalTimeout! message, Bifrost.Durable.Workflow.DurableCoordinator! coordinator, Wolverine.IMessageContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+static Bifrost.Durable.Workflow.DurableSleepWakeHandler.Handle(Bifrost.Durable.Workflow.DurableSleepWake! message, Bifrost.Durable.Workflow.DurableCoordinator! coordinator, Wolverine.IMessageContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+static Bifrost.Durable.Workflow.Supervisor.WolverineSupervisorRegistration.UseBifrostWorkflowSupervisor(this Wolverine.WolverineOptions! options) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.Supervisor.WolverineSupervisorRegistration.UseBifrostWorkflowSupervisor(this Wolverine.WolverineOptions! options, Bifrost.Durable.Workflow.Supervisor.SupervisorPollingPolicy! polling) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.WolverineEnvelopeExecutionExtensions.AdmitAsync(this Bifrost.Durable.Workflow.DurableDispatcher! dispatcher, Bifrost.Durable.Workflow.DurableAdmissionMessage! message, Wolverine.Envelope? incoming, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Allocation.AdmissionResult>!
+static Bifrost.Durable.Workflow.WolverineEnvelopeExecutionExtensions.CompleteSleepAsync(this Bifrost.Durable.Workflow.DurableCoordinator! coordinator, Bifrost.Durable.Workflow.DurableSleepWake! message, Wolverine.Envelope? incoming, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.DurableSleepResult!>!
+static Bifrost.Durable.Workflow.WolverineEnvelopeExecutionExtensions.DeferAdmissionAsync(this Bifrost.Durable.Workflow.DurableDispatcher! dispatcher, Bifrost.Durable.Workflow.DurableAdmissionMessage! message, System.TimeSpan retryDelay, Wolverine.Envelope? incoming, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Allocation.AdmissionResult>!
+static Bifrost.Durable.Workflow.WolverineEnvelopeExecutionExtensions.ExecuteAsync<T>(this Bifrost.Durable.Workflow.WorkflowTransactions! transactions, Bifrost.Execution.ExecutionTransaction step, System.Guid invocationId, Wolverine.Envelope? incoming, System.Func<Bifrost.Durable.Workflow.WorkflowTransactionContext!, System.Threading.CancellationToken, System.Threading.Tasks.Task<T>!>! work, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<T>!
+static Bifrost.Durable.Workflow.WolverineEnvelopeExecutionExtensions.ExecuteScopedAsync<T>(this Bifrost.Durable.Workflow.WorkflowTransactions! transactions, Bifrost.Execution.ExecutionTransaction step, System.Guid invocationId, Wolverine.Envelope? incoming, Bifrost.Durable.Workflow.Recovery.RecoveryScope? scope, System.Func<Bifrost.Durable.Workflow.WorkflowTransactionContext!, System.Threading.CancellationToken, System.Threading.Tasks.Task<T>!>! work, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<T>!
+static Bifrost.Durable.Workflow.WolverineEnvelopeExecutionExtensions.ExpireApprovalAsync(this Bifrost.Durable.Workflow.DurableCoordinator! coordinator, Bifrost.Durable.Workflow.DurableApprovalTimeout! message, Wolverine.Envelope? incoming, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.DurableApprovalResult!>!
+static Bifrost.Durable.Workflow.WolverineEnvelopeExecutionExtensions.ExpireSignalAsync(this Bifrost.Durable.Workflow.DurableCoordinator! coordinator, Bifrost.Durable.Workflow.DurableSignalTimeout! message, Wolverine.Envelope? incoming, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.DurableSignalTimeoutResult!>!
+static Bifrost.Durable.Workflow.WolverineEnvelopeExecutionExtensions.ResumeAsync(this Bifrost.Durable.Workflow.DurableCoordinator! coordinator, Bifrost.Execution.Continuation.OutcomeNotification! notice, Wolverine.Envelope? incoming, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.Continuation.ContinuationDecision!>!
+static Bifrost.Durable.Workflow.WolverineEnvelopeExecutionExtensions.ResumeChildAsync(this Bifrost.Durable.Workflow.DurableCoordinator! coordinator, Bifrost.Durable.Workflow.DurableChildOutcomeMessage! message, Wolverine.Envelope? incoming, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.Continuation.ContinuationDisposition>!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.AddBifrostDurableRole(this Wolverine.WolverineOptions! options, Bifrost.Services.Compilation.HostActivationCheck! activation) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas, System.Action<Bifrost.Durable.Workflow.DurableWorkflowOptions!>! configureWorkflow, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas, System.Action<Bifrost.Durable.Workflow.DurableWorkflowOptions!>! configureWorkflow, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas, System.Action<Bifrost.Durable.Workflow.DurableWorkflowOptions!>! configureWorkflow, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.UseBifrostStepExecution(this Wolverine.WolverineOptions! options, System.Action<Bifrost.Durable.Workflow.StepExecutionOptions!>? configure = null) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.UseBifrostWorkflowPostgresql(this Wolverine.WolverineOptions! options, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas, System.Action<Bifrost.Durable.Workflow.DurableRecordStore!>? configureRecords = null) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.UseBifrostWorkflowPostgresql(this Wolverine.WolverineOptions! options, string! connectionString, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas, System.Action<Bifrost.Durable.Workflow.DurableRecordStore!>? configureRecords = null) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.UseBifrostWorkflowPostgresql(this Wolverine.WolverineOptions! options, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas, System.Action<Bifrost.Durable.Workflow.DurableRecordStore!>? configureRecords = null) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, Wolverine.WolverineOptions! options, Npgsql.NpgsqlDataSource! dataSource, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, Wolverine.WolverineOptions! options, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, Wolverine.WolverineOptions! options, string! connectionString, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
+static Bifrost.Durable.Workflow.WolverineWorkflowRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, Wolverine.WolverineOptions! options, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!

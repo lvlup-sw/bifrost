@@ -103,7 +103,7 @@ public class ObservedEmptyInvariantTests
             using var release = new ManualResetEventSlim();
             var holder = Task.Factory.StartNew(() =>
             {
-                lock (queue.SubQueuesForTest[stripes - 1].SyncLock)
+                using (queue.SubQueuesForTest[stripes - 1].EnterLockScope())
                 {
                     held.Set();
                     if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("lock release");

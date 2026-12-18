@@ -1,7 +1,5 @@
 using System.Text.Json;
 using Bifrost.Contracts;
-using Marten;
-using Marten.Services;
 using Npgsql;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
@@ -11,7 +9,7 @@ using Bifrost.Services.Scheduling;
 namespace Bifrost.Durable.Workflow.Scheduling;
 
 /// <summary>Joins a compiled occurrence's execution visit to its scheduler-owned PostgreSQL transaction.</summary>
-internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowActivationCatalog activations,
+internal sealed class ScheduledVisitIssuer(DurableRecordStore documents, WorkflowActivationCatalog activations,
     DurableDispatchRoutes routes, DurableProducerCatalog catalog, IEnumerable<RemoteJobInput> inputs,
     IEnumerable<IReadOnlyDictionary<string, PostgresScheduleBindings>> installedBindings)
 {
@@ -25,8 +23,8 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
     internal bool Recognizes(WorkflowOccurrence occurrence, PostgresScheduleBindings.Binding binding) =>
         ReferenceEquals(Find(occurrence), binding);
 
-    internal IDocumentSession Open(NpgsqlTransaction tx) =>
-        documents.LightweightSession(SessionOptions.ForTransaction(tx, shouldAutoCommit: false));
+    internal DurableRecordSession Open(NpgsqlTransaction tx) =>
+        documents.LightweightSession(tx);
 
     // Old scheduled delivery kept its immutable raw request even when capacity prevented admission.
     // Adopt only a never-issued row belonging to this occurrence. A work ID or unknown prior lease
@@ -35,7 +33,7 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
     // so its saved visit names the old graph. That visit is replaced, never rewritten: the same
     // never-issued proof must hold, and the replacement keeps the recorded payload, so the identity
     // and the pinned input stay as they were. Issued work under the old graph is never replaced.
-    internal async Task<WorkflowVisitDocument?> PrepareAsync(IDocumentSession session, NpgsqlTransaction tx, WorkflowOccurrence occurrence,
+    internal async Task<WorkflowVisitDocument?> PrepareAsync(DurableRecordSession session, NpgsqlTransaction tx, WorkflowOccurrence occurrence,
         PostgresScheduleBindings.Binding binding, Guid id, CancellationToken cancellationToken)
     {
         var scope = PostgresWorkflowScheduleJournal.GetRecoveryScope(occurrence.Scope);

@@ -1,5 +1,4 @@
 using Bifrost.Contracts;
-using Marten;
 
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -155,7 +154,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
     }
 
     internal AssuranceStateReader StateReader() =>
-        new(this.DataSource, this.Services.GetRequiredService<IDocumentStore>(), this.Service.Digest);
+        new(this.DataSource, this.Services.GetRequiredService<DurableRecordStore>(), this.Service.Digest);
 
     internal Task WaitAsync(CancellationToken cancellationToken) => host.WaitForShutdownAsync(cancellationToken);
 
@@ -228,7 +227,7 @@ internal sealed class AssuranceIngress(IServiceScopeFactory scopes)
     }
 }
 
-internal sealed class AssuranceStateReader(NpgsqlDataSource database, IDocumentStore documents, string graphDigest)
+internal sealed class AssuranceStateReader(NpgsqlDataSource database, DurableRecordStore documents, string graphDigest)
 {
     internal async Task<bool> IsCurrentAsync(ReviewSnapshot review, CancellationToken cancellationToken)
     {

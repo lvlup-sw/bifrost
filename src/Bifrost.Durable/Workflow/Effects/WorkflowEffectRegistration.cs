@@ -1,5 +1,3 @@
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -30,7 +28,7 @@ public static class WorkflowEffectRegistration
             provider.GetRequiredService<PostgresAllocator>(),
             provider.GetRequiredService<WorkflowEffectProtections>(),
             provider.GetService<IDurableResultReader>() is null ? null : provider.GetRequiredService<DurableOutcomeWriter>(),
-            provider.GetRequiredService<IDocumentStore>(),
+            provider.GetRequiredService<DurableRecordStore>(),
             provider.GetService<IWorkflowPreAdmissionCloser>()));
         return services;
     }

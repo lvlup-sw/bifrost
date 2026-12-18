@@ -10,15 +10,14 @@
     <None Include="README.md" Pack="true" PackagePath="\" />
     <ProjectReference Include="../Bifrost.Schema/Bifrost.Schema.csproj" />
     <PackageReference Include="CommunityToolkit.HighPerformance" />
-    <PackageReference Include="Marten" />
     <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" />
     <PackageReference Include="Npgsql" />
-    <PackageReference Include="WolverineFx.Postgresql" />
-    <PackageReference Include="WolverineFx.RuntimeCompilation" />
     <InternalsVisibleTo Include="Bifrost.Quartz" />
     <InternalsVisibleTo Include="Bifrost.WorkerRunner.Hosting" />
     <InternalsVisibleTo Include="Bifrost.Durable.Tests" />
     <InternalsVisibleTo Include="Bifrost.Durable.Redis.Tests" />
+    <InternalsVisibleTo Include="Bifrost.Durable.Wolverine" />
+    <InternalsVisibleTo Include="Bifrost.Durable.Wolverine.Tests" />
     <InternalsVisibleTo Include="Bifrost.Server" />
     <InternalsVisibleTo Include="BifrostBench" />
     <InternalsVisibleTo Include="BifrostServerBench" />

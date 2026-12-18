@@ -1,7 +1,5 @@
 using System.Text.Json;
 
-using Marten;
-
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -13,7 +11,7 @@ using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow.Supervisor;
 
-internal sealed partial class SupervisorStore(WorkflowTransactions transactions, PostgresAllocator allocator, IDocumentStore documents,
+internal sealed partial class SupervisorStore(WorkflowTransactions transactions, PostgresAllocator allocator, DurableRecordStore documents,
     SupervisorLimits limits, IWorkerEffectPlan? effectPlan, RecoveryRuntimeSession? recovery, RecoveryWorkerArtifactRegistrar? recoveryArtifacts)
 {
     // A managed session renews its epoch in process, so every launch reads the current value.
@@ -131,8 +129,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     throw new InvalidOperationException("Isolated execution requires the pinned job activation and readers.");
                 }
 
-                var last = await context.Documents.Query<WorkflowSupervisorLaunch>()
-                    .Where(entry => entry.WorkId == claim.WorkId).OrderByDescending(entry => entry.Number).FirstOrDefaultAsync(cancellationToken);
+                var last = await SqlSupervisorAndBatchStore.FindLatestLaunchByWorkAsync(context, claim.WorkId, cancellationToken);
                 if (last is not null && (last.Request.Address != claim.Address || last.Budget != limits.Budget ||
                     (last.DependencyKey is not null && last.DependencyKey != visit.Route.Dependency)))
                 {
@@ -152,13 +149,12 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
                 if (last is { Number: > 1, InheritedWaitUntil: null })
                 {
-                    var earlier = await context.Documents.Query<WorkflowSupervisorLaunch>()
-                        .Where(entry => entry.WorkId == claim.WorkId && entry.Number < last.Number && entry.WaitUntil != null)
-                        .OrderBy(entry => entry.WaitUntil).FirstOrDefaultAsync(cancellationToken);
+                    var earlier = await SqlSupervisorAndBatchStore.FindEarliestWaitLaunchBeforeAsync(
+                        context, claim.WorkId, last.Number, cancellationToken);
                     if (earlier?.WaitUntil is { } original && earlier.Request.Address == claim.Address)
                     {
                         last = last with { InheritedWaitUntil = original };
-                        context.Documents.Store(last);
+                        await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
                     }
                 }
 
@@ -167,14 +163,14 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     last = last.Deferred
                         ? last with { RetryAt = null, Outcome = AllocationOutcomeKind.Failed, Reason = DeferredPastDeadline }
                         : last with { RetryAt = null };
-                    context.Documents.Store(last);
+                    await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
                 }
 
                 if (last is { Metered: true, Deferred: true, WaitReason: "operation-capacity" } && last.RetryAt > now &&
                     await CapacityWakeDueAsync(context, claim, cancellationToken))
                 {
                     last = last with { RetryAt = now };
-                    context.Documents.Store(last);
+                    await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
                 }
 
                 if (last is not null)
@@ -195,7 +191,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                         }
 
                         last = last with { DependencyHeld = true, DependencyWakeLease = claim.LeaseId, DependencyWakeUntil = now + limits.HeartbeatLease };
-                        context.Documents.Store(last);
+                        await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
                     }
 
                     return new(SupervisorDisposition.Waiting, last) { Now = now };
@@ -253,9 +249,8 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 {
                     await this.LockTenantPermitsAsync(context, cancellationToken);
                     var tenant = claim.Address.Tenant;
-                    var held = await context.Documents.Query<WorkflowSupervisorLaunch>()
-                        .CountAsync(entry => entry.Budget == limits.Budget && entry.Request.Address.Tenant == tenant &&
-                            entry.Phase != SupervisorLaunchPhase.Closed, cancellationToken);
+                    var held = await SqlSupervisorAndBatchStore.CountActiveTenantPermitsAsync(
+                        context, limits.Budget, tenant, cancellationToken);
                     if (held - (resume ? 1 : 0) >= tenantLimit)
                     {
                         return new(SupervisorDisposition.Throttled, last);
@@ -340,7 +335,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 {
                     last = await RecordDependencyTransitionAsync(context, last! with { Phase = SupervisorLaunchPhase.Closed,
                         ClosedAt = now, Outcome = AllocationOutcomeKind.Succeeded, DependencyHeld = false }, now.Value, cancellationToken);
-                    context.Documents.Store(last);
+                    await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, last, cancellationToken);
                 }
 
                 if (visit.EffectTransfer is { } transfer && single != transfer.Intent)
@@ -370,7 +365,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 };
                 launch = await RecordDependencyTransitionAsync(context, launch, now.Value, cancellationToken);
                 await RecordSupervisorStateAsync(context.Transaction, launch, cancellationToken);
-                context.Documents.Insert(launch);
+                await SqlSupervisorAndBatchStore.InsertLaunchAsync(context, launch, cancellationToken);
                 var reserved = resume
                     ? new BudgetDelta(1, 0, -1, launchSpend - throttled!.Request.SpendLimit + throttled.ActualSpend!.Value)
                     : new BudgetDelta(1, 1, 0, launchSpend);
@@ -409,8 +404,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 checked(prior.WaitCount + waits), horizon);
         }
 
-        var earlier = await context.Documents.Query<WorkflowSupervisorLaunch>().Where(entry => entry.WorkId == claim.WorkId)
-            .Select(entry => new { entry.Outcome, entry.WaitCount }).ToListAsync(cancellationToken);
+        var earlier = await SqlSupervisorAndBatchStore.ListLaunchesByWorkAsync(context, claim.WorkId, cancellationToken);
         return new(attempt, earlier.Count(entry => entry.Outcome == AllocationOutcomeKind.Failed), earlier.Sum(entry => entry.WaitCount), horizon);
     }
 
@@ -437,7 +431,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
         {
             var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
+            var launch = await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, cancellationToken);
             if (now is null || launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId ||
                 launch.Phase == SupervisorLaunchPhase.Closed) return false;
             if (!starting) return true;
@@ -446,7 +440,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             if (launch.Request.SubmittedWork is { ReplayExpiredClaims: false } &&
                 await HasExpiredGrantAsync(context.Transaction, claim, cancellationToken)) return false;
             if (launch.Request.PreviousYield is not { } id) return true;
-            var previous = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(id, cancellationToken);
+            var previous = await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, id, cancellationToken);
             if (previous is not { Phase: SupervisorLaunchPhase.Closed, Outcome: AllocationOutcomeKind.Succeeded } ||
                 previous.Request.EffectId != launch.Request.EffectId || previous.Request.Executable != launch.Request.Executable ||
                 previous.Request.ActivationId != launch.Request.ActivationId ||
@@ -476,64 +470,23 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             await recoveryArtifacts!.IsRegistrationCurrentAsync(registration, false, cancellationToken))) &&
         await policy.CanResumeAsync(context, claim, prior.Request, artifact, cancellationToken);
 
+    internal Task<WorkflowSupervisorLaunch?> FindLaunchAsync(Guid launchId, CancellationToken cancellationToken) =>
+        SqlSupervisorAndBatchStore.LoadLaunchAsync(
+            transactions.DataSource, documents.Options.DatabaseSchemaName, launchId, cancellationToken);
+
     // One read-only statement: an idle sweep opens no transaction. SettleRetiredAsync still rechecks retirement under its
     // own locks, so a launch read here as retired is never settled while its work is live.
-    internal async Task<IReadOnlyList<WorkflowSupervisorLaunch>> ReadRetiredAsync(CancellationToken cancellationToken)
-    {
-        await using var command = transactions.DataSource.CreateCommand($"""
-            SELECT l.id FROM {documents.Options.DatabaseSchemaName}.mt_doc_workflowsupervisorlaunch l
-            JOIN bifrost_allocation.intent i ON i.tenant = l.data->'Request'->'Address'->>'Tenant'
-                AND i.scope = l.data->'Request'->'Address'->>'Scope'
-                AND i.invocation_id = (l.data->'Request'->'Address'->>'InvocationId')::uuid
-            JOIN bifrost_allocation.generation g ON g.tenant = i.tenant AND g.scope = i.scope
-            LEFT JOIN LATERAL (
-                SELECT ro.outcome_kind
-                FROM bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS ro
-                WHERE ro.revision = i.revision
-            ) o ON i.revision > 0
-            WHERE l.data->>'Budget' = $1 AND (l.data->>'Phase')::int <> 2
-                AND i.work_id = (l.data->>'WorkId')::uuid
-                AND i.generation = (l.data->'Request'->'Address'->>'Generation')::bigint
-                AND (g.generation > i.generation OR o.outcome_kind IS NOT NULL)
-            LIMIT $2
-            """);
-        command.Parameters.AddWithValue(limits.Budget);
-        command.Parameters.AddWithValue(limits.ProviderPermits);
-        var ids = new List<Guid>();
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                ids.Add(reader.GetGuid(0));
-            }
-        }
+    internal Task<IReadOnlyList<WorkflowSupervisorLaunch>> ReadRetiredAsync(CancellationToken cancellationToken) =>
+        SqlSupervisorAndBatchStore.ReadRetiredAsync(
+            transactions.DataSource, documents.Options.DatabaseSchemaName, limits.Budget, limits.ProviderPermits, cancellationToken);
 
-        if (ids.Count == 0)
-        {
-            return [];
-        }
-
-        await using var read = documents.QuerySession();
-        return await read.LoadManyAsync<WorkflowSupervisorLaunch>(cancellationToken, ids);
-    }
-
-    internal async Task<SupervisorProviderOccupancy> ReadOccupancyAsync(string tenant, CancellationToken cancellationToken)
-    {
-        await using var read = documents.QuerySession();
-        var budget = limits.Budget;
-        var active = await read.Query<WorkflowSupervisorLaunch>()
-            .Where(launch => launch.Budget == budget && launch.Phase != SupervisorLaunchPhase.Closed)
-            .Select(launch => new { Tenant = launch.Request.Address.Tenant, launch.Phase })
-            .ToListAsync(cancellationToken);
-        return new(active.Count, active.Count(entry => entry.Tenant == tenant),
-            active.Count(entry => entry.Phase == SupervisorLaunchPhase.ExternalWait),
-            active.Count(entry => entry.Tenant == tenant && entry.Phase == SupervisorLaunchPhase.ExternalWait));
-    }
+    internal Task<SupervisorProviderOccupancy> ReadOccupancyAsync(string tenant, CancellationToken cancellationToken) =>
+        SqlSupervisorAndBatchStore.ReadOccupancyAsync(
+            transactions.DataSource, documents.Options.DatabaseSchemaName, limits.Budget, tenant, cancellationToken);
 
     internal async Task<bool> IsRetiredAsync(Guid launchId, CancellationToken cancellationToken)
     {
-        await using var read = documents.QuerySession();
-        var launch = await read.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
+        var launch = await this.FindLaunchAsync(launchId, cancellationToken);
         return launch is not null && await this.IsRetiredAsync(launch, cancellationToken);
     }
 
@@ -576,7 +529,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
         {
             var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
+            var launch = now is null ? null : await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, cancellationToken);
             if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed ||
                 launch.ExternalReference is not null)
             {
@@ -584,7 +537,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             }
 
             var recorded = launch with { ExternalReference = reference };
-            context.Documents.Store(recorded);
+            await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, recorded, cancellationToken);
             await context.ObserveWriteAsync("supervisor-external-reference", cancellationToken);
             return recorded;
         }, cancellationToken);
@@ -605,7 +558,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
         {
             var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
+            var launch = now is null ? null : await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, cancellationToken);
             if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed)
             {
                 return false;
@@ -637,7 +590,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 return false;
             }
 
-            context.Documents.Store(launch with { UnknownCount = launch.UnknownCount + 1 });
+            await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, launch with { UnknownCount = launch.UnknownCount + 1 }, cancellationToken);
             await context.ObserveWriteAsync("supervisor-unknown-recheck", cancellationToken);
             return true;
         }, cancellationToken);
@@ -647,10 +600,10 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
         {
             var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
+            var launch = now is null ? null : await SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, cancellationToken);
             if (launch is { UnknownCount: > 0 } && launch.WorkId == claim.WorkId)
             {
-                context.Documents.Store(launch with { UnknownCount = 0 });
+                await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, launch with { UnknownCount = 0 }, cancellationToken);
             }
 
             return true;
@@ -679,7 +632,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             }
 
             var marked = launch with { FinalFailureReason = BoundFinalReason(reason) };
-            context.Documents.Store(marked);
+            await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, marked, cancellationToken);
             return marked;
         }, cancellationToken);
 
@@ -761,11 +714,11 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 };
                 waiting = await RecordDependencyTransitionAsync(context, waiting, now!.Value, cancellationToken);
                 await RecordSupervisorStateAsync(context.Transaction, waiting, cancellationToken);
-                context.Documents.Store(waiting);
+                await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, waiting, cancellationToken);
             }
             else if (launch.DependencyHeld && launch.ReleaseDependencyWhileParked)
             {
-                context.Documents.Store(launch with { DependencyHeld = false });
+                await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, launch with { DependencyHeld = false }, cancellationToken);
             }
 
             if (parking && !await this.ChangeBudgetAsync(context, new BudgetDelta(-1, 0, 1, 0), cancellationToken))
@@ -935,17 +888,20 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     private static async Task RefundDependencyAsync(WorkflowTransactionContext context, string key, DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        if (await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, cancellationToken) is not { } bucket)
+        if (await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(context, key, cancellationToken) is not { } bucket)
         {
             return;
         }
 
         var tokens = bucket.TokensAt(now) + 1;
-        context.Documents.Store(bucket with
-        {
-            Tokens = tokens > bucket.Quota.Burst ? bucket.Quota.Burst : tokens,
-            RefilledAt = now > bucket.RefilledAt ? now : bucket.RefilledAt,
-        });
+        await SqlSupervisorAndBatchStore.StoreDependencyBucketAsync(
+            context,
+            bucket with
+            {
+                Tokens = tokens > bucket.Quota.Burst ? bucket.Quota.Burst : tokens,
+                RefilledAt = now > bucket.RefilledAt ? now : bucket.RefilledAt,
+            },
+            cancellationToken);
     }
 
     private async Task<bool> IsRetiredAsync(
@@ -1015,7 +971,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 launch.Outcome?.ToString() ?? (launch.Phase != SupervisorLaunchPhase.Closed ? null : launch.Deferred ? "Deferred" : "Retired"));
         }
 
-        context.Documents.Insert(transition);
+        await SqlSupervisorAndBatchStore.InsertDependencyTransitionAsync(context, transition, cancellationToken);
         return launch with { DependencyRevision = revision };
     }
 
@@ -1037,7 +993,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private Task StoreClosureAsync(WorkflowTransactionContext context, WorkflowSupervisorLaunch launch, WorkflowSupervisorLaunch closed,
+    private async Task StoreClosureAsync(WorkflowTransactionContext context, WorkflowSupervisorLaunch launch, WorkflowSupervisorLaunch closed,
         long actualSpend, CancellationToken cancellationToken)
     {
         if (actualSpend < 0 || actualSpend > launch.Request.SpendLimit)
@@ -1046,8 +1002,8 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         }
 
         bool externalWait = launch.Phase == SupervisorLaunchPhase.ExternalWait;
-        context.Documents.Store(closed with { DependencyHeld = false });
-        return this.ChangeBudgetAsync(context, new BudgetDelta(externalWait ? 0 : -1, -1, externalWait ? -1 : 0,
+        await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, closed with { DependencyHeld = false }, cancellationToken);
+        _ = await this.ChangeBudgetAsync(context, new BudgetDelta(externalWait ? 0 : -1, -1, externalWait ? -1 : 0,
             actualSpend - launch.Request.SpendLimit), cancellationToken);
     }
 
@@ -1066,7 +1022,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     private static async Task<OperationWait?> DebitAsync(WorkflowTransactionContext context, string key, DurableDependencyQuota declared,
         DateTimeOffset now, Guid? existingLaunch, CancellationToken cancellationToken)
     {
-        var bucket = await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, cancellationToken)
+        var bucket = await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(context, key, cancellationToken)
             ?? new(key, declared, declared.Burst, now);
         if (!bucket.OperatorAdjusted)
         {
@@ -1082,17 +1038,17 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         }
 
         Guid excluded = existingLaunch ?? Guid.Empty;
-        var occupied = await context.Documents.Query<WorkflowSupervisorLaunch>().CountAsync(item =>
-            item.Id != excluded && item.Phase != SupervisorLaunchPhase.Closed && ((item.DependencyKey == key && item.DependencyHeld &&
-                (item.DependencyWakeUntil == null || item.DependencyWakeUntil > now)) ||
-                (item.DependencyKey == null && item.Budget == key)), cancellationToken);
-        occupied += await context.Documents.Query<WorkflowOperation>().CountAsync(item => item.Resource == key && item.Holding, cancellationToken);
+        var occupied = await SqlSupervisorAndBatchStore.CountOccupiedDependencyLaunchesAsync(context, key, excluded, now, cancellationToken);
+        occupied += await SqlSupervisorAndBatchStore.CountHoldingOperationsByResourceAsync(context, key, cancellationToken);
         if (occupied >= quota.MaximumConcurrent)
         {
             return new(now.AddMilliseconds(250), "operation-capacity");
         }
 
-        context.Documents.Store(bucket with { Tokens = tokens - 1, RefilledAt = now > bucket.RefilledAt ? now : bucket.RefilledAt });
+        await SqlSupervisorAndBatchStore.StoreDependencyBucketAsync(
+            context,
+            bucket with { Tokens = tokens - 1, RefilledAt = now > bucket.RefilledAt ? now : bucket.RefilledAt },
+            cancellationToken);
         return null;
     }
 
@@ -1109,11 +1065,12 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     // Reads the counters without a lock. The read only decides early refusals; the guarded change decides admission.
     private async Task<WorkflowSupervisorBudget> ReadBudgetAsync(WorkflowTransactionContext context, CancellationToken cancellationToken)
     {
-        var budget = await context.Documents.LoadAsync<WorkflowSupervisorBudget>(limits.Budget, cancellationToken);
+        var budget = await SqlSupervisorAndBatchStore.LoadBudgetAsync(context, limits.Budget, cancellationToken);
         if (budget is null)
         {
             await this.CreateBudgetAsync(cancellationToken);
-            return new WorkflowSupervisorBudget(limits.Budget, limits);
+            budget = await SqlSupervisorAndBatchStore.LoadBudgetAsync(context, limits.Budget, cancellationToken)
+                ?? throw new InvalidOperationException("The supervisor budget document is missing.");
         }
 
         return budget.Limits.Pinned != limits.Pinned
@@ -1123,51 +1080,17 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
     // The budget document is created once, in its own transaction, so the guarded change always finds its row. A failed
     // insert is accepted only when another supervisor created the document first; anything else is rethrown.
-    private async Task CreateBudgetAsync(CancellationToken cancellationToken)
-    {
-        await using var create = documents.LightweightSession();
-        create.Insert(new WorkflowSupervisorBudget(limits.Budget, limits));
-        try
-        {
-            await create.SaveChangesAsync(cancellationToken);
-        }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            await using var read = documents.QuerySession();
-            if (await read.LoadAsync<WorkflowSupervisorBudget>(limits.Budget, cancellationToken) is null)
-            {
-                throw;
-            }
-        }
-    }
-
-    private string BudgetTable => $"{documents.Options.DatabaseSchemaName}.mt_doc_workflowsupervisorbudget";
+    private Task CreateBudgetAsync(CancellationToken cancellationToken) =>
+        SqlSupervisorAndBatchStore.EnsureBudgetCreatedAsync(
+            transactions.DataSource, documents.Options.DatabaseSchemaName, limits.Budget, limits, cancellationToken);
 
     // Applies the counter change as one statement. A positive change of a counter must stay within its pinned limit,
     // otherwise nothing changes and the caller rolls its transaction back. Decrements are never refused.
     private async Task<bool> ChangeBudgetAsync(WorkflowTransactionContext context, BudgetDelta delta, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand($"""
-            UPDATE {this.BudgetTable} SET data = data || jsonb_build_object(
-                    'Cpu', coalesce((data->>'Cpu')::int, 0) + $2, 'Providers', coalesce((data->>'Providers')::int, 0) + $3,
-                    'Waits', coalesce((data->>'Waits')::int, 0) + $4, 'Spend', coalesce((data->>'Spend')::bigint, 0) + $5),
-                mt_last_modified = transaction_timestamp()
-            WHERE id = $1
-                AND ($2 <= 0 OR coalesce((data->>'Cpu')::int, 0) + $2 <= $6)
-                AND ($3 <= 0 OR coalesce((data->>'Providers')::int, 0) + $3 <= $7)
-                AND ($4 <= 0 OR coalesce((data->>'Waits')::int, 0) + $4 <= $8)
-                AND ($5 <= 0 OR coalesce((data->>'Spend')::bigint, 0) + $5 <= $9)
-            """, context.Transaction.Connection, context.Transaction);
-        command.Parameters.AddWithValue(limits.Budget);
-        command.Parameters.AddWithValue(delta.Cpu);
-        command.Parameters.AddWithValue(delta.Providers);
-        command.Parameters.AddWithValue(delta.Waits);
-        command.Parameters.AddWithValue(delta.Spend);
-        command.Parameters.AddWithValue(limits.CpuSlots);
-        command.Parameters.AddWithValue(limits.ProviderPermits);
-        command.Parameters.AddWithValue(limits.WaitSlots);
-        command.Parameters.AddWithValue(limits.SpendLimit);
-        if (await command.ExecuteNonQueryAsync(cancellationToken) == 1)
+        int rows = await SqlSupervisorAndBatchStore.TryChangeBudgetAsync(
+            context, limits.Budget, delta.Cpu, delta.Providers, delta.Waits, delta.Spend, limits, cancellationToken);
+        if (rows == 1)
         {
             return true;
         }
@@ -1178,16 +1101,9 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     }
 
     // Serializes the closers of one launch, so two of them can never both release its reservations.
-    private async Task<WorkflowSupervisorLaunch?> LoadLaunchForUpdateAsync(WorkflowTransactionContext context, Guid launchId,
-        CancellationToken cancellationToken)
-    {
-        await using var command = new NpgsqlCommand($"""
-            SELECT 1 FROM {documents.Options.DatabaseSchemaName}.mt_doc_workflowsupervisorlaunch WHERE id = $1 FOR UPDATE
-            """, context.Transaction.Connection, context.Transaction);
-        command.Parameters.AddWithValue(launchId);
-        await command.ExecuteScalarAsync(cancellationToken);
-        return await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
-    }
+    private Task<WorkflowSupervisorLaunch?> LoadLaunchForUpdateAsync(WorkflowTransactionContext context, Guid launchId,
+        CancellationToken cancellationToken) =>
+        SqlSupervisorAndBatchStore.LoadLaunchAsync(context, launchId, cancellationToken, forUpdate: true);
 
     private readonly record struct BudgetDelta(int Cpu, int Providers, int Waits, long Spend);
 

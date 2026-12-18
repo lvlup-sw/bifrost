@@ -27,6 +27,8 @@ public sealed record TenantCapacityPolicy(long Revision, CapacityMode Mode, int 
 internal sealed class CapacityPlan
 {
     private readonly FrozenDictionary<string, Owner> owners;
+    private readonly (string Tenant, Owner Owner, (string Name, int Floor)[] Keys)[] ownerEntries;
+    private readonly int keyedOwnerCount;
     private readonly int fallback;
     private readonly int keyLimit;
     private readonly CapacityMode mode;
@@ -50,6 +52,8 @@ internal sealed class CapacityPlan
         }
 
         var tenants = new Dictionary<string, Owner>(StringComparer.Ordinal);
+        var entries = new List<(string Tenant, Owner Owner, (string Name, int Floor)[] Keys)>();
+        int keyedIdx = 0;
         long required = 0;
         foreach (var group in policy.Shares.GroupBy(share => share.Tenant, StringComparer.Ordinal))
         {
@@ -59,10 +63,18 @@ internal sealed class CapacityPlan
             int ceiling = tenant?.Ceiling ?? hard;
             if (floor > ceiling || keys.Values.Any(share => share.Ceiling > ceiling) || (required += floor) > capacity)
                 throw new ArgumentException("Nested guarantees must fit the tenant and total guarantees must fit the pool.", nameof(policy));
-            tenants.Add(group.Key, new((int)floor, ceiling, keys));
+            int ownerKeyedSlot = keys.Count > 0 ? keyedIdx++ : -1;
+            var owner = new Owner((int)floor, ceiling, keys, ownerKeyedSlot);
+            tenants.Add(group.Key, owner);
+            var keyFloors = keys.Count == 0
+                ? []
+                : keys.Select(kvp => (kvp.Key, kvp.Value.Floor)).ToArray();
+            entries.Add((group.Key, owner, keyFloors));
         }
 
         this.owners = tenants.ToFrozenDictionary(StringComparer.Ordinal);
+        this.ownerEntries = entries.ToArray();
+        this.keyedOwnerCount = keyedIdx;
         Minimum = (int)required;
     }
 
@@ -88,15 +100,15 @@ internal sealed class CapacityPlan
     private static bool Valid(string name) =>
         !string.IsNullOrWhiteSpace(name) && !name.Contains('\0') && Encoding.UTF8.GetByteCount(name) <= 512;
 
-    private sealed record Owner(int Floor, int Ceiling, FrozenDictionary<string, CapacityShare> Keys);
+    private sealed record Owner(int Floor, int Ceiling, FrozenDictionary<string, CapacityShare> Keys, int KeyedIndex);
 
     // Count a tenant guarantee and its nested guarantees once. A busy sibling can leave an
     // unsatisfied key guarantee even when the tenant as a whole is already above its floor.
-    internal sealed class Snapshot
+    internal readonly struct Snapshot
     {
         private readonly CapacityPlan plan;
         private readonly Func<string, string?, int> count;
-        private readonly Dictionary<string, int> nested = new(StringComparer.Ordinal);
+        private readonly int[]? nestedOwed;
         private readonly bool protect;
         private readonly int free;
         private readonly int reserved;
@@ -107,26 +119,60 @@ internal sealed class CapacityPlan
             this.count = count;
             this.protect = !draining && plan.mode == CapacityMode.Protected;
             this.free = slots - used;
-            foreach (var (tenant, owner) in plan.owners)
+            int[]? owedByKeyedOwner = null;
+            int totalReserved = 0;
+            var entries = plan.ownerEntries;
+            for (int i = 0; i < entries.Length; i++)
             {
-                var keys = 0;
-                foreach (var (name, share) in owner.Keys)
-                    keys += Math.Max(0, share.Floor - count(tenant, name));
-                if (keys != 0) this.nested.Add(tenant, keys);
-                this.reserved += Math.Max(keys, owner.Floor - count(tenant, null));
+                ref readonly var entry = ref entries[i];
+                int keys = 0;
+                var keyFloors = entry.Keys;
+                for (int k = 0; k < keyFloors.Length; k++)
+                {
+                    int deficit = keyFloors[k].Floor - count(entry.Tenant, keyFloors[k].Name);
+                    if (deficit > 0)
+                    {
+                        keys += deficit;
+                    }
+                }
+
+                if (keys != 0)
+                {
+                    owedByKeyedOwner ??= new int[plan.keyedOwnerCount];
+                    owedByKeyedOwner[entry.Owner.KeyedIndex] = keys;
+                }
+
+                int tenantDeficit = entry.Owner.Floor - count(entry.Tenant, null);
+                totalReserved += Math.Max(keys, tenantDeficit);
             }
+
+            this.nestedOwed = owedByKeyedOwner;
+            this.reserved = totalReserved;
         }
 
         // Negative means blocked. Among eligible turns an owner precedes a borrower.
         internal int Rank(string tenant, string key)
         {
+            if (free <= 0) return -1;
             int active = count(tenant, null);
             int keyed = count(tenant, key);
-            int remaining = plan.Ceiling(tenant) - active;
-            if (free <= 0 || remaining <= 0 || keyed >= plan.KeyCeiling(tenant, key)) return -1;
-            int owed = nested.GetValueOrDefault(tenant);
-            bool keyDeficit = keyed < plan.Floor(tenant, key);
-            bool deficit = keyDeficit || plan.Floor(tenant) - active > owed;
+            if (!plan.owners.TryGetValue(tenant, out var owner))
+            {
+                int fallbackRemaining = plan.fallback - active;
+                if (fallbackRemaining <= 0 || keyed >= plan.keyLimit) return -1;
+                if (protect && free <= reserved) return -1;
+                return 0;
+            }
+
+            int remaining = owner.Ceiling - active;
+            int keyCeiling = owner.Keys.Count == 0
+                ? plan.keyLimit
+                : owner.Keys.GetValueOrDefault(key)?.Ceiling ?? Math.Min(plan.keyLimit, plan.fallback);
+            if (remaining <= 0 || keyed >= keyCeiling) return -1;
+            int owed = nestedOwed is not null && owner.KeyedIndex >= 0 ? nestedOwed[owner.KeyedIndex] : 0;
+            int keyFloor = owner.Keys.Count == 0 ? 0 : owner.Keys.GetValueOrDefault(key)?.Floor ?? 0;
+            bool keyDeficit = keyed < keyFloor;
+            bool deficit = keyDeficit || owner.Floor - active > owed;
             if (protect && ((!keyDeficit && remaining <= owed) || (!deficit && free <= reserved))) return -1;
             return deficit ? 1 : 0;
         }

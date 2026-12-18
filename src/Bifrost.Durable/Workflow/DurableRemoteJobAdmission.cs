@@ -4,9 +4,6 @@ using System.Text;
 
 using Bifrost.Contracts;
 
-using Marten;
-using Marten.Services;
-
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -54,7 +51,7 @@ public static partial class DurableRemoteJobRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddScoped(provider => new DurableRemoteJobAdmission(
-            provider.GetRequiredService<IDocumentStore>(), DurableWorkflowRegistration.DataSource(provider),
+            provider.GetRequiredService<DurableRecordStore>(), DurableWorkflowRegistration.DataSource(provider),
             provider.GetRequiredService<WorkflowActivationCatalog>(), provider.GetRequiredService<PostgresAllocator>(),
             provider.GetRequiredService<DurableDispatcher>(), provider.GetRequiredService<IRemoteWorkflowVisitAccess>(),
             provider.GetService<IRemoteWorkflowSearchAccess>(), provider.GetService<IRemoteWorkflowPoolSearchAccess>(),
@@ -94,7 +91,7 @@ public static partial class DurableRemoteJobRegistration
     }
 }
 
-internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents, NpgsqlDataSource database,
+internal sealed partial class DurableRemoteJobAdmission(DurableRecordStore documents, NpgsqlDataSource database,
     WorkflowActivationCatalog activations, PostgresAllocator allocator, DurableDispatcher dispatcher, IRemoteWorkflowVisitAccess access,
     IRemoteWorkflowSearchAccess? searchAccess, IRemoteWorkflowPoolSearchAccess? poolSearchAccess,
     DurableDispatchRoutes? dispatchRoutes = null)
@@ -206,7 +203,7 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
         var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken);
         if (visit is null)
         {
-            return await this.TryReadKernelAttemptHistoryAsync(principal, job, workId, after, cancellationToken);
+            return await this.TryReadKernelAttemptHistoryAsync(principal, job, workId, after, limit, includeFinished, cancellationToken);
         }
 
         var intent = visit.Visit.Intent;
@@ -355,7 +352,7 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
 
     private async Task<WorkflowVisitDocument?> LoadVisitAsync(Guid invocationId, CancellationToken cancellationToken, NpgsqlTransaction? caller = null)
     {
-        await using var session = caller is null ? documents.QuerySession() : documents.QuerySession(SessionOptions.ForTransaction(caller));
+        await using var session = caller is null ? documents.QuerySession() : documents.QuerySession(caller);
         return await session.LoadAsync<WorkflowVisitDocument>(invocationId, cancellationToken);
     }
 

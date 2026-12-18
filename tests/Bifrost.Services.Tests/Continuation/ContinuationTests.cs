@@ -23,6 +23,20 @@ public sealed class ContinuationTests
     private const string ResultSchema = "export.result.v1";
     private static readonly DateTimeOffset InitialTime = new(2028, 2, 29, 12, 0, 0, TimeSpan.Zero);
 
+    [Test]
+    public async Task IndexedDispatchRejectsOversizedStoredScopeBeforeStaging()
+    {
+        var (_, planner, run) = Compile(new FixtureBindings());
+        var state = new ExportState(0, "batch-a", InitialTime);
+        var intent = planner.Prepare(run, "send", Guid.NewGuid(), JsonSerializer.SerializeToElement(state));
+        var stored = intent with { Run = run with { Scope = new string('é', 257) } };
+        var observed = Observation(stored, state, revision: 4);
+        var store = new ControlledStore(new ExecutionHarness(InitialTime), observed);
+        var outcome = observed.CommittedOutcome ?? throw new InvalidOperationException("Missing committed outcome.");
+        await Assert.ThrowsAsync<ArgumentException>(() => ResumeAndCommit(planner, store, outcome.Notification));
+        await Assert.That(store.NextIntents).IsEmpty();
+    }
+
     /// <summary>Retains request bytes on retries and gives a loop iteration a new invocation.</summary>
     /// <returns>A task representing the fixture.</returns>
     [Test]

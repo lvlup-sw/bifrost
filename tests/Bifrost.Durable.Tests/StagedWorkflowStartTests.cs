@@ -11,7 +11,6 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -107,7 +106,7 @@ public sealed partial class WorkflowCoordinatorTests
         database.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         database.Pooling = false;
         await using var proxied = NpgsqlDataSource.Create(database.ConnectionString);
-        var transactions = new WorkflowTransactions(proxied, fixture.Documents, services.GetRequiredService<IWolverineRuntime>(),
+        var transactions = new WorkflowTransactions(proxied, fixture.Documents, services,
             NullLogger<WorkflowTransactions>.Instance);
         var coordinator = new DurableCoordinator(transactions, services.GetRequiredService<PostgresAllocator>(),
             services.GetRequiredService<WorkflowActivationCatalog>(), services.GetRequiredService<DurableDispatchRoutes>());
@@ -137,7 +136,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(replay.Receipt).IsEqualTo(staged.Receipt);
         await using var query = fixture.Documents.QuerySession();
         await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(1);
-        await Assert.That(await query.Query<WorkflowDeliveryDocument>().CountAsync()).IsEqualTo(1);
+        await Assert.That(await SqlDeliveryAndEmissionStore.CountDeliveriesAsync(fixture.Documents)).IsEqualTo(1);
     }
 
     [Test]
@@ -222,7 +221,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var query = fixture.Documents.QuerySession();
         var run = await query.Query<WorkflowRunDocument>().SingleAsync();
         await Assert.That(run!.CurrentInvocation).IsEqualTo(invocation);
-        await Assert.That(await query.Query<WorkflowDeliveryDocument>().CountAsync()).IsEqualTo(1);
+        await Assert.That(await SqlDeliveryAndEmissionStore.CountDeliveriesAsync(fixture.Documents)).IsEqualTo(1);
         await Assert.That(await fixture.CountIntentsAsync(run.Run)).IsEqualTo(1L);
     }
 }

@@ -8,8 +8,6 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
@@ -49,7 +47,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using var session = fixture.Documents.QuerySession();
             return (await session.Query<WorkflowRunDocument>().CountAsync(run => run.Run.Tenant == tenant),
                 await session.Query<WorkflowVisitDocument>().CountAsync(),
-                await session.Query<WorkflowReconciliationDocument>().CountAsync());
+                (await Bifrost.Durable.Workflow.Supervisor.SqlSupervisorAndBatchStore.ListReconciliationCasesAsync(fixture.Documents)).Count);
         }
 
         var before = await CountAsync();

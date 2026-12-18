@@ -227,10 +227,11 @@ internal static class NamedDependencies
         using (var owner = Dispatcher(routes, database))
         {
             await owner.Services.MigrateBifrostWorkflowStorageAsync(ct);
-            if (restricted is not null)
-            {
-                await VerifyOwnerUpgradeAsync(owner, database, restricted, partition, () => Dispatcher(routes), ct);
-            }
+        }
+
+        if (restricted is not null)
+        {
+            await VerifyOwnerUpgradeAsync(database, restricted, partition, connection => Dispatcher(routes, connection), ct);
         }
 
         var interruptedWake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -272,10 +273,12 @@ internal static class NamedDependencies
         provider.BeforeLookup = null;
         await using var inspection = new NpgsqlConnection(database);
         await inspection.OpenAsync(ct);
-        await using var interrupted = new NpgsqlCommand($"""
-            SELECT data->>'DependencyWakeLease', (data->>'DependencyWakeUntil')::timestamptz
-            FROM {partition}doc.mt_doc_workflowsupervisorlaunch WHERE id=$1 AND (data->>'DependencyHeld')::boolean
+        await using var interrupted = new NpgsqlCommand("""
+            SELECT payload->>'DependencyWakeLease', dependency_wake_until
+            FROM bifrost_allocation.supervisor_launch
+            WHERE service_schema = $1 AND launch_id = $2 AND dependency_held
             """, inspection);
+        interrupted.Parameters.AddWithValue(partition + "doc");
         interrupted.Parameters.AddWithValue(interruptedLaunch);
         string previousLease;
         await using (var reader = await interrupted.ExecuteReaderAsync(ct))
@@ -317,7 +320,10 @@ internal static class NamedDependencies
             throw new InvalidOperationException("Restart replenished the dependency burst or released a retained permit.");
         }
 
-        await using var takeover = new NpgsqlCommand($"SELECT data->>'DependencyWakeLease' FROM {partition}doc.mt_doc_workflowsupervisorlaunch WHERE id=$1", inspection);
+        await using var takeover = new NpgsqlCommand(
+            "SELECT payload->>'DependencyWakeLease' FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1 AND launch_id = $2",
+            inspection);
+        takeover.Parameters.AddWithValue(partition + "doc");
         takeover.Parameters.AddWithValue(interruptedLaunch);
         while (await takeover.ExecuteScalarAsync(ct) as string == previousLease)
         {
@@ -350,12 +356,14 @@ internal static class NamedDependencies
                 throw new InvalidOperationException("A named dependency job lost its result.");
             }
         }
-        await using var debit = new NpgsqlCommand($"""
-            SELECT (b.data->>'RefilledAt')::timestamptz = (l.data->>'ReservedAt')::timestamptz
-            FROM {partition}doc.mt_doc_workflowdependencybucket AS b
-            JOIN {partition}doc.mt_doc_workflowsupervisorlaunch AS l ON (l.data->>'WorkId')::uuid = $1
-            WHERE b.id = 'renderer'
+        await using var debit = new NpgsqlCommand("""
+            SELECT b.refilled_at = (l.payload->>'ReservedAt')::timestamptz
+            FROM bifrost_allocation.dependency_bucket AS b
+            JOIN bifrost_allocation.supervisor_launch AS l
+              ON l.service_schema = b.service_schema AND l.work_id = $2
+            WHERE b.service_schema = $1 AND b.dependency_key = 'renderer'
             """, inspection);
+        debit.Parameters.AddWithValue(partition + "doc");
         debit.Parameters.AddWithValue(submitted.Single(row => row.Input == 8).Work);
         if (await debit.ExecuteScalarAsync(ct) is not true)
         {
@@ -497,9 +505,15 @@ internal static class NamedDependencies
         Console.WriteLine("PASS durable worker demand (0,3,3) and (0,4,3), overlapping quotas, cross-pool (0,1,99) and (0,3,100), capped target, supervised pool drain and scale to zero.");
     }
 
-    // The randomly allocated fixture has no work yet. Recreate the pre-quota Marten roster.
-    private static async Task VerifyOwnerUpgradeAsync(IHost owner, string database, string restricted, string partition,
-        Func<IHost> createRuntime, CancellationToken ct)
+    // The last allocator migration before the quota, batch and visit tables. Later migrations add columns to older
+    // tables, and the migrator compares column positions. So no statement takes a current store back to this one.
+    private const string PreQuotaStore = "20261204000044_BatchedStandalonePermitFenceAndCompactWal";
+
+    // The proof installs the pre-quota store in its own database, so the stores of the other proofs keep their rows.
+    // The shared database gets only the grants of the restricted identity that the later hosts use.
+    // A renamed table is absent for the host, and the second rename gives back the exact store.
+    private static async Task VerifyOwnerUpgradeAsync(string database, string restricted, string partition,
+        Func<string, IHost> createHost, CancellationToken ct)
     {
         var role = new NpgsqlConnectionStringBuilder(restricted).Username!;
         if (!System.Text.RegularExpressions.Regex.IsMatch(role, "^bifrost_schema_dml_[0-9_]+$"))
@@ -508,9 +522,7 @@ internal static class NamedDependencies
         }
 
         var schemas = new[] { partition + "doc", partition + "msg", partition + "queue", "bifrost_allocation" };
-        await using var admin = new NpgsqlConnection(database);
-        await admin.OpenAsync(ct);
-        async Task GrantAsync()
+        async Task GrantAsync(NpgsqlConnection admin)
         {
             foreach (var schema in schemas)
             {
@@ -525,38 +537,95 @@ internal static class NamedDependencies
             await history.ExecuteNonQueryAsync(ct);
         }
 
-        foreach (var table in new[] { partition + "doc.mt_doc_workflowdependencybucket", partition + "doc.mt_doc_workflowdependencytransition" })
+        await using var shared = new NpgsqlConnection(database);
+        await shared.OpenAsync(ct);
+        var scratch = "u" + Guid.NewGuid().ToString("N");
+        await using (var create = new NpgsqlCommand($"CREATE DATABASE {scratch}", shared))
         {
-            await using (var remove = new NpgsqlCommand($"DROP TABLE {table}", admin))
-            {
-                await remove.ExecuteNonQueryAsync(ct);
-            }
-            await GrantAsync();
-            using (var old = createRuntime())
-            {
-                try
-                {
-                    await old.StartAsync(ct);
-                    throw new InvalidOperationException("Named-resource listeners started without the quota table.");
-                }
-                catch (Exception error) when (MissingTable(error))
-                {
-                }
-            }
-            await owner.Services.MigrateBifrostWorkflowStorageAsync(ct);
-            await GrantAsync();
-            await using var runtime = new NpgsqlConnection(restricted);
-            await runtime.OpenAsync(ct);
-            await using var check = new NpgsqlCommand($"SELECT has_table_privilege(current_user, '{table}', 'INSERT') AND NOT has_schema_privilege(current_user, '{partition}doc', 'CREATE')", runtime);
-            if (await check.ExecuteScalarAsync(ct) is not true)
-            {
-                throw new InvalidOperationException("Named-resource host lacks its expected DML-only grants.");
-            }
+            await create.ExecuteNonQueryAsync(ct);
         }
-        Console.WriteLine("PASS missing quota and transition tables each prevented host startup, migration owner upgraded document storage, and runtime has DML-only grants.");
+
+        var ownerConnection = new NpgsqlConnectionStringBuilder(database) { Database = scratch }.ConnectionString;
+        var runtimeConnection = new NpgsqlConnectionStringBuilder(restricted) { Database = scratch }.ConnectionString;
+        var tables = new[] { "dependency_bucket", "dependency_transition" };
+        await using (var admin = new NpgsqlConnection(ownerConnection))
+        {
+            await admin.OpenAsync(ct);
+            await using (var install = await admin.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct))
+            {
+                await Bifrost.Schema.SchemaMigrator.ApplyAsync("allocator", PreQuotaStore, install, ct);
+                await install.CommitAsync(ct);
+            }
+
+            foreach (var table in tables)
+            {
+                await using var absent = new NpgsqlCommand($"SELECT to_regclass('bifrost_allocation.{table}') IS NULL", admin);
+                if (await absent.ExecuteScalarAsync(ct) is not true)
+                {
+                    throw new InvalidOperationException("The pre-quota store already has a quota table.");
+                }
+            }
+
+            using (var owner = createHost(ownerConnection))
+            {
+                await owner.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            }
+
+            await GrantAsync(admin);
+            await using (var runtime = new NpgsqlConnection(runtimeConnection))
+            {
+                await runtime.OpenAsync(ct);
+                foreach (var table in tables)
+                {
+                    await using var check = new NpgsqlCommand($"SELECT has_table_privilege(current_user, 'bifrost_allocation.{table}', 'INSERT') AND NOT has_schema_privilege(current_user, '{partition}doc', 'CREATE')", runtime);
+                    if (await check.ExecuteScalarAsync(ct) is not true)
+                    {
+                        throw new InvalidOperationException("Named-resource host lacks its expected DML-only grants.");
+                    }
+                }
+            }
+
+            foreach (var table in tables)
+            {
+                await using (var remove = new NpgsqlCommand($"ALTER TABLE bifrost_allocation.{table} RENAME TO {table}_absent", admin))
+                {
+                    await remove.ExecuteNonQueryAsync(ct);
+                }
+
+                using (var old = createHost(runtimeConnection))
+                {
+                    try
+                    {
+                        await old.StartAsync(ct);
+                        throw new InvalidOperationException("Named-resource listeners started without the quota table.");
+                    }
+                    catch (Exception error) when (StoreRefused(error))
+                    {
+                    }
+                }
+
+                await using var restore = new NpgsqlCommand($"ALTER TABLE bifrost_allocation.{table}_absent RENAME TO {table}", admin);
+                await restore.ExecuteNonQueryAsync(ct);
+            }
+
+            using var current = createHost(runtimeConnection);
+            await current.StartAsync(ct);
+            await current.StopAsync(ct);
+        }
+
+        await using (var remove = new NpgsqlCommand($"DROP DATABASE {scratch} WITH (FORCE)", shared))
+        {
+            await remove.ExecuteNonQueryAsync(ct);
+        }
+
+        await GrantAsync(shared);
+        Console.WriteLine("PASS migration owner upgraded the pre-quota store, runtime has DML-only grants, and missing quota and transition tables each prevented host startup.");
     }
 
-    private static bool MissingTable(Exception error) =>
+    // The schema preflight of the host reads the store shape before a listener reads the missing table.
+    private static bool StoreRefused(Exception error) =>
         error is PostgresException { SqlState: PostgresErrorCodes.UndefinedTable } ||
-        (error.InnerException is { } inner && MissingTable(inner));
+        error is InvalidOperationException { Message: var message } &&
+            message.StartsWith("Unrecognized allocator schema shape", StringComparison.Ordinal) ||
+        (error.InnerException is { } inner && StoreRefused(inner));
 }

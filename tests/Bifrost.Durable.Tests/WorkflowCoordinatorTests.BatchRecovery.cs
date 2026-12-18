@@ -10,7 +10,6 @@ using Bifrost.Execution;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -86,12 +85,12 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await store.StartAsync(owner, Start(4), ct)).IsEqualTo(new JobStartResult.Rejected(JobStartFailure.Full));
             var cancelled = await store.CancelBatchItemAsync(owner, handle.Key, receipts[1].Id, ct);
             await Assert.That(cancelled!.Status.State).IsEqualTo(JobStateV1.Cancelled);
-            await using var db = first.Documents.LightweightSession();
-            var expired = (await db.LoadAsync<WorkflowBatchItem>(receipts[2].Id, ct))!;
+            var expired = (await SqlSupervisorAndBatchStore.LoadBatchItemAsync(first.Documents, receipts[2].Id, ct))!;
             var now = await DatabaseNowAsync(first);
-            db.Store(expired with { Receipt = expired.Receipt with { AdmissionDeadline = now } });
-            var quiet = await db.Query<WorkflowBatchGroup>().SingleAsync(group => group.Open, ct);
-            db.Store(quiet with { Due = now, CheckAt = now });
+            await SqlSupervisorAndBatchStore.StoreBatchItemAsync(
+                first.Documents, expired with { Receipt = expired.Receipt with { AdmissionDeadline = now } }, ct);
+            var quiet = (await SqlSupervisorAndBatchStore.ListBatchGroupsAsync(first.Documents, ct)).Single(group => group.Open);
+            await SqlSupervisorAndBatchStore.StoreBatchGroupAsync(first.Documents, quiet with { Due = now, CheckAt = now }, ct);
             var source = quiet.Template.Visit;
             var unroutable = source.Intent with { Job = new("unknown", 1) };
             var skipped = quiet with
@@ -99,8 +98,7 @@ public sealed partial class WorkflowCoordinatorTests
                 Id = Guid.NewGuid(), CheckAt = now.AddDays(-1),
                 Template = quiet.Template with { Visit = source with { Intent = unroutable } },
             };
-            db.Store(skipped);
-            await db.SaveChangesAsync(ct);
+            await SqlSupervisorAndBatchStore.StoreBatchGroupAsync(first.Documents, skipped, ct);
             first.Fault.Cut(ExecutionTransaction.Admit, "batch-dispatched");
             await Assert.ThrowsAsync<FixtureFault>(() => store.FlushBatchesAsync(1, ct));
         }

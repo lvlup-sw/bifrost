@@ -72,20 +72,17 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// </remarks>
     public (TElement Element, TPriority Priority)[] ToArray()
     {
-        long hint = 0;
-        for (int i = 0; i < _queues.Length; i++)
-        {
-            var t = Volatile.Read(ref _queues[i]);
-            hint += t.VolatileCount;
-        }
-
+        long hint = Count;
         int capacityHint = hint <= 0 ? 0 : hint >= int.MaxValue ? int.MaxValue : (int)hint;
         var buffer = new List<(TElement Element, TPriority Priority)>(capacityHint);
 
         for (int i = 0; i < _queues.Length; i++)
         {
-            var t = Volatile.Read(ref _queues[i]);
-            t.SnapshotTo(buffer);
+            var t = _emptyStripe is null ? _queues[i] : Volatile.Read(ref _queues[i]);
+            if (t != _emptyStripe)
+            {
+                t.SnapshotTo(buffer);
+            }
         }
 
         return buffer.ToArray();
@@ -120,12 +117,10 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     {
         for (int i = 0; i < _queues.Length; i++)
         {
-            var t = Volatile.Read(ref _queues[i]);
-            int removed = t.LockedClear();
-
-            if (_boundedCapacity > 0 && removed > 0)
+            var t = _emptyStripe is null ? _queues[i] : Volatile.Read(ref _queues[i]);
+            if (t != _emptyStripe)
             {
-                Interlocked.Add(ref _boundedCount, -removed);
+                t.LockedClear();
             }
         }
     }

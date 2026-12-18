@@ -26,13 +26,16 @@ diagnostics and fixtures, and
 written as a skip list, not as the scan's scope. Naming a handful of projects to scan is how
 this gate goes blind — a saga added to any project outside that list returns zero hits.
 
-### Check 1.2: Core authoring project leaks a runtime dependency
+### Check 1.2: Product projects stay free of Marten and isolate Wolverine to the opt-in adapters
 
-`Bifrost.csproj` (core authoring) should not directly reference Wolverine or Marten. Consumers receive those via emitted DI extensions.
+No `.csproj` under `src/` (nor `Directory.Packages.props`) may reference `Marten`. Only the two opt-in adapters may reference `Wolverine`: `src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj` and `src/Bifrost.Durable.RabbitMQ/Bifrost.Durable.RabbitMQ.csproj`. No other project under `src/` may reference either adapter project, so no product project takes Wolverine transitively.
 
 ```bash
-grep -nE '<PackageReference\s+Include="(Wolverine|Marten)' \
-  src/Bifrost/Bifrost.csproj
+grep -rnE '<Package(Reference|Version)\s+Include="Marten' src/ Directory.Packages.props
+grep -rnE '<PackageReference\s+Include="Wolverine' src/ \
+  | grep -vE '^src/Bifrost\.Durable\.(Wolverine|RabbitMQ)/Bifrost\.Durable\.(Wolverine|RabbitMQ)\.csproj:'
+grep -rnE '<ProjectReference\s+Include="[^"]*Bifrost\.Durable\.(Wolverine|RabbitMQ)\.csproj' src/ \
+  | grep -vE '^src/Bifrost\.Durable\.(Wolverine|RabbitMQ)/'
 ```
 
 Expected: empty.
