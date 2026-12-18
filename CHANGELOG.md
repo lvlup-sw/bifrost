@@ -9,6 +9,17 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **LevelUp.Bifrost.Durable** now stores workflow records in PostgreSQL without Marten.
+  Pass a `DurableRecordStore` in place of `Marten.IDocumentStore` to the constructors of
+  `WorkflowTransactions`, `WorkflowHistoryReader`, `DurableStandaloneJobStore`, `WorkflowEffectJournal`,
+  both `AttemptSupervisor` overloads, `TrustedWorkerRunner` and `InProcessWorkerLauncher`.
+  `WorkflowTransactionContext.Documents` now returns a `DurableRecordSession`.
+- Remove `DurableWorkflowDocuments.Configure`, `MartenDefinition`, `DocumentMapping` and `Document<T>` from host setup.
+  Use `MigrateBifrostWorkflowStorageAsync` for workflow storage. Omit the Marten configuration callback
+  from all three `UseBifrostWorkflowPostgresql` overloads and configure application documents separately.
+
 ## [4.1.0] - 2026-12-15
 
 This is the first stable 4.1 release. The changes below cover the upgrade from 4.1.0-rc.8.
