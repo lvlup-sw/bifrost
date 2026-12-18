@@ -1505,7 +1505,7 @@ public sealed partial class LocalWorkflowRunner
             Action? untimedSignalWaiting,
             CancellationToken cancellationToken)
         {
-            var completion = new TaskCompletionSource<SignalEntry>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var completion = new TaskCompletionSource<SignalEntry?>(TaskCreationOptions.RunContinuationsAsynchronously);
             SignalWaiter waiter;
             lock (this.gate)
             {
@@ -1526,7 +1526,7 @@ public sealed partial class LocalWorkflowRunner
             }
 
             using var reg = cancellationToken.CanBeCanceled
-                ? cancellationToken.UnsafeRegister(static state => ((SignalWaiter)state!).ExpireOnCancel(), waiter)
+                ? cancellationToken.UnsafeRegister(static state => ((SignalWaiter)state!).Expire(), waiter)
                 : default;
 
             if (timeout is not { } limit)
@@ -1539,26 +1539,16 @@ public sealed partial class LocalWorkflowRunner
                 return (false, await completion.Task);
             }
 
-            try
+            if (limit == TimeSpan.Zero)
             {
-                return (false, await completion.Task.WaitAsync(limit, clock, cancellationToken));
+                waiter.Expire();
             }
-            catch (TimeoutException)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                lock (this.gate)
-                {
-                    if (waiter.Delivered is { } raced)
-                    {
-                        return (false, raced);
-                    }
 
-                    waiter.Expired = true;
-                    this.waiters.Remove(waiter);
-                }
-
-                return (false, null);
-            }
+            // Dispose the deadline before publishing the result to callers tracking virtual time.
+            using var timer = completion.Task.IsCompleted || limit == Timeout.InfiniteTimeSpan
+                ? null
+                : clock.CreateTimer(static state => ((SignalWaiter)state!).Expire(), waiter, limit, Timeout.InfiniteTimeSpan);
+            return (false, await completion.Task);
         }
     }
 
@@ -1567,14 +1557,14 @@ public sealed partial class LocalWorkflowRunner
     private sealed class SignalWaiter(
         SignalMailbox owner,
         string expectedPayloadSchema,
-        TaskCompletionSource<SignalEntry> completion,
+        TaskCompletionSource<SignalEntry?> completion,
         CancellationToken cancellationToken)
     {
         public SignalMailbox Owner { get; } = owner;
 
         public string ExpectedPayloadSchema { get; } = expectedPayloadSchema;
 
-        public TaskCompletionSource<SignalEntry> Completion { get; } = completion;
+        public TaskCompletionSource<SignalEntry?> Completion { get; } = completion;
 
         public CancellationToken CancellationToken { get; } = cancellationToken;
 
@@ -1582,22 +1572,26 @@ public sealed partial class LocalWorkflowRunner
 
         public bool Expired { get; set; }
 
-        public void ExpireOnCancel()
+        public void Expire()
         {
-            bool shouldCancel = false;
             lock (this.Owner.Gate)
             {
-                if (this.Delivered is null && !this.Expired)
+                if (this.Delivered is not null || this.Expired)
                 {
-                    this.Expired = true;
-                    this.Owner.RemoveWaiterLocked(this);
-                    shouldCancel = true;
+                    return;
                 }
+
+                this.Expired = true;
+                this.Owner.RemoveWaiterLocked(this);
             }
 
-            if (shouldCancel)
+            if (this.CancellationToken.IsCancellationRequested)
             {
                 this.Completion.TrySetCanceled(this.CancellationToken);
+            }
+            else
+            {
+                this.Completion.TrySetResult(null);
             }
         }
     }
