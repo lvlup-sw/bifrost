@@ -1,17 +1,12 @@
 using System.Reflection;
 
-using Bifrost.Durable;
-using Marten;
-
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Hosting;
-
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
-using Wolverine;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 
 namespace Bifrost.Durable.Workflow.Supervisor;
 
@@ -19,21 +14,15 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 public static class SupervisorRegistration
 {
     /// <summary>Enables supervision for an existing durable dispatcher and validates its adapters before listeners start.</summary>
-    /// <remarks>
-    /// By default a supervisor host never also runs the worker role, because the supervisor holds launch authority that
-    /// untrusted step code must not reach. The smallest isolated deployment is therefore two replica sets built from one image:
-    /// a dispatcher with supervision, and a worker. A host whose handlers are all trusted can opt in to running them in its own
-    /// process by calling <see cref="InProcessWorkerRegistration.AddBifrostInProcessWorker"/> first.
-    /// </remarks>
-    public static WolverineOptions UseBifrostWorkflowSupervisor(this WolverineOptions options)
+    public static IServiceCollection AddBifrostWorkflowSupervisor(this IServiceCollection services)
     {
-        ArgumentNullException.ThrowIfNull(options);
-        var roles = options.Services
+        ArgumentNullException.ThrowIfNull(services);
+        var roles = services
             .Where(service => service.ServiceType == typeof(HostActivationCheck))
             .Select(service => service.ImplementationInstance)
             .OfType<HostActivationCheck>()
             .ToArray();
-        bool inProcess = options.Services.Any(service => service.ServiceType == typeof(InProcessWorkerHosting));
+        bool inProcess = services.Any(service => service.ServiceType == typeof(InProcessWorkerHosting));
         if (!roles.Any(role => role is { Role: ServiceRole.Dispatcher, RequiredMode: HostExecutionMode.Durable }) ||
             (!inProcess && roles.Any(role => role.Role == ServiceRole.Worker)))
         {
@@ -41,18 +30,14 @@ public static class SupervisorRegistration
                 "Isolated supervision requires a trusted durable dispatcher host without a worker role, unless the host opts in with AddBifrostInProcessWorker.");
         }
 
-        options.Services.TryAddScoped<DurableOutcomeWriter>();
-        options.Services.TryAddScoped<AttemptSupervisor>();
-        options.Services.TryAddSingleton<ManualSupervisionMarker>();
-        options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SupervisorStartup>());
-        return options;
+        services.TryAddScoped<DurableOutcomeWriter>();
+        services.TryAddScoped<AttemptSupervisor>();
+        services.TryAddSingleton<ManualSupervisionMarker>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SupervisorStartup>());
+        return services;
     }
 
     /// <summary>Routes isolated launches of one job name to its own launcher instead of the host's default launcher.</summary>
-    /// <remarks>
-    /// Every routed launcher must enforce launch authority, and the recovery epoch when a recovery session is configured. A routed
-    /// launcher that also implements <see cref="IWorkerArtifactVerifier"/> verifies its own results. Otherwise the host's verifier does.
-    /// </remarks>
     public static IServiceCollection AddBifrostIsolatedWorkerLauncher(
         this IServiceCollection services, string job, Func<IServiceProvider, IIsolatedWorkerLauncher> factory)
     {
@@ -76,26 +61,27 @@ public static class SupervisorRegistration
         services.AddBifrostIsolatedWorkerLauncher(job, provider => ActivatorUtilities.CreateInstance<TLauncher>(provider));
 
     /// <summary>Enables bounded automatic polling of eligible work in the registered dispatcher pools.</summary>
-    public static WolverineOptions UseBifrostWorkflowSupervisor(this WolverineOptions options, SupervisorPollingPolicy polling)
+    public static IServiceCollection AddBifrostWorkflowSupervisor(this IServiceCollection services, SupervisorPollingPolicy polling)
     {
+        ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(polling);
-        options.UseBifrostWorkflowSupervisor();
-        if (options.Services.Any(service => service.ServiceType == typeof(SupervisorPollingPolicy)))
+        services.AddBifrostWorkflowSupervisor();
+        if (services.Any(service => service.ServiceType == typeof(SupervisorPollingPolicy)))
         {
             throw new InvalidOperationException("Register supervisor polling once per dispatcher host.");
         }
 
-        options.Services.RemoveAll<ManualSupervisionMarker>();
-        options.Services.AddSingleton(polling.Validated());
-        options.Services.TryAddScoped<SupervisorRefillSlot>();
-        options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SupervisorPollingService>());
-        if (options.Services.Any(service => service.ServiceType == typeof(IStepExecutor) || service.ServiceType == typeof(InProcessWorkerHosting)))
+        services.RemoveAll<ManualSupervisionMarker>();
+        services.AddSingleton(polling.Validated());
+        services.TryAddScoped<SupervisorRefillSlot>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SupervisorPollingService>());
+        if (services.Any(service => service.ServiceType == typeof(IStepExecutor) || service.ServiceType == typeof(InProcessWorkerHosting)))
         {
-            options.Services.TryAddSingleton<DirectStepExecutionActive>();
-            options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
+            services.TryAddSingleton<DirectStepExecutionActive>();
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
         }
 
-        return options;
+        return services;
     }
 
     /// <summary>Scales the number of supervised claims for a physical pool from its durable runnable demand.</summary>
@@ -162,14 +148,14 @@ public static class SupervisorRegistration
 
             await services.GetRequiredService<AttemptSupervisor>()
                 .VerifyRecoveryConfigurationAsync(services.GetService<RecoveryRuntimeSession>(), cancellationToken);
-            await using var read = services.GetRequiredService<IDocumentStore>().QuerySession();
+            var documentStore = services.GetRequiredService<DurableRecordStore>();
             foreach (var (key, quota) in routes.NamedDependencies)
             {
-                var bucket = await read.LoadAsync<WorkflowDependencyBucket>(key, cancellationToken);
+                var bucket = await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(documentStore, key, cancellationToken);
                 bucket?.RequireQuota(quota);
             }
 
-            _ = await read.Query<WorkflowDependencyTransition>().AnyAsync(cancellationToken);
+            _ = await SqlSupervisorAndBatchStore.CountDependencyTransitionsAsync(documentStore, cancellationToken);
 
             if (services.GetService<SupervisorPollingPolicy>() is { } polling &&
                 polling.Interval >= limits.HeartbeatLease / 2)

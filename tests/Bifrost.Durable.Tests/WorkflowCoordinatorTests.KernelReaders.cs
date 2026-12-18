@@ -18,7 +18,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -462,6 +461,10 @@ public sealed partial class WorkflowCoordinatorTests
                 "SELECT active_work_id FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2",
                 run.Tenant,
                 run.Scope))!;
+            Guid activeInvocationId = Guid.Parse((string)(await host.ExecuteEffectFixtureSqlAsync(
+                "SELECT staged_dispatch->>'i' FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2",
+                run.Tenant,
+                run.Scope))!);
             var principal = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "producer" };
             var jobKey = new JobKeyV1("durable-proof", "execute", 1);
 
@@ -476,9 +479,16 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(remoteRerunRes.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Ineligible);
 
             var localRerun = scope.ServiceProvider.GetRequiredService<DurableWorkReruns>();
+            var mismatchedRerunRes = await localRerun.IssueAsync(
+                principal,
+                new WorkflowWorkRerun(firstIntent!.Address, workId, Guid.CreateVersion7(), 1, "mismatched-invocation-kernel-rerun"),
+                ct);
+            await Assert.That(mismatchedRerunRes.Status).IsEqualTo(WorkflowWorkRerunStatus.NotFound);
+
+            var activeAddress = new DispatchAddress(run.Tenant, run.Scope, run.Generation, activeInvocationId);
             var localRerunRes = await localRerun.IssueAsync(
                 principal,
-                new WorkflowWorkRerun(firstIntent!.Address, workId, Guid.CreateVersion7(), 1, "attempt-local-kernel-rerun"),
+                new WorkflowWorkRerun(activeAddress, workId, Guid.CreateVersion7(), 1, "attempt-local-kernel-rerun"),
                 ct);
             await Assert.That(localRerunRes.Status).IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
 
@@ -510,8 +520,14 @@ public sealed partial class WorkflowCoordinatorTests
                 ct);
             await Assert.That(resolutionRes.Status).IsEqualTo(RemoteJobWorkReviewResolutionStatus.NotFound);
 
-            var sigRes = await host.Coordinator.DeliverSignalAsync(
+            await Assert.ThrowsAsync<InvalidOperationException>(() => host.Coordinator.DeliverSignalAsync(
                 run,
+                new WorkflowSignal { Name = "external.sig", PayloadSchema = Schema, DeliveryKey = "sig-1" },
+                Json(42),
+                "operator-1",
+                ct));
+            var sigRes = await host.Coordinator.DeliverSignalAsync(
+                run with { Scope = "unstarted-" + run.Scope },
                 new WorkflowSignal { Name = "external.sig", PayloadSchema = Schema, DeliveryKey = "sig-1" },
                 Json(42),
                 "operator-1",

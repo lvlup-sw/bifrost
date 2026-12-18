@@ -97,6 +97,14 @@
       "kind": "symbols"
     },
     {
+      "id": "LevelUp.Bifrost.Durable.Wolverine",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Durable.Wolverine",
+      "kind": "symbols"
+    },
+    {
       "id": "LevelUp.Bifrost.Inspector",
       "kind": "nuget"
     },

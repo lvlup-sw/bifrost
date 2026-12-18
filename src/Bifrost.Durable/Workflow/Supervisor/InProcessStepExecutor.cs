@@ -210,6 +210,24 @@ internal sealed partial class InProcessStepExecutor(
         {
             return DeadlineElapsedOutcome();
         }
+        catch (Execution.NonRetryableJobException final)
+        {
+            LogDirectHandlerFailed(
+                this.logger,
+                request.Executable.Job.Name,
+                request.WorkId,
+                request.EffectId,
+                final.GetType().Name,
+                final: true,
+                final);
+            return new StepExecutionOutcome
+            {
+                Outcome = new AllocationOutcome(
+                    AllocationOutcomeKind.Failed,
+                    Reason: SupervisorStore.BoundFinalReason(final.Message)),
+                IsFinalFailure = true,
+            };
+        }
         catch (Exception error)
         {
             LogDirectHandlerFailed(
@@ -218,6 +236,7 @@ internal sealed partial class InProcessStepExecutor(
                 request.WorkId,
                 request.EffectId,
                 error.GetType().Name,
+                final: false,
                 error);
             return new StepExecutionOutcome
             {
@@ -236,12 +255,13 @@ internal sealed partial class InProcessStepExecutor(
     [LoggerMessage(
         EventId = 1211,
         Level = LogLevel.Error,
-        Message = "Direct in-process handler for job {Job} failed on work {WorkId} (effect {EffectId}) with {ErrorType}.")]
+        Message = "Direct in-process handler for job {Job} failed on work {WorkId} (effect {EffectId}) with {ErrorType} (final: {Final}).")]
     private static partial void LogDirectHandlerFailed(
         ILogger logger,
         string job,
         Guid workId,
         Guid effectId,
         string errorType,
+        bool final,
         Exception error);
 }

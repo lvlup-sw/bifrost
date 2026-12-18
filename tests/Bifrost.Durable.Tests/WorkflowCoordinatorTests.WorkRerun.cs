@@ -250,7 +250,7 @@ public sealed partial class WorkflowCoordinatorTests
         async Task<WorkflowForkDocument> ReadFrameAsync()
         {
             await using var documents = fixture.Documents.QuerySession();
-            return await Marten.QueryableExtensions.SingleAsync(documents.Query<WorkflowForkDocument>(), ct);
+            return await documents.Query<WorkflowForkDocument>().SingleAsync(ct);
         }
 
         async Task<SupervisedClaim> ClaimArmAsync(WorkflowForkArmState arm)

@@ -286,13 +286,13 @@ public class OccupancyBitmaskTests
         await Assert.That(queue.DebugOccupancyForTest[0]).IsEqualTo(1UL).Because("D stays non-empty, the bit stays set");
         await Assert.That(sub.DebugOccupancyWriteCountForTest).IsEqualTo(1L).Because(
             "only the empty->non-empty crossing wrote the bit; a push onto a non-empty D is not a boundary");
-        lock (sub.SyncLock)
+        using (sub.EnterLockScope())
         {
             sub.PopHeldRoot(out _, out _);
         }
 
         await Assert.That(queue.DebugOccupancyForTest[0]).IsEqualTo(1UL).Because("D is still non-empty after a non-last pop");
-        lock (sub.SyncLock)
+        using (sub.EnterLockScope())
         {
             sub.PopHeldRoot(out _, out _);
         }

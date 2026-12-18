@@ -15,6 +15,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../src/Bifrost/Bifrost.csproj" />
     <ProjectReference Include="../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj" />
     <ProjectReference Include="../../src/Bifrost.WorkerRunner.Docker/Bifrost.WorkerRunner.Docker.csproj" />
     <ProjectReference Include="../../src/Bifrost.WorkerRunner.Hosting/Bifrost.WorkerRunner.Hosting.csproj" />
     <ProjectReference Include="../../src/Bifrost.WorkerRunner.Testing/Bifrost.WorkerRunner.Testing.csproj" />

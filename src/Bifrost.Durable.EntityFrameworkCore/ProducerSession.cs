@@ -7,8 +7,6 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Execution.Continuation;
-using Marten;
-using Marten.Services;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -137,12 +135,17 @@ public sealed class ProducerSession
     }
 
     /// <summary>Appends an application event only if the current stream version matches the caller's expectation.</summary>
-    /// <remarks>False aborts the command. Respond with a conflict and reload the stream before submitting another command.</remarks>
-    public async Task<bool> TryAppendAsync(IDocumentStore documents, Guid streamId, long expectedVersion, object change,
+    /// <remarks>False aborts the command. Respond with a conflict and reload the stream before submitting another command.
+    /// The application's event store supplies both callbacks. They run on the producer transaction while this session
+    /// holds the stream lock: <paramref name="readVersion"/> returns the current version, or zero for no stream, and
+    /// <paramref name="append"/> writes the event at the next version.</remarks>
+    public async Task<bool> TryAppendAsync(Guid streamId, long expectedVersion,
+        Func<NpgsqlTransaction, CancellationToken, Task<long>> readVersion,
+        Func<NpgsqlTransaction, CancellationToken, Task> append,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(documents);
-        ArgumentNullException.ThrowIfNull(change);
+        ArgumentNullException.ThrowIfNull(readVersion);
+        ArgumentNullException.ThrowIfNull(append);
         ArgumentOutOfRangeException.ThrowIfEqual(streamId, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfNegative(expectedVersion);
         this.RequireActive();
@@ -150,16 +153,13 @@ public sealed class ProducerSession
         await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 581003))", this.Connection, current);
         gate.Parameters.AddWithValue(streamId.ToString("N"));
         await gate.ExecuteNonQueryAsync(cancellationToken);
-        await using var events = documents.LightweightSession(SessionOptions.ForTransaction(current, shouldAutoCommit: false));
-        var state = await events.Events.FetchStreamStateAsync(streamId, cancellationToken);
-        if ((state?.Version ?? 0) != expectedVersion)
+        if (await readVersion(current, cancellationToken) != expectedVersion)
         {
             this.conflicted = true;
             return false;
         }
 
-        events.Events.Append(streamId, checked(expectedVersion + 1), change);
-        await events.SaveChangesAsync(cancellationToken);
+        await append(current, cancellationToken);
         return true;
     }
 

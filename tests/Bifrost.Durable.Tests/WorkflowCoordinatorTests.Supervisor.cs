@@ -6,8 +6,6 @@ using System.Text.Json;
 using Bifrost.Client;
 using Bifrost.Contracts;
 
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -604,7 +602,7 @@ public sealed partial class WorkflowCoordinatorTests
             supervisedRunner: runner, supervisedLimits: limits, recovery: new(gate, epoch),
             supervisorOverride: services => new AttemptSupervisor(
                 services.GetRequiredService<WorkflowTransactions>(), services.GetRequiredService<PostgresAllocator>(),
-                services.GetRequiredService<IDocumentStore>(), services.GetRequiredService<DurableOutcomeWriter>(),
+                services.GetRequiredService<DurableRecordStore>(), services.GetRequiredService<DurableOutcomeWriter>(),
                 runner, runner, services.GetRequiredService<IDurableResultReader>(), runner, limits)));
         await Assert.That(listener.Started).IsFalse();
         await Assert.That(error!.Message).Contains("host's issued recovery epoch");

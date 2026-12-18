@@ -54,6 +54,7 @@ public sealed partial class ServerWorkflowRuntime
     private readonly PostgresWorkDispatcher dispatcher;
     private readonly ServerDeploymentRegistry? deploymentRegistry;
     private readonly ServerDirectClaimSession? directClaimSession;
+    private readonly TimeProvider clock;
     private readonly WorkflowPendingLimits pendingLimits;
     private readonly AllocationLimits allocationLimits;
     private readonly ConcurrentDictionary<string, RegisteredWorkflowBinding> workflowsByKey = new(StringComparer.Ordinal);
@@ -62,6 +63,14 @@ public sealed partial class ServerWorkflowRuntime
     private readonly ConcurrentDictionary<Guid, DispatchedGrantPayload> residentPayloadsByInvocation = new(concurrencyLevel: 64, capacity: 256);
     private readonly Guid[] residentPayloadRing = new Guid[ResidentPayloadRingMask + 1];
     private readonly Lock[] residentRingLocks;
+    private readonly SemaphoreSlim[] signalDrainLocks;
+    private readonly Lock wakeTimerGate = new();
+    private readonly SemaphoreSlim timedSweepGate = new(1, 1);
+    private readonly CancellationTokenSource timerStopCts = new();
+    private ITimer? wakeTimer;
+    private long armedWakeUtcTicks = long.MaxValue;
+    private bool timersDisposed;
+    private int pendingTimedResweep;
     internal const string UnadmittedCheckpointWakeKey = "bifrost_unadmitted_checkpoint";
     private static long nonFusedStagedCheckpointEpoch;
 
@@ -97,7 +106,8 @@ public sealed partial class ServerWorkflowRuntime
         HttpRemoteContinuationBindings remoteBindings,
         PostgresWorkDispatcher dispatcher,
         ServerDeploymentRegistry? deploymentRegistry,
-        ServerDirectClaimSession? directClaimSession)
+        ServerDirectClaimSession? directClaimSession,
+        TimeProvider? clock = null)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(options);
@@ -112,17 +122,21 @@ public sealed partial class ServerWorkflowRuntime
         this.dispatcher = dispatcher;
         this.deploymentRegistry = deploymentRegistry;
         this.directClaimSession = directClaimSession;
+        this.clock = clock ?? TimeProvider.System;
         this.allocationLimits = dispatcher.Limits;
         int cap = Math.Max(options.DefaultPoolCapacity, this.allocationLimits.Pool);
         int pendingCap = this.allocationLimits.FairnessKey?.Pending ?? Math.Max(131_072, cap * 1024);
         this.pendingLimits = new WorkflowPendingLimits { Pool = pendingCap, PerTenant = pendingCap };
         var ringLocks = new Lock[64];
+        var sigLocks = new SemaphoreSlim[64];
         for (int i = 0; i < ringLocks.Length; i++)
         {
             ringLocks[i] = new Lock();
+            sigLocks[i] = new SemaphoreSlim(1, 1);
         }
 
         this.residentRingLocks = ringLocks;
+        this.signalDrainLocks = sigLocks;
         this.kernel = new ServerKernel(this);
     }
 
@@ -1022,18 +1036,19 @@ public sealed partial class ServerWorkflowRuntime
                 lockedGeneration = reader.GetInt64(1);
             }
 
-            bool alreadyRecorded;
+            JsonElement incomingPayloadElement = ToJsonElement(signal.Payload);
+            string incomingPayloadText = incomingPayloadElement.GetRawText();
+            string incomingPayloadSha = ComputePayloadSha256Hex(incomingPayloadText);
+            bool alreadyRecorded = false;
             await using (var existsSigCmd = new NpgsqlCommand(
                 """
-                SELECT EXISTS (
-                    SELECT 1
-                    FROM bifrost_server.workflow_signal
-                    WHERE tenant = $1
-                      AND workflow_name = $2
-                      AND workflow_version = $3
-                      AND scope = $4
-                      AND deduplication_id = $5
-                )
+                SELECT signal_name = $6 AND payload = $7::jsonb
+                FROM bifrost_server.workflow_signal
+                WHERE tenant = $1
+                  AND workflow_name = $2
+                  AND workflow_version = $3
+                  AND scope = $4
+                  AND deduplication_id = $5
                 """,
                 connection,
                 tx))
@@ -1043,7 +1058,17 @@ public sealed partial class ServerWorkflowRuntime
                 existsSigCmd.Parameters.AddWithValue(workflowVersion);
                 existsSigCmd.Parameters.AddWithValue(scope);
                 existsSigCmd.Parameters.AddWithValue(signal.DeduplicationId);
-                alreadyRecorded = await existsSigCmd.ExecuteScalarAsync(cancellationToken) is true;
+                existsSigCmd.Parameters.AddWithValue(signal.SignalName);
+                existsSigCmd.Parameters.AddWithValue(incomingPayloadText);
+                if (await existsSigCmd.ExecuteScalarAsync(cancellationToken) is bool matches)
+                {
+                    if (!matches)
+                    {
+                        throw new InvalidOperationException("The signal delivery identity already exists with a different payload or schema.");
+                    }
+
+                    alreadyRecorded = true;
+                }
             }
 
             if (!alreadyRecorded)
@@ -1062,10 +1087,12 @@ public sealed partial class ServerWorkflowRuntime
 
                 await using var insertSignal = new NpgsqlCommand(
                     """
-                    INSERT INTO bifrost_server.workflow_signal
-                        (tenant, workflow_name, workflow_version, scope, deduplication_id, signal_name, payload, consumed, awakeable_generation)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, false, $8)
-                    ON CONFLICT (tenant, workflow_name, workflow_version, scope, deduplication_id) DO NOTHING
+                    INSERT INTO bifrost_server.workflow_signal AS saved
+                        (tenant, workflow_name, workflow_version, scope, deduplication_id, signal_name, payload, consumed, awakeable_generation, payload_sha256)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, false, $8, $9)
+                    ON CONFLICT (tenant, workflow_name, workflow_version, scope, deduplication_id) DO UPDATE
+                    SET payload = saved.payload
+                    WHERE saved.payload = EXCLUDED.payload AND saved.signal_name = EXCLUDED.signal_name
                     """,
                     connection,
                     tx);
@@ -1075,9 +1102,13 @@ public sealed partial class ServerWorkflowRuntime
                 insertSignal.Parameters.AddWithValue(scope);
                 insertSignal.Parameters.AddWithValue(signal.DeduplicationId);
                 insertSignal.Parameters.AddWithValue(signal.SignalName);
-                insertSignal.Parameters.AddWithValue(ToJsonElement(signal.Payload).GetRawText());
+                insertSignal.Parameters.AddWithValue(incomingPayloadText);
                 insertSignal.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)requiredAwakeableGeneration ?? DBNull.Value });
-                await insertSignal.ExecuteNonQueryAsync(cancellationToken);
+                insertSignal.Parameters.AddWithValue(incomingPayloadSha);
+                if (await insertSignal.ExecuteNonQueryAsync(cancellationToken) != 1)
+                {
+                    throw new InvalidOperationException("The signal delivery identity already exists with a different payload or schema.");
+                }
             }
             else if (requiredAwakeableGeneration.HasValue && lockedGeneration != requiredAwakeableGeneration.Value)
             {
@@ -1671,6 +1702,37 @@ public sealed partial class ServerWorkflowRuntime
                         }
                     }
 
+                    if (canFuse &&
+                        speculative is { NextDispatch: null, NextNode: { Length: > 0 }, SleepDurationMs: { } } &&
+                        !await this.stepExecutor.StepStore.HasUnconfirmedExternalEffectsAsync(
+                            currentGrant.Tenant, currentGrant.InvocationId, currentGrant.WorkId, cancellationToken))
+                    {
+                        var sleepTransition = new ServerTransition(this, speculative, validatedNext);
+                        if (sleepTransition.WakeAtUtc is { } fusedSleepWake &&
+                            await this.kernel.TryParkSleepAsync(
+                                currentGrant.Tenant,
+                                DescribeRun(currentPayload),
+                                sleepTransition.ExpectedRunRevision,
+                                currentGrant.WorkId,
+                                currentLease.LeaseId,
+                                sleepTransition.PreparedInvocationId ?? Guid.CreateVersion7(),
+                                this.options.DefaultPool,
+                                fusedSleepWake,
+                                sleepTransition.NextNode!,
+                                Guid.CreateVersion7().ToString("N"),
+                                sleepTransition.StateJson,
+                                sleepTransition.LoopsJson,
+                                sleepTransition.StagedJson,
+                                cancellationToken))
+                        {
+                            grant.CompletedInline = true;
+                            this.dispatcher.RecordInlineDispatcherCompletion(grant.DirectSingleSlotRunToken, fromDispatcherWorker);
+                            return new AllocationOutcome(
+                                AllocationOutcomeKind.Succeeded,
+                                ResultReference: resultText);
+                        }
+                    }
+
                     if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
                         await this.stepExecutor.StepStore.HasUnconfirmedExternalEffectsAsync(
                             currentGrant.Tenant, currentGrant.InvocationId, currentGrant.WorkId, cancellationToken))
@@ -2189,12 +2251,30 @@ public sealed partial class ServerWorkflowRuntime
     {
         if (initialSignal is null)
         {
-            return await this.kernel.EnqueueNewWorkflowRunCommitAsync(
+            var startedSnapshot = await this.kernel.EnqueueNewWorkflowRunCommitAsync(
                 tenant,
                 new WorkflowKernel.Run(workflowName, workflowVersion, scope, binding.DeploymentId, binding.GraphDigest, 1),
                 operationKey,
                 new ServerTransition(this, continuation, validatedNext) { AdmissionDeadline = admissionDeadline },
                 cancellationToken);
+            if (startedSnapshot.Status == ServerWorkflowRunStatus.Waiting &&
+                continuation.NextDispatch is null &&
+                continuation.SleepDurationMs is null &&
+                !string.IsNullOrWhiteSpace(continuation.NextNode))
+            {
+                await this.EnsureServerWaitCursorRegisteredAsync(
+                    tenant,
+                    workflowName,
+                    workflowVersion,
+                    scope,
+                    binding,
+                    generation: 1,
+                    revision: startedSnapshot.Revision,
+                    continuation.NextNode,
+                    cancellationToken);
+            }
+
+            return startedSnapshot;
         }
 
         Guid runId = Guid.CreateVersion7();
@@ -2204,6 +2284,7 @@ public sealed partial class ServerWorkflowRuntime
         Guid initialEffectScope = Guid.CreateVersion7();
 
         bool inserted;
+        DateTimeOffset? initialWaitDue = null;
         await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
@@ -2252,6 +2333,20 @@ public sealed partial class ServerWorkflowRuntime
 
             if (inserted)
             {
+                string? initialSleepStagedJson = null;
+                DateTimeOffset? initialSleepWakeAt = null;
+                Guid initialSleepCursorId = Guid.Empty;
+                if (continuation.NextDispatch is null &&
+                    !string.IsNullOrWhiteSpace(continuation.NextNode) &&
+                    continuation.SleepDurationMs is { } initialSleepMs)
+                {
+                    DateTimeOffset now = this.clock.GetUtcNow();
+                    TimeSpan dur = TimeSpan.FromMilliseconds(Math.Max(0, initialSleepMs));
+                    initialSleepWakeAt = dur < DateTimeOffset.MaxValue - now ? now + dur : DateTimeOffset.MaxValue;
+                    initialSleepCursorId = Guid.CreateVersion7();
+                    initialSleepStagedJson = SerializeStoredSleepTicket(initialSleepCursorId, initialSleepWakeAt.Value, dur);
+                }
+
                 await RecordCheckpointAsync(
                     tx,
                     runId,
@@ -2262,17 +2357,39 @@ public sealed partial class ServerWorkflowRuntime
                     stateJson,
                     loopsJson,
                     continuation.NextDispatch,
-                    cancellationToken);
+                    cancellationToken,
+                    rawStagedJsonOverride: initialSleepStagedJson);
+
+                if (initialSleepWakeAt is { } startWakeAt)
+                {
+                    await UpsertSleepQueueRowInTransactionAsync(
+                        tx,
+                        this.options.DefaultPool,
+                        tenant,
+                        workflowName,
+                        workflowVersion,
+                        scope,
+                        initialSleepCursorId,
+                        startWakeAt,
+                        cancellationToken);
+                }
+                else if (status == ServerWorkflowRunStatus.Waiting && continuation.NextNode is { } waitNode)
+                {
+                    initialWaitDue = await this.RegisterServerWaitInTransactionAsync(
+                        tx, tenant, workflowName, workflowVersion, scope, binding, 1, 1, waitNode, cancellationToken);
+                }
             }
 
             if (initialSignal is not null)
             {
                 await using var sigCmd = new NpgsqlCommand(
                     """
-                    INSERT INTO bifrost_server.workflow_signal
+                    INSERT INTO bifrost_server.workflow_signal AS saved
                         (tenant, workflow_name, workflow_version, scope, deduplication_id, signal_name, payload, consumed)
                     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, false)
-                    ON CONFLICT (tenant, workflow_name, workflow_version, scope, deduplication_id) DO NOTHING
+                    ON CONFLICT (tenant, workflow_name, workflow_version, scope, deduplication_id) DO UPDATE
+                    SET payload = saved.payload
+                    WHERE saved.payload = EXCLUDED.payload AND saved.signal_name = EXCLUDED.signal_name
                     """,
                     connection,
                     tx);
@@ -2283,10 +2400,19 @@ public sealed partial class ServerWorkflowRuntime
                 sigCmd.Parameters.AddWithValue(initialSignal.DeduplicationId);
                 sigCmd.Parameters.AddWithValue(initialSignal.SignalName);
                 sigCmd.Parameters.AddWithValue(ToJsonElement(initialSignal.Payload).GetRawText());
-                await sigCmd.ExecuteNonQueryAsync(cancellationToken);
+                if (await sigCmd.ExecuteNonQueryAsync(cancellationToken) != 1)
+                {
+                    throw new InvalidOperationException("The signal delivery identity already exists with a different payload or schema.");
+                }
             }
 
             await tx.CommitAsync(cancellationToken);
+        }
+
+        if (initialWaitDue is { } waitDue)
+        {
+            this.kernel.RecordTimedWaitParked();
+            this.ArmLocalWakeTimer(waitDue, notifyPeers: true);
         }
 
         if (inserted && continuation.NextDispatch is { } nextDispatch && continuation.NextNode is not null)
@@ -2310,6 +2436,14 @@ public sealed partial class ServerWorkflowRuntime
         else if (inserted && IsSettledForAttach(status))
         {
             this.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
+        }
+        else if (inserted && continuation.NextDispatch is null && !string.IsNullOrWhiteSpace(continuation.NextNode) && continuation.SleepDurationMs is { } sigStartSleepMs)
+        {
+            DateTimeOffset now = this.clock.GetUtcNow();
+            TimeSpan dur = TimeSpan.FromMilliseconds(Math.Max(0, sigStartSleepMs));
+            DateTimeOffset wakeAt = dur < DateTimeOffset.MaxValue - now ? now + dur : DateTimeOffset.MaxValue;
+            this.kernel.RecordTimedWaitParked();
+            this.ArmLocalWakeTimer(wakeAt, notifyPeers: true);
         }
 
         return (await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken))!;
@@ -2541,6 +2675,25 @@ public sealed partial class ServerWorkflowRuntime
         string scope,
         CancellationToken cancellationToken)
     {
+        SemaphoreSlim drainGate = this.signalDrainLocks[(HashCode.Combine(tenant, workflowName, workflowVersion, scope) & 0x7FFFFFFF) & 63];
+        await drainGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await this.DrainBufferedSignalsCoreAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
+        }
+        finally
+        {
+            drainGate.Release();
+        }
+    }
+
+    private async ValueTask<ServerWorkflowSnapshot?> DrainBufferedSignalsCoreAsync(
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        CancellationToken cancellationToken)
+    {
         int observedRevision = -1;
         long lastTriedSequence = 0;
 
@@ -2733,14 +2886,48 @@ public sealed partial class ServerWorkflowRuntime
 
             try
             {
-                return await this.kernel.EnqueueContinuationCasCommitAsync(
+                var casTransition = this.ValidatedTransition(continuation);
+                bool casApplied = await this.kernel.EnqueueContinuationCasCommitAsync(
                     tenant,
                     new WorkflowKernel.Run(workflowName, workflowVersion, scope, deploymentId, graphDigest, expectedGeneration),
                     expectedRevision,
-                    this.ValidatedTransition(continuation),
+                    casTransition,
                     requiredWorkId,
                     requiredLeaseId,
                     cancellationToken);
+                if (casApplied && casTransition.WakeAtUtc is { } casSleepWake)
+                {
+                    await this.UpsertSleepQueueRowAsync(
+                        tenant,
+                        workflowName,
+                        workflowVersion,
+                        scope,
+                        expectedGeneration,
+                        expectedRevision + 1,
+                        casTransition.PreparedInvocationId ?? Guid.CreateVersion7(),
+                        casSleepWake,
+                        cancellationToken);
+                }
+                else if (casApplied &&
+                         continuation.NextDispatch is null &&
+                         continuation.SleepDurationMs is null &&
+                         !string.IsNullOrWhiteSpace(continuation.NextNode))
+                {
+                    var waitBinding = await this.ReadWorkflowBindingAsync(tenant, workflowName, workflowVersion, deploymentId, cancellationToken);
+                    await this.EnsureServerWaitCursorRegisteredAsync(
+                        tenant,
+                        workflowName,
+                        workflowVersion,
+                        scope,
+                        waitBinding,
+                        expectedGeneration,
+                        expectedRevision + 1,
+                        continuation.NextNode,
+                        cancellationToken);
+                    _ = await this.DrainBufferedSignalsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
+                }
+
+                return casApplied;
             }
             catch (Exception) when (hasStagedDispatch)
             {
@@ -2829,6 +3016,44 @@ public sealed partial class ServerWorkflowRuntime
             markSig.Parameters.AddWithValue(scope);
             markSig.Parameters.AddWithValue(consumedSignalDedupId);
             await markSig.ExecuteNonQueryAsync(cancellationToken);
+
+            await using var retire = new NpgsqlCommand(
+                """
+                WITH retired AS (
+                    UPDATE bifrost_server.workflow_signal_cursor
+                    SET status = 'Consumed', delivery_id = $7, resolved_at = clock_timestamp()
+                    WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+                      AND generation = $5 AND revision = $6 AND status = 'Pending'
+                    RETURNING cursor_id
+                )
+                DELETE FROM bifrost_server.workflow_queue
+                WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+                  AND invocation_id IN (SELECT cursor_id FROM retired)
+                """,
+                conn,
+                tx);
+            retire.Parameters.AddWithValue(tenant);
+            retire.Parameters.AddWithValue(workflowName);
+            retire.Parameters.AddWithValue(workflowVersion);
+            retire.Parameters.AddWithValue(scope);
+            retire.Parameters.AddWithValue(expectedGeneration);
+            retire.Parameters.AddWithValue(expectedRevision);
+            retire.Parameters.AddWithValue(consumedSignalDedupId);
+            await retire.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        string? signalSleepStagedJson = null;
+        DateTimeOffset? signalSleepWakeAt = null;
+        Guid signalSleepCursorId = Guid.Empty;
+        if (continuation.NextDispatch is null &&
+            !string.IsNullOrWhiteSpace(continuation.NextNode) &&
+            continuation.SleepDurationMs is { } signalSleepMs)
+        {
+            DateTimeOffset now = this.clock.GetUtcNow();
+            TimeSpan dur = TimeSpan.FromMilliseconds(Math.Max(0, signalSleepMs));
+            signalSleepWakeAt = dur < DateTimeOffset.MaxValue - now ? now + dur : DateTimeOffset.MaxValue;
+            signalSleepCursorId = Guid.CreateVersion7();
+            signalSleepStagedJson = SerializeStoredSleepTicket(signalSleepCursorId, signalSleepWakeAt.Value, dur);
         }
 
         await RecordCheckpointAsync(
@@ -2841,7 +3066,22 @@ public sealed partial class ServerWorkflowRuntime
             stateJson,
             loopsJson,
             continuation.NextDispatch,
-            cancellationToken);
+            cancellationToken,
+            rawStagedJsonOverride: signalSleepStagedJson);
+
+        if (signalSleepWakeAt is { } sigWakeAt)
+        {
+            await UpsertSleepQueueRowInTransactionAsync(
+                tx,
+                this.options.DefaultPool,
+                tenant,
+                workflowName,
+                workflowVersion,
+                scope,
+                signalSleepCursorId,
+                sigWakeAt,
+                cancellationToken);
+        }
 
         await tx.CommitAsync(cancellationToken);
 
@@ -2867,9 +3107,43 @@ public sealed partial class ServerWorkflowRuntime
         {
             this.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
         }
+        else if (signalSleepWakeAt is { } scheduledWakeAt)
+        {
+            this.kernel.RecordTimedWaitParked();
+            this.ArmLocalWakeTimer(scheduledWakeAt, notifyPeers: true);
+        }
         else if (nextStatus == ServerWorkflowRunStatus.Waiting && consumedSignalDedupId is null)
         {
+            if (!string.IsNullOrWhiteSpace(continuation.NextNode))
+            {
+                var waitBinding = await this.ReadWorkflowBindingAsync(tenant, workflowName, workflowVersion, deploymentId, cancellationToken);
+                await this.EnsureServerWaitCursorRegisteredAsync(
+                    tenant,
+                    workflowName,
+                    workflowVersion,
+                    scope,
+                    waitBinding,
+                    expectedGeneration,
+                    nextRevision,
+                    continuation.NextNode,
+                    cancellationToken);
+            }
+
             _ = await this.DrainBufferedSignalsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
+        }
+        else if (nextStatus == ServerWorkflowRunStatus.Waiting && consumedSignalDedupId is not null && !string.IsNullOrWhiteSpace(continuation.NextNode))
+        {
+            var waitBinding = await this.ReadWorkflowBindingAsync(tenant, workflowName, workflowVersion, deploymentId, cancellationToken);
+            await this.EnsureServerWaitCursorRegisteredAsync(
+                tenant,
+                workflowName,
+                workflowVersion,
+                scope,
+                waitBinding,
+                expectedGeneration,
+                nextRevision,
+                continuation.NextNode,
+                cancellationToken);
         }
 
         return true;
@@ -2946,16 +3220,17 @@ public sealed partial class ServerWorkflowRuntime
         string stateJson,
         string loopsJson,
         StagedDispatchIntentV1? stagedDispatch,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? rawStagedJsonOverride = null)
     {
         if (stagedDispatch is not null)
         {
             Interlocked.Increment(ref nonFusedStagedCheckpointEpoch);
         }
 
-        string? stagedJson = stagedDispatch is not null
+        string? stagedJson = rawStagedJsonOverride ?? (stagedDispatch is not null
             ? JsonSerializer.Serialize(stagedDispatch, WireOptions)
-            : null;
+            : null);
         await using var cmd = new NpgsqlCommand(
             """
             WITH upserted AS (
@@ -3790,6 +4065,691 @@ public sealed partial class ServerWorkflowRuntime
             },
             ServerWireJson.CompactStoredStagedDispatch);
 
+    internal static string SerializeStoredSleepTicket(Guid cursorId, DateTimeOffset wakeAtUtc, TimeSpan duration) =>
+        JsonSerializer.Serialize(
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["c"] = cursorId.ToString("D", CultureInfo.InvariantCulture),
+                ["w"] = wakeAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                ["d"] = duration.ToString("c", CultureInfo.InvariantCulture),
+            },
+            WireOptions);
+
+    internal static bool TryParseStoredSleepTicket(string? json, out Guid cursorId, out DateTimeOffset wakeAtUtc)
+    {
+        cursorId = Guid.Empty;
+        wakeAtUtc = default;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return false;
+        }
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("w", out var wProp) ||
+            wProp.ValueKind != JsonValueKind.String ||
+            !DateTimeOffset.TryParse(wProp.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out wakeAtUtc))
+        {
+            return false;
+        }
+
+        if (root.TryGetProperty("c", out var cProp) &&
+            cProp.ValueKind == JsonValueKind.String &&
+            Guid.TryParse(cProp.GetString(), out var parsedCursor))
+        {
+            cursorId = parsedCursor;
+        }
+        else
+        {
+            cursorId = Guid.CreateVersion7();
+        }
+
+        return true;
+    }
+
+    internal static async Task UpsertSleepQueueRowInTransactionAsync(
+        NpgsqlTransaction tx,
+        string pool,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        Guid cursorId,
+        DateTimeOffset wakeAtUtc,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_server.workflow_queue
+                (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+            VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp(), $7, 2)
+            ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
+            SET pool = EXCLUDED.pool,
+                invocation_id = EXCLUDED.invocation_id,
+                queued_at = EXCLUDED.queued_at,
+                not_before = EXCLUDED.not_before,
+                queue_kind = 2
+            """,
+            tx.Connection,
+            tx);
+        cmd.Parameters.AddWithValue(pool);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(workflowName);
+        cmd.Parameters.AddWithValue(workflowVersion);
+        cmd.Parameters.AddWithValue(scope);
+        cmd.Parameters.AddWithValue(cursorId);
+        cmd.Parameters.AddWithValue(wakeAtUtc);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private async Task UpsertSleepQueueRowAsync(
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        long expectedGeneration,
+        int expectedRevision,
+        Guid cursorId,
+        DateTimeOffset wakeAtUtc,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_server.workflow_queue
+                (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+            SELECT $1, $2, $3, $4, $5, $8, clock_timestamp(), $9, 2
+            FROM bifrost_server.workflow_run AS wr
+            WHERE wr.tenant = $2
+              AND wr.workflow_name = $3
+              AND wr.workflow_version = $4
+              AND wr.scope = $5
+              AND wr.generation = $6
+              AND wr.revision = $7
+              AND wr.status = 'Waiting'
+            ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
+            SET pool = EXCLUDED.pool,
+                invocation_id = EXCLUDED.invocation_id,
+                queued_at = EXCLUDED.queued_at,
+                not_before = EXCLUDED.not_before,
+                queue_kind = 2
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(this.options.DefaultPool);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(workflowName);
+        cmd.Parameters.AddWithValue(workflowVersion);
+        cmd.Parameters.AddWithValue(scope);
+        cmd.Parameters.AddWithValue(expectedGeneration);
+        cmd.Parameters.AddWithValue(expectedRevision);
+        cmd.Parameters.AddWithValue(cursorId);
+        cmd.Parameters.AddWithValue(wakeAtUtc);
+        if (await cmd.ExecuteNonQueryAsync(cancellationToken) > 0)
+        {
+            this.kernel.RecordTimedWaitParked();
+            this.ArmLocalWakeTimer(wakeAtUtc, notifyPeers: true);
+        }
+    }
+
+    private static string ComputePayloadSha256Hex(string payloadJson)
+    {
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(Encoding.UTF8.GetBytes(payloadJson), hash);
+        return Convert.ToHexStringLower(hash);
+    }
+
+    internal async Task EnsureServerWaitCursorRegisteredAsync(
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        string deploymentId,
+        long generation,
+        int revision,
+        string nodeKey,
+        CancellationToken cancellationToken)
+    {
+        var binding = await this.ReadWorkflowBindingAsync(tenant, workflowName, workflowVersion, deploymentId, cancellationToken);
+        await this.EnsureServerWaitCursorRegisteredAsync(
+            tenant,
+            workflowName,
+            workflowVersion,
+            scope,
+            binding,
+            generation,
+            revision,
+            nodeKey,
+            cancellationToken);
+    }
+
+    private async Task EnsureServerWaitCursorRegisteredAsync(
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        RegisteredWorkflowBinding binding,
+        long generation,
+        int revision,
+        string nodeKey,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        var due = await this.RegisterServerWaitInTransactionAsync(
+            tx, tenant, workflowName, workflowVersion, scope, binding, generation, revision, nodeKey, cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+        if (due is { } wake)
+        {
+            this.kernel.RecordTimedWaitParked();
+            this.ArmLocalWakeTimer(wake, notifyPeers: true);
+        }
+    }
+
+    private async Task<DateTimeOffset?> RegisterServerWaitInTransactionAsync(
+        NpgsqlTransaction tx,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        RegisteredWorkflowBinding binding,
+        long generation,
+        int revision,
+        string nodeKey,
+        CancellationToken cancellationToken)
+    {
+        if (binding.Table is null || !binding.Table.Nodes.TryGetValue(nodeKey, out var nodeDef))
+        {
+            return null;
+        }
+
+        var conn = tx.Connection!;
+        await using var acknowledge = new NpgsqlCommand(
+            """
+            UPDATE bifrost_server.workflow_run
+            SET wait_recovery_due = NULL
+            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+              AND generation = $5 AND revision = $6 AND current_node = $7 AND status = 'Waiting'
+              AND wait_recovery_due IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM bifrost_server.workflow_approval
+                  WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+                    AND generation = $5 AND revision = $6 AND status IN ('Approved', 'Rejected'))
+            """,
+            conn,
+            tx);
+        acknowledge.Parameters.AddWithValue(tenant);
+        acknowledge.Parameters.AddWithValue(workflowName);
+        acknowledge.Parameters.AddWithValue(workflowVersion);
+        acknowledge.Parameters.AddWithValue(scope);
+        acknowledge.Parameters.AddWithValue(generation);
+        acknowledge.Parameters.AddWithValue(revision);
+        acknowledge.Parameters.AddWithValue(nodeKey);
+        if (await acknowledge.ExecuteNonQueryAsync(cancellationToken) == 0)
+        {
+            return null;
+        }
+
+        DateTimeOffset now = this.clock.GetUtcNow();
+        if (nodeDef.Kind == Bifrost.Services.NodeKind.Approval)
+        {
+            Guid approvalId = Guid.CreateVersion7();
+            DateTimeOffset? timeoutAt = nodeDef.Timeout is { } appTimeout
+                ? (appTimeout < DateTimeOffset.MaxValue - now ? now + appTimeout : DateTimeOffset.MaxValue)
+                : null;
+            Guid? wakeToken = timeoutAt.HasValue ? Guid.CreateVersion7() : null;
+
+            await using var appCmd = new NpgsqlCommand(
+                """
+                INSERT INTO bifrost_server.workflow_approval
+                    (approval_id, service_schema, tenant, workflow_name, workflow_version, scope, generation, revision,
+                     node_key, required_grant, prompt, status, wake_token, opened_at, timeout_at)
+                SELECT $1, '', $2, $3, $4, $5, $6, $7, $8, $9, NULL, 'Pending', $10, clock_timestamp(), $11
+                FROM bifrost_server.workflow_run AS wr
+                WHERE wr.tenant = $2
+                  AND wr.workflow_name = $3
+                  AND wr.workflow_version = $4
+                  AND wr.scope = $5
+                  AND wr.generation = $6
+                  AND wr.revision = $7
+                  AND wr.status = 'Waiting'
+                ON CONFLICT (tenant, workflow_name, workflow_version, scope, generation, revision) DO NOTHING
+                """,
+                conn,
+                tx);
+            appCmd.Parameters.AddWithValue(approvalId);
+            appCmd.Parameters.AddWithValue(tenant);
+            appCmd.Parameters.AddWithValue(workflowName);
+            appCmd.Parameters.AddWithValue(workflowVersion);
+            appCmd.Parameters.AddWithValue(scope);
+            appCmd.Parameters.AddWithValue(generation);
+            appCmd.Parameters.AddWithValue(revision);
+            appCmd.Parameters.AddWithValue(nodeKey);
+            appCmd.Parameters.AddWithValue(nodeDef.ApprovalGrant ?? string.Empty);
+            appCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = wakeToken is { } w ? w : DBNull.Value });
+            appCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = timeoutAt is { } d ? d : DBNull.Value });
+            bool inserted = await appCmd.ExecuteNonQueryAsync(cancellationToken) > 0;
+            if (inserted && timeoutAt is { } dueAt)
+            {
+                await using var qCmd = new NpgsqlCommand(
+                    """
+                    INSERT INTO bifrost_server.workflow_queue
+                        (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+                    VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp(), $7, 5)
+                    ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
+                    SET pool = EXCLUDED.pool,
+                        invocation_id = EXCLUDED.invocation_id,
+                        queued_at = EXCLUDED.queued_at,
+                        not_before = EXCLUDED.not_before,
+                        queue_kind = 5
+                    """,
+                    conn,
+                    tx);
+                qCmd.Parameters.AddWithValue(this.options.DefaultPool);
+                qCmd.Parameters.AddWithValue(tenant);
+                qCmd.Parameters.AddWithValue(workflowName);
+                qCmd.Parameters.AddWithValue(workflowVersion);
+                qCmd.Parameters.AddWithValue(scope);
+                qCmd.Parameters.AddWithValue(approvalId);
+                qCmd.Parameters.AddWithValue(dueAt);
+                await qCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            return inserted ? timeoutAt : null;
+        }
+        else if (nodeDef.Kind == Bifrost.Services.NodeKind.Signal && nodeDef.Signal is { } sigDef && nodeDef.Timeout is { } sigTimeout)
+        {
+            Guid cursorId = Guid.CreateVersion7();
+            DateTimeOffset dueAt = sigTimeout < DateTimeOffset.MaxValue - now ? now + sigTimeout : DateTimeOffset.MaxValue;
+            Guid wakeToken = Guid.CreateVersion7();
+
+            await using var existsCmd = new NpgsqlCommand(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM bifrost_server.workflow_signal_cursor
+                    WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+                      AND generation = $5 AND revision = $6
+                )
+                """,
+                conn,
+                tx);
+            existsCmd.Parameters.AddWithValue(tenant);
+            existsCmd.Parameters.AddWithValue(workflowName);
+            existsCmd.Parameters.AddWithValue(workflowVersion);
+            existsCmd.Parameters.AddWithValue(scope);
+            existsCmd.Parameters.AddWithValue(generation);
+            existsCmd.Parameters.AddWithValue(revision);
+            bool alreadyExists = await existsCmd.ExecuteScalarAsync(cancellationToken) is true;
+            if (!alreadyExists)
+            {
+                await using var sigCurCmd = new NpgsqlCommand(
+                    """
+                    INSERT INTO bifrost_server.workflow_signal_cursor
+                        (cursor_id, service_schema, tenant, workflow_name, workflow_version, scope, generation, revision,
+                         node_key, signal_name, payload_schema, opened_at, timeout_at, wake_token, status)
+                    SELECT $1, '', $2, $3, $4, $5, $6, $7, $8, $9, $10, clock_timestamp(), $11, $12, 'Pending'
+                    FROM bifrost_server.workflow_run AS wr
+                    WHERE wr.tenant = $2 AND wr.workflow_name = $3 AND wr.workflow_version = $4 AND wr.scope = $5
+                      AND wr.generation = $6 AND wr.revision = $7 AND wr.status = 'Waiting'
+                    """,
+                    conn,
+                    tx);
+                sigCurCmd.Parameters.AddWithValue(cursorId);
+                sigCurCmd.Parameters.AddWithValue(tenant);
+                sigCurCmd.Parameters.AddWithValue(workflowName);
+                sigCurCmd.Parameters.AddWithValue(workflowVersion);
+                sigCurCmd.Parameters.AddWithValue(scope);
+                sigCurCmd.Parameters.AddWithValue(generation);
+                sigCurCmd.Parameters.AddWithValue(revision);
+                sigCurCmd.Parameters.AddWithValue(nodeKey);
+                sigCurCmd.Parameters.AddWithValue(sigDef.SignalName);
+                sigCurCmd.Parameters.AddWithValue(sigDef.PayloadSchema);
+                sigCurCmd.Parameters.AddWithValue(dueAt);
+                sigCurCmd.Parameters.AddWithValue(wakeToken);
+                if (await sigCurCmd.ExecuteNonQueryAsync(cancellationToken) > 0)
+                {
+                    await using var qCmd = new NpgsqlCommand(
+                        """
+                        INSERT INTO bifrost_server.workflow_queue
+                            (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+                        VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp(), $7, 4)
+                        ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
+                        SET pool = EXCLUDED.pool,
+                            invocation_id = EXCLUDED.invocation_id,
+                            queued_at = EXCLUDED.queued_at,
+                            not_before = EXCLUDED.not_before,
+                            queue_kind = 4
+                        """,
+                        conn,
+                        tx);
+                    qCmd.Parameters.AddWithValue(this.options.DefaultPool);
+                    qCmd.Parameters.AddWithValue(tenant);
+                    qCmd.Parameters.AddWithValue(workflowName);
+                    qCmd.Parameters.AddWithValue(workflowVersion);
+                    qCmd.Parameters.AddWithValue(scope);
+                    qCmd.Parameters.AddWithValue(cursorId);
+                    qCmd.Parameters.AddWithValue(dueAt);
+                    await qCmd.ExecuteNonQueryAsync(cancellationToken);
+                    return dueAt;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    internal async ValueTask<WorkflowInspectedApproval?> DecideServerApprovalAsync(
+        Guid approvalId,
+        Guid decisionId,
+        string actor,
+        bool approved,
+        IReadOnlySet<string> grants,
+        CancellationToken cancellationToken)
+    {
+        if (approvalId == Guid.Empty || decisionId == Guid.Empty || string.IsNullOrWhiteSpace(actor))
+        {
+            return null;
+        }
+
+        string outcomeText = approved ? "Approved" : "Rejected";
+        string? tenant = null;
+        string? wfName = null;
+        int wfVer = 0;
+        string? scope = null;
+        long generation = 0;
+        Guid runId = Guid.Empty;
+
+        await using (var probeConn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        {
+            await using var probeCmd = new NpgsqlCommand(
+                """
+                SELECT wa.tenant, wa.workflow_name, wa.workflow_version, wa.scope, wa.generation, wr.run_id
+                FROM bifrost_server.workflow_approval AS wa
+                JOIN bifrost_server.workflow_run AS wr
+                  ON wr.tenant = wa.tenant
+                 AND wr.workflow_name = wa.workflow_name
+                 AND wr.workflow_version = wa.workflow_version
+                 AND wr.scope = wa.scope
+                WHERE wa.approval_id = $1
+                  AND wa.service_schema = ''
+                LIMIT 1
+                """,
+                probeConn);
+            probeCmd.Parameters.AddWithValue(approvalId);
+            await using var probeReader = await probeCmd.ExecuteReaderAsync(cancellationToken);
+            if (!await probeReader.ReadAsync(cancellationToken))
+            {
+                return null;
+            }
+
+            tenant = probeReader.GetString(0);
+            wfName = probeReader.GetString(1);
+            wfVer = probeReader.GetInt32(2);
+            scope = probeReader.GetString(3);
+            generation = probeReader.GetInt64(4);
+            runId = probeReader.GetGuid(5);
+        }
+
+        short statusCode;
+        int currentRev;
+        string? nodeKey;
+        string? stateText;
+        string? loopsText;
+        string? depId;
+        string? graphDigest;
+        string? savedStatus;
+        Guid? savedDecisionId;
+        string? savedActor;
+        DateTimeOffset? openedAt;
+        DateTimeOffset? decidedAt;
+
+        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
+        {
+            await using var decCmd = new NpgsqlCommand(
+                "SELECT o_status, o_revision, o_node_key, o_state_text, o_loops_text, o_origin_text, o_deployment_id, o_graph_digest, " +
+                "o_saved_status, o_saved_decision_id, o_saved_actor, o_opened_at, o_timeout_at, o_saved_wake_token, o_decided_at, o_successor_inv " +
+                "FROM bifrost_server.decide_approval_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, false)",
+                conn,
+                tx);
+            decCmd.Parameters.AddWithValue(approvalId);
+            decCmd.Parameters.AddWithValue(tenant);
+            decCmd.Parameters.AddWithValue(wfName);
+            decCmd.Parameters.AddWithValue(wfVer);
+            decCmd.Parameters.AddWithValue(scope);
+            decCmd.Parameters.AddWithValue(generation);
+            decCmd.Parameters.AddWithValue(outcomeText);
+            decCmd.Parameters.AddWithValue(decisionId);
+            decCmd.Parameters.AddWithValue(actor);
+            decCmd.Parameters.Add(new NpgsqlParameter<string[]>
+            {
+                NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
+                TypedValue = [.. grants],
+            });
+
+            await using var reader = await decCmd.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return null;
+            }
+
+            statusCode = reader.GetInt16(0);
+            currentRev = reader.GetInt32(1);
+            nodeKey = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetString(2);
+            stateText = await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3);
+            loopsText = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4);
+            depId = await reader.IsDBNullAsync(6, cancellationToken) ? null : reader.GetString(6);
+            graphDigest = await reader.IsDBNullAsync(7, cancellationToken) ? null : reader.GetString(7);
+            savedStatus = await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8);
+            savedDecisionId = await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetGuid(9);
+            savedActor = await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10);
+            openedAt = await reader.IsDBNullAsync(11, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(11, cancellationToken);
+            decidedAt = await reader.IsDBNullAsync(14, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(14, cancellationToken);
+            await reader.CloseAsync();
+
+            if (statusCode == -2)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                throw new UnauthorizedAccessException("The actor does not have the declared approval grant.");
+            }
+
+            if (statusCode == -1)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                throw new InvalidOperationException("The approval decision identity already has different evidence.");
+            }
+
+            if (statusCode is 0 or 3)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return null;
+            }
+
+            if (statusCode == 1)
+            {
+                await using var pending = new NpgsqlCommand(
+                    """
+                    UPDATE bifrost_server.workflow_run SET wait_recovery_due = clock_timestamp()
+                    WHERE run_id = $1 AND generation = $2 AND revision = $3 AND status = 'Waiting'
+                    """,
+                    conn,
+                    tx);
+                pending.Parameters.AddWithValue(runId);
+                pending.Parameters.AddWithValue(generation);
+                pending.Parameters.AddWithValue(currentRev);
+                await pending.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await tx.CommitAsync(cancellationToken);
+        }
+
+        if (statusCode is 1 or 2 && stateText is not null && depId is not null && graphDigest is not null && nodeKey is not null)
+        {
+            await this.ContinueSavedApprovalAsync(
+                tenant, wfName, wfVer, scope, depId, graphDigest, generation, currentRev, nodeKey,
+                stateText, loopsText, outcomeText, actor, decisionId, cancellationToken);
+        }
+
+        return new WorkflowInspectedApproval(
+            CursorId: approvalId,
+            RunId: runId,
+            Workflow: new Bifrost.Services.VersionedKey(wfName, wfVer),
+            NodeKey: nodeKey ?? string.Empty,
+            Tenant: tenant,
+            Scope: scope,
+            Generation: generation,
+            OpenedAt: openedAt ?? DateTimeOffset.UtcNow,
+            Status: savedStatus ?? outcomeText,
+            DecisionId: savedDecisionId ?? decisionId,
+            Actor: savedActor ?? actor,
+            DecidedAt: decidedAt);
+    }
+
+    private async Task ContinueSavedApprovalAsync(
+        string tenant,
+        string wfName,
+        int wfVer,
+        string scope,
+        string depId,
+        string graphDigest,
+        long generation,
+        int currentRev,
+        string nodeKey,
+        string stateText,
+        string? loopsText,
+        string outcomeText,
+        string actor,
+        Guid decisionId,
+        CancellationToken cancellationToken)
+    {
+        var currentState = DeserializeStoredStateEnvelope(stateText);
+        if (currentState is not null)
+        {
+            var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(loopsText ?? "{}", WireOptions)
+                ?? new Dictionary<string, int>(StringComparer.Ordinal);
+            var evaluated = await this.remoteBindings.EvaluateItemAsync(
+                tenant,
+                depId,
+                graphDigest,
+                new BindingEvaluateItemV1
+                {
+                    ItemId = Guid.CreateVersion7().ToString("N"),
+                    EvaluateKind = BindingEvaluateKindV1.ApprovalDecided,
+                    WorkflowName = wfName,
+                    WorkflowVersion = wfVer,
+                    CurrentNode = nodeKey,
+                    ExpectedRunRevision = currentRev,
+                    CurrentState = currentState,
+                    Arguments = [JsonSerializer.SerializeToElement(new { outcome = outcomeText, actor, decisionId = decisionId.ToString("N") }, WireOptions)],
+                    LoopIterations = loops,
+                    EvaluatedAtUtc = this.clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture),
+                },
+                cancellationToken);
+            if (evaluated.Succeeded && evaluated.Continuation is not null)
+            {
+                _ = await this.TryCommitContinuationCasAsync(
+                    tenant,
+                    wfName,
+                    wfVer,
+                    scope,
+                    depId,
+                    graphDigest,
+                    generation,
+                    currentRev,
+                    evaluated.Continuation,
+                    cancellationToken);
+            }
+        }
+    }
+
+    internal void ArmLocalWakeTimer(DateTimeOffset wakeAtUtc, bool notifyPeers)
+    {
+        if (notifyPeers)
+        {
+            PostgresWakeNotifier.SharedFor(this.dataSource).ScheduleNotify(this.options.DefaultPool);
+        }
+
+        long targetTicks = wakeAtUtc.UtcTicks;
+        lock (this.wakeTimerGate)
+        {
+            if (this.timersDisposed)
+            {
+                return;
+            }
+
+            if (this.wakeTimer is not null && targetTicks >= this.armedWakeUtcTicks)
+            {
+                return;
+            }
+
+            DateTimeOffset now = this.clock.GetUtcNow();
+            TimeSpan due = wakeAtUtc > now ? wakeAtUtc - now : TimeSpan.Zero;
+            if (due > TimeSpan.FromDays(1))
+            {
+                due = TimeSpan.FromDays(1);
+            }
+
+            this.armedWakeUtcTicks = targetTicks;
+            if (this.wakeTimer is null)
+            {
+                this.wakeTimer = this.clock.CreateTimer(
+                    static s => ((ServerWorkflowRuntime)s!).OnWakeTimerFired(),
+                    this,
+                    due,
+                    Timeout.InfiniteTimeSpan);
+            }
+            else
+            {
+                this.wakeTimer.Change(due, Timeout.InfiniteTimeSpan);
+            }
+        }
+    }
+
+    internal async ValueTask DisposeTimersAsync()
+    {
+        ITimer? timer;
+        bool alreadyDisposed;
+        lock (this.wakeTimerGate)
+        {
+            alreadyDisposed = this.timersDisposed;
+            Volatile.Write(ref this.timersDisposed, true);
+            this.armedWakeUtcTicks = long.MaxValue;
+            timer = this.wakeTimer;
+            this.wakeTimer = null;
+        }
+
+        if (!alreadyDisposed)
+        {
+            await this.timerStopCts.CancelAsync();
+        }
+
+        if (timer is not null)
+        {
+            await timer.DisposeAsync();
+        }
+
+        await this.timedSweepGate.WaitAsync();
+        this.timedSweepGate.Release();
+    }
+
+    private void OnWakeTimerFired()
+    {
+        CancellationToken stopToken;
+        lock (this.wakeTimerGate)
+        {
+            this.armedWakeUtcTicks = long.MaxValue;
+            if (this.timersDisposed)
+            {
+                return;
+            }
+
+            stopToken = this.timerStopCts.Token;
+        }
+
+        _ = Task.Run(() => this.DrainDueTimedWaitsAsync(stopToken), CancellationToken.None);
+    }
+
     internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(string json)
     {
         if (string.IsNullOrWhiteSpace(json))
@@ -3802,6 +4762,11 @@ public sealed partial class ServerWorkflowRuntime
         if (root.TryGetProperty("jobName", out _))
         {
             return JsonSerializer.Deserialize(json, ServerWireJson.StagedDispatchIntentV1);
+        }
+
+        if (!root.TryGetProperty("j", out _))
+        {
+            return null;
         }
 
         return HydrateCompactStagedDispatchElement(root);
@@ -4012,12 +4977,91 @@ internal sealed class ServerPostgresInspectionSource(
         bool includeResolved,
         int maxApprovals,
         CancellationToken cancellationToken = default) =>
-        ValueTask.FromResult<IReadOnlyList<WorkflowInspectedApproval>>([]);
+        this.ReadApprovalsCoreAsync(tenant: null, includeResolved, maxApprovals, cancellationToken);
 
-    public ValueTask<WorkflowInspectedApproval?> FindApprovalAsync(
+    public ValueTask<IReadOnlyList<WorkflowInspectedApproval>> ReadApprovalsForTenantAsync(
+        string tenant,
+        bool includeResolved,
+        int maxApprovals,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        return this.ReadApprovalsCoreAsync(tenant, includeResolved, maxApprovals, cancellationToken);
+    }
+
+    private async ValueTask<IReadOnlyList<WorkflowInspectedApproval>> ReadApprovalsCoreAsync(
+        string? tenant,
+        bool includeResolved,
+        int maxApprovals,
+        CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxApprovals);
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT wa.approval_id, wr.run_id, wa.workflow_name, wa.workflow_version, wa.node_key,
+                   wa.tenant, wa.scope, wa.generation, wa.opened_at, wa.status,
+                   wa.decision_id, wa.actor, wa.decided_at
+            FROM bifrost_server.workflow_approval AS wa
+            JOIN bifrost_server.workflow_run AS wr
+              ON wr.tenant = wa.tenant
+             AND wr.workflow_name = wa.workflow_name
+             AND wr.workflow_version = wa.workflow_version
+             AND wr.scope = wa.scope
+            WHERE wa.service_schema = ''
+              AND ($1::text IS NULL OR wa.tenant = $1)
+              AND ($2::boolean OR wa.status = 'Pending')
+            ORDER BY wa.opened_at DESC
+            LIMIT $3
+            """,
+            conn);
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)tenant ?? DBNull.Value });
+        cmd.Parameters.AddWithValue(includeResolved);
+        cmd.Parameters.AddWithValue(maxApprovals);
+
+        var items = new List<WorkflowInspectedApproval>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            items.Add(await ReadInspectedServerApprovalRowAsync(reader, cancellationToken));
+        }
+
+        return items;
+    }
+
+    public async ValueTask<WorkflowInspectedApproval?> FindApprovalAsync(
         Guid cursorId,
-        CancellationToken cancellationToken = default) =>
-        ValueTask.FromResult<WorkflowInspectedApproval?>(null);
+        CancellationToken cancellationToken = default)
+    {
+        if (cursorId == Guid.Empty)
+        {
+            return null;
+        }
+
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT wa.approval_id, wr.run_id, wa.workflow_name, wa.workflow_version, wa.node_key,
+                   wa.tenant, wa.scope, wa.generation, wa.opened_at, wa.status,
+                   wa.decision_id, wa.actor, wa.decided_at
+            FROM bifrost_server.workflow_approval AS wa
+            JOIN bifrost_server.workflow_run AS wr
+              ON wr.tenant = wa.tenant
+             AND wr.workflow_name = wa.workflow_name
+             AND wr.workflow_version = wa.workflow_version
+             AND wr.scope = wa.scope
+            WHERE wa.approval_id = $1
+              AND wa.service_schema = ''
+            LIMIT 1
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(cursorId);
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? await ReadInspectedServerApprovalRowAsync(reader, cancellationToken)
+            : null;
+    }
 
     public ValueTask<WorkflowInspectedApproval?> DecideApprovalAsync(
         Guid cursorId,
@@ -4026,7 +5070,40 @@ internal sealed class ServerPostgresInspectionSource(
         bool approved,
         IReadOnlySet<string> grants,
         CancellationToken cancellationToken = default) =>
-        ValueTask.FromResult<WorkflowInspectedApproval?>(null);
+        runtime.DecideServerApprovalAsync(cursorId, decisionId, actor, approved, grants, cancellationToken);
+
+    private static async Task<WorkflowInspectedApproval> ReadInspectedServerApprovalRowAsync(
+        NpgsqlDataReader reader,
+        CancellationToken cancellationToken)
+    {
+        Guid cursorId = reader.GetGuid(0);
+        Guid runId = reader.GetGuid(1);
+        string wfName = reader.GetString(2);
+        int wfVer = reader.GetInt32(3);
+        string nodeKey = reader.GetString(4);
+        string tenant = reader.GetString(5);
+        string scope = reader.GetString(6);
+        long generation = reader.GetInt64(7);
+        DateTimeOffset openedAt = await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken);
+        string status = reader.GetString(9);
+        Guid? decisionId = await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetGuid(10);
+        string? actor = await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetString(11);
+        DateTimeOffset? decidedAt = await reader.IsDBNullAsync(12, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(12, cancellationToken);
+
+        return new WorkflowInspectedApproval(
+            CursorId: cursorId,
+            RunId: runId,
+            Workflow: new Bifrost.Services.VersionedKey(wfName, wfVer),
+            NodeKey: nodeKey,
+            Tenant: tenant,
+            Scope: scope,
+            Generation: generation,
+            OpenedAt: openedAt,
+            Status: status,
+            DecisionId: decisionId,
+            Actor: actor,
+            DecidedAt: decidedAt);
+    }
 }
 
 internal sealed record CompactStoredStateEnvelope

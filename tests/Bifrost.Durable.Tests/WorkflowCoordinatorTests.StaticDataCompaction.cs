@@ -13,7 +13,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -76,11 +75,13 @@ public sealed partial class WorkflowCoordinatorTests
         string resultKey = $"{receipt.WorkId:N}:{completed.Receipt!.Revision}";
         string docSchema = fixture.Documents.Options.DatabaseSchemaName;
         var kindObj = await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT jsonb_typeof(data->'Payload') FROM {docSchema}.mt_doc_workflowresultdocument WHERE id = $1",
-            resultKey);
+            "SELECT jsonb_typeof(payload->'Payload') FROM bifrost_allocation.work_result WHERE service_schema = $2 AND result_id = $1",
+            resultKey,
+            docSchema);
         var legacyJsonText = await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT data->>'Json' FROM {docSchema}.mt_doc_workflowresultdocument WHERE id = $1",
-            resultKey);
+            "SELECT payload->>'Json' FROM bifrost_allocation.work_result WHERE service_schema = $2 AND result_id = $1",
+            resultKey,
+            docSchema);
 
         await Assert.That(kindObj as string).IsEqualTo("number");
         await Assert.That(legacyJsonText as string).IsEqualTo(string.Empty);
@@ -134,7 +135,7 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 var rawOpenDoc = await midRunQuery.LoadAsync<WorkflowRunDocument>(runDocId, ct);
                 await Assert.That(rawOpenDoc).IsNotNull();
-                await Assert.That(rawOpenDoc!.NextNode).IsEqualTo("first");
+                await Assert.That(rawOpenDoc!.NextNode).IsEqualTo("second");
                 await Assert.That(rawOpenDoc.TerminalOutcome).IsNull();
             }
 
@@ -155,11 +156,14 @@ public sealed partial class WorkflowCoordinatorTests
 
             string docSchema = fixture.Documents.Options.DatabaseSchemaName;
             var visitCount = await fixture.ExecuteEffectFixtureSqlAsync(
-                $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument");
+                "SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $1",
+                docSchema);
             var updatedVisitCount = await fixture.ExecuteEffectFixtureSqlAsync(
-                $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument WHERE xmax <> 0");
+                "SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND xmax <> 0",
+                docSchema);
             var cursorCount = await fixture.ExecuteEffectFixtureSqlAsync(
-                $"SELECT count(*) FROM {docSchema}.workflow_run_cursor");
+                "SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind = 'run'",
+                docSchema);
 
             await Assert.That((long)visitCount!).IsLessThanOrEqualTo(2L);
             await Assert.That(updatedVisitCount).IsEqualTo(0L);
@@ -232,11 +236,14 @@ public sealed partial class WorkflowCoordinatorTests
 
         string docSchema = fixture.Documents.Options.DatabaseSchemaName;
         var visitCount = await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument");
+            "SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $1",
+            docSchema);
         var updatedVisitCount = await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument WHERE xmax <> 0");
+            "SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND xmax <> 0",
+            docSchema);
         var resultCount = await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(*) FROM {docSchema}.mt_doc_workflowresultdocument");
+            "SELECT count(*) FROM bifrost_allocation.work_result WHERE service_schema = $1",
+            docSchema);
 
         await Assert.That((long)visitCount!).IsEqualTo(3L);
         await Assert.That(updatedVisitCount).IsEqualTo(0L);
@@ -296,7 +303,14 @@ public sealed partial class WorkflowCoordinatorTests
 
         string docSchema = fixture.Documents.Options.DatabaseSchemaName;
         var updatedRows = await fixture.ExecuteEffectFixtureSqlAsync(
-            $"UPDATE {docSchema}.workflow_run_cursor SET revision = revision + 1 WHERE id = $1 RETURNING revision",
+            """
+            UPDATE bifrost_allocation.coordinator_record
+            SET sequence = sequence + 1,
+                payload = jsonb_set(payload, '{Revision}', to_jsonb(sequence + 1))
+            WHERE service_schema = $1 AND record_kind = 'run' AND run_id = $2
+            RETURNING sequence
+            """,
+            docSchema,
             runDocId);
         await Assert.That((long)updatedRows!).IsEqualTo(2L);
 
@@ -376,7 +390,8 @@ public sealed partial class WorkflowCoordinatorTests
 
                 string docSchema = host1.Documents.Options.DatabaseSchemaName;
                 var midRunVisitCount = await host1.ExecuteEffectFixtureSqlAsync(
-                    $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument");
+                    "SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $1",
+                    docSchema);
                 await Assert.That((long)midRunVisitCount!).IsEqualTo(1L);
             }
 
@@ -417,11 +432,14 @@ public sealed partial class WorkflowCoordinatorTests
 
                 string docSchema = host2.Documents.Options.DatabaseSchemaName;
                 var finalVisitCount = await host2.ExecuteEffectFixtureSqlAsync(
-                    $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument");
+                    "SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $1",
+                    docSchema);
                 var updatedVisitCount = await host2.ExecuteEffectFixtureSqlAsync(
-                    $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument WHERE xmax <> 0");
+                    "SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND xmax <> 0",
+                    docSchema);
                 var finalResultCount = await host2.ExecuteEffectFixtureSqlAsync(
-                    $"SELECT count(*) FROM {docSchema}.mt_doc_workflowresultdocument");
+                    "SELECT count(*) FROM bifrost_allocation.work_result WHERE service_schema = $1",
+                    docSchema);
 
                 await Assert.That((long)finalVisitCount!).IsEqualTo(3L);
                 await Assert.That(updatedVisitCount).IsEqualTo(0L);

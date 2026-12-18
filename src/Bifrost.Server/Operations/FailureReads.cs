@@ -9,14 +9,15 @@ public sealed partial class OperationsStore
 {
     internal async Task<FailureDetailV1?> ReadFailureAsync(string tenant, Guid launchId, CancellationToken token)
     {
-        await using var command = this.source.CreateCommand($"""
-            SELECT data->>'WorkId', (data->>'Number')::int - coalesce((data->>'DeferredLaunches')::int,0),
-                   (data->'Failure')::text
-            FROM {this.schema}.mt_doc_workflowsupervisorlaunch
-            WHERE id=$1 AND data->'Request'->'Address'->>'Tenant'=$2 AND data->>'Failure' IS NOT NULL
+        await using var command = this.source.CreateCommand("""
+            SELECT payload->>'WorkId', (payload->>'Number')::int - coalesce((payload->>'DeferredLaunches')::int,0),
+                   (payload->'Failure')::text
+            FROM bifrost_allocation.supervisor_launch
+            WHERE service_schema=$3 AND launch_id=$1 AND tenant=$2 AND payload->>'Failure' IS NOT NULL
             """);
         command.Parameters.AddWithValue(launchId);
         command.Parameters.AddWithValue(tenant);
+        command.Parameters.AddWithValue(this.service);
         await using var row = await command.ExecuteReaderAsync(token);
         if (!await row.ReadAsync(token)) return null;
         var failure = WorkerFailure.Validate(JsonSerializer.Deserialize<WorkerFailure>(row.GetString(2)), launchId);

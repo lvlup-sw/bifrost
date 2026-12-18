@@ -9,6 +9,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Bifrost.Concurrency;
 
@@ -98,7 +99,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// <returns><see langword="true"/> if routing or the scan popped an element; otherwise <see langword="false"/>.</returns>
     internal bool TryDequeueRoutingOnlyForTest([MaybeNullWhen(false)] out TElement element, [MaybeNullWhen(false)] out TPriority priority)
     {
-        if (TryRouteViaOccupancy(out element, out priority))
+        if (TryRouteViaOccupancy(startStripe: 0, out element, out priority))
         {
             return true;
         }
@@ -136,12 +137,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// distinct indices, so the round samples the single sub-queue as both choices. Each round reads
     /// both cached tops through <c>TryReadTop</c> without locking. An empty or unknown
     /// (<see langword="false"/>) read counts as +infinity, which loses every comparison, so the round
-    /// prefers the other (finite) sub-queue. If both reads are non-finite, the round pops from
-    /// <c>i</c>, observes Empty or Contended, and advances to the next round.
+    /// prefers the other (finite) sub-queue. Two observed empty tops can skip the lock and
+    /// resample. When neither is finite and a read was unknown, the round still tries stripe <c>i</c>.
     /// </para>
     /// <para>
-    /// After an Empty or Contended pop, <c>ResetStickyDequeue</c> ends the sticky period. Thus the next
-    /// round re-rolls a FRESH pair and does not re-sample the same drained or contended selection.
+    /// After a skipped pair or an Empty or Contended pop, <c>ResetStickyDequeue</c> ends the sticky period. Thus the next
+    /// round samples a fresh pair.
     /// A contended pair therefore never blocks, and stickiness stays retry-based. Neither outcome
     /// concludes that the queue is globally empty. Only the authoritative scan does that.
     /// </para>
@@ -159,56 +160,262 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// The scan stays the sole authority for returning <see langword="false"/>.
     /// </para>
     /// </remarks>
-    public bool TryDequeue([MaybeNullWhen(false)] out TElement element, [MaybeNullWhen(false)] out TPriority priority)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryDequeueSlow(int startStripe, [MaybeNullWhen(false)] out TElement element, [MaybeNullWhen(false)] out TPriority priority)
     {
-        ThreadHandle handle = ThreadHandle.Current;
-        int mask = _subQueueMask;
-
-        for (int round = 0; round < SampleRounds; round++)
-        {
-            int i, j;
-            if (mask == 0)
-            {
-                i = 0;
-                j = 0;
-            }
-            else
-            {
-                handle.NextStickyPair(mask, _stickiness, out i, out j);
-            }
-
-            bool iFinite = Volatile.Read(ref _queues[i]).TryReadTop(out TPriority topI, out bool emptyI) && !emptyI;
-            bool jFinite = Volatile.Read(ref _queues[j]).TryReadTop(out TPriority topJ, out bool emptyJ) && !emptyJ;
-
-            int chosen;
-            if (iFinite && jFinite)
-            {
-                chosen = CompareEffective(topI, topJ) <= 0 ? i : j;
-            }
-            else if (jFinite)
-            {
-                chosen = j;
-            }
-            else
-            {
-                chosen = i;
-            }
-
-            SubQueuePopStatus status = TryPopFrom(chosen, out element, out priority);
-            if (status == SubQueuePopStatus.Success)
-            {
-                return true;
-            }
-
-            handle.ResetStickyDequeue();
-        }
-
-        if (TryRouteViaOccupancy(out element, out priority))
+        if (TryRouteViaOccupancy(startStripe, out element, out priority))
         {
             return true;
         }
 
         return TryDequeueVerificationScan(out element, out priority);
+    }
+
+    /// <summary>Sample two published tops and try the better stripe before falling back to verification.</summary>
+    /// <remarks>
+    /// Keep packed sample selection in the loop. The high halves hold priorities only when
+    /// both status fields are clear. A negative index skips two observed empty stripes.
+    /// An unknown top can still have a live root, so it never causes a pair to be skipped.
+    /// </remarks>
+    public bool TryDequeue([MaybeNullWhen(false)] out TElement element, [MaybeNullWhen(false)] out TPriority priority)
+    {
+        if (_localityBias)
+        {
+            return TryDequeueLocality(out element, out priority);
+        }
+
+        SubQueue<TElement, TPriority>[] queues = _queues;
+        int mask = _subQueueMask;
+        ThreadHandle handle = ThreadHandle.Current;
+        int stickiness = _stickiness;
+        ulong[]? arena = _topArena;
+        int i = 0;
+
+        if (TopSlot<TPriority>.UsesInline && arena is not null)
+        {
+            ref ulong arenaBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arena), _topArenaBase);
+            for (int round = 0; round < SampleRounds; round++)
+            {
+                int j;
+                if (mask == 0)
+                {
+                    i = 0;
+                    j = 0;
+                }
+                else if (stickiness == 1)
+                {
+                    handle.NextTwoDistinct(mask, out i, out j);
+                }
+                else
+                {
+                    handle.NextStickyPair(mask, stickiness, out i, out j);
+                }
+
+                ref ulong first = ref Unsafe.Add(ref arenaBase, i << TopSlotArena.StrideShift);
+                ref ulong second = ref Unsafe.Add(ref arenaBase, j << TopSlotArena.StrideShift);
+                int chosenIndex;
+                if (TopSlot<TPriority>.UsesPacked32)
+                {
+                    ulong a = TopSlot<TPriority>.ReadPackedSample(ref first);
+                    ulong b = TopSlot<TPriority>.ReadPackedSample(ref second);
+                    if (((a | b) & TopSlotArena.TopStatusMask) == 0)
+                    {
+                        if (typeof(TPriority) == typeof(int) && _comparer is null)
+                        {
+                            chosenIndex = unchecked((int)(a >> 32)) <= unchecked((int)(b >> 32)) ? i : j;
+                        }
+                        else
+                        {
+                            chosenIndex = CompareEffective(TopSlot<TPriority>.DecodePacked(a), TopSlot<TPriority>.DecodePacked(b)) <= 0 ? i : j;
+                        }
+                    }
+                    else
+                    {
+                        chosenIndex = (b & TopSlotArena.TopStatusMask) == 0 ? j
+                            : (a & b & TopSlotArena.TopEmptyBit) != 0 ? -1 : i;
+                    }
+                }
+                else
+                {
+                    bool iFinite = TopSlot<TPriority>.TryReadInline(ref first, out TPriority topI, out bool emptyI) && !emptyI;
+                    bool jFinite = TopSlot<TPriority>.TryReadInline(ref second, out TPriority topJ, out bool emptyJ) && !emptyJ;
+                    chosenIndex = iFinite && jFinite ? (CompareEffective(topI, topJ) <= 0 ? i : j)
+                        : jFinite ? j : emptyI && emptyJ ? -1 : i;
+                }
+
+                if (chosenIndex >= 0 && TryPopStripe(queues[chosenIndex], out element, out priority) == SubQueuePopStatus.Success)
+                {
+                    return true;
+                }
+
+                if (stickiness > 1)
+                {
+                    handle.ResetStickyDequeue();
+                }
+            }
+
+            return TryDequeueSlow(i, out element, out priority);
+        }
+
+        bool eagerStripes = _emptyStripe is null;
+        for (int round = 0; round < SampleRounds; round++)
+        {
+            int j;
+            if (mask == 0)
+            {
+                i = 0;
+                j = 0;
+            }
+            else if (stickiness == 1)
+            {
+                handle.NextTwoDistinct(mask, out i, out j);
+            }
+            else
+            {
+                handle.NextStickyPair(mask, stickiness, out i, out j);
+            }
+
+            SubQueue<TElement, TPriority> qI = eagerStripes ? queues[i] : Volatile.Read(ref queues[i]);
+            SubQueue<TElement, TPriority> qJ = eagerStripes ? queues[j] : Volatile.Read(ref queues[j]);
+
+            bool iFinite = qI.TryReadTop(out TPriority topI, out bool emptyI) && !emptyI;
+            bool jFinite = qJ.TryReadTop(out TPriority topJ, out bool emptyJ) && !emptyJ;
+
+            SubQueue<TElement, TPriority> chosen;
+            if (iFinite && jFinite)
+            {
+                chosen = CompareEffective(topI, topJ) <= 0 ? qI : qJ;
+            }
+            else if (jFinite)
+            {
+                chosen = qJ;
+            }
+            else if (emptyI && emptyJ)
+            {
+                if (stickiness > 1)
+                {
+                    handle.ResetStickyDequeue();
+                }
+
+                continue;
+            }
+            else
+            {
+                chosen = qI;
+            }
+
+            if (TryPopStripe(chosen, out element, out priority) == SubQueuePopStatus.Success)
+            {
+                return true;
+            }
+
+            if (stickiness > 1)
+            {
+                handle.ResetStickyDequeue();
+            }
+        }
+
+        return TryDequeueSlow(i, out element, out priority);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryDequeueLocality([MaybeNullWhen(false)] out TElement element, [MaybeNullWhen(false)] out TPriority priority)
+    {
+        SubQueue<TElement, TPriority>[] queues = _queues;
+        int mask = _subQueueMask;
+        ThreadHandle handle = ThreadHandle.Current;
+        int stickiness = _stickiness;
+        ulong[]? arena = _topArena;
+        int localMask = _localityMask;
+        int cpuShift = _localityCpuShift;
+        int i = 0;
+
+        if (TopSlot<TPriority>.UsesInline && arena is not null)
+        {
+            ref ulong arenaBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arena), _topArenaBase);
+            for (int round = 0; round < SampleRounds; round++)
+            {
+                int j;
+                if (stickiness == 1)
+                {
+                    if (round == 0)
+                    {
+                        handle.NextLocalityTwoDistinct(mask, localMask, cpuShift, out i, out j);
+                    }
+                    else
+                    {
+                        handle.NextTwoDistinct(mask, out i, out j);
+                    }
+                }
+                else
+                {
+                    handle.NextStickyPair(mask, stickiness, out i, out j);
+                }
+
+                bool iFinite = TopSlot<TPriority>.TryReadInline(
+                    ref Unsafe.Add(ref arenaBase, i << TopSlotArena.StrideShift),
+                    out TPriority topI,
+                    out bool emptyI) && !emptyI;
+                bool jFinite = TopSlot<TPriority>.TryReadInline(
+                    ref Unsafe.Add(ref arenaBase, j << TopSlotArena.StrideShift),
+                    out TPriority topJ,
+                    out bool emptyJ) && !emptyJ;
+
+                int chosenIndex = (iFinite && jFinite)
+                    ? (CompareEffective(topI, topJ) <= 0 ? i : j)
+                    : (jFinite ? j : i);
+
+                if (TryPopStripe(queues[chosenIndex], out element, out priority) == SubQueuePopStatus.Success)
+                {
+                    return true;
+                }
+
+                if (stickiness > 1)
+                {
+                    handle.ResetStickyDequeue();
+                }
+            }
+
+            return TryDequeueSlow(i, out element, out priority);
+        }
+
+        bool eagerStripes = _emptyStripe is null;
+        for (int round = 0; round < SampleRounds; round++)
+        {
+            int j;
+            if (round == 0 && stickiness == 1)
+            {
+                handle.NextLocalityTwoDistinct(mask, localMask, cpuShift, out i, out j);
+            }
+            else if (stickiness == 1)
+            {
+                handle.NextTwoDistinct(mask, out i, out j);
+            }
+            else
+            {
+                handle.NextStickyPair(mask, stickiness, out i, out j);
+            }
+
+            SubQueue<TElement, TPriority> qI = eagerStripes ? queues[i] : Volatile.Read(ref queues[i]);
+            SubQueue<TElement, TPriority> qJ = eagerStripes ? queues[j] : Volatile.Read(ref queues[j]);
+            bool iFinite = qI.TryReadTop(out TPriority topI, out bool emptyI) && !emptyI;
+            bool jFinite = qJ.TryReadTop(out TPriority topJ, out bool emptyJ) && !emptyJ;
+            SubQueue<TElement, TPriority> chosen = (iFinite && jFinite)
+                ? (CompareEffective(topI, topJ) <= 0 ? qI : qJ)
+                : (jFinite ? qJ : qI);
+
+            if (TryPopStripe(chosen, out element, out priority) == SubQueuePopStatus.Success)
+            {
+                return true;
+            }
+
+            if (stickiness > 1)
+            {
+                handle.ResetStickyDequeue();
+            }
+        }
+
+        return TryDequeueSlow(i, out element, out priority);
     }
 
     /// <summary>
@@ -253,21 +460,24 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// through to the verification scan, which is the sole authority for <see langword="false"/>.
     /// </para>
     /// </remarks>
-    private bool TryRouteViaOccupancy([MaybeNullWhen(false)] out TElement element, [MaybeNullWhen(false)] out TPriority priority)
+    private bool TryRouteViaOccupancy(int startStripe, [MaybeNullWhen(false)] out TElement element, [MaybeNullWhen(false)] out TPriority priority)
     {
         ulong[] occupancy = _occupancy;
+        int wordCount = _occupancyWords;
+        int wordMask = wordCount - 1;
+        int startWord = (startStripe >> 6) & wordMask;
+        int startBit = startStripe & 63;
 
-        for (int word = 0; word < occupancy.Length; word++)
+        for (int w = 0; w < wordCount; w++)
         {
-            ulong bits = Volatile.Read(ref occupancy[word]);
+            int word = (startWord + w) & wordMask;
+            ulong rotated = BitOperations.RotateRight(Volatile.Read(ref occupancy[word << OccupancyStrideShift]), startBit);
+            int wordBase = word << 6;
 
-            while (bits != 0)
+            while (rotated != 0)
             {
-                int bit = BitOperations.TrailingZeroCount(bits);
-                int index = (word << 6) + bit;
-
-                SubQueuePopStatus status = TryPopFrom(index, out element, out priority);
-                if (status == SubQueuePopStatus.Success)
+                int bit = (BitOperations.TrailingZeroCount(rotated) + startBit) & 63;
+                if (TryPopFrom(wordBase + bit, out element, out priority) == SubQueuePopStatus.Success)
                 {
 #if BIFROST_TEST_HOOKS
                     Interlocked.Increment(ref _debugRoutingHitCount);
@@ -275,7 +485,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     return true;
                 }
 
-                bits &= bits - 1;
+                rotated &= rotated - 1;
             }
         }
 
@@ -339,11 +549,13 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 #endif
 
         SubQueue<TElement, TPriority>[] queues = _queues;
+        ulong[]? topArena = _topArena;
+        int topArenaBase = _topArenaBase;
         SpinWait spinner = default;
-        uint[]? rentedVersions = null;
-        Span<uint> versions = queues.Length <= 256
-            ? stackalloc uint[queues.Length]
-            : (rentedVersions = ArrayPool<uint>.Shared.Rent(queues.Length)).AsSpan(0, queues.Length);
+        ulong[]? rentedVersions = null;
+        Span<ulong> versions = queues.Length <= 256
+            ? stackalloc ulong[queues.Length]
+            : (rentedVersions = ArrayPool<ulong>.Shared.Rent(queues.Length)).AsSpan(0, queues.Length);
 
         try
         {
@@ -352,33 +564,68 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             int emptyObserved = 0;
             bool passVoided = false;
 
-            for (int index = 0; index < queues.Length; index++)
+            if (topArena is not null && this.DebugBeforeVerificationIndex is null)
             {
-                this.DebugBeforeVerificationIndex?.Invoke(index);
-
-                if (Volatile.Read(ref queues[index]).TryReadTop(out _, out bool empty) && empty)
+                ref ulong arenaBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(topArena), topArenaBase);
+                for (int index = 0; index < queues.Length; index++)
                 {
-                    emptyObserved++;
-                    continue;
-                }
+                    ulong obs = Volatile.Read(ref Unsafe.Add(ref arenaBase, index << TopSlotArena.StrideShift));
+                    if ((obs & TopSlotArena.TopStatusMask) == TopSlotArena.TopEmptyBit)
+                    {
+                        versions[index] = obs;
+                        emptyObserved++;
+                        continue;
+                    }
 
-                SubQueuePopStatus status = TryPopFrom(index, out element, out priority);
-                if (status == SubQueuePopStatus.Success)
+                    SubQueuePopStatus status = TryPopFrom(index, out element, out priority, out ulong lockedEmptyVersion);
+                    if (status == SubQueuePopStatus.Success)
+                    {
+                        return true;
+                    }
+
+                    if (status == SubQueuePopStatus.Empty)
+                    {
+                        versions[index] = lockedEmptyVersion;
+                        emptyObserved++;
+                        continue;
+                    }
+
+                    passVoided = true;
+                    break;
+                }
+            }
+            else
+            {
+                for (int index = 0; index < queues.Length; index++)
                 {
-                    return true;
-                }
+                    this.DebugBeforeVerificationIndex?.Invoke(index);
 
-                if (status == SubQueuePopStatus.Empty)
-                {
-                    emptyObserved++;
-                    continue;
-                }
+                    if (Volatile.Read(ref queues[index]).TryReadStableObservation(out ulong observedVersion, out bool emptyFlag) && emptyFlag)
+                    {
+                        versions[index] = observedVersion;
+                        emptyObserved++;
+                        continue;
+                    }
 
-                passVoided = true;
-                break;
+                    SubQueuePopStatus status = TryPopFrom(index, out element, out priority, out ulong lockedEmptyVersion);
+                    if (status == SubQueuePopStatus.Success)
+                    {
+                        return true;
+                    }
+
+                    if (status == SubQueuePopStatus.Empty)
+                    {
+                        versions[index] = lockedEmptyVersion;
+                        emptyObserved++;
+                        continue;
+                    }
+
+                    passVoided = true;
+                    break;
+                }
             }
 
-            if (!passVoided && TryValidateEmptySnapshot(queues, versions))
+            if (!passVoided && ConfirmEmptySnapshot(queues, topArena, topArenaBase, versions))
             {
                 Debug.Assert(emptyObserved == queues.Length, "A non-voided pass must have observed every sub-queue empty.");
                 _debugLastFalseScanEmptyObservations = emptyObserved;
@@ -394,33 +641,40 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         {
             if (rentedVersions is not null)
             {
-                ArrayPool<uint>.Shared.Return(rentedVersions);
+                ArrayPool<ulong>.Shared.Return(rentedVersions);
             }
         }
     }
 
     /// <summary>
-    /// Returns true only when every stripe is empty at one common instant: two seqlock
-    /// reads observe the same even version and an empty flag. A move from an unscanned
-    /// stripe into an already-scanned stripe changes a version and must not count as empty.
+    /// Confirms that every stripe still holds the exact even, empty seqlock version recorded during Pass 1,
+    /// proving that all stripes were simultaneously empty at the boundary between Pass 1 and Pass 2.
     /// </summary>
-    private static bool TryValidateEmptySnapshot(
+    private static bool ConfirmEmptySnapshot(
         SubQueue<TElement, TPriority>[] queues,
-        Span<uint> versions)
+        ulong[]? topArena,
+        int topArenaBase,
+        ReadOnlySpan<ulong> versions)
     {
-        for (int index = 0; index < queues.Length; index++)
+        if (topArena is not null)
         {
-            if (!Volatile.Read(ref queues[index]).TryReadStableObservation(out uint version, out bool empty) || !empty)
+            ref ulong arenaBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(topArena), topArenaBase);
+            ref ulong expectedBase = ref MemoryMarshal.GetReference(versions);
+            for (int index = 0; index < queues.Length; index++)
             {
-                return false;
+                if (Volatile.Read(ref Unsafe.Add(ref arenaBase, index << TopSlotArena.StrideShift))
+                    != Unsafe.Add(ref expectedBase, index))
+                {
+                    return false;
+                }
             }
 
-            versions[index] = version;
+            return true;
         }
 
         for (int index = 0; index < queues.Length; index++)
         {
-            if (!Volatile.Read(ref queues[index]).TryReadStableObservation(out uint version, out bool empty)
+            if (!Volatile.Read(ref queues[index]).TryReadStableObservation(out ulong version, out bool empty)
                 || !empty
                 || version != versions[index])
             {
@@ -431,32 +685,17 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         return true;
     }
 
-    /// <summary>
-    /// Attempts a non-blocking pop from a single sub-queue by index, shared by the two-choice
-    /// sampling and the full-scan fallback. A thin pass-through over
-    /// <see cref="SubQueue{TElement, TPriority}.TryLockedPop"/> that centralizes index-based popping
-    /// so the sampling and scan paths stay consistent.
-    /// </summary>
-    /// <param name="index">The sub-queue index to pop from.</param>
-    /// <param name="element">The popped element on <see cref="SubQueuePopStatus.Success"/>; otherwise the default value.</param>
-    /// <param name="priority">The popped priority on <see cref="SubQueuePopStatus.Success"/>; otherwise the default value.</param>
-    /// <returns>The three-way pop outcome from the sub-queue.</returns>
-    /// <remarks>
-    /// On <see cref="SubQueuePopStatus.Success"/> this releases one bounded-capacity reservation
-    /// (<see cref="OnElementRemovedFromBounded"/>), the single release site that covers <i>both</i>
-    /// the two-choice sampling pop and the verification scan's pop, since both funnel through here.
-    /// On an unbounded queue the release does nothing.
-    /// </remarks>
-    private SubQueuePopStatus TryPopFrom(int index, out TElement element, out TPriority priority)
-    {
-        SubQueuePopStatus status = Volatile.Read(ref _queues[index]).TryLockedPop(out element, out priority);
-        if (status == SubQueuePopStatus.Success)
-        {
-            OnElementRemovedFromBounded();
-        }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static SubQueuePopStatus TryPopStripe(SubQueue<TElement, TPriority> stripe, out TElement element, out TPriority priority)
+        => stripe.TryLockedPop(out element, out priority);
 
-        return status;
-    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private SubQueuePopStatus TryPopFrom(int index, out TElement element, out TPriority priority)
+        => (_emptyStripe is null ? _queues[index] : Volatile.Read(ref _queues[index])).TryLockedPop(out element, out priority);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private SubQueuePopStatus TryPopFrom(int index, out TElement element, out TPriority priority, out ulong emptyVersion)
+        => (_emptyStripe is null ? _queues[index] : Volatile.Read(ref _queues[index])).TryLockedPop(out element, out priority, out emptyVersion);
 
     /// <summary>
     /// Compares two priorities through the dual path: the devirtualized

@@ -88,6 +88,9 @@ public sealed record StepExecutionOutcome
 
     /// <summary>Gets the optional diagnostic reason associated with <see cref="YieldRecheckAt"/>.</summary>
     public string? YieldReason { get; init; }
+
+    /// <summary>Gets a value indicating whether the handler reported a non-retryable final failure.</summary>
+    public bool IsFinalFailure { get; init; }
 }
 
 /// <summary>Configures supervisor-free step claiming, concurrency, and batched lease renewal.</summary>

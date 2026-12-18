@@ -113,6 +113,46 @@ internal sealed class LocalWorkHistory(int terminalLimit)
     private readonly Dictionary<Guid, LocalWorkSnapshot> items = [];
     private readonly Queue<Guid> terminal = [];
     private readonly Dictionary<Guid, Func<Func<LocalWorkLineage, (LocalAdmissionOutcome Outcome, Guid? WorkId)>>> commands = [];
+    private readonly Dictionary<string, TenantStateCounters> countsByTenant = new(StringComparer.Ordinal);
+
+    private sealed class TenantStateCounters
+    {
+        internal long Pending;
+        internal long Running;
+        internal long Succeeded;
+        internal long Failed;
+        internal long Cancelled;
+        internal long Abandoned;
+
+        internal bool IsEmpty =>
+            this.Pending == 0 && this.Running == 0 && this.Succeeded == 0 &&
+            this.Failed == 0 && this.Cancelled == 0 && this.Abandoned == 0;
+
+        internal void Add(LocalWorkState state, long delta)
+        {
+            switch (state)
+            {
+                case LocalWorkState.Pending:
+                    this.Pending += delta;
+                    break;
+                case LocalWorkState.Running:
+                    this.Running += delta;
+                    break;
+                case LocalWorkState.Succeeded:
+                    this.Succeeded += delta;
+                    break;
+                case LocalWorkState.Failed:
+                    this.Failed += delta;
+                    break;
+                case LocalWorkState.Cancelled:
+                    this.Cancelled += delta;
+                    break;
+                case LocalWorkState.Abandoned:
+                    this.Abandoned += delta;
+                    break;
+            }
+        }
+    }
 
     internal void KeepCommand(Guid id, Func<Func<LocalWorkLineage, (LocalAdmissionOutcome Outcome, Guid? WorkId)>> prepare) => this.commands.Add(id, prepare);
 
@@ -125,13 +165,22 @@ internal sealed class LocalWorkHistory(int terminalLimit)
             History = original.History.Add(new(original.Current.Revision + 1, original.Current.State, now)),
         };
 
-    internal void Admit<T>(Guid workId, VersionedKey job, LocalDispatchRequest<T> request, long sequence, DateTimeOffset now, LocalWorkLineage? lineage) =>
+    internal void Admit<T>(Guid workId, VersionedKey job, LocalDispatchRequest<T> request, long sequence, DateTimeOffset now, LocalWorkLineage? lineage)
+    {
         this.items.Add(workId, new(workId, request.EffectId ?? request.InvocationId, request.Tenant, job, request.Class, sequence,
             [new(1, LocalWorkState.Pending, now)])
         {
             Lineage = lineage,
             Origin = new(request.InvocationId, request.Operation.Value, request.Deadline, request.Scope, request.Generation),
         });
+        if (!this.countsByTenant.TryGetValue(request.Tenant, out var counters))
+        {
+            counters = new();
+            this.countsByTenant.Add(request.Tenant, counters);
+        }
+
+        ++counters.Pending;
+    }
 
     internal void RecordDecision(Guid workId, LocalWorkDecision decision) =>
         this.items[workId] = this.items[workId] with { Decision = decision };
@@ -139,14 +188,30 @@ internal sealed class LocalWorkHistory(int terminalLimit)
     internal void Transition(Guid workId, LocalWorkState state, DateTimeOffset now)
     {
         var item = this.items[workId];
+        var previousState = item.Current.State;
         this.items[workId] = item with { History = item.History.Add(new(item.Current.Revision + 1, state, now)) };
+        if (previousState != state && this.countsByTenant.TryGetValue(item.Tenant, out var counters))
+        {
+            counters.Add(previousState, -1);
+            counters.Add(state, 1);
+        }
+
         if (state is LocalWorkState.Succeeded or LocalWorkState.Failed or LocalWorkState.Cancelled or LocalWorkState.Abandoned)
         {
             this.terminal.Enqueue(workId);
             if (this.terminal.Count > terminalLimit)
             {
                 var evicted = this.terminal.Dequeue();
-                this.items.Remove(evicted);
+                if (this.items.Remove(evicted, out var evictedItem) &&
+                    this.countsByTenant.TryGetValue(evictedItem.Tenant, out var evictedCounters))
+                {
+                    evictedCounters.Add(evictedItem.Current.State, -1);
+                    if (evictedCounters.IsEmpty)
+                    {
+                        this.countsByTenant.Remove(evictedItem.Tenant);
+                    }
+                }
+
                 this.commands.Remove(evicted);
             }
         }
@@ -155,12 +220,10 @@ internal sealed class LocalWorkHistory(int terminalLimit)
     internal LocalWorkSnapshot? Find(string tenant, Guid workId) =>
         this.items.TryGetValue(workId, out var item) && item.Tenant == tenant ? item : null;
 
-    internal LocalWorkCounts Count(string tenant)
-    {
-        var counts = this.items.Values.Where(item => item.Tenant == tenant).CountBy(item => item.Current.State).ToDictionary();
-        return new(counts.GetValueOrDefault(LocalWorkState.Pending), counts.GetValueOrDefault(LocalWorkState.Running),
-            counts.GetValueOrDefault(LocalWorkState.Succeeded), counts.GetValueOrDefault(LocalWorkState.Failed), counts.GetValueOrDefault(LocalWorkState.Cancelled)) { Abandoned = counts.GetValueOrDefault(LocalWorkState.Abandoned) };
-    }
+    internal LocalWorkCounts Count(string tenant) =>
+        this.countsByTenant.TryGetValue(tenant, out var c)
+            ? new(c.Pending, c.Running, c.Succeeded, c.Failed, c.Cancelled) { Abandoned = c.Abandoned }
+            : new(0, 0, 0, 0, 0);
 
     internal IReadOnlyList<LocalWorkSnapshot>? SearchAdmissions(string tenant, LocalWorkQuery query, string? scope, long generation,
         Guid? after, int limit, bool descending)

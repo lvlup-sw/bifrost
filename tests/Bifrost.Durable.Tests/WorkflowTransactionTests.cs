@@ -1,4 +1,3 @@
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -42,7 +41,7 @@ public sealed class WorkflowTransactionTests
             {
                 options.Durability.Mode = DurabilityMode.Solo;
                 options.UseBifrostWorkflowPostgresql(database.ConnectionString, new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema },
-                    documents => documents.Schema.For<WorkflowTransactionVisit>());
+                    documents => documents.RegisterTestRecord<WorkflowTransactionVisit>(static v => v.Id.ToString("N")));
                 options.Discovery.IncludeType(typeof(WorkflowTransactionProbeHandler));
                 options.Discovery.IncludeType(typeof(WorkflowTransactionNoticeProbeHandler));
                 options.ListenToPostgresqlQueue(IncomingQueue).UseDurableInbox();
@@ -60,7 +59,7 @@ public sealed class WorkflowTransactionTests
             await using var scope = root.Services.CreateAsyncScope();
             var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
             var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
-            var documents = scope.ServiceProvider.GetRequiredService<IDocumentStore>();
+            var documents = scope.ServiceProvider.GetRequiredService<DurableRecordStore>();
             var request = new AllocationRequest("tenant", "test-scope", 1, Guid.NewGuid(), "pool", "operation", "{}",
                 DateTimeOffset.UtcNow.AddMinutes(5));
             var noticeType = new Envelope(new WorkflowTransactionNotice(request.InvocationId, Guid.Empty)).MessageType!;

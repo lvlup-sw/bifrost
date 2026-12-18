@@ -5,8 +5,6 @@ using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 
-using Marten;
-
 namespace Bifrost.Durable.Workflow;
 
 internal sealed partial record WorkflowBatchGroup
@@ -16,16 +14,16 @@ internal sealed partial record WorkflowBatchGroup
 
     internal static async Task<WorkflowBatchGroup> LockGroupAsync(WorkflowTransactionContext context, Guid id, CancellationToken token)
     {
-        var partition = await context.Documents.Query<WorkflowBatchGroup>().Where(group => group.Id == id)
-            .Select(group => group.Partition).SingleAsync(token);
+        var partition = await Supervisor.SqlSupervisorAndBatchStore.FindBatchGroupPartitionAsync(context, id, token);
         await LockAsync(context, partition, true, token);
-        return await context.Documents.LoadAsync<WorkflowBatchGroup>(id, token) ??
+        return await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, id, token) ??
             throw new InvalidOperationException("Missing group for this batch.");
     }
 
     internal async Task<WorkflowBatchItem[]> LoadAsync(WorkflowTransactionContext context, CancellationToken token)
     {
-        var items = (await context.Documents.LoadManyAsync<WorkflowBatchItem>(token, Members.ToArray())).ToDictionary(item => item.Id);
+        var items = (await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemsByIdsAsync(context, Members.ToArray(), token))
+            .ToDictionary(item => item.Id);
         if (items.Count != Members.Length || items.Values.Any(item => item.Group != Id || item.Partition != Partition ||
             item.Tenant != Template.Visit.Intent.Run.Tenant || item.Actor != Template.Origin!.Actor))
             throw new InvalidOperationException("Batch membership is inconsistent.");
@@ -88,23 +86,29 @@ internal sealed partial record WorkflowBatchGroup
                 };
             }
 
-            context.Documents.Store(updated);
+            await Supervisor.SqlSupervisorAndBatchStore.StoreBatchItemAsync(context, updated, token);
         }
 
         if (retry.Count > 0)
         {
-            context.Documents.Insert(new WorkflowBatchGroup(retryId, group.Budget, group.Partition, group.Key, group.Policy,
-                VisitFor(group.Template, retryId), retry.ToImmutable(), bytes, now)
-            {
-                Parent = group.Id, CanReplay = group.CanReplay, Open = false, Reason = BatchFlushReason.Retry, CheckAt = now,
-            });
+            await Supervisor.SqlSupervisorAndBatchStore.InsertBatchGroupAsync(
+                context,
+                new WorkflowBatchGroup(retryId, group.Budget, group.Partition, group.Key, group.Policy,
+                    VisitFor(group.Template, retryId), retry.ToImmutable(), bytes, now)
+                {
+                    Parent = group.Id, CanReplay = group.CanReplay, Open = false, Reason = BatchFlushReason.Retry, CheckAt = now,
+                },
+                token);
         }
 
-        context.Documents.Store(group with
-        {
-            Settled = true, HasReview = review,
-            CleanupAt = !review && retry.Count == 0 ? group.RetentionEnd(now) : null,
-        });
+        await Supervisor.SqlSupervisorAndBatchStore.StoreBatchGroupAsync(
+            context,
+            group with
+            {
+                Settled = true, HasReview = review,
+                CleanupAt = !review && retry.Count == 0 ? group.RetentionEnd(now) : null,
+            },
+            token);
         await context.ObserveWriteAsync("batch-settled", token);
     }
 }

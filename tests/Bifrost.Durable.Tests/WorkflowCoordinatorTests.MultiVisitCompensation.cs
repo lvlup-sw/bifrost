@@ -1,8 +1,6 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 
-using Marten;
-
 using Bifrost.Builders;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;

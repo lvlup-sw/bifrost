@@ -1,7 +1,5 @@
 using System.Data;
 
-using Marten;
-using Marten.Services;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -21,7 +19,7 @@ public sealed partial class WorkflowEffectJournal
         ArgumentNullException.ThrowIfNull(run);
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
+        await using var session = documents.LightweightSession(transaction);
         return await this.ReadPublicationAnchorAsync(transaction, session, run, cancellationToken);
     }
 
@@ -153,7 +151,7 @@ public sealed partial class WorkflowEffectJournal
         }, cancellationToken);
     }
 
-    private async Task<WorkflowPublicationAnchor?> ReadPublicationAnchorAsync(NpgsqlTransaction tx, IQuerySession session,
+    private async Task<WorkflowPublicationAnchor?> ReadPublicationAnchorAsync(NpgsqlTransaction tx, DurableRecordSession session,
         WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
         var document = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken);

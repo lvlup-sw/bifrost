@@ -9,6 +9,8 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -19,7 +21,8 @@ internal sealed partial class DurableRemoteJobAdmission
         JobKeyV1 job,
         Guid workId,
         CancellationToken cancellationToken,
-        bool anyVersion = false)
+        bool anyVersion = false,
+        bool includeRetriedHistory = false)
     {
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentNullException.ThrowIfNull(job);
@@ -33,7 +36,8 @@ internal sealed partial class DurableRemoteJobAdmission
             documents.Options.DatabaseSchemaName,
             principal.TenantId,
             workId,
-            cancellationToken);
+            cancellationToken,
+            includeRetriedHistory);
         if (kernelWork is null)
         {
             return null;
@@ -98,6 +102,18 @@ internal sealed partial class DurableRemoteJobAdmission
             kernelWork = kernelWork with { Pool = resolvedPool };
         }
 
+        if (kernelWork.NextStepNode is { } nextStepNode && !kernelWork.ExplicitStepOutcome)
+        {
+            kernelWork = kernelWork with
+            {
+                TerminalOutcome = InferIntermediateStepOutcome(
+                    activations,
+                    kernelWork.RunRow,
+                    kernelWork.StepNode,
+                    nextStepNode),
+            };
+        }
+
         return BuildKernelJobStatus(request.Job, intent, kernelWork);
     }
 
@@ -148,19 +164,60 @@ internal sealed partial class DurableRemoteJobAdmission
         JobKeyV1 job,
         Guid workId,
         long after,
+        int limit,
+        bool includeFinished,
         CancellationToken cancellationToken)
     {
-        var resolved = await this.TryResolveAuthorizedKernelWorkAsync(principal, job, workId, cancellationToken);
+        var resolved = await this.TryResolveAuthorizedKernelWorkAsync(principal, job, workId, cancellationToken, includeRetriedHistory: true);
         if (resolved is not { } found)
         {
             return null;
         }
 
         var allocReceipt = new AllocationReceipt(found.Intent.InvocationId, workId, found.Work.AdmittedAt);
-        var entries = after < 1
-            ? new[] { new AttemptHistoryEntry(1, Math.Max(1, found.Work.Attempt + 1), Kind: 1, found.Work.AdmittedAt, OutcomeRevision: null) }
-            : [];
-        return (Receipt(job, found.Intent, allocReceipt), new AllocationAttemptHistory(allocReceipt, entries, null));
+        int maxConfiguredAttempts = Math.Max(1, found.Intent.AuthoredRetry?.MaxAttempts ?? 1);
+        int rawAttempts = Math.Max(1, found.Work.Attempt + 1);
+        int totalAttempts = maxConfiguredAttempts > 1 ? Math.Min(maxConfiguredAttempts, rawAttempts) : rawAttempts;
+        Dictionary<int, DateTimeOffset>? attemptTimestamps = totalAttempts > 1
+            ? await EmbeddedWorkflowKernelStore.ReadKernelAttemptTimestampsAsync(database, principal.TenantId, workId, cancellationToken)
+            : null;
+        var allEntries = new List<AttemptHistoryEntry>(totalAttempts + 1);
+        for (int attemptNumber = 1; attemptNumber <= totalAttempts; attemptNumber++)
+        {
+            DateTimeOffset recordedAt = attemptTimestamps is not null && attemptTimestamps.TryGetValue(attemptNumber, out var persistedAt)
+                ? persistedAt
+                : attemptNumber == 1
+                    ? found.Work.AdmittedAt
+                    : found.Work.RunRow.UpdatedAt;
+            allEntries.Add(new AttemptHistoryEntry(attemptNumber, attemptNumber, Kind: 1, recordedAt, OutcomeRevision: null));
+        }
+
+        if (includeFinished && (found.Work.TerminalOutcome is not null || found.Work.HandoffAt.HasValue))
+        {
+            DateTimeOffset finishedAt = found.Work.HandoffAt ?? found.Work.StopRecordedAt ?? found.Work.RunRow.UpdatedAt;
+            allEntries.Add(new AttemptHistoryEntry(totalAttempts + 1, totalAttempts, Kind: 3, finishedAt, found.Work.StepRevision));
+        }
+
+        var pageEntries = new List<AttemptHistoryEntry>(Math.Min(limit, allEntries.Count));
+        long? nextAfter = null;
+        for (int i = 0; i < allEntries.Count; i++)
+        {
+            var entry = allEntries[i];
+            if (entry.Sequence <= after)
+            {
+                continue;
+            }
+
+            if (pageEntries.Count == limit)
+            {
+                nextAfter = pageEntries[^1].Sequence;
+                break;
+            }
+
+            pageEntries.Add(entry);
+        }
+
+        return (Receipt(job, found.Intent, allocReceipt), new AllocationAttemptHistory(allocReceipt, pageEntries, nextAfter));
     }
 
     private async ValueTask<JobWorkerLaunchHistoryV1?> TryFindKernelWorkerLaunchHistoryAsync(
@@ -193,7 +250,7 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        if (found.Work.RunRow.StopDecisionId != decisionId ||
+        if ((found.Work.StopDecisionId ?? found.Work.RunRow.StopDecisionId) != decisionId ||
             found.Work.TerminalOutcome is not { } outcome ||
             found.Work.StopRecordedAt is not { } recordedAt)
         {
@@ -233,14 +290,19 @@ internal sealed partial class DurableRemoteJobAdmission
 
         var row = found.Work.RunRow;
         var intent = found.Intent;
-        return await transactions.ExecuteScopedAsync(
+        EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome? appliedContinuation = null;
+        var emissionCtx = EmbeddedWorkflowKernelStore.KernelEmissionContext.Create(transactions);
+        var result = await transactions.ExecuteScopedAsync(
             ExecutionTransaction.Outcome,
             intent.InvocationId,
             null,
             new RecoveryScope(row.Tenant, row.Scope),
             async (context, token) =>
             {
-                var (status, recordedAt, committedRev, savedActor, savedReason) = await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(
+                var stepEmission = EmbeddedWorkflowKernelStore.KernelEmissionContext.Create(
+                    transactions,
+                    tag => context.ObserveWriteAsync(tag, token));
+                var (status, recordedAt, committedRev, savedActor, savedReason, applied) = await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(
                     context.Transaction,
                     documents.Options.DatabaseSchemaName,
                     row.Tenant,
@@ -252,12 +314,19 @@ internal sealed partial class DurableRemoteJobAdmission
                     expectedRevision,
                     principal.ActorId,
                     reason,
-                    token);
+                    intent,
+                    activations,
+                    dispatchRoutes,
+                    transactions.Clock.GetUtcNow(),
+                    token,
+                    stepEmission);
                 if (status != RemoteJobWorkStopStatus.Recorded)
                 {
                     return new RemoteJobWorkStop(status);
                 }
 
+                appliedContinuation = applied;
+                emissionCtx.FlushHandles.AddRange(stepEmission.FlushHandles);
                 await context.ObserveWriteAsync("work-stop", token);
                 var receipt = Receipt(job, intent, new AllocationReceipt(intent.InvocationId, workId, found.Work.AdmittedAt));
                 return new RemoteJobWorkStop(
@@ -274,6 +343,26 @@ internal sealed partial class DurableRemoteJobAdmission
                         savedReason ?? reason));
             },
             cancellationToken);
+
+        if (result.Status == RemoteJobWorkStopStatus.Recorded)
+        {
+            await emissionCtx.FlushAllAsync();
+            if (transactions.EmbeddedKernel is { IsReady: true } kernelService)
+            {
+                kernelService.CancelActiveLease(workId);
+                if (!string.IsNullOrEmpty(found.Work.Pool))
+                {
+                    kernelService.TriggerTimedPoolSweep(found.Work.Pool);
+                }
+            }
+
+            if (appliedContinuation is { } contOutcome)
+            {
+                EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, contOutcome);
+            }
+        }
+
+        return result;
     }
 
     private async ValueTask<RemoteJobEffectFreeRerun> TryRefuseKernelWorkRerunAsync(
@@ -501,6 +590,93 @@ internal sealed partial class DurableRemoteJobAdmission
         }
 
         return true;
+    }
+
+    private static AllocationOutcomeKind InferIntermediateStepOutcome(
+        WorkflowActivationCatalog activations,
+        StoredKernelRunRow row,
+        string stepNode,
+        string nextStepNode)
+    {
+        var activation = activations.Find(row.ActivationId);
+        if (activation is null)
+        {
+            return AllocationOutcomeKind.Succeeded;
+        }
+
+        var runIdentity = new WorkflowRunIdentity(
+            row.Tenant,
+            row.Scope,
+            row.Generation,
+            new VersionedKey(row.WorkflowName, row.WorkflowVersion),
+            row.GraphDigest)
+        {
+            ActivationId = row.ActivationId,
+        };
+        var inputs = row.Origin is { } origin
+            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            : new WorkflowActivationInputs(row.StartedAt, "{}");
+        var plan = DurableActivationExecutionCache.ResolveCurrent(
+            activations,
+            activation,
+            runIdentity,
+            inputs,
+            recordedAt: null,
+            ingressActor: row.Origin?.IngressActor);
+        if (!plan.Table.Nodes.TryGetValue(stepNode, out var dispatchNode))
+        {
+            return AllocationOutcomeKind.Succeeded;
+        }
+
+        bool reachableViaSuccess = CanReachNextDispatch(plan.Table, dispatchNode, EdgeKind.Success, nextStepNode);
+        bool reachableViaFailure = CanReachNextDispatch(plan.Table, dispatchNode, EdgeKind.Failure, nextStepNode);
+        return !reachableViaSuccess && reachableViaFailure
+            ? AllocationOutcomeKind.Failed
+            : AllocationOutcomeKind.Succeeded;
+
+        static bool CanReachNextDispatch(
+            WorkflowTransitionTable table,
+            NodeDefinition dispatchNode,
+            EdgeKind kind,
+            string targetDispatchNode)
+        {
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            var queue = new Queue<string>();
+            foreach (var edge in dispatchNode.Edges)
+            {
+                if (edge is not null &&
+                    edge.Kind == kind &&
+                    edge.Target is { } target &&
+                    visited.Add(target))
+                {
+                    queue.Enqueue(target);
+                }
+            }
+
+            while (queue.TryDequeue(out string? current))
+            {
+                if (string.Equals(current, targetDispatchNode, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                if (!table.Nodes.TryGetValue(current, out var node) ||
+                    node.Kind is NodeKind.Dispatch or NodeKind.End)
+                {
+                    continue;
+                }
+
+                foreach (var edge in node.Edges)
+                {
+                    if (edge?.Target is { } nextTarget && visited.Add(nextTarget))
+                    {
+                        queue.Enqueue(nextTarget);
+                    }
+                }
+            }
+
+            return false;
+        }
     }
 
     private static JobStatusV1 BuildKernelJobStatus(JobKeyV1 job, DispatchIntent intent, ResolvedKernelWork work)

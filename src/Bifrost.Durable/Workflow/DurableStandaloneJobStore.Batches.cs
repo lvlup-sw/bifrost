@@ -10,7 +10,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 
-using Marten;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
@@ -133,16 +132,16 @@ public sealed partial class DurableStandaloneJobStore
             route.Pool, route.Dependency, WorkflowBatchGroup.Digest(operations), route.WorkClass?.ToString(), visit.FairnessKey, projected);
         await WorkflowBatchGroup.LockAsync(context, partition, true, token);
         await WorkflowBatchGroup.LockAsync(context, budget, true, token);
-        var db = context.Documents;
         var now = await DurableCoordinator.DatabaseNowAsync(context, token);
         if (intent.AdmissionDeadline <= now) throw new AdmissionRejected(JobStartFailure.Expired);
-        if (await db.Query<WorkflowBatchItem>().CountAsync(item => item.Budget == budget && item.Pending, token) >= binding.Pending ||
-            await db.Query<WorkflowBatchItem>().CountAsync(item => item.Partition == partition && item.Pending, token) >= binding.PendingPerKey)
+        if (await Supervisor.SqlSupervisorAndBatchStore.CountPendingBatchItemsByBudgetAsync(context, budget, token) >= binding.Pending ||
+            await Supervisor.SqlSupervisorAndBatchStore.CountPendingBatchItemsByPartitionAsync(context, partition, token) >= binding.PendingPerKey)
             throw new AdmissionRejected(JobStartFailure.Full);
-        var open = await db.Query<WorkflowBatchGroup>().SingleOrDefaultAsync(group => group.Partition == partition && group.Open, token);
+        var open = await Supervisor.SqlSupervisorAndBatchStore.FindOpenBatchGroupAsync(context, partition, token);
         if (open is not null && BatchRules.Before(policy, open.Due, now, open.Bytes, payload.Length) is { } before)
         {
-            db.Store(open.Seal(before == BatchFlushReason.Age ? open.TimerReason : before, now));
+            await Supervisor.SqlSupervisorAndBatchStore.StoreBatchGroupAsync(
+                context, open.Seal(before == BatchFlushReason.Age ? open.TimerReason : before, now), token);
             open = null;
         }
 
@@ -169,8 +168,8 @@ public sealed partial class DurableStandaloneJobStore
             if (next <= now) updated = updated.Seal(updated.TimerReason, now);
         }
 
-        db.Store(updated);
-        db.Insert(member);
+        await Supervisor.SqlSupervisorAndBatchStore.StoreBatchGroupAsync(context, updated, token);
+        await Supervisor.SqlSupervisorAndBatchStore.InsertBatchItemAsync(context, member, token);
         if (effect is not null && await effect(context.Transaction, receipt, token) is { } rejected)
             throw new AdmissionRejected(rejected);
         await context.ObserveWriteAsync("batch-buffered", token);
@@ -179,21 +178,19 @@ public sealed partial class DurableStandaloneJobStore
 
     internal async Task<int> FlushBatchesAsync(int limit, CancellationToken token)
     {
-        await using var read = documents.QuerySession();
         await using var clock = database.CreateCommand("SELECT clock_timestamp()");
         var observed = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(token))!);
         var supported = activations.Activations.Select(entry => entry.Manifest.Identity).ToArray();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
-        var query = read.Query<WorkflowBatchGroup>().Where(group => group.CheckAt <= observed &&
-            supported.Contains(group.Template.Visit.Intent.Run.ActivationId!))
-            .OrderBy(group => group.CheckAt).ThenBy(group => group.Id);
+        string serviceSchema = documents.Options.DatabaseSchemaName;
         int issued = 0;
         int skipped = 0;
         int attempted = 0;
         while (attempted < limit)
         {
             var size = limit - attempted;
-            var due = await query.Skip(skipped).Take(size).ToListAsync(token);
+            var due = await Supervisor.SqlSupervisorAndBatchStore.ListDueBatchGroupsAsync(
+                database, serviceSchema, observed, supported, skipped, size, token);
             if (due.Count == 0) break;
             foreach (var candidate in due)
             {
@@ -229,7 +226,7 @@ public sealed partial class DurableStandaloneJobStore
                 new RecoveryScope(intent.Run.Tenant, intent.Run.Scope), async (context, ct) =>
                 {
                     if (!await WorkflowBatchGroup.LockAsync(context, candidate.Partition, false, ct)) return false;
-                    var group = await context.Documents.LoadAsync<WorkflowBatchGroup>(candidate.Id, ct);
+                    var group = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, candidate.Id, ct);
                     var now = await DurableCoordinator.DatabaseNowAsync(context, ct);
                     if (group?.CheckAt is not { } check || check > now) return false;
                     if (group.Open) group = group.Seal(group.TimerReason, now);
@@ -240,12 +237,13 @@ public sealed partial class DurableStandaloneJobStore
                         visit.Route.Pending, visit.Route.Priority, visit.Route.Limits, ct, adoptExisting: false);
                     if (recorded == IntentStatus.PendingOverloaded)
                     {
-                        context.Documents.Store(group with { CheckAt = now.AddMilliseconds(250) });
+                        await Supervisor.SqlSupervisorAndBatchStore.StoreBatchGroupAsync(
+                            context, group with { CheckAt = now.AddMilliseconds(250) }, ct);
                         return false;
                     }
 
                     if (recorded != IntentStatus.Recorded) throw new InvalidOperationException("A batch requires a unique allocator intent.");
-                    context.Documents.Store(group with { CheckAt = null });
+                    await Supervisor.SqlSupervisorAndBatchStore.StoreBatchGroupAsync(context, group with { CheckAt = null }, ct);
                     var wake = new DurableAdmissionMessage(intent.Address);
                     var admission = await dispatcher.AdmitCoreAsync(context, wake, null, ct, visit with { PendingReserved = true },
                         grantNext: visit.Route.Limits.Capacity is not null);

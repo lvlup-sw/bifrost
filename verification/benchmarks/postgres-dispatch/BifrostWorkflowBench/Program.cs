@@ -19,8 +19,6 @@ using Bifrost.Services.Compilation;
 
 using PostgresDispatchBench;
 
-using Wolverine;
-
 namespace BifrostWorkflowBench;
 
 /// <summary>
@@ -97,12 +95,12 @@ internal static class Program
             };
             int capacity = WarmupRuns + runs + 1024;
 
-            using var app = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
+            using var app = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).ConfigureServices(services =>
             {
-                options.Services.AddScoped<IDurableWorkflowStartPolicy, AllowAll>();
-                options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "bench-tenant", ActorId = "bench-producer" });
-                options.Services.AddSingleton<IDurableResultReader>(new NumberReader(digest));
-                options.Services.AddSingleton<IWorkerEffectReconciler>(new NoEffects());
+                services.AddScoped<IDurableWorkflowStartPolicy, AllowAll>();
+                services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "bench-tenant", ActorId = "bench-producer" });
+                services.AddSingleton<IDurableResultReader>(new NumberReader(digest));
+                services.AddSingleton<IWorkerEffectReconciler>(new NoEffects());
                 var limits = new SupervisorLimits
                 {
                     Budget = BenchFlow.PoolKey,
@@ -122,8 +120,8 @@ internal static class Program
                     }));
                 var schemas = new DurableWorkflowSchemas { Documents = "bench_docs", Messages = "bench_messages", Queues = "bench_queues" };
                 var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(PollMs), MaxOwned = Slots, ScanBatch = Slots };
-                options.Services.AddBifrost(graph, BenchJson.Default.Options)
-                    .UsePostgres(options, connection, schemas)
+                services.AddBifrost(graph, BenchJson.Default.Options)
+                    .UsePostgres(connection, schemas)
                     .AddAllRoles<AllowAll>(deployment, routes, limits, polling,
                         KernelOverride is { } enabled ? workflow => workflow.UseWorkflowKernel = enabled : null)
                     .Bind(BenchFlow.Jobs.StepV1, (_, input, _, _) => ValueTask.FromResult(input + 1));
@@ -155,10 +153,10 @@ internal static class Program
                 await WorkflowCensus.VerifyAsync(connection, WarmupRuns + runs, Steps, embedded: !UseWorkflowKernel);
                 if (UseWorkflowKernel)
                 {
-                    long documents = await ScalarAsync(connection, "SELECT count(*) FROM bench_docs.mt_doc_workflowrundocument");
+                    long documents = await ScalarAsync(connection, "SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = 'bench_docs' AND record_kind = 'run'");
                     if (documents != 0)
                     {
-                        throw new InvalidOperationException($"Kernel runs wrote {documents} Marten workflow documents.");
+                        throw new InvalidOperationException($"Kernel runs wrote {documents} fallback workflow run records.");
                     }
                 }
 
@@ -231,9 +229,9 @@ internal static class Program
                   """
                 : $"""
                   /* {HarnessTag} */
-                  SELECT count(*) FILTER (WHERE data->>'TerminalOutcome' IN (@number, @name)), count(*)
-                  FROM bench_docs.mt_doc_workflowrundocument
-                  WHERE data->>'TerminalOutcome' IS NOT NULL
+                  SELECT count(*) FILTER (WHERE payload->>'TerminalOutcome' IN (@number, @name)), count(*)
+                  FROM bifrost_allocation.coordinator_record
+                  WHERE service_schema = 'bench_docs' AND record_kind = 'run' AND payload->>'TerminalOutcome' IS NOT NULL
                   """,
             conn);
         outcomes.Parameters.AddWithValue("revision", Steps + 1);

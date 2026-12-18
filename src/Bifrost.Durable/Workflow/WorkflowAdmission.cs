@@ -44,9 +44,13 @@ public sealed partial class DurableCoordinator
 
     internal void ValidateStartTransaction(NpgsqlTransaction transaction) => transactions.ValidateCallerTransaction(transaction);
 
-    internal ValueTask<WorkflowDeliveryDocument?> ReadDeliveryAsync(RemoteJobPrincipal principal, JobKeyV1 job, string deliveryKey,
-        CancellationToken token) => transactions.ReadDocumentAsync<WorkflowDeliveryDocument>(
-            DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey), token);
+    internal async ValueTask<WorkflowDeliveryDocument?> ReadDeliveryAsync(RemoteJobPrincipal principal, JobKeyV1 job, string deliveryKey,
+        CancellationToken token) =>
+        await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(
+            transactions.DataSource,
+            transactions.DocumentStore.Options.DatabaseSchemaName,
+            DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey),
+            token);
 
     internal async ValueTask<(WorkflowStartReceipt Receipt, JsonElement InitialState)?> ReadDeliveryInitialStateAsync(
         RemoteJobPrincipal principal,
@@ -58,11 +62,12 @@ public sealed partial class DurableCoordinator
         CancellationToken cancellationToken)
     {
         var deliveryId = DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey);
-        await using var session = transaction is not null
-            ? transactions.OpenTransactionDocuments(transaction)
-            : transactions.DocumentStore.QuerySession();
-
-        var saved = await session.LoadAsync<WorkflowDeliveryDocument>(deliveryId, cancellationToken);
+        string serviceSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
+        var saved = transaction is not null
+            ? await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(
+                transaction.Connection!, transaction, serviceSchema, deliveryId, cancellationToken)
+            : await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(
+                transactions.DataSource, serviceSchema, deliveryId, cancellationToken);
         if (saved is not null)
         {
             if (saved.AdmissionVersion != 1 ||
@@ -83,6 +88,9 @@ public sealed partial class DurableCoordinator
                 return (original, savedInitial.Clone());
             }
 
+            await using var session = transaction is not null
+                ? transactions.OpenTransactionDocuments(transaction)
+                : transactions.DocumentStore.QuerySession();
             var prior = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(saved.Run), cancellationToken);
             if (prior is null || prior.Run != saved.Run)
             {
@@ -215,7 +223,8 @@ public sealed partial class DurableCoordinator
         if (audience is StartAudience.Receipt or StartAudience.Typed &&
             !candidateLoaded &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
-            transactions.FastPathEnabled &&
+            transactions.KernelPathEnabled &&
+            (!transactions.RecordHistoryEnabled || transactions.ExplicitKernelEnabled) &&
             grant.Generation == 1)
         {
             int currentMode = grant.Scope is null
@@ -278,24 +287,22 @@ public sealed partial class DurableCoordinator
                         await lockCmd.ExecuteNonQueryAsync(cancellationToken);
                     }
 
-                    await using (var docSession = transactions.OpenTransactionDocuments(fenceTx))
+                    var existingDoc = await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(
+                        fenceConn, fenceTx, transactions.DocumentStore.Options.DatabaseSchemaName, request.Delivery, cancellationToken);
+                    if (existingDoc is not null)
                     {
-                        var existingDoc = await docSession.LoadAsync<WorkflowDeliveryDocument>(request.Delivery, cancellationToken);
-                        if (existingDoc is not null)
+                        kernelService.RecordDocumentScopeMode(key);
+                        if (existingDoc.Run.Scope != scope || existingDoc.Run.Generation != grant.Generation)
                         {
-                            kernelService.RecordDocumentScopeMode(key);
-                            if (existingDoc.Run.Scope != scope || existingDoc.Run.Generation != grant.Generation)
-                            {
-                                return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
-                            }
-
-                            if (audience is StartAudience.Typed)
-                            {
-                                return null;
-                            }
-
-                            skipKernelForExistingDocument = true;
+                            return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
                         }
+
+                        if (audience is StartAudience.Typed)
+                        {
+                            return null;
+                        }
+
+                        skipKernelForExistingDocument = true;
                     }
 
                     if (!skipKernelForExistingDocument)
@@ -396,17 +403,49 @@ public sealed partial class DurableCoordinator
         return this.StageProducerStartAsync(context, authorized, token, allowFastScope);
     }
 
-    internal Task<(WorkflowStartResult Result, CallerTransactionCommit Commit)> StartProducerInCallerTransactionAsync(
+    internal async Task<(WorkflowStartResult Result, CallerTransactionCommit Commit)> StartProducerInCallerTransactionAsync(
         NpgsqlTransaction transaction, RemoteJobPrincipal principal, JobKeyV1 job, VersionedKey key, string stateSchema,
         JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, CancellationToken cancellationToken)
     {
         if (this.PrepareRequest(principal, job, key, stateSchema, state, deliveryKey, grant) is not { } request)
         {
-            return Task.FromResult(((WorkflowStartResult)new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest), CallerTransactionCommit.None));
+            return (new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest), CallerTransactionCommit.None);
+        }
+
+        if (!transactions.RecoveryEnabled &&
+            transactions.EmbeddedKernel is { IsReady: true } kernelService &&
+            transactions.KernelPathEnabled &&
+            (!transactions.RecordHistoryEnabled || transactions.ExplicitKernelEnabled) &&
+            grant.Generation == 1)
+        {
+            Guid runDocId = WorkflowRunDocument.Key(request.Proposed);
+            var kernelCallerResult = await DurableTracing.TraceWorkflowStartAsync(
+                key.Name,
+                key.Version,
+                grant.Generation,
+                request.Delivery,
+                () => this.TryStartProducerOnKernelInCallerTransactionAsync(
+                    kernelService,
+                    transaction,
+                    request.Principal,
+                    request.Job,
+                    request.Proposed.Workflow,
+                    request.StateSchema,
+                    request.State,
+                    request.DeliveryKey,
+                    request.Grant,
+                    request.Delivery,
+                    runDocId,
+                    request.Proposed,
+                    cancellationToken));
+            if (kernelCallerResult is { } stagedOnKernel)
+            {
+                return stagedOnKernel;
+            }
         }
 
         var authorized = new AuthorizedStart.Staged(request);
-        return DurableTracing.TraceWorkflowStartAsync(key.Name, key.Version, grant.Generation, request.Delivery,
+        return await DurableTracing.TraceWorkflowStartAsync(key.Name, key.Version, grant.Generation, request.Delivery,
             () => transactions.ExecuteInCallerTransactionAsync<WorkflowStartResult>(ExecutionTransaction.Request, request.Delivery, transaction,
                 async (context, token) => await this.StageProducerStartAsync(context, authorized, token)
                     ?? new WorkflowStartResult.Rejected(JobStartFailure.Conflict), cancellationToken));
@@ -439,27 +478,26 @@ public sealed partial class DurableCoordinator
         {
             const string fastSavepoint = "bifrost_workflow_fast_start";
             await context.Transaction.SaveAsync(fastSavepoint, token);
-            string docSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
-            string fastSql = !string.IsNullOrEmpty(docSchema)
-                ? $"""
-                    WITH lock_delivery AS (
-                        SELECT pg_advisory_xact_lock(hashtextextended($1, 0))
-                    )
-                    INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
-                    SELECT $2, $3, 1 FROM lock_delivery
-                    WHERE NOT EXISTS (SELECT 1 FROM {docSchema}.mt_doc_workflowdeliverydocument WHERE id = $4)
-                    ON CONFLICT (tenant, scope) DO NOTHING
-                    RETURNING clock_timestamp()
-                    """
-                : FastAcquireNewProducerScopeSql;
+            string docSchema = transactions.DocumentStore.Options.DatabaseSchemaName ?? string.Empty;
+            const string fastSql = """
+                WITH lock_delivery AS (
+                    SELECT pg_advisory_xact_lock(hashtextextended($1, 0))
+                )
+                INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+                SELECT $2, $3, 1 FROM lock_delivery
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM bifrost_server.workflow_delivery_receipt
+                    WHERE service_schema = $4 AND delivery_id = $5
+                )
+                ON CONFLICT (tenant, scope) DO NOTHING
+                RETURNING clock_timestamp()
+                """;
             await using var fastAcquire = new NpgsqlCommand(fastSql, context.Transaction.Connection, context.Transaction);
             fastAcquire.Parameters.AddWithValue($"workflow-delivery-{delivery:N}");
             fastAcquire.Parameters.AddWithValue(principal.TenantId);
             fastAcquire.Parameters.AddWithValue(scope);
-            if (!string.IsNullOrEmpty(docSchema))
-            {
-                fastAcquire.Parameters.AddWithValue(delivery);
-            }
+            fastAcquire.Parameters.AddWithValue(docSchema);
+            fastAcquire.Parameters.AddWithValue(delivery);
 
             if (await fastAcquire.ExecuteScalarAsync(token) is DateTime fastNowUtc)
             {
@@ -493,14 +531,17 @@ public sealed partial class DurableCoordinator
                     context.RefuseOverloadedVisits = false;
                 }
 
-                await context.Transaction.ReleaseAsync(fastSavepoint, token);
                 var fastReceipt = Receipt(run, job.Service, fastFirst?.InvocationId);
-                context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service)
-                {
-                    InitialState = state.Clone(),
-                    AdmissionVersion = 1,
-                    AdmissionReceipt = fastReceipt,
-                });
+                await SqlDeliveryAndEmissionStore.InsertDeliveryAsync(
+                    context,
+                    new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service)
+                    {
+                        InitialState = state.Clone(),
+                        AdmissionVersion = 1,
+                        AdmissionReceipt = fastReceipt,
+                    },
+                    token);
+                await context.Transaction.ReleaseAsync(fastSavepoint, token);
                 return new WorkflowStartResult.Accepted(fastReceipt, false);
             }
 
@@ -514,7 +555,7 @@ public sealed partial class DurableCoordinator
             await deliveryLock.ExecuteNonQueryAsync(token);
         }
 
-        var saved = await context.Documents.LoadAsync<WorkflowDeliveryDocument>(delivery, token);
+        var saved = await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(context, delivery, token);
         if (authorized is AuthorizedStart.Observed observed && !SameCandidate(saved, observed.Candidate))
         {
             return null;
@@ -523,6 +564,27 @@ public sealed partial class DurableCoordinator
         if (saved is not null)
         {
             var prior = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(saved.Run), token);
+            if (prior is null)
+            {
+                var kernelPrior = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+                    transactions.DataSource,
+                    context.Transaction.Connection!,
+                    context.Transaction,
+                    saved.Run.Tenant,
+                    saved.Run.Workflow.Name,
+                    saved.Run.Workflow.Version,
+                    saved.Run.Scope,
+                    token);
+                if (kernelPrior is not null &&
+                    string.Equals(kernelPrior.ServiceSchema, transactions.DocumentStore.Options.DatabaseSchemaName ?? string.Empty, StringComparison.Ordinal))
+                {
+                    prior = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelPrior) with
+                    {
+                        ProducerOrigin = origin,
+                    };
+                }
+            }
+
             bool stateMatches = saved.InitialState is { ValueKind: not JsonValueKind.Undefined } savedInitial
                 ? JsonElement.DeepEquals(savedInitial, state)
                 : prior is not null && await WorkflowActivationStore.MatchesInitialStateAsync(context.Documents, prior, state, token);
@@ -547,7 +609,7 @@ public sealed partial class DurableCoordinator
             transactions.DataSource,
             context.Transaction.Connection!,
             context.Transaction,
-            transactions.DocumentStore.Options.DatabaseSchemaName,
+            transactions.DocumentStore.Options.DatabaseSchemaName ?? string.Empty,
             principal.TenantId,
             key.Name,
             key.Version,
@@ -581,7 +643,7 @@ public sealed partial class DurableCoordinator
                 principal.TenantId,
                 scope,
                 grant.Generation,
-                transactions.DocumentStore.Options.DatabaseSchemaName,
+                transactions.DocumentStore.Options.DatabaseSchemaName ?? string.Empty,
                 token);
         }
 
@@ -609,12 +671,15 @@ public sealed partial class DurableCoordinator
 
         await context.Transaction.ReleaseAsync(savepoint, token);
         var receipt = Receipt(run, job.Service, first?.InvocationId);
-        context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service)
-        {
-            InitialState = state.Clone(),
-            AdmissionVersion = 1,
-            AdmissionReceipt = receipt,
-        });
+        await SqlDeliveryAndEmissionStore.InsertDeliveryAsync(
+            context,
+            new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service)
+            {
+                InitialState = state.Clone(),
+                AdmissionVersion = 1,
+                AdmissionReceipt = receipt,
+            },
+            token);
         transactions.EmbeddedKernel?.RecordDocumentScopeMode(key);
         return new WorkflowStartResult.Accepted(receipt, false);
     }

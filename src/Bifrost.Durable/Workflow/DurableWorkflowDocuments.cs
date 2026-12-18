@@ -5,8 +5,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-using Marten;
-
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution.Continuation;
@@ -308,64 +306,16 @@ public sealed record WorkflowReconciliationDocument(
         string.Create(CultureInfo.InvariantCulture, $"{invocation:N}:{revision}");
 }
 
-/// <summary>Registers the documents that share the workflow transaction boundary.</summary>
-public static class DurableWorkflowDocuments
+internal static class DurableWorkflowDocuments
 {
-    /// <summary>Adds the run, visit, result and reconciliation document mappings.</summary>
-    public static void Configure(StoreOptions options)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        options.Schema.For<WorkflowRunDocument>();
-        options.Schema.For<WorkflowPartitionOwner>();
-        options.Schema.For<WorkflowActivationDocument>();
-        options.Schema.For<WorkflowRunSeedDocument>();
-        options.Schema.For<WorkflowHistoryDocument>().UniqueIndex(Marten.Schema.UniqueIndexType.Computed, row => row.RunId, row => row.Entry.Sequence);
-        options.Schema.For<WorkflowDeliveryDocument>();
-        options.Schema.For<WorkflowVisitDocument>();
-        options.Schema.For<WorkflowResultDocument>();
-        options.Schema.For<WorkflowInferenceEvidenceDocument>();
-        options.Schema.For<WorkflowReconciliationDocument>();
-        options.Schema.For<WorkflowForkDocument>();
-        options.Schema.For<WorkflowChildCallDocument>();
-        options.Schema.For<WorkflowChildTerminalDocument>();
-        options.Schema.For<WorkflowChildWait>().Index(wait => wait.ParentId);
-        options.Schema.For<WorkflowChildConsumption>();
-        options.Schema.For<WorkflowChildSequence>();
-        options.Schema.For<WorkflowApprovalDocument>();
-        options.Schema.For<WorkflowSleepDocument>();
-        options.Schema.For<WorkflowSignalCursorDocument>();
-        options.Schema.For<WorkflowBufferedSignalDocument>();
-        options.Schema.For<WorkflowSignalMailboxDocument>();
-        options.Schema.For<WorkflowEmissionReceipt>();
-        options.Schema.For<WorkflowCompensationDocument>();
-        options.Schema.For<WorkflowCompensationDecisionDocument>();
-        options.Schema.For<WorkflowSupervisorLaunch>().Index(launch => launch.WorkId);
-        options.Schema.For<WorkflowSupervisorBudget>();
-        options.Schema.For<WorkflowDependencyBucket>();
-        options.Schema.For<WorkflowBatchItem>()
-            .Index([member => member.Budget, member => member.Pending])
-            .Index([member => member.Partition, member => member.Pending])
-            .Index(member => member.Group);
-        options.Schema.For<WorkflowBatchGroup>()
-            .Index([group => group.Partition, group => group.Open])
-            .Index(group => group.CheckAt)
-            .Index(group => group.CleanupAt);
-        options.Schema.For<WorkflowOperation>()
-            .Index([operation => operation.Resource, operation => operation.Holding])
-            .Index(operation => operation.LaunchId)
-            .Index(operation => operation.WorkId);
-        options.Schema.For<WorkflowDependencyTransition>().Index([entry => entry.WorkId, entry => entry.Revision]);
-        options.Schema.For<InProcessLaunchOutputDocument>().Index(document => document.ExpiresAt);
-    }
-
     internal static async Task OpenCaseAsync(
         WorkflowTransactionContext context, DispatchAddress address, long revision, string reason,
         DateTimeOffset openedAt, CancellationToken cancellationToken)
     {
         string id = WorkflowReconciliationDocument.Key(address.InvocationId, revision);
-        if (await context.Documents.LoadAsync<WorkflowReconciliationDocument>(id, cancellationToken) is null)
+        var document = new WorkflowReconciliationDocument(id, address, revision, reason, openedAt);
+        if (await SqlSupervisorAndBatchStore.InsertReconciliationCaseIfAbsentAsync(context, document, cancellationToken))
         {
-            context.Documents.Insert(new WorkflowReconciliationDocument(id, address, revision, reason, openedAt));
             await context.ObserveWriteAsync("reconciliation", cancellationToken);
         }
     }

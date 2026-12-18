@@ -22,11 +22,8 @@ public sealed partial class WorkflowCoordinatorTests
             configureRoute: route => route with { Dependency = dependency, DependencyQuota = declared });
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         await Assert.That(await fixture.Services.GetBifrostDependencyQuotaAsync(dependency)).IsNull();
-        await using (var session = fixture.Documents.LightweightSession())
-        {
-            session.Store(new WorkflowDependencyBucket(dependency, stored, stored.Burst, DateTimeOffset.UtcNow));
-            await session.SaveChangesAsync();
-        }
+        await SqlSupervisorAndBatchStore.StoreDependencyBucketAsync(
+            fixture.Documents, new WorkflowDependencyBucket(dependency, stored, stored.Burst, DateTimeOffset.UtcNow));
 
         await Assert.That(await fixture.Services.GetBifrostDependencyQuotaAsync(dependency)).IsEqualTo(stored);
         var startup = fixture.Services.GetServices<IHostedService>().OfType<IHostedLifecycleService>()
@@ -38,9 +35,8 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.Services.ChangeBifrostDependencyQuotaAsync(dependency, declared);
 
         await Assert.That(await fixture.Services.GetBifrostDependencyQuotaAsync(dependency)).IsEqualTo(declared);
-        await using (var session = fixture.Documents.QuerySession())
         {
-            var bucket = (await session.LoadAsync<WorkflowDependencyBucket>(dependency))!;
+            var bucket = (await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(fixture.Documents, dependency))!;
             await Assert.That(bucket.PreviousQuota).IsEqualTo(stored);
             await Assert.That(bucket.AdjustedAt).IsNotNull();
             await Assert.That(bucket.Tokens).IsLessThanOrEqualTo(declared.Burst);

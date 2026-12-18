@@ -62,6 +62,7 @@ PROJECTS=(
   tests/Bifrost.Transport.Tests/Bifrost.Transport.Tests.csproj
   tests/Bifrost.Durable.Tests/Bifrost.Durable.Tests.csproj
   tests/Bifrost.Durable.Redis.Tests/Bifrost.Durable.Redis.Tests.csproj
+  tests/Bifrost.Durable.Wolverine.Tests/Bifrost.Durable.Wolverine.Tests.csproj
   tests/Bifrost.EnumJson.SourceGeneration.Tests/Bifrost.EnumJson.SourceGeneration.Tests.csproj
   tests/Bifrost.Generators.Tests/Bifrost.Generators.Tests.csproj
   tests/Bifrost.Inspector.Tests/Bifrost.Inspector.Tests.csproj
@@ -224,7 +225,7 @@ project_index() {
 # - core: the remaining larger suites.
 # Every roster project must be in exactly one lane; run_tests checks that.
 SOLO=(Bifrost.Concurrency.Tests Bifrost.Transport.Tests)
-LANE_DURABLE=(Bifrost.Durable.Tests Bifrost.Quartz.Tests Bifrost.Templates.Tests)
+LANE_DURABLE=(Bifrost.Durable.Tests Bifrost.Durable.Wolverine.Tests Bifrost.Quartz.Tests Bifrost.Templates.Tests)
 LANE_ROSLYN=(Bifrost.Generators.Tests)
 LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Npgsql.Tests Bifrost.Agents.AgentFramework.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
   Bifrost.Architecture.Tests Bifrost.Caching.Fusion.Tests Bifrost.Durable.Redis.Tests Bifrost.EnumJson.SourceGeneration.Tests

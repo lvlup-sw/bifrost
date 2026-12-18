@@ -15,5 +15,6 @@
     <PackageReference Include="BenchmarkDotNet" />
     <PackageReference Include="NSubstitute" />
     <ProjectReference Include="..\..\..\..\src\Bifrost.Durable\Bifrost.Durable.csproj" />
+    <ProjectReference Include="..\..\..\..\src\Bifrost.Durable.Wolverine\Bifrost.Durable.Wolverine.csproj" />
   </ItemGroup>
 </Project>

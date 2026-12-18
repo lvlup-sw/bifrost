@@ -1,6 +1,4 @@
 using System.Text.Json;
-using Marten;
-using Marten.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -90,6 +88,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         return (true, false);
     }
 
+    // A scheduled start that the PostgreSQL kernel admitted has no coordinator record, so the kernel run is read next.
     private async Task<bool> IsTerminalAsync(NpgsqlTransaction tx, WorkflowOccurrence owner, bool workflow, CancellationToken token)
     {
         if (!workflow)
@@ -106,11 +105,20 @@ public sealed partial class PostgresWorkflowScheduleJournal
         }
 
         await using var services = this.Scopes.CreateAsyncScope();
-        var documents = services.ServiceProvider.GetRequiredService<IDocumentStore>();
-        await using var session = documents.LightweightSession(SessionOptions.ForTransaction(tx, shouldAutoCommit: false));
-        var key = WorkflowRunDocument.Key(new(owner.Scope.Tenant, $"schedule-{owner.Scope.Key}-{owner.Id}", 1, owner.Job, owner.GraphDigest));
-        var run = await session.LoadAsync<WorkflowRunDocument>(key, token);
-        return run?.TerminalOutcome is not null;
+        var documents = services.ServiceProvider.GetRequiredService<DurableRecordStore>();
+        await using var session = documents.LightweightSession(tx);
+        var identity = new Bifrost.Execution.Continuation.WorkflowRunIdentity(
+            owner.Scope.Tenant, $"schedule-{owner.Scope.Key}-{owner.Id}", 1, owner.Job, owner.GraphDigest);
+        if (await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(identity), token) is { } run)
+        {
+            return run.TerminalOutcome is not null;
+        }
+
+        var kernel = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+            this.dataSource, tx.Connection!, tx, identity.Tenant, identity.Workflow.Name, identity.Workflow.Version, identity.Scope, token);
+        return kernel is not null &&
+            string.Equals(kernel.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal) &&
+            EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernel).TerminalOutcome is not null;
     }
 
     // Poll between ticks too. An interval may be hours longer than the run. Rotate the

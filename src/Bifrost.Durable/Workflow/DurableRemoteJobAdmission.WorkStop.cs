@@ -1,7 +1,5 @@
 using System.Text;
 
-using Marten;
-
 using Bifrost.Contracts;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -121,8 +119,8 @@ internal sealed partial class DurableRemoteJobAdmission
             return new(RemoteJobWorkStopStatus.Conflict);
         }
 
-        bool launched = await context.Documents.Query<WorkflowSupervisorLaunch>()
-            .AnyAsync(launch => launch.WorkId == workId, cancellationToken);
+        bool launched = await Supervisor.SqlSupervisorAndBatchStore.HasAnyLaunchForWorkAsync(
+            context, workId, cancellationToken);
         var stopped = await allocator.RequestStopAsync(tx, address.Tenant, workId, decisionId, principal.ActorId, reason, cancellationToken,
             neverLaunched: !launched);
         if (stopped is not { Status: OutcomeStatus.Applied, Receipt: { } stopReceipt })

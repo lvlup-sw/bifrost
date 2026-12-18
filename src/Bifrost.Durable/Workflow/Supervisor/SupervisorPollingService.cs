@@ -177,7 +177,9 @@ internal sealed partial class SupervisorPollingService(
                 graphs,
                 provider.GetService<IsolatedWorkerLaunchers>(),
                 provider.GetService<RecoveryRuntimeSession>() is not null,
-                provider.GetService<Bifrost.Execution.Continuation.WorkflowActivationCatalog>())
+                provider.GetService<Bifrost.Execution.Continuation.WorkflowActivationCatalog>(),
+                DurableDispatchRoutes.HasCustomWorkerEffectReconcilerInScope(provider),
+                DurableDispatchRoutes.IsKernelTimedRetriesEnabled(provider))
             : routes.PoolsFor(graphs);
         var supervisor = provider.GetRequiredService<AttemptSupervisor>();
         await supervisor.SweepRetiredAsync(policy.ScanBatch, cancellationToken);
