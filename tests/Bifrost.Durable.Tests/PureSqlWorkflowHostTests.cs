@@ -38,6 +38,7 @@ public sealed partial class WorkflowCoordinatorTests
             [.. service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, prefix, new() { Pool = 2, PerTenant = 1 }))]);
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(45)));
         var ct = timeout.Token;
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         string actor = "author";
@@ -58,7 +59,7 @@ public sealed partial class WorkflowCoordinatorTests
                     services.AddSingleton<IDurableResultReader>((FixtureBindings)deployment.Bindings);
                     services.AddSingleton<IWorkerEffectReconciler>(new SupervisorRunner());
                     services.AddBifrost(service, FixtureFairnessJson.Default.Options)
-                        .UsePostgres(Environment.GetEnvironmentVariable(ConnectionVariable)!, schemas)
+                        .UsePostgres(database.ConnectionString, schemas)
                         .AddAllRoles<RunGrants>(
                             deployment,
                             routes,
@@ -151,7 +152,6 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             release.TrySetResult();
-            await DropCarrierSchemasAsync(prefix);
         }
     }
 
