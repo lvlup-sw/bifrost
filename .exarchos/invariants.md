@@ -34,8 +34,9 @@ invariants:
       Bifrost.Durable (DurableCoordinator over LevelUp.Bifrost.Schema tables,
       the versioned PostgreSQL workflow kernel, DurableRecordStore, and
       PostgresDurableMessageTransport). Marten is not referenced anywhere under
-      src/, Wolverine is isolated exclusively to the opt-in
-      Bifrost.Durable.Wolverine adapter package, no class derives from
+      src/, Wolverine is isolated to the opt-in adapter packages
+      Bifrost.Durable.Wolverine and Bifrost.Durable.RabbitMQ, which no other
+      product project references, no class derives from
       Wolverine's Saga, and no durable workflow state lives outside
       Bifrost.Durable's transactional PostgreSQL storage.
     references:
@@ -45,6 +46,7 @@ invariants:
       - src/Bifrost.Durable/Workflow/DurableCoordinator.cs
       - src/Bifrost.Durable/Workflow/Kernel/WorkflowKernel.cs
       - src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj
+      - src/Bifrost.Durable.RabbitMQ/Bifrost.Durable.RabbitMQ.csproj
     severity:
       default: blocking
     enforcement:
@@ -54,8 +56,10 @@ invariants:
         Bifrost.Durable's PostgreSQL tables, bypass DurableCoordinator on an
         embedded workflow path, declare a class deriving from Wolverine's Saga
         or an ad-hoc *SagaStore, add a Marten PackageReference anywhere under
-        src/, or add a Wolverine PackageReference to any src/ project other than
-        src/Bifrost.Durable.Wolverine? Cite the offending file + line.
+        src/, add a Wolverine PackageReference to any src/ project other than
+        the adapters src/Bifrost.Durable.Wolverine and
+        src/Bifrost.Durable.RabbitMQ, or make a product project reference one
+        of those adapters? Cite the offending file + line.
 
   - id: U-2
     dimension: ontology-self-containment
