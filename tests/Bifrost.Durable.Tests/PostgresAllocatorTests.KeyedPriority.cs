@@ -163,6 +163,8 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That(actualShards).IsEqualTo(2);
         }
 
+        await SkewPendingAcrossOuterStripesAsync(connection, pool);
+
         var shard0Leases = new List<(string Tenant, Guid WorkId, Guid LeaseId)>();
         var shard1Leases = new List<(string Tenant, Guid WorkId, Guid LeaseId)>();
 
