@@ -171,6 +171,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         return TryDequeueVerificationScan(out element, out priority);
     }
 
+    /// <summary>Sample two published tops and try the better stripe before falling back to verification.</summary>
+    /// <remarks>
+    /// Keep packed sample selection in the loop. The high halves hold priorities only when
+    /// both status fields are clear. A negative index skips two observed empty stripes.
+    /// An unknown top can still have a live root, so it never causes a pair to be skipped.
+    /// </remarks>
     public bool TryDequeue([MaybeNullWhen(false)] out TElement element, [MaybeNullWhen(false)] out TPriority priority)
     {
         if (_localityBias)
@@ -207,7 +213,36 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
                 ref ulong first = ref Unsafe.Add(ref arenaBase, i << TopSlotArena.StrideShift);
                 ref ulong second = ref Unsafe.Add(ref arenaBase, j << TopSlotArena.StrideShift);
-                int chosenIndex = SelectSample(ref first, ref second, i, j);
+                int chosenIndex;
+                if (TopSlot<TPriority>.UsesPacked32)
+                {
+                    ulong a = TopSlot<TPriority>.ReadPackedSample(ref first);
+                    ulong b = TopSlot<TPriority>.ReadPackedSample(ref second);
+                    if (((a | b) & TopSlotArena.TopStatusMask) == 0)
+                    {
+                        if (typeof(TPriority) == typeof(int) && _comparer is null)
+                        {
+                            chosenIndex = unchecked((int)(a >> 32)) <= unchecked((int)(b >> 32)) ? i : j;
+                        }
+                        else
+                        {
+                            chosenIndex = CompareEffective(TopSlot<TPriority>.DecodePacked(a), TopSlot<TPriority>.DecodePacked(b)) <= 0 ? i : j;
+                        }
+                    }
+                    else
+                    {
+                        chosenIndex = (b & TopSlotArena.TopStatusMask) == 0 ? j
+                            : (a & b & TopSlotArena.TopEmptyBit) != 0 ? -1 : i;
+                    }
+                }
+                else
+                {
+                    bool iFinite = TopSlot<TPriority>.TryReadInline(ref first, out TPriority topI, out bool emptyI) && !emptyI;
+                    bool jFinite = TopSlot<TPriority>.TryReadInline(ref second, out TPriority topJ, out bool emptyJ) && !emptyJ;
+                    chosenIndex = iFinite && jFinite ? (CompareEffective(topI, topJ) <= 0 ? i : j)
+                        : jFinite ? j : emptyI && emptyJ ? -1 : i;
+                }
+
                 if (chosenIndex >= 0 && TryPopStripe(queues[chosenIndex], out element, out priority) == SubQueuePopStatus.Success)
                 {
                     return true;
@@ -281,45 +316,6 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
 
         return TryDequeueSlow(i, out element, out priority);
-    }
-
-    /// <summary>
-    /// Choose the better finite top, preferring the first on ties. Only two observed empty
-    /// tops skip the lock. An unknown top may still have a live root under the lock.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int SelectSample(ref ulong first, ref ulong second, int i, int j)
-    {
-        if (TopSlot<TPriority>.UsesPacked32)
-        {
-            ulong a = TopSlot<TPriority>.ReadPackedSample(ref first);
-            ulong b = TopSlot<TPriority>.ReadPackedSample(ref second);
-            if (((a | b) & TopSlotArena.TopStatusMask) == 0)
-            {
-                if (typeof(TPriority) == typeof(int) && _comparer is null)
-                {
-                    return unchecked((int)(a >> 32)) <= unchecked((int)(b >> 32)) ? i : j;
-                }
-
-                return CompareEffective(TopSlot<TPriority>.DecodePacked(a), TopSlot<TPriority>.DecodePacked(b)) <= 0 ? i : j;
-            }
-
-            if ((a & b & TopSlotArena.TopEmptyBit) != 0)
-            {
-                return -1;
-            }
-
-            return (b & TopSlotArena.TopStatusMask) == 0 ? j : i;
-        }
-
-        bool iFinite = TopSlot<TPriority>.TryReadInline(ref first, out TPriority topI, out bool emptyI) && !emptyI;
-        bool jFinite = TopSlot<TPriority>.TryReadInline(ref second, out TPriority topJ, out bool emptyJ) && !emptyJ;
-        if (iFinite && jFinite)
-        {
-            return CompareEffective(topI, topJ) <= 0 ? i : j;
-        }
-
-        return jFinite ? j : emptyI && emptyJ ? -1 : i;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
