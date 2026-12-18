@@ -88,6 +88,8 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         this.KeepAfterHandling = keepAfterHandling ?? TimeSpan.FromMinutes(5);
     }
 
+    internal bool IsRunning => this.workerLoop is { IsCompleted: false };
+
     /// <inheritdoc />
     public TimeSpan KeepAfterHandling { get; }
 
