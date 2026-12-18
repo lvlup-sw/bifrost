@@ -74,6 +74,8 @@ public static class ExtractedTerminalEventHandler
 
 public sealed class WolverineDurableMessagingTests
 {
+    public sealed record BufferedProbe;
+
     private const string ConnectionVariable = "BIFROST_ALLOCATION_TEST_CONN";
     private const string IntSchema = "test.int.v1";
     private const string TerminalEventSchema = "test.extracted-terminal.v1";
@@ -145,6 +147,22 @@ public sealed class WolverineDurableMessagingTests
                 var loadedResult = await query.LoadAsync<WorkflowResultDocument>(resultDoc.Id);
                 await Assert.That(loadedResult).IsNotNull();
                 await Assert.That(loadedResult!.ReadValue().GetInt32()).IsEqualTo(84);
+            }
+
+            await using (var duplicate = store.LightweightSession())
+            {
+                duplicate.Insert(visitDoc);
+                duplicate.Delete<WorkflowVisitDocument>(visitDoc.Id);
+                var error = await Assert.ThrowsAsync<PostgresException>(() => duplicate.SaveChangesAsync());
+                await Assert.That(error?.SqlState).IsEqualTo(PostgresErrorCodes.UniqueViolation);
+            }
+
+            await using (var replace = store.LightweightSession())
+            {
+                await Assert.That(await replace.LoadAsync<WorkflowVisitDocument>(visitDoc.Id)).IsNotNull();
+                replace.Delete<WorkflowVisitDocument>(visitDoc.Id);
+                replace.Insert(visitDoc);
+                await replace.SaveChangesAsync();
             }
 
             var dispatched = new ConcurrentQueue<string>();
@@ -265,6 +283,7 @@ public sealed class WolverineDurableMessagingTests
                 .UseWolverine(opts =>
                 {
                     opts.Durability.Mode = DurabilityMode.Solo;
+                    opts.Durability.MessageIdentity = MessageIdentity.IdAndDestination;
                     opts.UseSystemTextJsonForSerialization(stj =>
                     {
                         stj.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
@@ -311,6 +330,7 @@ public sealed class WolverineDurableMessagingTests
                     opts.UseBifrostStepExecution();
                     opts.AddBifrostWolverineMessaging();
 
+                    opts.PublishMessage<BufferedProbe>().ToLocalQueue("buffered-probe");
                     opts.PublishMessage<ExtractedTerminalEvent>().ToPostgresqlQueue("extracted_events").UseDurableOutbox();
                     opts.Discovery.IncludeType(typeof(ExtractedTerminalEventHandler));
                     opts.ListenToPostgresqlQueue("extracted_events").UseDurableInbox();
@@ -345,6 +365,49 @@ public sealed class WolverineDurableMessagingTests
             await Assert.That(received.FinalValue).IsEqualTo(42);
             await Assert.That(received.End).IsEqualTo("done");
             await Assert.That(collector.FirstEnvelope).IsNotNull();
+
+            var inbox = host.Services.GetRequiredService<IDurableInboxTransaction>();
+            var portable = new DurableMessageEnvelope(
+                received.EmissionId, new Uri("postgresql://bifrost/test"), ReadOnlyMemory<byte>.Empty, PersistedInInbox: true);
+            await Assert.That(inbox.IsValidIncoming(portable)).IsFalse();
+
+            await using (var conn = new NpgsqlConnection(connStr))
+            {
+                await conn.OpenAsync();
+                await using var tx = await conn.BeginTransactionAsync();
+                var original = collector.FirstEnvelope!;
+                await using var duplicate = new NpgsqlCommand(
+                    $"""
+                    UPDATE "{schemas.Messages}".wolverine_incoming_envelopes
+                    SET received_at = 'local://other-listener' WHERE id = $1
+                    """,
+                    conn,
+                    tx);
+                duplicate.Parameters.AddWithValue(original.Id);
+                await Assert.That(await duplicate.ExecuteNonQueryAsync()).IsEqualTo(1);
+                duplicate.CommandText = $"""
+                    INSERT INTO "{schemas.Messages}".wolverine_incoming_envelopes
+                    SELECT (jsonb_populate_record(i, jsonb_build_object('received_at', $2::text, 'status', 'Incoming'))).*
+                    FROM "{schemas.Messages}".wolverine_incoming_envelopes i WHERE id = $1
+                    """;
+                duplicate.Parameters.AddWithValue(original.Destination!.ToString());
+                await Assert.That(await duplicate.ExecuteNonQueryAsync()).IsEqualTo(1);
+                var delivery = new DurableMessageEnvelope(original.Id, original.Destination, NativeEnvelope: original);
+                await inbox.MarkHandledAsync(conn, tx, delivery, DateTimeOffset.UtcNow.AddMinutes(5));
+                await Assert.ThrowsAsync<DuplicateDurableMessageException>(() =>
+                    inbox.MarkHandledAsync(conn, tx, delivery, DateTimeOffset.UtcNow.AddMinutes(5)));
+
+                var outbox = host.Services.GetRequiredService<IDurableTransactionOutbox>();
+                using var cancelled = new CancellationTokenSource();
+                await cancelled.CancelAsync();
+                await Assert.ThrowsAsync<OperationCanceledException>(() => outbox.EnlistAsync(tx, cancelled.Token).AsTask());
+                var session = await outbox.EnlistAsync(tx);
+                await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                    session.SendAsync(received, cancellationToken: cancelled.Token).AsTask());
+                await Assert.ThrowsAsync<OperationCanceledException>(() => session.FlushOutgoingMessagesAsync(cancelled.Token));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => session.SendAsync(new BufferedProbe()).AsTask());
+                await tx.RollbackAsync();
+            }
 
             await using (var dupScope = host.Services.CreateAsyncScope())
             {

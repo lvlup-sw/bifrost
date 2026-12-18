@@ -548,9 +548,9 @@ public sealed class DurableDispatchRoutes
     internal string[] PoolsFor(IReadOnlySet<string> graphs) => this.routes.Values
         .Where(route => graphs.Contains(route.GraphDigest)).Select(route => route.Pool).Distinct(StringComparer.Ordinal).ToArray();
 
-    internal static bool HasCustomWorkerEffectReconciler(IServiceProvider services)
+    internal static async ValueTask<bool> HasCustomWorkerEffectReconcilerAsync(IServiceProvider services)
     {
-        using var scope = services.CreateScope();
+        await using var scope = services.CreateAsyncScope();
         return HasCustomWorkerEffectReconcilerInScope(scope.ServiceProvider);
     }
 
