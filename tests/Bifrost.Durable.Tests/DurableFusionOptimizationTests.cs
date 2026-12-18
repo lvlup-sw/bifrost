@@ -2083,6 +2083,31 @@ public sealed class DurableFusionOptimizationTests
                 return new([], [], "INSERT 0 1");
             }
 
+            if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
+            {
+                if (execute && args.Length >= 9 && args[1] is { Length: 16 } invBytes)
+                {
+                    string tenant = args[0] is { } tb ? Encoding.UTF8.GetString(tb) : TenantId;
+                    Guid inv = new Guid(invBytes, bigEndian: true);
+                    string scope = args[2] is { } sb ? Encoding.UTF8.GetString(sb) : "scope";
+                    long gen = args[3] is { Length: 8 } gb ? BinaryPrimitives.ReadInt64BigEndian(gb) : 1L;
+                    if (gen != 1L) return new([OidInt8], [[EncodeInt8(1L)]], "SELECT 1");
+                    DateTimeOffset? dl = null;
+                    if (args[8] is { Length: 8 } dlBytes)
+                    {
+                        long micros = BinaryPrimitives.ReadInt64BigEndian(dlBytes);
+                        dl = new DateTimeOffset((micros * TimeSpan.TicksPerMicrosecond) + PgEpochTicks, TimeSpan.Zero);
+                    }
+
+                    this.intents[inv] = new IntentRecord(tenant, scope, gen, inv)
+                    {
+                        DeadlineUtc = dl,
+                    };
+                }
+
+                return execute ? new([OidInt8], [[EncodeInt8(0L)]], "SELECT 1") : new([OidInt8], [], "SELECT 0");
+            }
+
             if (sql.Contains("SELECT generation FROM bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 int[] oids = [OidInt8];
@@ -2111,30 +2136,6 @@ public sealed class DurableFusionOptimizationTests
                         row?.WorkId is { } w ? EncodeUuid(w) : null,
                     ]],
                     "SELECT 1");
-            }
-
-            if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
-            {
-                if (execute && args.Length >= 9 && args[1] is { Length: 16 } invBytes)
-                {
-                    string tenant = args[0] is { } tb ? Encoding.UTF8.GetString(tb) : TenantId;
-                    Guid inv = new Guid(invBytes, bigEndian: true);
-                    string scope = args[2] is { } sb ? Encoding.UTF8.GetString(sb) : "scope";
-                    long gen = args[3] is { Length: 8 } gb ? BinaryPrimitives.ReadInt64BigEndian(gb) : 1L;
-                    DateTimeOffset? dl = null;
-                    if (args[8] is { Length: 8 } dlBytes)
-                    {
-                        long micros = BinaryPrimitives.ReadInt64BigEndian(dlBytes);
-                        dl = new DateTimeOffset((micros * TimeSpan.TicksPerMicrosecond) + PgEpochTicks, TimeSpan.Zero);
-                    }
-
-                    this.intents[inv] = new IntentRecord(tenant, scope, gen, inv)
-                    {
-                        DeadlineUtc = dl,
-                    };
-                }
-
-                return new([], [], "INSERT 0 1");
             }
 
             if (sql.Contains("SELECT workflow_capacity = $2", StringComparison.Ordinal))

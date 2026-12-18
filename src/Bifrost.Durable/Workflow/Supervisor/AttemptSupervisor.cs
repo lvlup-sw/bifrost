@@ -13,6 +13,7 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 /// <summary>Owns provider calls, launch reconciliation, heartbeat and fenced outcome publication.</summary>
 public sealed class AttemptSupervisor
 {
+    private readonly Hosting.DurableWorkerDrain? drain;
     private readonly SupervisorStore store;
 
     internal SupervisorStore Operations => this.store;
@@ -51,6 +52,7 @@ public sealed class AttemptSupervisor
         ArgumentNullException.ThrowIfNull(allocator);
         ArgumentNullException.ThrowIfNull(limits);
         limits.Validated();
+        this.drain = transactions.Drain;
         this.launcherTimeout = limits.EffectiveLauncherCallTimeout;
         this.verificationTimeout = limits.EffectiveVerificationTimeout;
         if (limits.TenantProviderPermits is { } tenantPermits)
@@ -135,6 +137,7 @@ public sealed class AttemptSupervisor
     {
         ValidateClaim(claim);
         ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
+        if (this.drain is { IsAccepting: false }) return Task.FromResult(false);
         return this.store.HasAuthorityAsync(claim, launchId, starting: true, cancellationToken);
     }
 
@@ -272,6 +275,7 @@ public sealed class AttemptSupervisor
                 return new(SupervisorDisposition.Waiting, launch.Id);
             }
 
+            if (this.drain is { IsAccepting: false }) return new(SupervisorDisposition.Waiting, launch.Id);
             seen = await this.CallLauncherAsync(launch, LauncherCall.Start, DurableTracing.Launch,
                 (guarded, ct) => guarded.StartAsync(Handed(launch, fresh), claim, ct),
                 observed => observed.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown or IsolatedWorkerState.Deferred),
@@ -319,9 +323,10 @@ public sealed class AttemptSupervisor
             case IsolatedWorkerState.Succeeded:
                 return await this.CompleteAsync(claim, launch, seen, cancellationToken);
             case IsolatedWorkerState.Failed:
-                if (seen.IsFinalFailure && launch.FinalFailureReason is null)
+                if ((seen.IsFinalFailure && launch.FinalFailureReason is null) ||
+                    (seen.Failure is not null && launch.Failure is null))
                 {
-                    if (await this.store.MarkFinalFailureAsync(claim, launch.Id, seen.FailureReason, cancellationToken) is not { } marked)
+                    if (await this.store.MarkFailureAsync(claim, launch.Id, seen, cancellationToken) is not { } marked)
                     {
                         return new(SupervisorDisposition.LeaseLost, launch.Id);
                     }

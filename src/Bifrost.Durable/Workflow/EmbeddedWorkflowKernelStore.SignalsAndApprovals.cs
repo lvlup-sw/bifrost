@@ -866,6 +866,87 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
     }
 
+    /// <summary>Reads the unexpired signal wait of a kernel-owned run under its generation lock.</summary>
+    /// <returns>Null when the PostgreSQL kernel does not own the run. Otherwise the open cursor, if any.</returns>
+    internal static async Task<KernelCallbackCursor?> TryFindKernelCallbackCursorAsync(
+        WorkflowTransactions transactions,
+        WorkflowRunIdentity run,
+        string signalName,
+        CancellationToken cancellationToken)
+    {
+        var dataSource = transactions.DataSource;
+        string serviceSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        if (!await IsWorkflowSchemaPresentAsync(dataSource, conn, null, cancellationToken))
+        {
+            return null;
+        }
+
+        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        long? activeGen;
+        await using (var genCmd = new NpgsqlCommand(
+            "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2 FOR UPDATE",
+            conn,
+            tx))
+        {
+            genCmd.Parameters.AddWithValue(run.Tenant);
+            genCmd.Parameters.AddWithValue(run.Scope);
+            activeGen = await genCmd.ExecuteScalarAsync(cancellationToken) as long?;
+        }
+
+        var kernelRow = await TryReadKernelRunAsync(
+            dataSource, conn, tx, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken);
+        if (kernelRow is null)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return null;
+        }
+
+        Guid? cursor = null;
+        if (activeGen == run.Generation &&
+            kernelRow.Generation == run.Generation &&
+            kernelRow.Status == "Waiting" &&
+            kernelRow.CurrentNode is { } node &&
+            string.Equals(kernelRow.ServiceSchema, serviceSchema, StringComparison.Ordinal) &&
+            string.Equals(kernelRow.GraphDigest, run.GraphDigest, StringComparison.Ordinal) &&
+            (run.ActivationId is null || string.Equals(run.ActivationId, kernelRow.ActivationId, StringComparison.Ordinal)))
+        {
+            await using var find = new NpgsqlCommand(
+                """
+                SELECT sc.cursor_id
+                FROM bifrost_server.workflow_signal_cursor AS sc
+                WHERE sc.tenant = $1
+                  AND sc.workflow_name = $2
+                  AND sc.workflow_version = $3
+                  AND sc.scope = $4
+                  AND sc.generation = $5
+                  AND sc.revision = $6
+                  AND sc.node_key = $7
+                  AND sc.signal_name = $8
+                  AND sc.status = 'Pending'
+                  AND (sc.timeout_at IS NULL OR clock_timestamp() < sc.timeout_at)
+                ORDER BY sc.opened_at DESC
+                LIMIT 1
+                """,
+                conn,
+                tx);
+            find.Parameters.AddWithValue(run.Tenant);
+            find.Parameters.AddWithValue(run.Workflow.Name);
+            find.Parameters.AddWithValue(run.Workflow.Version);
+            find.Parameters.AddWithValue(run.Scope);
+            find.Parameters.AddWithValue(run.Generation);
+            find.Parameters.AddWithValue(kernelRow.Revision);
+            find.Parameters.AddWithValue(node);
+            find.Parameters.AddWithValue(signalName);
+            cursor = await find.ExecuteScalarAsync(cancellationToken) as Guid?;
+        }
+
+        await tx.CommitAsync(cancellationToken);
+        return new KernelCallbackCursor(cursor);
+    }
+
+    internal sealed record KernelCallbackCursor(Guid? Cursor);
+
     internal static async Task<DurableSignalDeliveryResult?> TryDeliverKernelSignalAsync(
         WorkflowTransactions transactions,
         WorkflowActivationCatalog activations,
@@ -874,7 +955,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowSignal signal,
         JsonElement payload,
         string? actor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? callbackCursor = null)
     {
         var dataSource = transactions.DataSource;
         string serviceSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
@@ -914,7 +996,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             payload,
             actor,
             emissionCtx,
-            cancellationToken);
+            cancellationToken,
+            callbackCursor);
         if (shouldRollback)
         {
             await tx.RollbackAsync(cancellationToken);
@@ -931,6 +1014,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         return result;
     }
 
+    // A callback names one wait. It never buffers and never reaches a replaced or expired cursor.
     private static async Task<(DurableSignalDeliveryResult Result, KernelAppliedTransitionOutcome? Applied, bool ShouldRollback)> DeliverKernelSignalOnTransactionCoreAsync(
         WorkflowTransactions transactions,
         WorkflowActivationCatalog activations,
@@ -944,7 +1028,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         JsonElement payload,
         string? actor,
         KernelEmissionContext emissionCtx,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? callbackCursor = null)
     {
         string dedupId = KernelSignalDedupId(run.Generation, signal.Name, signal.DeliveryKey);
         string payloadSha = CanonicalJsonDigest.ComputeHex(payload);
@@ -1006,6 +1091,12 @@ internal static partial class EmbeddedWorkflowKernelStore
             WorkflowSignalCursorDocument? dupReceipt = cursorId is { } cid
                 ? await TryLoadKernelSignalCursorDocumentAsync(conn, tx, cid, cancellationToken)
                 : null;
+            if (callbackCursor is not null &&
+                (cursorId != callbackCursor || dupReceipt is null || !StringComparer.Ordinal.Equals(dupReceipt.Actor, actor)))
+            {
+                return (new DurableSignalDeliveryResult(DurableSignalDeliveryStatus.Ignored), null, true);
+            }
+
             DispatchIntent? dupIntent = dupReceipt?.SuccessorInvocation is { } succInv
                 ? await TryReconstructKernelIntentByInvocationOnConnectionAsync(
                     dataSource,
@@ -1043,6 +1134,11 @@ internal static partial class EmbeddedWorkflowKernelStore
             signal.PayloadSchema,
             payload,
             nowUtc);
+
+        if (callbackCursor is not null && (statusCode == 2 || cursorId != callbackCursor))
+        {
+            return (new DurableSignalDeliveryResult(DurableSignalDeliveryStatus.Ignored), null, true);
+        }
 
         if (statusCode == 2 || cursorId is not { } activeCursorId)
         {

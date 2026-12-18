@@ -148,6 +148,7 @@ public sealed partial class DurableCoordinator
         }
 
         var nextVisit = routes.CreateVisit(nextIntent, arm: null, workClass: execution.WorkClass);
+        if (nextVisit.Route.Limits.ContinuationBurst > 0) nextVisit = nextVisit with { IsContinuation = true };
         if (nextVisit.Route.Limits.FirstInFirstOut ||
             !hub.TryGetDirectLeaseDuration(nextVisit, out var directLeaseDuration))
         {

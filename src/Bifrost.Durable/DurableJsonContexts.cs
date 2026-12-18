@@ -67,6 +67,7 @@ internal sealed partial class DurableWebJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(WorkflowSignalMailboxDocument))]
 [JsonSerializable(typeof(WorkflowCompensationDocument))]
 [JsonSerializable(typeof(WorkflowCompensationDecisionDocument))]
+[JsonSerializable(typeof(WorkflowPartitionOwner))]
 [JsonSerializable(typeof(DurableAdmissionMessage))]
 [JsonSerializable(typeof(DurableOutcomeMessage))]
 [JsonSerializable(typeof(DurableChildOutcomeMessage))]

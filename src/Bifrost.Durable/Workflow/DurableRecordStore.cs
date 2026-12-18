@@ -1347,6 +1347,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
     private static string NormalizeStringKey<T>(string id) =>
         typeof(T) != typeof(WorkflowActivationDocument) &&
         typeof(T) != typeof(WorkflowResultDocument) &&
+        typeof(T) != typeof(WorkflowPartitionOwner) &&
         Guid.TryParse(id, out Guid g)
             ? g.ToString("N", CultureInfo.InvariantCulture)
             : id;
@@ -1373,6 +1374,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         if (t == typeof(WorkflowSignalMailboxDocument)) return "signal_mailbox";
         if (t == typeof(WorkflowCompensationDocument)) return "compensation";
         if (t == typeof(WorkflowCompensationDecisionDocument)) return "compensation_decision";
+        if (t == typeof(WorkflowPartitionOwner)) return "partition_owner";
         if (this.DocumentStore.TryGetCustomCodec(t, out var custom)) return custom.Kind;
         throw new NotSupportedException($"Unsupported durable record type '{t.FullName}'.");
     }
@@ -1398,6 +1400,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         WorkflowSignalMailboxDocument sm => new("signal_mailbox", sm.Id.ToString("N"), sm.Id, sm.Run.Tenant, sm.Run.Scope, null, sm.NextSequence, null, sm.SignalName),
         WorkflowCompensationDocument co => new("compensation", co.Id.ToString("N"), co.Id, co.Run.Tenant, co.Run.Scope, null, null, null, null),
         WorkflowCompensationDecisionDocument cd => new("compensation_decision", cd.Id.ToString("N"), cd.Id, null, null, null, null, cd.CompensationId, null),
+        WorkflowPartitionOwner po => new("partition_owner", po.Id, Guid.Empty, null, null, null, null, null, null),
         _ when this.DocumentStore.TryGetCustomCodec(entity.GetType(), out var custom) =>
             new(custom.Kind, NormalizeCustomKey(custom.KeyOf(entity)), Guid.Empty, null, null, null, null, null, null),
         _ => throw new NotSupportedException($"Unsupported durable record type '{entity.GetType().FullName}'."),
@@ -1425,6 +1428,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         WorkflowSignalMailboxDocument sm => JsonSerializer.Serialize(sm, DurableDefaultJsonContext.Default.WorkflowSignalMailboxDocument),
         WorkflowCompensationDocument co => JsonSerializer.Serialize(co, DurableDefaultJsonContext.Default.WorkflowCompensationDocument),
         WorkflowCompensationDecisionDocument cd => JsonSerializer.Serialize(cd, DurableDefaultJsonContext.Default.WorkflowCompensationDecisionDocument),
+        WorkflowPartitionOwner po => JsonSerializer.Serialize(po, DurableDefaultJsonContext.Default.WorkflowPartitionOwner),
         _ when this.DocumentStore.TryGetCustomCodec(entity.GetType(), out var custom) => custom.Serialize(entity),
         _ => throw new NotSupportedException($"Unsupported coordinator record type '{entity.GetType().FullName}'."),
     };
@@ -1462,6 +1466,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
             : t == typeof(WorkflowSignalMailboxDocument) ? DurableDefaultJsonContext.Default.WorkflowSignalMailboxDocument
             : t == typeof(WorkflowCompensationDocument) ? DurableDefaultJsonContext.Default.WorkflowCompensationDocument
             : t == typeof(WorkflowCompensationDecisionDocument) ? DurableDefaultJsonContext.Default.WorkflowCompensationDecisionDocument
+            : t == typeof(WorkflowPartitionOwner) ? DurableDefaultJsonContext.Default.WorkflowPartitionOwner
             : throw new NotSupportedException($"No JSON type info for '{t.FullName}'.");
         return (JsonTypeInfo<T>)info;
     }

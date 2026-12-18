@@ -102,6 +102,8 @@ public sealed record ServerJobStatusReceipt
 /// <summary>Request body for <c>POST /bifrost/v1/workflows:start</c>.</summary>
 public sealed record ServerWorkflowStartRequest
 {
+    internal DateTimeOffset? AdmissionDeadline { get; init; }
+
     /// <summary>Gets the workflow name.</summary>
     [JsonPropertyName("workflowName")]
     public required string WorkflowName { get; init; }

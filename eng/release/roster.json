@@ -73,8 +73,24 @@
       "kind": "symbols"
     },
     {
+      "id": "LevelUp.Bifrost.Durable.EntityFrameworkCore",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Durable.RabbitMQ",
+      "kind": "nuget"
+    },
+    {
       "id": "LevelUp.Bifrost.Durable.Redis",
       "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Durable.EntityFrameworkCore",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.Durable.RabbitMQ",
+      "kind": "symbols"
     },
     {
       "id": "LevelUp.Bifrost.Durable.Redis",

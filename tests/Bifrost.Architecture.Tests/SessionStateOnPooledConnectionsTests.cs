@@ -16,6 +16,8 @@ namespace Bifrost.Architecture.Tests;
 /// </summary>
 public sealed class SessionStateOnPooledConnectionsTests
 {
+    private const string PeerMailboxPath = "src/Bifrost.Durable/Workflow/Effects/DurablePeerMailbox.cs";
+
     private const string WakeNotifierPath = "src/Bifrost.Durable/Allocation/PostgresWakeNotifier.cs";
 
     private const string RelaxedCollapsePath = "src/Bifrost.Durable/Allocation/PostgresAllocator.Batch.cs";
@@ -53,6 +55,7 @@ public sealed class SessionStateOnPooledConnectionsTests
         await Assert.That(files).IsNotEmpty();
 
         var violations = new List<Hit>();
+        int dedicatedPeerLocks = 0;
         int seenAllowedListen = 0;
         int seenAllowedTurnLockHigh = 0;
         int seenAllowedRelaxedCollapse = 0;
@@ -91,6 +94,14 @@ public sealed class SessionStateOnPooledConnectionsTests
 
                 if (SessionAdvisoryLock.IsMatch(text))
                 {
+                    if (string.Equals(relative, PeerMailboxPath, StringComparison.Ordinal)
+                        && text.Trim() == "SELECT pg_try_advisory_lock(hashtextextended($1, 721035)) FROM bifrost_effects.provider_authority WHERE id=$2"
+                        && source.Contains("if (settings.Pooling || settings.Multiplexing || settings.NoResetOnClose)", StringComparison.Ordinal))
+                    {
+                        dedicatedPeerLocks++;
+                        continue;
+                    }
+
                     violations.Add(new Hit(relative, line, "Session-scoped advisory lock (use pg_advisory_xact_lock): " + TrimSingleLine(text)));
                 }
 
@@ -124,6 +135,8 @@ public sealed class SessionStateOnPooledConnectionsTests
             }
         }
 
+        await Assert.That(dedicatedPeerLocks).IsEqualTo(1)
+            .Because("only the peer mailbox may take this lock and PeerOwnsOneConnection verifies it rejects pooled sources");
         await Assert.That(seenAllowedListen).IsGreaterThan(0)
             .Because("the scan must locate PostgresWakeNotifier's LISTEN literal so the rule cannot silently go blind");
         await Assert.That(seenAllowedTurnLockHigh).IsGreaterThan(0)

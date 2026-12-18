@@ -42,6 +42,7 @@ internal sealed partial class DirectStepExecutionService(
     private const int ReclaimPageSize = 8;
 
     private readonly HostActivationCheck[] roles = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
+    private readonly Hosting.DurableWorkerDrain? drain = rootServices.GetService<Hosting.DurableWorkerDrain>();
     private readonly ConcurrentDictionary<Guid, ActiveLease> activeLeases = new();
     private readonly ConcurrentDictionary<string, Guid> reclaimCursors = new(StringComparer.Ordinal);
 
@@ -88,7 +89,14 @@ internal sealed partial class DirectStepExecutionService(
 
     public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    // Let the executor persist review after cutoff, within the host shutdown budget.
+    public async Task StoppingAsync(CancellationToken cancellationToken)
+    {
+        if (this.drain is not { } retiring) return;
+        retiring.BeginDrain();
+        while (!this.activeLeases.IsEmpty)
+            await Task.Delay(10, cancellationToken);
+    }
 
     public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
@@ -184,6 +192,9 @@ internal sealed partial class DirectStepExecutionService(
         DirectStepExecutionHub? directHub,
         CancellationToken stoppingToken)
     {
+        var activeToken = stoppingToken;
+        using var claims = this.drain is null ? null : CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, this.drain.Stopping);
+        stoppingToken = claims?.Token ?? stoppingToken;
         await using var pumpScope = scopes.CreateAsyncScope();
         var pumpDispatcher = pumpScope.ServiceProvider.GetRequiredService<DurableDispatcher>();
         var pumpWriter = pumpScope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
@@ -230,7 +241,7 @@ internal sealed partial class DirectStepExecutionService(
                 pumpWriter,
                 dataSource,
                 wakeNotifier,
-                stoppingToken,
+                activeToken,
                 () => ReleaseSlots(1, completed: true));
             runningTasks[workId] = task;
             _ = task.ContinueWith(
@@ -983,6 +994,12 @@ internal sealed partial class DirectStepExecutionService(
                     SubmittedWork = submitted,
                 };
 
+                if (this.drain is { IsAccepting: false })
+                {
+                    await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [allocatorClaim], CancellationToken.None);
+                    return;
+                }
+
                 if (leaseCts.IsCancellationRequested || clock.GetUtcNow().UtcTicks >= active.ConfirmedExpiresUtcTicks)
                 {
                     return;
@@ -1104,7 +1121,7 @@ internal sealed partial class DirectStepExecutionService(
         }
         catch (OperationCanceledException) when (leaseCts.IsCancellationRequested)
         {
-            if (stoppingToken.IsCancellationRequested)
+            if (stoppingToken.IsCancellationRequested && this.drain is null)
             {
                 try
                 {

@@ -2144,6 +2144,15 @@ public sealed class PostgresAllocatorOptimizationTests
                 return new RowSpec([OidInt4], [[EncodeInt4(0)]], "SELECT 1");
             }
 
+            if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
+            {
+                long requested = boundParams.Length > 3 && boundParams[3].Length == 8
+                    ? BinaryPrimitives.ReadInt64BigEndian(boundParams[3])
+                    : 0;
+                long result = requested == this.GenerationValue ? 0 : this.GenerationValue;
+                return new RowSpec([OidInt8], [[EncodeInt8(result)]], "SELECT 1");
+            }
+
             if (sql.Contains("SELECT generation FROM bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 return new RowSpec([OidInt8], [[EncodeInt8(this.GenerationValue)]], "SELECT 1");
@@ -2280,11 +2289,6 @@ public sealed class PostgresAllocatorOptimizationTests
                 return new RowSpec([OidUuid, OidUuid, OidTimestampTz, OidBool, OidBool], [], "SELECT 0");
             }
 
-            if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
-            {
-                return new RowSpec([], [], "INSERT 0 1");
-            }
-
             if (sql.Contains("SELECT workflow_capacity = $2 AND workflow_tenant_capacity = $3", StringComparison.Ordinal))
             {
                 return new RowSpec([OidBool], [[EncodeBool(true)]], "SELECT 1");
@@ -2304,8 +2308,8 @@ public sealed class PostgresAllocatorOptimizationTests
             {
                 if (!sql.Contains("p.virtual_policy", StringComparison.Ordinal))
                     return new RowSpec([OidInt8, OidUuid], [[EncodeInt8(1L), EncodeUuid(this.sample.InvocationId)]], "SELECT 1");
-                return new RowSpec([OidInt8, OidUuid, OidText, OidText],
-                    [[EncodeInt8(1L), EncodeUuid(this.sample.InvocationId), EncodeText(this.sample.Pool), null]], "SELECT 1");
+                return new RowSpec([OidInt8, OidUuid, OidText, OidText, OidBool],
+                    [[EncodeInt8(1L), EncodeUuid(this.sample.InvocationId), EncodeText(this.sample.Pool), null, EncodeBool(false)]], "SELECT 1");
             }
 
             if (sql.Contains("SELECT c.lease_expires_at, c.payload", StringComparison.Ordinal))

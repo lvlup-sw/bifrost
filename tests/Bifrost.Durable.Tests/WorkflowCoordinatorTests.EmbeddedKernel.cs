@@ -605,7 +605,7 @@ public sealed partial class WorkflowCoordinatorTests
         CompiledService compiled,
         string schema,
         Func<int, JobAttemptContext, CancellationToken, ValueTask<int>> worker,
-        bool useWorkflowKernel) =>
+        bool useWorkflowKernel, TimeSpan? grace = null) =>
         Fixture.StartAsync(
             service: compiled,
             providerSchema: schema,
@@ -619,6 +619,7 @@ public sealed partial class WorkflowCoordinatorTests
             useWorkflowKernel: useWorkflowKernel,
             configureProducer: services =>
             {
+                if (grace is { } delay) Bifrost.Durable.Hosting.DurableWorkerDrainRegistration.AddBifrostWorkerDrain(services, delay);
                 services.AddScoped<IDurableWorkflowStartPolicy, KernelTestAllowAllStartPolicy>();
                 services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "producer-actor" });
                 services.AddDurableWorkflowStarts(FixtureFairnessJson.Default.Options);

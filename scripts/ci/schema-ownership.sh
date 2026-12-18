@@ -5,8 +5,8 @@ cd "$(git rev-parse --show-toplevel)"
 pattern='(create[[:space:]]+(or[[:space:]]+replace[[:space:]]+|unique[[:space:]]+)?(schema|table|index|trigger|function)|alter[[:space:]]+(table|index|schema)|drop[[:space:]]+(table|index|trigger|function|schema))[[:space:]]'
 sources=(':(glob)src/**/*.cs' ':(glob)src/**/*.sql' ':(glob)contracts/**/*.cs' ':(glob)contracts/**/*.sql' ':!src/Bifrost.Schema/**')
 
-# These three adapters generate DDL for caller-selected ontology tables and
-# install writer fences on caller-selected Quartz and legacy scheduler tables.
+# Deployment-specific objects include ontology tables, cursor and operations schemas,
+# writer fences and the producer and receiver adapters on application databases.
 # The reviewed statements are fixed; adding DDL to these files also needs review.
 actual=$(mktemp)
 trap 'rm -f "$actual"' EXIT

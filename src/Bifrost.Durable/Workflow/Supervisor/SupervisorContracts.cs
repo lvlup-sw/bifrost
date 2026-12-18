@@ -17,6 +17,10 @@ public sealed record SupervisorLimits
     private static readonly TimeSpan MaxTimerTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
     private static readonly TimeSpan DefaultLauncherCallTimeout = TimeSpan.FromSeconds(30);
 
+    /// <summary>Hold failed effect-free workflow activities for operator review after automatic retries are exhausted.</summary>
+    /// <remarks>Applies to supervised workflow visits with a pinned empty effect plan. Enable on every supervisor before admitting work.</remarks>
+    public bool ReviewFailedActivities { get; init; }
+
     /// <summary>Enroll runners that accept dispatcher-recorded progress in their strict launch payload.</summary>
     public bool IncludeHandlerProgress { get; init; }
 
@@ -150,6 +154,10 @@ public sealed record IsolatedWorkerRequest(
     ActivatedJobExecutable Executable, string InputSchema, string ResultSchema, JsonElement Input,
     DateTimeOffset ExecutionDeadline, long SpendLimit)
 {
+    /// <summary>Most recent committed failure for this work item, if available.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WorkerFailure? PreviousFailure { get; init; }
+
     [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     internal bool IsBatch { get; init; }
@@ -264,6 +272,10 @@ public sealed record IsolatedWorkerObservation(
 
     /// <summary>The outcome reason of a final failure, at most 256 characters of which are kept.</summary>
     public string? FailureReason { get; init; }
+
+    /// <summary>Optional sanitized diagnostics for the failed launch.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WorkerFailure? Failure { get; init; }
 
     /// <summary>
     /// The provider's opaque identity for this launch, such as an external job ID, at most 512 UTF-8 bytes.

@@ -206,6 +206,24 @@ public sealed partial class PostgresAllocatorTests
     }
 
     [Test]
+    public async Task FullDirectPoolDefersWithoutWaitingForAnotherOwner()
+    {
+        await using var source = await this.StartAsync();
+        await using var owner = await source.OpenConnectionAsync();
+        await using var peer = await source.OpenConnectionAsync();
+        var request = NewRequest();
+        var other = request with { InvocationId = Guid.NewGuid(), OperationKey = "blocked" };
+        await this.AdmitAsync(owner, request);
+        await InTransactionAsync(owner, tx => this.allocator.RecordIntentAsync(tx, other));
+        await using var held = await owner.BeginTransactionAsync();
+        await ExecuteAsync(owner, held, "SELECT pool FROM bifrost_allocation.pool WHERE pool=$1 FOR UPDATE", request.Pool);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var attempt = await peer.BeginTransactionAsync(timeout.Token);
+        var result = await this.allocator.AdmitAsync(attempt, other, new() { Pool = 1, PerTenant = 1 }, timeout.Token);
+        await Assert.That(result.Status).IsEqualTo(AdmissionStatus.Full);
+    }
+
+    [Test]
     public async Task CapacityIsPerPoolAndTenantAndCancellationReleasesIt()
     {
         await using var dataSource = await this.StartAsync();

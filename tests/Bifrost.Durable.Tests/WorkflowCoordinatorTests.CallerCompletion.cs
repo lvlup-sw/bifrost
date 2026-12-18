@@ -197,14 +197,15 @@ public sealed partial class WorkflowCoordinatorTests
         return await documents.Query<WorkflowResultDocument>().CountAsync();
     }
 
-    private static async Task<long> CountOutcomeNoticesAsync(Fixture fixture)
+    private static async Task<long> CountOutcomeNoticesAsync(Fixture fixture, bool hosted = false)
     {
         string prefix = fixture.Documents.Options.DatabaseSchemaName[..^"doc".Length];
         string type = new Envelope(new DurableOutcomeMessage(new(new("t", "s", 1, Guid.NewGuid()), Guid.NewGuid(), 1))).MessageType!;
         var outgoing = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
             $"SELECT count(*) FROM {prefix}msg.wolverine_outgoing_envelopes WHERE message_type = $1", type))!;
+        string queue = hosted ? DurableWorkflowRegistration.OutcomeQueue : "outcome";
         var queued = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
-            $"SELECT count(*) FROM {prefix}queue.wolverine_queue_outcome WHERE message_type = $1", type))!;
+            $"SELECT count(*) FROM {prefix}queue.wolverine_queue_{queue} WHERE message_type = $1", type))!;
         return outgoing + queued;
     }
 }

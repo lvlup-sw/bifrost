@@ -74,7 +74,8 @@ public sealed partial class PostgresAllocator
 {
     internal const string GrantBatchSql = """
         SELECT tenant, invocation_id, work_id, admitted_at, lease_id, payload, lease_expires_at
-        FROM bifrost_allocation.grant_workflow_batch($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        FROM (SELECT $1::text AS queue WHERE bifrost_allocation.allow_grant($1) OFFSET 0) gate
+        CROSS JOIN LATERAL bifrost_allocation.grant_workflow_batch(gate.queue, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         """;
 
     /// <summary>Claims the next <c>$2</c> eligible <c>Fifo</c> rows of pool <c>$1</c> in position order.</summary>
@@ -85,7 +86,8 @@ public sealed partial class PostgresAllocator
     /// </remarks>
     internal const string LockWakeFifoSql = """
         SELECT tenant, invocation_id, work_id, admitted_at, lease_id, payload, lease_expires_at
-        FROM bifrost_allocation.lock_wake_fifo($1, $2, $3, $4)
+        FROM (SELECT $1::text AS queue WHERE bifrost_allocation.allow_grant($1) OFFSET 0) gate
+        CROSS JOIN LATERAL bifrost_allocation.lock_wake_fifo(gate.queue, $2, $3, $4)
         """;
 
     internal const string FinalizeWakeFifoSucceededSql = """
@@ -260,14 +262,14 @@ public sealed partial class PostgresAllocator
     internal const string HandoffBatchSql = """
         SELECT finished, tenant, invocation_id, work_id, revision, timestamp_utc, lease_id, payload, lease_expires_at
         FROM bifrost_allocation.handoff_workflow_batch(
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+            $1, $2, $3, $4, $5, $6, $7, CASE WHEN bifrost_allocation.allow_grant($7) THEN $8::integer ELSE 0 END, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
         """;
 
     /// <summary>Applies <c>Fifo</c> completions and claims their replacements in position order.</summary>
     /// <remarks>Store migration 36 holds the statement and pins it to a cached generic plan.</remarks>
     internal const string HandoffFastFifoSql = """
         SELECT finished, tenant, invocation_id, work_id, revision, timestamp_utc, lease_id, payload, lease_expires_at
-        FROM bifrost_allocation.handoff_fast_fifo($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        FROM bifrost_allocation.handoff_fast_fifo($1, $2, $3, $4, $5, $6, $7, CASE WHEN bifrost_allocation.allow_grant($7) THEN $8::integer ELSE 0 END, $9, $10, $11, $12)
         """;
 
     internal const string SweepIdleTurnsSql = """

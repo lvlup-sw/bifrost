@@ -28,6 +28,10 @@ public sealed record WorkflowRunDocument(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CursorId,
     ImmutableDictionary<string, int> LoopIterations)
 {
+    /// <summary>The logical partition held through nonterminal waits and recovery.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Partition { get; init; }
+
     /// <summary>The original authenticated ingress actor, absent on workflows created without authenticated ingress.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? IngressActor { get; init; }
@@ -94,6 +98,14 @@ public sealed record WorkflowVisitDocument(
     bool PendingReserved = false,
     bool PendingOverloaded = false)
 {
+    /// <summary>Ordered operator decisions controlling recovery of this visit.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<WorkflowRecoveryDecision> RecoveryDecisions { get; init; }
+
+    /// <summary>Whether this visit follows an earlier cursor under a bounded continuation preference.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsContinuation { get; init; }
+
     /// <summary>Another pool wake may serve this visit before its capacity retry timer fires.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool CapacityRetry { get; init; }
@@ -118,6 +130,8 @@ public sealed record WorkflowVisitDocument(
     {
         DateTimeOffset? deadline = ExternalWork is { } policy
             ? receipt.AdmittedAt.AddTicks(policy.Lifetime.Ticks - (policy.Lifetime.Ticks % TimeSpan.TicksPerMicrosecond)) : null;
+        if (Visit.Intent.ExecutionDeadline is { } cutoff && (!inheritedDeadline.HasValue || cutoff < inheritedDeadline))
+            inheritedDeadline = cutoff;
         return this with
         {
             Visit = Visit with { Phase = DispatchPhase.AwaitingOutcome, WorkId = receipt.WorkId },

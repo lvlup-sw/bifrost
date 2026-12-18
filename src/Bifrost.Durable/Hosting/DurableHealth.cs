@@ -39,7 +39,7 @@ public static class DurableHealthChecks
                     dataSource,
                     provider.GetServices<DurableSchemaPreflight.RequiredStore>().Select(store => store.Name),
                     notifier,
-                    provider.GetService<DurableStartupReadiness>());
+                    provider.GetService<DurableStartupReadiness>(), provider.GetService<DurableWorkerDrain>());
             },
             HealthStatus.Unhealthy, tags, limit));
     }
@@ -49,13 +49,22 @@ internal sealed class DurableHealthCheck(
     NpgsqlDataSource database,
     IEnumerable<string> stores,
     PostgresWakeNotifier? notifier,
-    DurableStartupReadiness? startupReadiness = null) : IHealthCheck
+    DurableStartupReadiness? startupReadiness = null, DurableWorkerDrain? drain = null) : IHealthCheck
 {
     private readonly string[] stores = stores.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
 
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
         var data = new Dictionary<string, object>(StringComparer.Ordinal);
+        if (drain is { DependenciesReady: false, Stopping.IsCancellationRequested: false })
+            return HealthCheckResult.Unhealthy("Worker prerequisites are pending.");
+
+        if (drain is { IsAccepting: false })
+        {
+            data["worker"] = drain.Cutoff.IsCancellationRequested ? "stopped" : "draining";
+            return HealthCheckResult.Unhealthy("This replica has stopped taking work.", data: data);
+        }
+
         if (startupReadiness is { IsReady: false })
         {
             data["startup"] = "warming";

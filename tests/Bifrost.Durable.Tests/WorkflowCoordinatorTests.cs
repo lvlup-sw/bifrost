@@ -708,6 +708,8 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
+        // The default coordinator has no role registration when its role schema is not version 2. Producer starts still
+        // write delivery receipts to the workflow store, so the fixture registers that store for migration.
         public static async Task<Fixture> StartAsync(
             bool listen = false, bool fork = false, TimeSpan? approvalTimeout = null, WorkflowPendingLimits? pending = null,
             SupervisorRunner? supervisedRunner = null, SupervisorLimits? supervisedLimits = null, AllocationLimits? allocationLimits = null,
@@ -728,7 +730,8 @@ public sealed partial class WorkflowCoordinatorTests
             bool productionFastPath = false, Func<int, JobAttemptContext, CancellationToken, ValueTask<int>>? inProcessWorker = null,
             Func<DurableJobRoute, DurableJobRoute>? configureRoute = null, CompiledService? retainedService = null,
             bool useWorkflowKernel = false, bool validateScopes = false, string? operationPolicy = null,
-            Action<DurableWorkerHandlerBuilder, JobHandle<int, int>, string>? remoteOperations = null)
+            Action<DurableWorkerHandlerBuilder, JobHandle<int, int>, string>? remoteOperations = null,
+            DurableSubmissionBinding? submission = null)
         {
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
@@ -845,7 +848,7 @@ public sealed partial class WorkflowCoordinatorTests
                             new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, fairnessKey)],
                     externalWork is null ? [] : [DurableExternalWorkBinding.Create(compiled.Digest,
                         new JobHandle<int, int>(new(compiled.Dispatcher.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema),
-                        FixtureFairnessJson.Default.Int32, externalWork)]));
+                        FixtureFairnessJson.Default.Int32, externalWork)], [], submission is null ? [] : [submission]));
                 if (supervisedRunner is not null || inProcessWorker is not null || remoteOperations is not null)
                 {
                     if (inProcessWorker is not null || remoteOperations is not null)
@@ -939,6 +942,10 @@ public sealed partial class WorkflowCoordinatorTests
                     if (compiled.Coordinator.Header.RoleSchemaVersion == 2)
                     {
                         options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Coordinator)));
+                    }
+                    else
+                    {
+                        DurableSchemaPreflight.Register(options.Services, "workflow");
                     }
 
                     options.Services.AddScoped<DurableCoordinator>();

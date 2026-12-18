@@ -292,6 +292,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         return tcs.Task.WaitAsync(cancellationToken);
     }
 
+    // An expiring admission owns its transaction. Its rollback must never undo unrelated starts or finishes.
+    // It is flushed alone, so the advance transaction never holds a settled attempt and an admission deadline together.
     private async Task DrainWorkflowPoolSlotCommitsAsync()
     {
         var terminalBatch = new List<PendingFusedTerminalStep>(MaxGroupCommitBatchSize);
@@ -440,6 +442,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         _ = this.workflowStartQueue.Dequeue();
                         candidateStart.Tcs.TrySetCanceled(candidateStart.CancellationToken);
                         continue;
+                    }
+
+                    if ((candidateStart.Continuation.AdmissionDeadline.HasValue && (terminalBatch.Count > 0 || startBatch.Count > 0)) ||
+                        (startBatch.Count > 0 && startBatch[0].Continuation.AdmissionDeadline.HasValue))
+                    {
+                        break;
                     }
 
                     bool needsDirect = NeedsDirectPoolSlot(candidateStart.Continuation);
@@ -1233,7 +1241,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         }
                     }
 
-                    await using NpgsqlTransaction? advanceTx = needsSettledAttemptTx
+                    var deadline = startCount == 1 ? startBatch[0].Continuation.AdmissionDeadline : null;
+                    await using NpgsqlTransaction? advanceTx = needsSettledAttemptTx || deadline.HasValue
                         ? await connection.BeginTransactionAsync(CancellationToken.None)
                         : null;
                     await using var cmd = advanceTx is null
@@ -1316,7 +1325,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                                 leasedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(3, CancellationToken.None);
                                 directAdmittedStarts++;
                             }
-                            else if (this.QueueDeniedStarts && canDirect[ord] && startedTimes[ord].HasValue)
+                            else if (this.QueueDeniedStarts && canDirect[ord] && startedTimes[ord].HasValue && !deadline.HasValue)
                             {
                                 queuedStarts++;
                             }
@@ -1330,7 +1339,23 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                             await ApplySettledKernelAttemptsAsync(connection, advanceTx, terminalBatch, appliedWithAttempts);
                         }
 
+                        if (deadline is { } admissionDeadline)
+                        {
+                            await using var check = new NpgsqlCommand("SELECT clock_timestamp() < $1", connection, advanceTx);
+                            check.Parameters.AddWithValue(admissionDeadline.UtcDateTime);
+                            if (await check.ExecuteScalarAsync() is not true)
+                            {
+                                throw new TimeoutException("Workflow admission deadline elapsed before commit.");
+                            }
+
+                            startBatch[0].CancellationToken.ThrowIfCancellationRequested();
+                        }
+
                         await advanceTx.CommitAsync(CancellationToken.None);
+                        if (deadline.HasValue && this.QueueDeniedStarts && canDirect[0] && startedTimes[0].HasValue && !leasedTimes[0].HasValue)
+                        {
+                            Interlocked.Increment(ref this.pendingQueuedStarts);
+                        }
                     }
 
                     foreach (int ord in accepted)

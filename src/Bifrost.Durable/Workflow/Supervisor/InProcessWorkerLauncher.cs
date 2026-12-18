@@ -46,6 +46,8 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 /// </remarks>
 public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IDisposable
 {
+    internal WorkerLogPolicy? LogPolicy { get; init; }
+
     private const string ObjectVersion = "in-process";
     private static readonly TimeSpan RetainedStop = TimeSpan.FromDays(1);
     private static readonly TimeSpan RetainedOutput = TimeSpan.FromDays(1);
@@ -145,6 +147,7 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
         }
 
         lifetime.CancelAfter(remaining);
+        this.LogPolicy?.Report(this.logger, request, false);
         running.Run(this.handlers, this.scopes, authority, this.RecordAsync, this.ReportFault, Activity.Current?.Context ?? default);
         return Observe(running);
     }
@@ -317,9 +320,17 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
 
     private static IsolatedWorkerObservation Stopped() => new(IsolatedWorkerState.Stopped, ActualSpend: 0);
 
-    private void ReportFault(IsolatedWorkerRequest request, Exception error) =>
+    private void ReportFault(IsolatedWorkerRequest request, Exception error)
+    {
+        if (this.LogPolicy is { } policy)
+        {
+            policy.Report(this.logger, request, true);
+            return;
+        }
+
         LogHandlerFailed(this.logger, request.Executable.Job.Name, request.LaunchId, request.EffectId, error.GetType().Name,
             error is Bifrost.Execution.NonRetryableJobException, error);
+    }
 
     [LoggerMessage(EventId = 1210, Level = LogLevel.Error,
         Message = "In-process handler for job {Job} failed in launch {LaunchId} (effect {EffectId}) with {ErrorType} (final: {Final}).")]
@@ -343,9 +354,11 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
             return new(IsolatedWorkerState.Running);
         }
 
-        return execution.Exception?.InnerException is Bifrost.Execution.NonRetryableJobException final
+        var error = execution.Exception?.InnerException;
+        var observation = error is Bifrost.Execution.NonRetryableJobException final
             ? IsolatedWorkerObservation.FinalFailure(final.Message, actualSpend: 0)
-            : new(IsolatedWorkerState.Failed, ActualSpend: 0);
+            : new IsolatedWorkerObservation(IsolatedWorkerState.Failed, ActualSpend: 0);
+        return error is null ? observation : observation with { Failure = WorkerFailure.Capture(launch.Request.LaunchId, error) };
     }
 
     private static IsolatedWorkerObservation Observe(CompletedOutput completed) =>
@@ -455,13 +468,14 @@ public static class InProcessWorkerRegistration
 
         services.AddSingleton(provider => new InProcessWorkerLauncher(provider.GetRequiredService<DurableWorkerHandlers>(),
             provider.GetRequiredService<IServiceScopeFactory>(), provider.GetService<DurableRecordStore>(), provider.GetService<TimeProvider>(),
-            provider.GetService<ILogger<InProcessWorkerLauncher>>()));
+            provider.GetService<ILogger<InProcessWorkerLauncher>>()) { LogPolicy = provider.GetService<WorkerLogPolicy>() });
         services.AddSingleton<IIsolatedWorkerLauncher>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
         services.TryAddSingleton<IWorkerArtifactVerifier>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
         services.TryAddSingleton<IStepExecutor>(provider => new InProcessStepExecutor(
             provider.GetRequiredService<DurableWorkerHandlers>(),
             provider.GetService<TimeProvider>(),
-            provider.GetService<ILogger<InProcessStepExecutor>>()));
+            provider.GetService<ILogger<InProcessStepExecutor>>(),
+            provider.GetService<Hosting.DurableWorkerDrain>()));
         services.AddSingleton<InProcessWorkerHosting>();
         return services;
     }

@@ -191,6 +191,7 @@ public sealed class DurableDispatcher(
     internal async Task<ClaimedStepVisit?> GrantAndClaimVisitAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
         TimeSpan duration, CancellationToken cancellationToken, bool supervised = false)
     {
+        if (transactions.Drain is { IsAccepting: false }) return null;
         var candidates = new List<DispatchAddress>();
         await using (var query = transactions.DataSource.CreateCommand(SelectSupervisedPendingCandidatesSql))
         {
@@ -293,6 +294,7 @@ public sealed class DurableDispatcher(
         TimeSpan duration, int wanted, CancellationToken cancellationToken, bool supervised = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(wanted);
+        if (transactions.Drain is { IsAccepting: false }) return [];
         if (!transactions.BatchDispatchAvailable || transactions.DispatchRoutes?.GetBatchLimits(pool) is not { } limits)
         {
             return null;

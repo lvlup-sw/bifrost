@@ -24,6 +24,12 @@ public sealed partial class WorkflowTransactions
 
     internal IServiceProvider Services => this.services;
 
+    internal Hosting.DurableWorkerDrain? Drain { get; }
+
+    internal Supervisor.FailureCodePolicy? FailureCodes { get; }
+
+    internal ExecutionDiagnostics? Diagnostics { get; }
+
     internal DurableTerminalMessages TerminalMessages => this.services.GetRequiredService<DurableTerminalMessages>();
 
     internal DurableCapacityWakes? CapacityWakes => this.services.GetService<DurableCapacityWakes>();
@@ -143,6 +149,9 @@ public sealed partial class WorkflowTransactions
         this.dataSource = dataSource;
         this.documents = documents;
         this.services = services;
+        this.Drain = services.GetService<Hosting.DurableWorkerDrain>();
+        this.FailureCodes = services.GetService<Supervisor.FailureCodePolicy>();
+        this.Diagnostics = services.GetService<ExecutionDiagnostics>();
         this.recordHistory = services.GetService<WorkflowHistoryRecorder>() is not null;
         this.logger = logger;
         this.clock = clock ?? TimeProvider.System;

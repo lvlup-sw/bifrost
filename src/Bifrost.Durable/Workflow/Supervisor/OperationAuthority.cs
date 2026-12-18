@@ -75,6 +75,8 @@ internal sealed class OperationAuthority(IServiceScopeFactory scopes, Supervised
             try
             {
                 await using var scope = scopes.CreateAsyncScope();
+                var drain = scope.ServiceProvider.GetService<Hosting.DurableWorkerDrain>();
+                drain?.Cutoff.ThrowIfCancellationRequested();
                 var store = scope.ServiceProvider.GetRequiredService<AttemptSupervisor>().Operations;
                 var call = new OperationCall(claim, request, dependency.Name, stepKey, schemaId);
                 var decision = await store.AcquireAsync(call, ct);
@@ -95,8 +97,11 @@ internal sealed class OperationAuthority(IServiceScopeFactory scopes, Supervised
                 if (dispatched.Result is { } cached)
                     return AttemptStepMemoizerRunner.DeserializeStepValue(cached, typeInfo);
                 ct.ThrowIfCancellationRequested();
+                using var send = drain is null ? null : CancellationTokenSource.CreateLinkedTokenSource(ct, drain.Cutoff);
+                var sendToken = send?.Token ?? ct;
+                sendToken.ThrowIfCancellationRequested();
                 Sending.Value = true;
-                var value = await action(ct);
+                var value = await action(sendToken);
                 var result = await store.CompleteAsync(call, decision.Grant, JsonSerializer.SerializeToElement(value, typeInfo), CancellationToken.None);
                 return AttemptStepMemoizerRunner.DeserializeStepValue(result.Result ?? throw new InvalidOperationException("Missing completion result."), typeInfo);
             }

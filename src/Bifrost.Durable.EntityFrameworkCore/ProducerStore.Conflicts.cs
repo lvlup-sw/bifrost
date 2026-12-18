@@ -1,0 +1,103 @@
+using System.Diagnostics;
+using System.Transactions;
+
+using Npgsql;
+
+namespace Bifrost.Durable.EntityFrameworkCore;
+
+/// <summary>One live database wait edge, with no statement text, payloads or relation names.</summary>
+public sealed record ProducerBlocker(int WaitingPid, string? WaitingTransaction, int BlockingPid, string? BlockingTransaction,
+    string ResourceClass);
+
+public sealed partial class ProducerStore
+{
+    /// <summary>Samples waits for specified producer backend IDs. Use a monitoring pool with independent headroom.</summary>
+    public static async Task<IReadOnlyList<ProducerBlocker>> ObserveBlockersAsync(NpgsqlDataSource monitor,
+        IReadOnlyCollection<int> backendIds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(monitor);
+        ArgumentNullException.ThrowIfNull(backendIds);
+        await using var command = monitor.CreateCommand("""
+            SELECT DISTINCT w.pid,w.backend_xid::text,b.pid,b.backend_xid::text,l.locktype
+            FROM pg_stat_activity w
+            JOIN pg_locks l ON l.pid=w.pid AND NOT l.granted
+            CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) blocker(pid)
+            JOIN pg_stat_activity b ON b.pid=blocker.pid AND w.datid=b.datid
+            WHERE w.datname=current_database() AND w.pid=ANY($1)
+            ORDER BY 1,3,5
+            """);
+        command.Parameters.AddWithValue(backendIds.ToArray());
+        var rows = new List<ProducerBlocker>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new(reader.GetInt32(0), await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1),
+                reader.GetInt32(2), await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3), reader.GetString(4)));
+        }
+
+        return rows;
+    }
+
+    /// <summary>Retries the complete database-only command after a serialization failure or deadlock.
+    /// Reconcile any uncertain outcome using the same command ID.</summary>
+    public Task<bool> ExecuteSerializableAsync(string authenticatedTenant, Guid commandId, int maxAttempts,
+        Func<ProducerSession, Task> write, CancellationToken cancellationToken = default) =>
+        this.ExecuteAttemptsAsync(authenticatedTenant, commandId, maxAttempts, write, System.Data.IsolationLevel.Serializable, cancellationToken);
+
+    // A confirmation failure can never turn a committed attempt into a retry.
+    private async Task<bool> ExecuteAttemptsAsync(string authenticatedTenant, Guid commandId, int maxAttempts,
+        Func<ProducerSession, Task> write, System.Data.IsolationLevel isolation, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(write);
+        ArgumentOutOfRangeException.ThrowIfEqual(commandId, Guid.Empty);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxAttempts);
+        if (authenticatedTenant != this.tenant) throw new UnauthorizedAccessException();
+        if (InsideScopedWrite.Value || Transaction.Current is not null)
+            throw new InvalidOperationException("The outer owner must retry the whole transaction.");
+
+        using var operation = ProducerAdmission.Trace.StartActivity("producer.transaction");
+        for (var attempt = 1; ; attempt++)
+        {
+            using var span = ProducerAdmission.Trace.StartActivity("producer.attempt");
+            span?.SetTag("db.attempt", attempt);
+            ProducerSession session;
+            bool inserted;
+            bool committed = false;
+            try
+            {
+                await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
+                await using var transaction = await connection.BeginTransactionAsync(isolation, cancellationToken);
+                if (span is { IsAllDataRequested: true })
+                {
+                    await using var read = new NpgsqlCommand("SELECT pg_current_xact_id()::xid::text", connection, transaction);
+                    span.SetTag("db.postgresql.backend_pid", connection.ProcessID);
+                    span.SetTag("db.postgresql.transaction", (string?)await read.ExecuteScalarAsync(cancellationToken));
+                }
+
+                session = new ProducerSession(this.tenant, commandId, this.owner, connection, transaction);
+                inserted = await session.StageAsync(write, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                committed = true;
+            }
+            catch (Exception error) when (!committed && error.GetBaseException() is PostgresException pg &&
+                (pg.SqlState == PostgresErrorCodes.DeadlockDetected ||
+                 (isolation == System.Data.IsolationLevel.Serializable && pg.SqlState == PostgresErrorCodes.SerializationFailure)))
+            {
+                RecordFailure(span, error);
+                span?.SetTag("db.outcome", attempt < maxAttempts ? "retry" : "exhausted");
+                if (attempt >= maxAttempts)
+                {
+                    operation?.SetStatus(ActivityStatusCode.Error, "exhausted");
+                    throw;
+                }
+
+                await Task.Delay(Random.Shared.Next(1, Math.Min(attempt, 100) * 10 + 1), cancellationToken);
+                continue;
+            }
+
+            span?.SetTag("db.outcome", inserted ? "committed" : "duplicate");
+            await session.ConfirmAsync();
+            return inserted;
+        }
+    }
+}

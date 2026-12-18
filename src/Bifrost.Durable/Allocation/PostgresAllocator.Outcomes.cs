@@ -7,12 +7,16 @@ namespace Bifrost.Durable.Allocation;
 
 public sealed partial class PostgresAllocator
 {
-    private const string ClaimWithTimingSql = """
+    // The scope lock pins fast_lease_id. Without it the journal consists solely of physical events.
+    private const string ClaimWithTimingSql = ClaimPrefixSql + " bifrost_allocation.read_attempt_journal($1, $2) " + ClaimSuffixSql;
+    private const string ClaimStoredSql = ClaimPrefixSql + " bifrost_allocation.attempt_event WHERE tenant=$1 AND work_id=$2 " + ClaimSuffixSql;
+    private const string ClaimPrefixSql = """
         WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
         eligible AS MATERIALIZED (
             SELECT i.lease_id AS prior_lease, timing.now, i.fast_lease_id, i.admitted_at AS granted_at
             FROM bifrost_allocation.intent i CROSS JOIN timing
             WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $5 AND i.outcome_kind IS NULL
+                AND bifrost_allocation.allow_grant(i.pool)
                 AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= timing.now)
                 AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= timing.now)
                 AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= timing.now)
@@ -30,16 +34,19 @@ public sealed partial class PostgresAllocator
                     SELECT 1 FROM bifrost_allocation.attempt_event WHERE tenant = $1 AND work_id = $2) AS virtual_head,
                 c.fast_lease_id, c.granted_at
             FROM claimed c LEFT JOIN LATERAL (
-                SELECT sequence, attempt, lease_fingerprint FROM bifrost_allocation.read_attempt_journal($1, $2)
+                SELECT sequence, attempt, lease_fingerprint FROM
+        """;
+
+    private const string ClaimSuffixSql = """
                 ORDER BY sequence DESC LIMIT 1
             ) a ON true
         ), journal AS (
-            INSERT INTO bifrost_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint)
-            SELECT $1, $2, 1, 1, 1, granted_at, sha256(uuid_send(fast_lease_id)) FROM tracked WHERE virtual_head
+            INSERT INTO bifrost_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint, replica)
+            SELECT $1, $2, 1, 1, 1, granted_at, sha256(uuid_send(fast_lease_id)), NULL::text FROM tracked WHERE virtual_head
             UNION ALL
-            SELECT $1, $2, sequence + 1, attempt, 2, now, NULL::bytea FROM tracked WHERE observed_expiration
+            SELECT $1, $2, sequence + 1, attempt, 2, now, NULL::bytea, NULL::text FROM tracked WHERE observed_expiration
             UNION ALL
-            SELECT $1, $2, sequence + CASE WHEN observed_expiration THEN 2 ELSE 1 END, attempt + 1, 1, now, sha256(uuid_send($3))
+            SELECT $1, $2, sequence + CASE WHEN observed_expiration THEN 2 ELSE 1 END, attempt + 1, 1, now, sha256(uuid_send($3)), nullif(current_setting('application_name'),'')
             FROM tracked
         )
         SELECT c.lease_expires_at, c.payload,
@@ -80,7 +87,9 @@ public sealed partial class PostgresAllocator
           AND pool = $5 AND operation_key = $6 AND work_id IS NOT NULL AND pruned_at IS NULL
         """;
 
-    private const string WriteOutcomeSql = """
+    private const string OutcomeChangesSql = ReviseOutcomeSql + JournalOutcomeSql;
+
+    private const string ReviseOutcomeSql = """
         WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now), revised AS MATERIALIZED (
             UPDATE bifrost_allocation.intent i
             SET external_recheck_at = NULL, outcome_kind = $3, revision = revision + 1, lease_id = NULL, lease_expires_at = NULL,
@@ -112,7 +121,11 @@ public sealed partial class PostgresAllocator
                 )
             RETURNING i.tenant, i.work_id, i.revision, timing.now,
                       ($7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = 1 AND i.fast_claim AND i.fast_lease_id IS NOT NULL AND i.fast_lease_id = $6) AS virtual_outcome
-        ), written AS (
+        )
+        """;
+
+    private const string JournalOutcomeSql = """
+        , written AS (
             INSERT INTO bifrost_allocation.outcome (
                 tenant, work_id, revision, outcome_kind, result_reference, reason,
                 lease_id, decision_id, expected_revision, actor, decision_reason, recorded_at)
@@ -132,12 +145,52 @@ public sealed partial class PostgresAllocator
             ) a
             WHERE a.lease_fingerprint = sha256(uuid_send(w.lease_id))
         )
+        """;
+
+    // A first ordinary worker completion has no earlier revision or virtual outcome to reconcile.
+    // Take the same generation and work locks before sampling server time. Recheck every fence
+    // in UPDATE so a concurrent renewal, expiry or decision cannot authorize a stale completion.
+    private const string FirstChangesSql = "WITH locked AS MATERIALIZED (" + LockWorkScopeSql + """
+        ), timing AS MATERIALIZED (
+            SELECT generation, invocation_id, clock_timestamp() AS now FROM locked
+        ), revised AS MATERIALIZED (
+            UPDATE bifrost_allocation.intent i
+            SET external_recheck_at=NULL, outcome_kind=$3, revision=1, lease_id=NULL, lease_expires_at=NULL
+            FROM timing
+            WHERE i.tenant=$1 AND i.work_id=$2 AND i.generation=timing.generation
+              AND i.invocation_id=timing.invocation_id AND i.revision=0 AND i.outcome_kind IS NULL
+              AND i.fast_claim IS FALSE AND i.lease_id=$6 AND i.lease_expires_at > timing.now
+              AND NOT EXISTS (SELECT FROM bifrost_allocation.outcome WHERE tenant=$1 AND work_id=$2)
+            RETURNING i.tenant, i.work_id, i.revision, timing.now, false AS virtual_outcome, i.invocation_id
+        )
+        """ + JournalOutcomeSql;
+
+    private const string FirstOutcomeSql = FirstChangesSql + "\nSELECT revised.revision," + OutcomeColumnsSql
+        + ", revised.invocation_id FROM revised";
+    private const string FirstTimedOutcomeSql = FirstChangesSql + """
+        , measured AS (
+            INSERT INTO bifrost_diagnostics.receipt(tenant,kind,id,elapsed)
+            SELECT tenant,'duration',$11,greatest(now-$12,interval '0') FROM revised
+            ON CONFLICT DO NOTHING RETURNING elapsed
+        )
         SELECT revised.revision,
+        """ + OutcomeColumnsSql + ", revised.invocation_id, (SELECT elapsed FROM measured) FROM revised";
+
+    private const string WriteOutcomeSql = OutcomeChangesSql + "\nSELECT revised.revision," + OutcomeColumnsSql + " FROM revised";
+    private const string TimedOutcomeSql = OutcomeChangesSql + """
+        , measured AS (
+            INSERT INTO bifrost_diagnostics.receipt(tenant,kind,id,elapsed)
+            SELECT tenant,'duration',$15,greatest(now-$16,interval '0') FROM revised
+            ON CONFLICT DO NOTHING RETURNING elapsed
+        )
+        SELECT revised.revision,
+        """ + OutcomeColumnsSql + ", (SELECT elapsed FROM measured) FROM revised";
+
+    private const string OutcomeColumnsSql = """
                $3::smallint AS outcome_kind,
                CASE WHEN $3 = 1 THEN coalesce(NULLIF($4, ''), '{}') ELSE NULLIF($4, '') END AS result_reference,
                NULLIF($5, '') AS reason,
                revised.now AS recorded_at
-        FROM revised
         """;
 
     private const string ReplayOutcomeSql = """
@@ -158,7 +211,7 @@ public sealed partial class PostgresAllocator
         """;
 
     private const string LockClaimScopeSql = """
-        SELECT g.generation, i.invocation_id, i.pool, p.virtual_policy
+        SELECT g.generation, i.invocation_id, i.pool, p.virtual_policy, i.fast_lease_id IS NOT NULL
         FROM bifrost_allocation.intent AS i
         LEFT JOIN bifrost_allocation.pool p ON p.pool = i.pool
         JOIN bifrost_allocation.generation AS g ON g.tenant = i.tenant AND g.scope = i.scope
@@ -199,7 +252,7 @@ public sealed partial class PostgresAllocator
             !await CanClaimCapacityAsync(transaction, scope.Pool, scope.Policy, workId, cancellationToken)) return default;
 
         var leaseId = Guid.NewGuid();
-        await using var claim = Command(transaction, ClaimWithTimingSql);
+        await using var claim = Command(transaction, scope.HasFastLease ? ClaimWithTimingSql : ClaimStoredSql);
         AddTextParam(claim, tenant);
         AddGuidParam(claim, workId);
         AddGuidParam(claim, leaseId);
@@ -238,7 +291,39 @@ public sealed partial class PostgresAllocator
         ArgumentNullException.ThrowIfNull(outcome);
 
         ValidateCompleteInputs(leaseId, outcome);
-        return this.WriteOutcomeAsync(transaction, tenant, workId, leaseId, outcome, null, cancellationToken);
+        return this.WriteWorkerOutcomeAsync(transaction, tenant, workId, leaseId, outcome, null, cancellationToken);
+    }
+
+    /// <summary>Completes a standalone terminal job and commits its transaction with a logical duration receipt.</summary>
+    /// <remarks>Install diagnostics on the same database. Only Applied commits. Dispose the transaction on all other
+    /// results. Use the same tenant, run ID and original start time across retries. Publish only after commit.</remarks>
+    public async Task<OutcomeResult> CompleteAndCommitWithDurationAsync(
+        NpgsqlTransaction transaction, string tenant, AllocationLease lease, AllocationOutcome outcome,
+        Workflow.ExecutionDiagnostics diagnostics, Guid runId, DateTimeOffset startedAt, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(lease);
+        ArgumentNullException.ThrowIfNull(outcome);
+        ArgumentNullException.ThrowIfNull(diagnostics);
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentOutOfRangeException.ThrowIfEqual(runId, Guid.Empty);
+        ValidateCompleteInputs(lease.LeaseId, outcome);
+        if (outcome.Kind == AllocationOutcomeKind.ReviewRequired)
+            throw new ArgumentException("A review hold is not terminal.", nameof(outcome));
+        var timing = new LogicalTiming(runId, startedAt);
+        var result = await this.WriteWorkerOutcomeAsync(transaction, tenant, lease.WorkId, lease.LeaseId,
+            outcome, timing, cancellationToken);
+        if (result.Status == OutcomeStatus.Applied)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            if (timing.Elapsed is { } elapsed) diagnostics.PublishDuration(elapsed);
+        }
+
+        return result;
+    }
+
+    private sealed record LogicalTiming(Guid Id, DateTimeOffset Start)
+    {
+        internal TimeSpan? Elapsed { get; set; }
     }
 
     internal Task<OutcomeResult> CompleteLockedScopeAsync(
@@ -439,6 +524,57 @@ public sealed partial class PostgresAllocator
         AllocationDecision decision, Guid priorReview, CancellationToken cancellationToken) =>
         this.WriteOutcomeAsync(transaction, tenant, workId, Guid.Empty, decision.Outcome, decision, cancellationToken, repeatReview: priorReview);
 
+    private async Task<OutcomeResult> WriteWorkerOutcomeAsync(NpgsqlTransaction transaction, string tenant, Guid workId,
+        Guid leaseId, AllocationOutcome outcome, LogicalTiming? timing, CancellationToken token)
+    {
+        ValidateKey(tenant, nameof(tenant));
+        ValidateId(workId, nameof(workId));
+        AllocationOutcomeReceipt? applied = null;
+        Guid invocation = default;
+        await using (var write = Command(transaction, timing is null ? FirstOutcomeSql : FirstTimedOutcomeSql))
+        {
+            BindOutcome(write, tenant, workId, leaseId, outcome, null);
+            if (timing is not null)
+            {
+                AddGuidParam(write, timing.Id);
+                AddTimestampParam(write, timing.Start.ToUniversalTime());
+            }
+
+            await using var reader = await write.ExecuteReaderAsync(token);
+            if (await reader.ReadAsync(token))
+            {
+                applied = ReadOutcome(reader);
+                invocation = reader.GetGuid(5);
+                if (timing is not null && !await reader.IsDBNullAsync(6, token)) timing.Elapsed = reader.GetTimeSpan(6);
+            }
+        }
+
+        if (applied is { } receipt)
+        {
+            await this.ObserveWriteAsync(ExecutionTransaction.Outcome, invocation, "outcome", token);
+            return new(OutcomeStatus.Applied, receipt);
+        }
+
+        if (await LockWorkScopeAsync(transaction, tenant, workId, token) is not { } scope)
+            return new(OutcomeStatus.UnknownWork);
+        return await this.WriteScopedOutcomeAsync(transaction, tenant, workId, scope, leaseId, outcome, null, token, timing: timing);
+    }
+
+    private static void BindOutcome(NpgsqlCommand write, string tenant, Guid workId, Guid leaseId, AllocationOutcome outcome,
+        AllocationDecision? decision)
+    {
+        AddTextParam(write, tenant);
+        AddGuidParam(write, workId);
+        AddShortParam(write, (short)outcome.Kind);
+        AddTextParam(write, outcome.ResultReference ?? string.Empty);
+        AddTextParam(write, outcome.Reason ?? string.Empty);
+        AddGuidParam(write, leaseId);
+        AddGuidParam(write, decision?.DecisionId ?? Guid.Empty);
+        AddLongParam(write, decision?.ExpectedRevision ?? -1L);
+        AddTextParam(write, decision?.Actor ?? string.Empty);
+        AddTextParam(write, decision?.Reason ?? string.Empty);
+    }
+
     private async Task<OutcomeResult> WriteOutcomeAsync(
         NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, AllocationOutcome outcome,
         AllocationDecision? decision, CancellationToken cancellationToken, bool stop = false, UnstartedProof replaceUnstarted = UnstartedProof.None,
@@ -464,31 +600,28 @@ public sealed partial class PostgresAllocator
         CancellationToken cancellationToken,
         bool stop = false,
         UnstartedProof replaceUnstarted = UnstartedProof.None,
-        Guid? repeatReview = null)
+        Guid? repeatReview = null, LogicalTiming? timing = null)
     {
         var decisionId = decision?.DecisionId ?? Guid.Empty;
         AllocationOutcomeReceipt? applied = null;
-        await using (var write = Command(transaction, WriteOutcomeSql))
+        await using (var write = Command(transaction, timing is null ? WriteOutcomeSql : TimedOutcomeSql))
         {
-            AddTextParam(write, tenant);
-            AddGuidParam(write, workId);
-            AddShortParam(write, (short)outcome.Kind);
-            AddTextParam(write, outcome.ResultReference ?? string.Empty);
-            AddTextParam(write, outcome.Reason ?? string.Empty);
-            AddGuidParam(write, leaseId);
-            AddGuidParam(write, decisionId);
-            AddLongParam(write, decision?.ExpectedRevision ?? -1L);
-            AddTextParam(write, decision?.Actor ?? string.Empty);
-            AddTextParam(write, decision?.Reason ?? string.Empty);
+            BindOutcome(write, tenant, workId, leaseId, outcome, decision);
             AddLongParam(write, scope.Generation);
             AddBoolParam(write, stop);
             AddShortParam(write, (short)replaceUnstarted);
             AddGuidParam(write, repeatReview ?? Guid.Empty);
+            if (timing is not null)
+            {
+                AddGuidParam(write, timing.Id);
+                AddTimestampParam(write, timing.Start.ToUniversalTime());
+            }
 
             await using var reader = await write.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
                 applied = ReadOutcome(reader);
+                if (timing is not null && !await reader.IsDBNullAsync(5, cancellationToken)) timing.Elapsed = reader.GetTimeSpan(5);
             }
         }
 
@@ -596,11 +729,11 @@ public sealed partial class PostgresAllocator
         var generation = reader.GetInt64(0);
         var invocation = reader.GetGuid(1);
         return forClaim
-            ? new WorkScope(generation, invocation, reader.GetString(2), await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3))
+            ? new WorkScope(generation, invocation, reader.GetString(2), await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3), reader.GetBoolean(4))
             : new WorkScope(generation, invocation);
     }
 
-    private readonly record struct WorkScope(long Generation, Guid InvocationId, string Pool = "", string? Policy = null);
+    private readonly record struct WorkScope(long Generation, Guid InvocationId, string Pool = "", string? Policy = null, bool HasFastLease = false);
 
     // How a cancelled replacement proves that the work never started.
     private enum UnstartedProof : short

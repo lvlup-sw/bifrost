@@ -450,6 +450,7 @@ public sealed partial class PostgresAllocatorTests
             return true;
         });
 
+        await ExecuteAsync(connection, null, "SET application_name = 'fast-worker'");
         var reviewGrants = await InTransactionAsync(
             connection,
             tx => this.allocator.GrantBatchAsync(tx, pool, 1, limits, TimeSpan.FromMinutes(1)));
@@ -461,6 +462,10 @@ public sealed partial class PostgresAllocatorTests
 
         Guid reviewWork = reviewGrants[0].WorkId;
         Guid expiredWork = expiringGrants[0].WorkId;
+        await Assert.That(await ExecuteAsync(connection, null,
+            "SELECT last_claim_replica FROM bifrost_allocation.intent WHERE work_id=$1 AND last_claim_at IS NOT NULL", reviewWork))
+            .IsEqualTo("fast-worker");
+        await ExecuteAsync(connection, null, "SET application_name = 'replacement-worker'");
 
         var reviewRes = await InTransactionAsync(
             connection,
@@ -492,6 +497,8 @@ public sealed partial class PostgresAllocatorTests
             tx => this.allocator.ClaimAsync(tx, "tenant", expiredWork, TimeSpan.FromMinutes(1)));
         await Assert.That(reclaimed).IsNotNull();
 
+        await Assert.That(await ExecuteAsync(connection, null,
+            "SELECT last_claim_replica FROM bifrost_allocation.intent WHERE work_id=$1", expiredWork)).IsEqualTo("replacement-worker");
         var finishReclaimed = await InTransactionAsync(
             connection,
             tx => this.allocator.CompleteAsync(tx, "tenant", expiredWork, reclaimed!.LeaseId, Success));

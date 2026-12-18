@@ -20,6 +20,16 @@ internal sealed class ScheduledVisitIssuer(DurableRecordStore documents, Workflo
     internal PostgresScheduleBindings.Binding? Find(WorkflowOccurrence occurrence) =>
         installed is not null && installed.TryGetValue(occurrence.GraphDigest, out var deployment) ? deployment.Resolve(occurrence) is { Route: not null } job ? job : null : null;
 
+    internal void ValidatePolicy(WorkflowSchedule schedule)
+    {
+        var route = routes.Find(schedule.GraphDigest, schedule.Definition.Job);
+        if (route is null || installed is null || !installed.ContainsKey(schedule.GraphDigest) ||
+            schedule.AttemptRetry?.MaxAttempts > (route.StandaloneRetry?.MaxAttempts ?? 1))
+        {
+            throw new ArgumentException("A calendar needs an installed job route and cannot raise its standalone retry ceiling.", nameof(schedule));
+        }
+    }
+
     internal bool Recognizes(WorkflowOccurrence occurrence, PostgresScheduleBindings.Binding binding) =>
         ReferenceEquals(Find(occurrence), binding);
 
@@ -83,7 +93,7 @@ internal sealed class ScheduledVisitIssuer(DurableRecordStore documents, Workflo
             !this.inputs.TryGetValue(job, out var input)) return null;
 
         var payload = oldPayload is null
-            ? binding.Projection.Project(occurrence.Projection)
+            ? binding.Projection.Materialize(occurrence)
             : JsonSerializer.Deserialize(oldPayload, DurableDefaultJsonContext.Default.JsonElement);
         var wire = new JobRequestV1(1, job, scope.Tenant, id.ToString("N"), occurrence.Id, occurrence.Generation,
             compiled.InputSchema, payload, occurrence.AdmissionDeadline);
@@ -93,7 +103,8 @@ internal sealed class ScheduledVisitIssuer(DurableRecordStore documents, Workflo
             : System.Text.Encoding.UTF8.GetBytes(oldPayload);
         var selected = routes.SelectSubmission(occurrence.GraphDigest, occurrence.Job, compiled.ResultSchema, bytes);
         if (oldPayload is not null && selected is not null) return null;
-        var retry = route.StandaloneRetry;
+        if (occurrence.AttemptRetry?.MaxAttempts > (route.StandaloneRetry?.MaxAttempts ?? 1)) return null;
+        var retry = occurrence.AttemptRetry ?? route.StandaloneRetry;
         var deadline = occurrence.AdmissionDeadline;
         if (selected is not null)
         {
@@ -108,7 +119,12 @@ internal sealed class ScheduledVisitIssuer(DurableRecordStore documents, Workflo
             ActivationId = activation.Manifest.Identity,
         };
         var intent = new DispatchIntent(run, "schedule", id, id, occurrence.Job, compiled.InputSchema, compiled.ResultSchema,
-            occurrence.Id, deadline, [.. bytes]) { Executable = activation.Manifest.GetExecutable(occurrence.Job), AuthoredRetry = retry };
+            occurrence.Id, deadline, [.. bytes])
+        {
+            Executable = activation.Manifest.GetExecutable(occurrence.Job),
+            AuthoredRetry = retry,
+            ExecutionTimeout = occurrence.ExecutionTimeout,
+        };
         var visit = routes.CreateVisit(intent) with
         {
             Origin = new(requested, $"schedule:{occurrence.Scope.Key}", activation.Manifest.CanonicalJson) { Schedule = origin },

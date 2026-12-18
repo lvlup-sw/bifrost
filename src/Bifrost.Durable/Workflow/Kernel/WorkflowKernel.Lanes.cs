@@ -129,6 +129,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         internal abstract string? DeadlineUtc { get; }
 
+        // Bounds admission only. The workflow's execution deadline remains independent.
+        internal DateTimeOffset? AdmissionDeadline { get; init; }
+
         internal abstract string Status { get; }
 
         internal abstract bool IsSettled { get; }

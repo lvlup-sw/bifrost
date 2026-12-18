@@ -123,7 +123,9 @@ public sealed partial class WorkflowTransactions
         }
     }
 
-    internal void ValidateCallerTransaction(NpgsqlTransaction transaction)
+    internal void ValidateCallerTransaction(NpgsqlTransaction transaction) => ValidateStoreTransaction(this.dataSource, transaction);
+
+    internal static void ValidateStoreTransaction(NpgsqlDataSource store, NpgsqlTransaction transaction)
     {
         var connection = transaction.Connection
             ?? throw new InvalidOperationException("The caller's transaction has already completed.");
@@ -132,7 +134,7 @@ public sealed partial class WorkflowTransactions
             throw new InvalidOperationException("A caller-owned transaction must be read-committed.");
         }
 
-        var owned = new NpgsqlConnectionStringBuilder(this.dataSource.ConnectionString);
+        var owned = new NpgsqlConnectionStringBuilder(store.ConnectionString);
         if (!string.Equals(owned.Database ?? owned.Username, connection.Database, StringComparison.Ordinal) ||
             !NamesConnectedHost(owned, connection.Host, connection.Port))
         {
