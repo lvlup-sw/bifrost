@@ -180,18 +180,8 @@ internal sealed class PostgresWorkflowInspectionSource(
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxRuns);
         await using var session = documents.QuerySession();
 
-        var allMatchingRuns = (await session.QueryRunsAsync(tenant, scope: null, activeOnly: false, cancellationToken: cancellationToken))
-            .Where(doc => doc.Run.Workflow.Name == workflow.Name && doc.Run.Workflow.Version == workflow.Version)
-            .ToArray();
-        var openRuns = allMatchingRuns.Where(static doc => doc.TerminalOutcome is null).ToList();
-        var closedRuns = openRuns.Count >= maxRuns
-            ? []
-            : allMatchingRuns
-                .Where(static doc => doc.TerminalOutcome is not null)
-                .OrderByDescending(static doc => doc.Inputs.CapturedAt)
-                .Take(maxRuns - openRuns.Count)
-                .ToList();
-        List<WorkflowRunDocument> runDocs = [.. openRuns, .. closedRuns];
+        var runDocs = await session.QueryRunsAsync(
+            tenant, workflow: workflow, limit: maxRuns, cancellationToken: cancellationToken);
 
         var runIds = runDocs.Select(static doc => doc.Id).ToArray();
         var historyDocs = runIds.Length == 0
@@ -371,13 +361,7 @@ internal sealed class PostgresWorkflowInspectionSource(
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxApprovals);
         await using var session = documents.QuerySession();
-        var allApprovals = await session.QueryApprovalsAsync(tenant, scope: null, cancellationToken: cancellationToken);
-        IReadOnlyList<WorkflowApprovalDocument> docs = (includeResolved
-                ? allApprovals
-                : allApprovals.Where(static doc => doc.Outcome is null))
-            .OrderByDescending(static doc => doc.OpenedAt)
-            .Take(maxApprovals)
-            .ToArray();
+        var docs = await session.QueryApprovalsAsync(tenant, includeResolved, maxApprovals, cancellationToken);
 
         var kernelDocs = await EmbeddedWorkflowKernelStore.ReadKernelApprovalsAsync(
             dataSource,
