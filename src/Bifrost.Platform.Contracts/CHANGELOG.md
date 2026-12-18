@@ -15,6 +15,13 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.31.0]
+
+### Added
+
+- Operators can search workflow runs, read traces and task logs, and inspect failures through the new V1 schemas.
+- Queue commands and results describe operator actions. Observation schemas report the state of operations, runs and targets.
+
 ## [0.30.0]
 
 ### Added
