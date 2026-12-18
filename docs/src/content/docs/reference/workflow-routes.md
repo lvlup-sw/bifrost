@@ -120,7 +120,7 @@ In portable JSON the End has zero edges and carries the following descriptor.
 }
 ```
 
-Register the projection in the activation's coordinator bindings. Call `AddWorkflowTerminalMessage<T>(schema, version, readerDigest, codec)` on the coordinator's services. The message implements `IWorkflowTerminalMessage` and copies `CompletionReceipt.EmissionId`. Add `LevelUp.Bifrost.Durable.Wolverine` to configure a PostgreSQL Wolverine destination with a durable outbox and a consumer with a durable inbox, or supply a custom `IWorkflowTerminalOutboxEmitter`. Match the Wolverine JSON serializer to the registered `JsonTypeInfo<T>`. Startup validates current and retained codecs and routes. A serialization mismatch rolls back the transition.
+Register the projection in the activation's coordinator bindings. Call `AddWorkflowTerminalMessage<T>(schema, version, readerDigest, codec)` on the coordinator's services. The message implements `IWorkflowTerminalMessage` and copies `CompletionReceipt.EmissionId`. Add `LevelUp.Bifrost.Durable.Wolverine` to configure a PostgreSQL Wolverine destination with a durable outbox and a consumer with a durable inbox, or supply a custom `ITerminalOutboxEmitter`. Match the Wolverine JSON serializer to the registered `JsonTypeInfo<T>`. Startup validates current and retained codecs and routes. A serialization mismatch rolls back the transition.
 
 The coordinator stages the final run, the SQL emission receipt in `bifrost_server.workflow_emission_receipt`, and the outgoing message together. Approval provenance includes the winning grant, actor and decision. Dispatch provenance includes the invocation, work ID and outcome revision. Use `WorkflowEmissionReceipt.Key(run, revision, end)` to locate the committed bytes after a lost reply. A case handler calls `ReadCurrentAsync` inside its inbox transaction, then records its effect under the stable emission ID. A stale generation returns null. Retain the receipt, case key, codec and referenced artifacts through the recovery horizon.
 
@@ -162,6 +162,18 @@ internal static WolverineRole Coordinator { get; } = new()
 };
 ```
 
-At startup call `Coordinator.Apply(options, connectionString, messageSchema, queueSchema)` and `options.UseBifrostWorkflowPostgresql(connectionString, documentSchema, messageSchema, queueSchema)`. Store application case tables alongside the workflow store and query them inside the active Npgsql transaction. Queue names, listener ownership, and store schemas are deployment settings. Only the workflow's message schema, version and projection enter the portable graph.
+Configure the coordinator and PostgreSQL storage at startup.
+
+```csharp
+Coordinator.Apply(options);
+options.UseBifrostWorkflowPostgresql(connectionString, new DurableWorkflowSchemas
+{
+    Documents = documentSchema,
+    Messages = messageSchema,
+    Queues = queueSchema,
+});
+```
+
+Store application case tables alongside the workflow store and query them inside the active Npgsql transaction. Queue names, listener ownership, and store schemas are deployment settings. Only the workflow's message schema, version and projection enter the portable graph.
 
 See [Durable workflow history](../workflow-history/) to observe approval decisions, isolated worker attempts, and terminal emissions across host restarts.

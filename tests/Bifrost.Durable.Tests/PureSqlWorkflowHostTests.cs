@@ -11,6 +11,7 @@ using Bifrost.Execution;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using Wolverine.Runtime;
 
 namespace Bifrost.Durable.Tests;
@@ -47,6 +48,11 @@ public sealed partial class WorkflowCoordinatorTests
                 .ConfigureLogging(logging => logging.ClearProviders())
                 .ConfigureServices(services =>
                 {
+                    if (!kernel)
+                    {
+                        services.AddSingleton<IDurableTransactionOutbox, ForwardingOutbox>();
+                    }
+
                     services.AddSingleton<IDurableWorkflowStartPolicy>(new KernelTestAllowAllStartPolicy());
                     services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = actor });
                     services.AddSingleton<IDurableResultReader>((FixtureBindings)deployment.Bindings);
@@ -73,11 +79,13 @@ public sealed partial class WorkflowCoordinatorTests
                 .Build();
 
             await Assert.That(host.Services.GetService<IWolverineRuntime>()).IsNull();
-            await Assert.That(host.Services.GetRequiredService<IDurableTransactionOutbox>())
-                .IsTypeOf<PostgresDurableMessageTransport>();
+            var outbox = host.Services.GetRequiredService<IDurableTransactionOutbox>();
+            await Assert.That(outbox.GetType()).IsEqualTo(kernel ? typeof(PostgresDurableMessageTransport) : typeof(ForwardingOutbox));
 
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await host.StartAsync(ct);
+            var transport = host.Services.GetRequiredService<PostgresDurableMessageTransport>();
+            await Assert.That(transport.IsRunning).IsTrue();
 
             await using var first = host.Services.CreateAsyncScope();
             var client = first.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -138,11 +146,18 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             await host.StopAsync(ct);
+            await Assert.That(transport.IsRunning).IsFalse();
         }
         finally
         {
             release.TrySetResult();
             await DropCarrierSchemasAsync(prefix);
         }
+    }
+
+    private sealed class ForwardingOutbox(PostgresDurableMessageTransport inner) : IDurableTransactionOutbox
+    {
+        public ValueTask<IDurableOutboxSession> EnlistAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken = default) =>
+            inner.EnlistAsync(transaction, cancellationToken);
     }
 }

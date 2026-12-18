@@ -35,6 +35,11 @@ public sealed partial class WorkflowHistoryReader(DurableRecordStore documents)
             var loadedRun = await session.LoadAsync<WorkflowRunDocument>(runId, cancellationToken);
             if (loadedRun is not null && loadedRun.Run.Tenant == tenant && loadedRun.Run.Scope == scope)
             {
+                if (after == long.MaxValue)
+                {
+                    return new(loadedRun.Run, loadedRun.NextNode, [], false);
+                }
+
                 var rows = await session.QueryHistoryAsync(
                     runId,
                     fromSequenceInclusive: after + 1,

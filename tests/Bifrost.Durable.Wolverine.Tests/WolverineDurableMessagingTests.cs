@@ -346,6 +346,7 @@ public sealed class WolverineDurableMessagingTests
 
             await host.Services.MigrateBifrostWorkflowStorageAsync();
             await host.StartAsync();
+            await Assert.That(host.Services.GetRequiredService<PostgresDurableMessageTransport>().IsRunning).IsFalse();
 
             await using (var scope = host.Services.CreateAsyncScope())
             {
