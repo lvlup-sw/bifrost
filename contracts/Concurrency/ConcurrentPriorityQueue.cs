@@ -375,7 +375,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         _subQueueMask = count - 1;
         _boundedCounter = boundedCapacity > 0 ? new int[65] : null;
 
-        if (!deferStripes && boundedCapacity / BoundedSlotCache.BucketLimit >= count)
+        if (!deferStripes && boundedCapacity / BoundedSlotCache.MinCapacityPerBucket >= count)
         {
             _returns = new BoundedSlotCache(count);
         }

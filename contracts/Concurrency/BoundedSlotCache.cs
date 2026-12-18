@@ -11,13 +11,13 @@ namespace Bifrost.Concurrency;
 /// <summary>
 /// Keeps returned capacity separate from the randomly sampled heap stripes. A thread can
 /// recycle a recent return without taking ownership of another worker's cache line.
-/// When producers and consumers run on separate threads, a second probe by stripe
-/// lets them exchange slots. A thread ID is only a hint. Every bucket is shared.
+/// A thread ID is only a hint. When a producer runs out of slots the sweep can
+/// redistribute returns from every consumer, including workers that have exited.
 /// A negative balance freezes the bucket until a capacity sweep finishes.
 /// </summary>
 internal sealed class BoundedSlotCache(int stripeCount)
 {
-    internal const int BucketLimit = 16;
+    internal const int MinCapacityPerBucket = 16;
 
     // Stripe counts are powers of two. Cap the padded array at 16 KiB even on larger machines.
     private const int MaxBuckets = 128;
@@ -41,22 +41,18 @@ internal sealed class BoundedSlotCache(int stripeCount)
 
     private ref Bucket CurrentBucket => ref _buckets[Environment.CurrentManagedThreadId & (_buckets.Length - 1)];
 
-    internal bool TryTake(int index) =>
-        TryTake(ref CurrentBucket.Slots) || TryTake(ref _buckets[index & (_buckets.Length - 1)].Slots);
-
-    private static bool TryTake(ref int slots)
+    internal bool TryTake(int requested)
     {
+        ref int slots = ref CurrentBucket.Slots;
         int available = Volatile.Read(ref slots);
-        return available > 0 && Interlocked.CompareExchange(ref slots, available - 1, available) == available;
+        return available >= requested && Interlocked.CompareExchange(ref slots, available - requested, available) == available;
     }
 
-    internal bool TryReturn(int index, int released) =>
-        TryReturn(ref CurrentBucket.Slots, released) || TryReturn(ref _buckets[index & (_buckets.Length - 1)].Slots, released);
-
-    private static bool TryReturn(ref int slots, int released)
+    internal bool TryReturn(int released)
     {
+        ref int slots = ref CurrentBucket.Slots;
         int available = Volatile.Read(ref slots);
-        return available >= 0 && released <= BucketLimit - available &&
+        return available >= 0 &&
             Interlocked.CompareExchange(ref slots, available + released, available) == available;
     }
 
@@ -72,12 +68,21 @@ internal sealed class BoundedSlotCache(int stripeCount)
         return returned;
     }
 
-    internal void Resume()
+    /// <summary>Spread whole shares across workers and return the remainder to the common counter.</summary>
+    internal int Resume(int remaining)
     {
+        int share = remaining / _buckets.Length;
+        if (share < MinCapacityPerBucket)
+        {
+            share = 0;
+        }
+
         foreach (ref var bucket in _buckets.AsSpan())
         {
-            Volatile.Write(ref bucket.Slots, 0);
+            Volatile.Write(ref bucket.Slots, share);
         }
+
+        return remaining - (share * _buckets.Length);
     }
 
     [StructLayout(LayoutKind.Sequential, Size = 128)]

@@ -136,7 +136,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         ReadOnlySpan<(TElement Element, TPriority Priority)> items,
         bool requireAll)
     {
-        int reserved = ReserveBulkBoundedSlots(items.Length, requireAll);
+        int reserved = _returns?.TryTake(items.Length) == true
+            ? items.Length
+            : ReserveBulkBoundedSlots(items.Length, requireAll);
         if (reserved == 0)
         {
             return 0;
@@ -212,18 +214,27 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     }
 
     /// <summary>
-    /// Freeze each cache before collecting its slots. Subsequent returns go directly to the shared
-    /// counter, so the final reservation sees every available slot at one instant. Only sweeps
-    /// serialize here. No stripe lock or user comparison participates in the sweep.
+    /// Freeze the buckets so releases use the shared counter. Exchanging that counter for the
+    /// capacity claims all remaining free slots at one instant. Keep the requested share and
+    /// redistribute the rest before another sweep can reject an admission. No stripe lock or
+    /// user comparison participates. A preceding sweep may already have refilled this bucket.
     /// </summary>
     private int ReserveAfterSweep(BoundedSlotCache cache, int requested, bool requireAll)
     {
         lock (cache.SweepLock)
         {
+            if (cache.TryTake(requested))
+            {
+                return requested;
+            }
+
             int returned = cache.Freeze();
-            Interlocked.Add(ref _boundedCounter![SubQueue<TElement, TPriority>.BoundedCounterSlot], -returned);
-            int reserved = ReserveAvailable(requested, requireAll, allowPartial: true);
-            cache.Resume();
+            ref int counter = ref _boundedCounter![SubQueue<TElement, TPriority>.BoundedCounterSlot];
+            int previous = Interlocked.Exchange(ref counter, _boundedCapacity);
+            int available = (_boundedCapacity - previous) + returned;
+            int reserved = requireAll && requested > available ? 0 : Math.Min(requested, available);
+            int remainder = cache.Resume(available - reserved);
+            Interlocked.Add(ref counter, -remainder);
             return reserved;
         }
     }

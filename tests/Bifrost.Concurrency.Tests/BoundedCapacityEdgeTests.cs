@@ -311,29 +311,68 @@ public class BoundedCapacityEdgeTests
     }
 
     [Test]
-    public async Task ReturnBucketsShareOverflowAndStayFrozenDuringAdmission()
+    public async Task SweepFreezesReturnsAndRedistributesOnlyWholeShares()
     {
         var cache = new BoundedSlotCache(2);
-        int other = (Environment.CurrentManagedThreadId & 1) ^ 1;
-        bool filled = cache.TryReturn(other, BoundedSlotCache.BucketLimit);
-        bool overflow = cache.TryReturn(other, 1);
+        bool filled = cache.TryReturn(35);
         int reclaimed;
         bool spent;
         bool returned;
+        int remainder;
         lock (cache.SweepLock)
         {
             reclaimed = cache.Freeze();
-            spent = cache.TryTake(other);
-            returned = cache.TryReturn(other, 1);
-            cache.Resume();
+            spent = cache.TryTake(1);
+            returned = cache.TryReturn(1);
+            remainder = cache.Resume(reclaimed);
         }
 
-        await Assert.That(filled && overflow).IsTrue();
-        await Assert.That(reclaimed).IsEqualTo(BoundedSlotCache.BucketLimit + 1);
+        bool oversized = cache.TryTake(18);
+        bool reused = cache.TryTake(17);
+        await Assert.That(filled).IsTrue();
+        await Assert.That(reclaimed).IsEqualTo(35);
         await Assert.That(spent || returned).IsFalse();
-        await Assert.That(cache.TryTake(other)).IsFalse();
-        bool reused = cache.TryReturn(other, 1) && cache.TryTake(other);
+        await Assert.That(remainder).IsEqualTo(1);
+        await Assert.That(oversized).IsFalse();
         await Assert.That(reused).IsTrue();
+        await Assert.That(cache.Count).IsEqualTo(17);
+    }
+
+    [Test]
+    public async Task ConcurrentSweepsPreserveRoomForEveryWorkerToRefill()
+    {
+        const int capacity = 128;
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 4, Capacity = capacity });
+        queue.EnqueueRange(Enumerable.Range(0, capacity).Select(i => (i, i)).ToArray());
+
+        var workers = Enumerable.Range(0, 8).Select(worker => Task.Run(() =>
+        {
+            var batch = new (int Element, int Priority)[3];
+            for (int round = 0; round < 512; round++)
+            {
+                for (int i = 0; i < batch.Length; i++)
+                {
+                    if (!queue.TryDequeue(out batch[i].Element, out batch[i].Priority))
+                    {
+                        throw new InvalidOperationException("Workers can hold at most 24 of the 128 entries.");
+                    }
+                }
+
+                if (worker % 2 == 0)
+                {
+                    queue.EnqueueRange(batch);
+                }
+                else if (queue.TryEnqueueRange(batch) != batch.Length)
+                {
+                    throw new InvalidOperationException("Each worker removes its entire batch before readmission.");
+                }
+            }
+        }));
+
+        await Task.WhenAll(workers).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(capacity);
+        await Assert.That(queue.TryEnqueue(-1, -1)).IsFalse();
+        await Assert.That(queue.ToArray().Select(entry => entry.Element).Order().SequenceEqual(Enumerable.Range(0, capacity))).IsTrue();
     }
 
     [Test]

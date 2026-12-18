@@ -223,7 +223,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         TPriority priority)
     {
         int index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
-        if ((_returns is null || !_returns.TryTake(index)) && ReserveBulkBoundedSlots(1, requireAll: true) == 0)
+        if ((_returns is null || !_returns.TryTake(1)) && ReserveBulkBoundedSlots(1, requireAll: true) == 0)
         {
             return false;
         }

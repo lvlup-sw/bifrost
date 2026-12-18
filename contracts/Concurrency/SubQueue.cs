@@ -1002,7 +1002,7 @@ internal sealed class SubQueue<TElement, TPriority>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ReleaseBoundedSlotsCore(int[] counter, int releasedCount)
     {
-        if (_returns is null || !_returns.TryReturn(_index, releasedCount))
+        if (_returns is null || !_returns.TryReturn(releasedCount))
         {
             Interlocked.Add(ref counter[BoundedCounterSlot], -releasedCount);
         }
