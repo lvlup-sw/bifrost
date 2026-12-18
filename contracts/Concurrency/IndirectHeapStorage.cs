@@ -30,6 +30,7 @@ internal sealed class IndirectHeapStorage<TPriority>
     internal bool JournalActive;
     internal bool RootChanged;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool HeapPush(
         int handle,
         TPriority priority,
@@ -62,6 +63,7 @@ internal sealed class IndirectHeapStorage<TPriority>
         return becameRoot;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryHeapPop(
         out int handle,
         out TPriority priority,
@@ -119,6 +121,7 @@ internal sealed class IndirectHeapStorage<TPriority>
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool BufferedPush(
         int handle,
         TPriority priority,
@@ -164,6 +167,7 @@ internal sealed class IndirectHeapStorage<TPriority>
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryBufferedPop(
         out int handle,
         out TPriority priority,
@@ -420,6 +424,14 @@ internal sealed class IndirectHeapStorage<TPriority>
         }
         else
         {
+            if (nonThrowing && strictlyBelowMax &&
+                Comparer<TPriority>.Default.Compare(priority, original[count - 1].Priority) < 0)
+            {
+                Deletion[count] = (handle, priority);
+                deletionCount = count + 1;
+                return true;
+            }
+
             int hole = strictlyBelowMax ? 1 : 0;
             if (strictlyBelowMax)
             {

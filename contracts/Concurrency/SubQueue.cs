@@ -603,7 +603,16 @@ internal sealed class SubQueue<TElement, TPriority>
         return becameRoot;
     }
 
+    /// <summary>
+    /// Keep the ordinary pop out of line for compact priorities. Wide trusted keys inline
+    /// the same core at the point where the caller already knows the comparison policy.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal bool TryHeapPop(out TElement element, out TPriority priority, bool trackRoot = false)
+        => TryHeapPopCore(out element, out priority, HasNonThrowingComparer, trackRoot);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryHeapPopCore(out TElement element, out TPriority priority, bool nonThrowing, bool trackRoot)
     {
         if (_header.HeapSize == 0)
         {
@@ -622,7 +631,7 @@ internal sealed class SubQueue<TElement, TPriority>
         {
             (TElement Element, TPriority Priority) moving = Unsafe.Add(ref baseRef, last);
 
-            if (HasNonThrowingComparer)
+            if (nonThrowing)
             {
                 FastMoveDownDefaultComparer(0, moving.Element, moving.Priority, last);
                 if (trackRoot) _rootChanged = CompareEffective(baseRef.Priority, priority) != 0;
@@ -639,7 +648,7 @@ internal sealed class SubQueue<TElement, TPriority>
 
         if (RuntimeHelpers.IsReferenceOrContainsReferences<(TElement, TPriority)>())
         {
-            if (HasNonThrowingComparer)
+            if (nonThrowing)
             {
                 Unsafe.Add(ref baseRef, last) = default;
             }
@@ -1099,13 +1108,24 @@ internal sealed class SubQueue<TElement, TPriority>
         }
     }
 
+    /// <summary>
+    /// Pass a constant to each inlined push so the JIT can eliminate the unused sift paths.
+    /// Both paths need rollback because growing storage can fail even with a trusted comparer.
+    /// </summary>
     private void IndirectPushHeldCore(in TElement element, TPriority priority)
     {
         bool nonThrowing = HasNonThrowingComparer;
         int handle = AllocPayloadSlot(element);
         try
         {
-            IndirectPushCommitted(handle, priority, nonThrowing);
+            if (nonThrowing)
+            {
+                IndirectPushCommitted(handle, priority, nonThrowing: true);
+            }
+            else
+            {
+                IndirectPushCommitted(handle, priority, nonThrowing: false);
+            }
         }
         catch
         {
@@ -1572,7 +1592,9 @@ internal sealed class SubQueue<TElement, TPriority>
 
         if (UseIndirectPayload)
         {
-            return IndirectPopHeldRoot(out element, out priority);
+            return _bufferCapacity == 0
+                ? IndirectUnbufferedPopHeldRoot(out element, out priority)
+                : IndirectBufferedPopHeldRoot(out element, out priority);
         }
 
         if (_bufferCapacity == 0) return UnbufferedPopHeldRoot(out element, out priority);
@@ -1581,40 +1603,42 @@ internal sealed class SubQueue<TElement, TPriority>
         return BufferedPopHeldRoot(out element, out priority);
     }
 
-    private SubQueuePopStatus IndirectPopHeldRoot(out TElement element, out TPriority priority)
+    private SubQueuePopStatus IndirectUnbufferedPopHeldRoot(out TElement element, out TPriority priority)
     {
         IndirectHeapStorage<TPriority> indirect = _indirect!;
         bool nonThrowing = HasNonThrowingComparer;
-        if (_bufferCapacity == 0)
+        if (!indirect.TryHeapPop(out int handle, out priority, ref _header.HeapSize, _comparer, nonThrowing, trackRoot: !nonThrowing))
         {
-            if (!indirect.TryHeapPop(out int handle, out priority, ref _header.HeapSize, _comparer, nonThrowing, trackRoot: !nonThrowing))
-            {
-                element = default!;
-                return SubQueuePopStatus.Empty;
-            }
-
-            element = ConsumePayloadSlot(handle);
-            if (_header.HeapSize == 0)
-            {
-                PublishTop(priority, empty: true);
-                Volatile.Write(ref _header.Count, 0);
-                ClearOccupancyBit();
-            }
-            else
-            {
-                TPriority newRoot = MemoryMarshal.GetArrayDataReference(indirect.Nodes).Priority;
-                if (nonThrowing ? CompareEffective(newRoot, priority) != 0 : indirect.RootChanged)
-                {
-                    PublishTop(newRoot, empty: false);
-                }
-
-                Volatile.Write(ref _header.Count, _header.HeapSize);
-            }
-
-            ReleaseBoundedSlotsUnderLock(1);
-            return SubQueuePopStatus.Success;
+            element = default!;
+            return SubQueuePopStatus.Empty;
         }
 
+        element = ConsumePayloadSlot(handle);
+        if (_header.HeapSize == 0)
+        {
+            PublishTop(priority, empty: true);
+            Volatile.Write(ref _header.Count, 0);
+            ClearOccupancyBit();
+        }
+        else
+        {
+            TPriority newRoot = MemoryMarshal.GetArrayDataReference(indirect.Nodes).Priority;
+            if (nonThrowing ? CompareEffective(newRoot, priority) != 0 : indirect.RootChanged)
+            {
+                PublishTop(newRoot, empty: false);
+            }
+
+            Volatile.Write(ref _header.Count, _header.HeapSize);
+        }
+
+        ReleaseBoundedSlotsUnderLock(1);
+        return SubQueuePopStatus.Success;
+    }
+
+    private SubQueuePopStatus IndirectBufferedPopHeldRoot(out TElement element, out TPriority priority)
+    {
+        IndirectHeapStorage<TPriority> indirect = _indirect!;
+        bool nonThrowing = HasNonThrowingComparer;
         int poppedHandle;
         bool popped;
         if (!nonThrowing && _header.Count > 2 && _deletionCount == 1)
@@ -1705,7 +1729,10 @@ internal sealed class SubQueue<TElement, TPriority>
     /// </remarks>
     private SubQueuePopStatus UnbufferedPopHeldRoot(out TElement element, out TPriority priority)
     {
-        if (!TryHeapPop(out element, out priority, trackRoot: !HasNonThrowingComparer))
+        bool popped = UsesBounceSift && HasNonThrowingComparer
+            ? TryHeapPopCore(out element, out priority, nonThrowing: true, trackRoot: false)
+            : TryHeapPop(out element, out priority, trackRoot: !HasNonThrowingComparer);
+        if (!popped)
         {
             return SubQueuePopStatus.Empty;
         }
@@ -1999,54 +2026,60 @@ internal sealed class SubQueue<TElement, TPriority>
         Unsafe.Add(ref baseRef, index) = (element, priority);
     }
 
+    /// <summary>
+    /// Every group of four non-root entries has one parent. Only the next parent can have
+    /// fewer than four children. Check the parent index before multiplying so a leaf near
+    /// the array limit cannot overflow the child index. Ties keep the first child.
+    /// </summary>
     private void FastMoveDownBounce(int startIndex, TElement element, TPriority priority, int count)
     {
         ref (TElement Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(_nodes);
         int index = startIndex;
 
-        while (index <= ((count - 2) >> 2))
+        int fullParents = (count - 1) >> 2;
+        while (index < fullParents)
         {
             int firstChild = (index << 2) + 1;
+            int minChild = firstChild;
+            ref (TElement Element, TPriority Priority) c0 = ref Unsafe.Add(ref baseRef, firstChild);
+            TPriority minPriority = c0.Priority;
 
-            int minChild;
-            if (firstChild + 3 < count)
+            TPriority p1 = Unsafe.Add(ref c0, 1).Priority;
+            if (Comparer<TPriority>.Default.Compare(p1, minPriority) < 0)
             {
-                ref (TElement Element, TPriority Priority) c0 = ref Unsafe.Add(ref baseRef, firstChild);
-                minChild = firstChild;
-                TPriority minPriority = c0.Priority;
-
-                TPriority p1 = Unsafe.Add(ref c0, 1).Priority;
-                if (Comparer<TPriority>.Default.Compare(p1, minPriority) < 0)
-                {
-                    minChild = firstChild + 1;
-                    minPriority = p1;
-                }
-
-                TPriority p2 = Unsafe.Add(ref c0, 2).Priority;
-                if (Comparer<TPriority>.Default.Compare(p2, minPriority) < 0)
-                {
-                    minChild = firstChild + 2;
-                    minPriority = p2;
-                }
-
-                TPriority p3 = Unsafe.Add(ref c0, 3).Priority;
-                if (Comparer<TPriority>.Default.Compare(p3, minPriority) < 0)
-                {
-                    minChild = firstChild + 3;
-                }
+                minChild = firstChild + 1;
+                minPriority = p1;
             }
-            else
+
+            TPriority p2 = Unsafe.Add(ref c0, 2).Priority;
+            if (Comparer<TPriority>.Default.Compare(p2, minPriority) < 0)
             {
-                minChild = firstChild;
-                TPriority minPriority = Unsafe.Add(ref baseRef, firstChild).Priority;
-                for (int child = firstChild + 1; child < count; child++)
+                minChild = firstChild + 2;
+                minPriority = p2;
+            }
+
+            TPriority p3 = Unsafe.Add(ref c0, 3).Priority;
+            if (Comparer<TPriority>.Default.Compare(p3, minPriority) < 0)
+            {
+                minChild = firstChild + 3;
+            }
+
+            Unsafe.Add(ref baseRef, index) = Unsafe.Add(ref baseRef, minChild);
+            index = minChild;
+        }
+
+        if (index == fullParents && ((count - 1) & 3) != 0)
+        {
+            int firstChild = (index << 2) + 1;
+            int minChild = firstChild;
+            TPriority minPriority = Unsafe.Add(ref baseRef, firstChild).Priority;
+            for (int child = firstChild + 1; child < count; child++)
+            {
+                TPriority candidate = Unsafe.Add(ref baseRef, child).Priority;
+                if (Comparer<TPriority>.Default.Compare(candidate, minPriority) < 0)
                 {
-                    TPriority candidate = Unsafe.Add(ref baseRef, child).Priority;
-                    if (Comparer<TPriority>.Default.Compare(candidate, minPriority) < 0)
-                    {
-                        minChild = child;
-                        minPriority = candidate;
-                    }
+                    minChild = child;
+                    minPriority = candidate;
                 }
             }
 

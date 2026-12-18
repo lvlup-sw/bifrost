@@ -460,13 +460,67 @@ public class SubQueueEdgeTests
         await Assert.That(refPrioritySq.GetLayoutOffsetsForTest().UsesInlineTop).IsFalse();
     }
 
+    /// <summary>Drain wide keys through every final child count, including ties on the first word.</summary>
+    [Test]
+    public async Task WidePriorityDrain_PreservesOrderAcrossPartialChildGroups()
+    {
+        var random = new Random(9207);
+        var queue = new SubQueue<int, WideRank>(null, 0, new ulong[1]);
+        for (int size = 1; size <= 96; size++)
+        {
+            int[] ids = Enumerable.Range(0, size).ToArray();
+            random.Shuffle(ids);
+            foreach (int id in ids)
+            {
+                queue.TryLockedPush(id, new WideRank(id / 5, id));
+            }
+
+            var observed = new List<(int, WideRank)>();
+            while (queue.TryLockedPop(out int value, out WideRank rank) == SubQueuePopStatus.Success)
+            {
+                observed.Add((value, rank));
+            }
+
+            await Assert.That(observed.SequenceEqual(Enumerable.Range(0, size)
+                .Select(id => (id, new WideRank(id / 5, id))))).IsTrue();
+            await Assert.That(queue.VolatileCount).IsEqualTo(0);
+        }
+    }
+
+    /// <summary>Only strict minima can append. Full buffers still evict, and each handle must remain usable.</summary>
+    [Test]
+    public async Task IndirectBufferedMinimum_PreservesTiesAndReusesHandles()
+    {
+        var queue = new SubQueue<FatRefPayload, long>(null, 0, new ulong[1], bufferCapacity: 4);
+        for (int round = 0; round < 32; round++)
+        {
+            long[] priorities = [20, 10, 10, 5, long.MinValue];
+            for (int i = 0; i < priorities.Length; i++)
+            {
+                queue.TryLockedPush(new FatRefPayload("item", i, round, priorities[i]), priorities[i]);
+                await Assert.That(queue.TryReadTop(out long top, out bool empty)).IsTrue();
+                await Assert.That(empty).IsFalse();
+                await Assert.That(top).IsEqualTo(priorities[i]);
+            }
+
+            foreach (int i in new[] { 4, 3, 1, 2, 0 })
+            {
+                await Assert.That(queue.TryLockedPop(out var item, out long priority)).IsEqualTo(SubQueuePopStatus.Success);
+                await Assert.That(item).IsEqualTo(new FatRefPayload("item", i, round, priorities[i]));
+                await Assert.That(priority).IsEqualTo(priorities[i]);
+            }
+        }
+    }
+
     /// <summary>
     /// Verifies that fat (&gt;16-byte) reference-containing payloads route through <c>IndirectHeapStorage</c>,
     /// preserve exact rollback under a throwing comparer, snapshot accurately, and release all managed
     /// payload references upon drain and <c>Clear</c>.
     /// </summary>
     [Test]
-    public async Task IndirectPayloadSlab_PreservesRollbackConservationAndGcHygiene()
+    [Arguments(0)]
+    [Arguments(4)]
+    public async Task IndirectPayloadSlab_PreservesRollbackConservationAndGcHygiene(int bufferCapacity)
     {
         await Assert.That(SubQueue<FatRefPayload, int>.UseIndirectPayload).IsTrue();
         await Assert.That(SubQueue<string, int>.UseIndirectPayload).IsFalse();
@@ -486,7 +540,7 @@ public class SubQueueEdgeTests
         var q = ConcurrentPriorityQueue<FatRefPayload, int>.Create(new()
         {
             SubQueueCount = 1,
-            BufferCapacity = 4,
+            BufferCapacity = bufferCapacity,
             Capacity = 64,
             Comparer = faultComparer,
         });
@@ -501,6 +555,7 @@ public class SubQueueEdgeTests
             .Throws<InvalidOperationException>();
         throwAt = -1;
         await Assert.That(q.Count).IsEqualTo(24);
+        await Assert.That(SnapshotMatches(q, 24)).IsTrue();
 
         int popped = DrainIndirectQueue(q);
         await Assert.That(popped).IsEqualTo(24);
@@ -549,6 +604,15 @@ public class SubQueueEdgeTests
         }
 
         return list;
+    }
+
+    private readonly record struct WideRank(long Group, long Sequence) : IComparable<WideRank>, ITrustedNonThrowingComparable
+    {
+        public int CompareTo(WideRank other)
+        {
+            int group = Group.CompareTo(other.Group);
+            return group != 0 ? group : Sequence.CompareTo(other.Sequence);
+        }
     }
 
     private readonly record struct FatRefPayload(string Tag, long A, long B, long C);
