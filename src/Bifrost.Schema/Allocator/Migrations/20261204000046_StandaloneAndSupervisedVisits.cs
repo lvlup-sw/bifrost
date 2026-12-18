@@ -85,6 +85,15 @@ internal sealed class StandaloneAndSupervisedVisits : Microsoft.EntityFrameworkC
                 ON bifrost_allocation.coordinator_record (service_schema, record_kind, run_id, sequence)
                 WHERE run_id IS NOT NULL;
 
+            CREATE UNIQUE INDEX IF NOT EXISTS coordinator_history_sequence_idx
+                ON bifrost_allocation.coordinator_record (service_schema, run_id, sequence)
+                WHERE record_kind = 'history';
+
+            CREATE TABLE IF NOT EXISTS bifrost_allocation.legacy_import (
+                service_schema text COLLATE "C" PRIMARY KEY,
+                recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+            );
+
             CREATE INDEX IF NOT EXISTS coordinator_record_parent_idx
                 ON bifrost_allocation.coordinator_record (service_schema, record_kind, parent_id)
                 WHERE parent_id IS NOT NULL;

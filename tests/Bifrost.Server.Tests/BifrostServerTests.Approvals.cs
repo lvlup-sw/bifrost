@@ -92,7 +92,7 @@ public sealed partial class BifrostServerTests
         runtime.RegisterWorkflowRoute("default", new string('b', 64), "sig-conflict-wf", 1);
 
         using var client = CreateHttp2Client(server.BaseUri, tenant);
-        var startResp = await client.PostAsync(
+        using var startResp = await client.PostAsync(
             "/bifrost/v1/workflows:start",
             JsonContent(new ServerWorkflowStartRequest
             {
@@ -104,7 +104,7 @@ public sealed partial class BifrostServerTests
             }));
         await Assert.That(startResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
 
-        var firstSignal = await client.PostAsync(
+        using var firstSignal = await client.PostAsync(
             "/bifrost/v1/workflows:signal",
             JsonContent(new ServerWorkflowSignalRequest
             {
@@ -117,7 +117,7 @@ public sealed partial class BifrostServerTests
             }));
         await Assert.That(firstSignal.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        var replaySamePayload = await client.PostAsync(
+        using var replaySamePayload = await client.PostAsync(
             "/bifrost/v1/workflows:signal",
             JsonContent(new ServerWorkflowSignalRequest
             {
@@ -130,7 +130,7 @@ public sealed partial class BifrostServerTests
             }));
         await Assert.That(replaySamePayload.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        var conflictPayload = await client.PostAsync(
+        using var conflictPayload = await client.PostAsync(
             "/bifrost/v1/workflows:signal",
             JsonContent(new ServerWorkflowSignalRequest
             {
@@ -153,6 +153,7 @@ public sealed partial class BifrostServerTests
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         var compiled = CompileServerApprovalCatalog();
         string serviceJson = compiled.PortableJson;
+        int decisionEvaluations = 0;
 
         await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
         {
@@ -189,8 +190,18 @@ public sealed partial class BifrostServerTests
                             },
                         });
                     }
+                    else if (item.EvaluateKind == BindingEvaluateKindV1.SignalDelivered)
+                    {
+                        results.Add(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false, ErrorCode = "InvalidSignal" });
+                    }
                     else if (item.EvaluateKind == BindingEvaluateKindV1.ApprovalDecided)
                     {
+                        if (Interlocked.Increment(ref decisionEvaluations) == 1)
+                        {
+                            results.Add(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false, ErrorCode = "TransientFailure" });
+                            continue;
+                        }
+
                         string outcome = "Rejected";
                         if (item.Arguments is { Count: > 0 } &&
                             JsonSerializer.SerializeToElement(item.Arguments[0], WireOptions) is { ValueKind: JsonValueKind.Object } argObj &&
@@ -248,26 +259,31 @@ public sealed partial class BifrostServerTests
         await Assert.That(started.Status).IsEqualTo(ServerWorkflowRunStatus.Waiting);
         await Assert.That(started.CurrentNode).IsEqualTo("manager-approval");
 
+        var paused = await runtime.PauseWorkflowAsync(tenant, "server-approval-flow", 1, "approval-order-1");
+        var resumed = await runtime.ResumeWorkflowAsync(tenant, "server-approval-flow", 1, "approval-order-1");
+        await Assert.That(resumed.Generation).IsEqualTo(paused.Generation + 1);
+        await Assert.That(resumed.Status).IsEqualTo(ServerWorkflowRunStatus.Waiting);
+
         using var ungrantedClient = CreateAuthenticatedApprovalClient(server.BaseUri, tenant, "viewer-1", "orders.viewer");
         using var managerClient = CreateAuthenticatedApprovalClient(server.BaseUri, tenant, "manager-1", "orders.approve");
 
-        var listResp = await managerClient.GetAsync("/bifrost/api/approvals");
+        using var listResp = await managerClient.GetAsync("/bifrost/api/approvals");
         await Assert.That(listResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var approvals = JsonSerializer.Deserialize<JsonElement>(await listResp.Content.ReadAsStringAsync());
         await Assert.That(approvals.GetArrayLength()).IsEqualTo(1);
         string approvalId = approvals[0].GetProperty("approvalId").GetString()!;
 
-        var forbiddenResp = await ungrantedClient.PostAsync(
+        using var forbiddenResp = await ungrantedClient.PostAsync(
             $"/bifrost/api/approvals/{approvalId}/decide",
             JsonContent(new { decision = "Approved", reason = "unauthorized attempt" }));
         await Assert.That(forbiddenResp.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
 
-        var decidedResp = await managerClient.PostAsync(
+        using var decidedResp = await managerClient.PostAsync(
             $"/bifrost/api/approvals/{approvalId}/decide",
             JsonContent(new { decision = "Approved", reason = "looks good" }));
         await Assert.That(decidedResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        var conflictResp = await managerClient.PostAsync(
+        using var conflictResp = await managerClient.PostAsync(
             $"/bifrost/api/approvals/{approvalId}/decide",
             JsonContent(new { decision = "Rejected", reason = "changed mind" }));
         await Assert.That(conflictResp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
@@ -278,6 +294,24 @@ public sealed partial class BifrostServerTests
         await Assert.That(attached!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
         var attachedPayload = JsonSerializer.SerializeToElement(attached.State.Payload, WireOptions);
         await Assert.That(attachedPayload.GetProperty("decisionOutcome").GetString()).IsEqualTo("Approved");
+        await Assert.That(Volatile.Read(ref decisionEvaluations)).IsGreaterThanOrEqualTo(2);
+
+        var withSignal = await runtime.SignalWithStartWorkflowAsync(
+            tenant,
+            new ServerWorkflowSignalWithStartRequest
+            {
+                WorkflowName = "server-approval-flow",
+                Scope = "approval-with-signal",
+                DeploymentId = "dep-approvals-v1",
+                InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { shortTimeout = false }, WireOptions)),
+                SignalName = "early",
+                SignalDeduplicationId = "first-delivery",
+                SignalPayload = 1,
+            });
+        await Assert.That(withSignal.Status).IsEqualTo(ServerWorkflowRunStatus.Waiting);
+        using var initialWait = await managerClient.GetAsync("/bifrost/api/approvals");
+        var pending = JsonSerializer.Deserialize<JsonElement>(await initialWait.Content.ReadAsStringAsync());
+        await Assert.That(pending.EnumerateArray().Any(item => item.GetProperty("approvalId").GetString() != approvalId)).IsTrue();
 
         var timeoutStarted = await runtime.StartWorkflowAsync(
             tenant,

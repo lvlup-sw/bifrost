@@ -587,12 +587,22 @@ public sealed partial class WorkflowCoordinatorTests
                 "stop-and-cleanup",
                 ct);
 
+            if (!useWorkflowKernel)
+            {
+                await host.Services.GetRequiredService<SupervisorPollingService>().StartAsync(ct);
+            }
+
             releaseIngest.TrySetResult();
 
             var completion = await started.Run.WaitForCompletionAsync(ct);
             var snapshot = await started.Run.GetSnapshotAsync(ct);
             var (terminalOutcome, _, _, martenDocs, intentRows) =
                 await InspectRunStorageAsync(host, source, prefix, tenant, started.Receipt, useWorkflowKernel, ct);
+
+            if (!useWorkflowKernel)
+            {
+                await host.Services.GetRequiredService<SupervisorPollingService>().StopAsync(ct);
+            }
 
             long remainingActive =
                 await ReadPoolActiveCountAsync(source, poolA, ct) +
@@ -699,9 +709,7 @@ public sealed partial class WorkflowCoordinatorTests
                         NewSupervisorLimits(),
                         new()
                         {
-                            Interval = !useWorkflowKernel && superviseFallback
-                                ? TimeSpan.FromMilliseconds(350)
-                                : TimeSpan.FromMilliseconds(20),
+                            Interval = TimeSpan.FromMilliseconds(20),
                             MaxOwned = 8,
                             ScanBatch = 16,
                         },
@@ -716,6 +724,13 @@ public sealed partial class WorkflowCoordinatorTests
                     .Bind(KernelMultiPoolCatalog.Jobs.IngestV1, ingestHandler)
                     .Bind(KernelMultiPoolCatalog.Jobs.ComputeV1, computeHandler)
                     .Bind(KernelMultiPoolCatalog.Jobs.SettleV1, settleHandler);
+
+                if (!useWorkflowKernel && superviseFallback)
+                {
+                    var poller = options.Services.Single(d => d.ImplementationType == typeof(SupervisorPollingService));
+                    options.Services.Remove(poller);
+                    options.Services.AddSingleton<SupervisorPollingService>();
+                }
             })
             .Build();
     }

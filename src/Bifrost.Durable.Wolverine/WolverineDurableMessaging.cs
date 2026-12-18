@@ -74,6 +74,7 @@ public sealed class WolverineTerminalOutboxEmitter : ITerminalOutboxEmitter
         if (context.Outbox is WolverineTransactionOutbox.OutboxSession wolverineOutbox)
         {
             var outbox = wolverineOutbox.NativeOutbox;
+            cancellationToken.ThrowIfCancellationRequested();
             await outbox.SendAsync(message, CreateDeliveryOptions(scheduledTime: null, headers: null));
             var envelope = outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
             if (envelope.Destination != expectedDestination || !expectedBodyUtf8.Span.SequenceEqual(envelope.Body.Span))
@@ -113,7 +114,9 @@ public sealed class WolverineTerminalOutboxEmitter : ITerminalOutboxEmitter
         }
 
         var outbox = new MessageContext(this.runtime);
+        cancellationToken.ThrowIfCancellationRequested();
         await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
+        cancellationToken.ThrowIfCancellationRequested();
         await outbox.SendAsync(message, CreateDeliveryOptions(scheduledTime: null, headers: null));
         var envelope = outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
         if (envelope.Destination != expectedDestination || !expectedBodyUtf8.Span.SequenceEqual(envelope.Body.Span))
@@ -162,7 +165,7 @@ public sealed class WolverineTerminalOutboxEmitter : ITerminalOutboxEmitter
     {
         public Task FlushAsync(CancellationToken cancellationToken = default)
         {
-            _ = cancellationToken;
+            cancellationToken.ThrowIfCancellationRequested();
             return outbox.FlushOutgoingMessagesAsync();
         }
     }
@@ -189,9 +192,7 @@ public sealed class WolverineDurableInboxTransaction : IDurableInboxTransaction
     /// <inheritdoc />
     public bool IsValidIncoming(DurableMessageEnvelope incoming) =>
         incoming is not null &&
-        (incoming.NativeEnvelope is Envelope env
-            ? env.WasPersistedInInbox && env.Destination is not null
-            : incoming.PersistedInInbox && incoming.Destination is not null);
+        (incoming.NativeEnvelope is Envelope { WasPersistedInInbox: true, Destination: not null });
 
     /// <inheritdoc />
     public async Task MarkHandledAsync(
@@ -209,17 +210,24 @@ public sealed class WolverineDurableInboxTransaction : IDurableInboxTransaction
             throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
         }
 
-        if (incoming.NativeEnvelope is not Envelope env)
+        if (incoming.NativeEnvelope is not Envelope { WasPersistedInInbox: true, Destination: not null } env)
         {
             throw new InvalidOperationException("Expected a Wolverine Envelope in DurableMessageEnvelope.NativeEnvelope.");
         }
 
+        bool byDestination = this.runtime.Options.Durability.MessageIdentity == MessageIdentity.IdAndDestination;
+        string destinationFilter = byDestination ? " AND received_at = $2" : string.Empty;
         await using (var lockCmd = new NpgsqlCommand(
-            $"SELECT status FROM \"{database.SchemaName}\".wolverine_incoming_envelopes WHERE id = $1 FOR UPDATE",
+            $"SELECT status FROM \"{database.SchemaName}\".wolverine_incoming_envelopes WHERE id = $1{destinationFilter} FOR UPDATE",
             connection,
             transaction))
         {
             lockCmd.Parameters.AddWithValue(env.Id);
+            if (byDestination)
+            {
+                lockCmd.Parameters.AddWithValue(env.Destination.ToString());
+            }
+
             if (await lockCmd.ExecuteScalarAsync(cancellationToken) is string currentStatus &&
                 string.Equals(currentStatus, nameof(EnvelopeStatus.Handled), StringComparison.OrdinalIgnoreCase))
             {
@@ -266,18 +274,19 @@ public sealed class WolverineTransactionOutbox : IDurableTransactionOutbox
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(transaction);
-        _ = cancellationToken;
+        cancellationToken.ThrowIfCancellationRequested();
         if (this.runtime.Storage is not MessageDatabase<NpgsqlConnection> database)
         {
             throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
         }
 
         var outbox = new MessageContext(this.runtime);
+        cancellationToken.ThrowIfCancellationRequested();
         await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
-        return new OutboxSession(outbox);
+        return new OutboxSession(outbox, this.runtime);
     }
 
-    internal sealed class OutboxSession(MessageContext outbox) : IDurableOutboxSession
+    internal sealed class OutboxSession(MessageContext outbox, IWolverineRuntime runtime) : IDurableOutboxSession
     {
         internal MessageContext NativeOutbox => outbox;
 
@@ -289,7 +298,14 @@ public sealed class WolverineTransactionOutbox : IDurableTransactionOutbox
             where T : class
         {
             ArgumentNullException.ThrowIfNull(message);
-            _ = cancellationToken;
+            cancellationToken.ThrowIfCancellationRequested();
+            var routes = runtime.ExplainRoutingFor(message.GetType()).FinalRoutes;
+            if (routes.Count != 1 || !runtime.Options.Transports.AllEndpoints().Any(
+                endpoint => endpoint.Uri == routes[0].Endpoint && endpoint.Mode == EndpointMode.Durable))
+            {
+                throw new InvalidOperationException("The transactional outbox requires one durable destination.");
+            }
+
             return outbox.SendAsync(message, WolverineTerminalOutboxEmitter.CreateDeliveryOptions(scheduledTime, headers));
         }
 
@@ -301,13 +317,13 @@ public sealed class WolverineTransactionOutbox : IDurableTransactionOutbox
             where T : class
         {
             ArgumentNullException.ThrowIfNull(message);
-            _ = cancellationToken;
+            cancellationToken.ThrowIfCancellationRequested();
             return outbox.PublishAsync(message, WolverineTerminalOutboxEmitter.CreateDeliveryOptions(scheduledTime, headers));
         }
 
         public Task FlushOutgoingMessagesAsync(CancellationToken cancellationToken = default)
         {
-            _ = cancellationToken;
+            cancellationToken.ThrowIfCancellationRequested();
             return outbox.FlushOutgoingMessagesAsync();
         }
     }

@@ -146,7 +146,7 @@ public sealed partial class BifrostServerTests
                             ExpectedRunRevision = req.ContinuationContext!.ExpectedRunRevision,
                             NextState = nextState,
                             NextNode = "cooldown-sleep",
-                            SleepDurationMs = 700,
+                            SleepDurationMs = 600_000,
                             LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                         },
                     },
@@ -162,6 +162,26 @@ public sealed partial class BifrostServerTests
             await runtime1.InitializeAsync();
             runtime1.RegisterWorkflowRoute("default", new string('a', 64), "sleep-order-wf", 1);
 
+            using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await using var listener = new NpgsqlConnection(db.ConnectionString);
+            await listener.OpenAsync(waitCts.Token);
+            await using var subscribe = new NpgsqlCommand(
+                """
+                CREATE FUNCTION notify_cooldown() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    PERFORM pg_notify('cooldown_ready', NEW.scope);
+                    RETURN NEW;
+                END $$;
+                CREATE TRIGGER cooldown_ready AFTER UPDATE ON bifrost_server.workflow_run
+                    FOR EACH ROW WHEN (NEW.current_node = 'cooldown-sleep' AND NEW.status = 'Waiting')
+                    EXECUTE FUNCTION notify_cooldown();
+                LISTEN cooldown_ready;
+                """,
+                listener);
+            await subscribe.ExecuteNonQueryAsync(waitCts.Token);
+            bool notified = false;
+            listener.Notification += (_, notification) => notified |= notification.Payload == scope;
+
             var started = await runtime1.StartWorkflowAsync(
                 tenant,
                 new ServerWorkflowStartRequest
@@ -175,40 +195,32 @@ public sealed partial class BifrostServerTests
             await Assert.That(started.Status).IsEqualTo(ServerWorkflowRunStatus.Waiting);
             await Assert.That(started.CurrentNode).IsEqualTo("warmup-sleep");
 
-            using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            await using var probeConn = new NpgsqlConnection(db.ConnectionString);
-            await probeConn.OpenAsync(waitCts.Token);
-            while (true)
+            while (!notified)
             {
-                waitCts.Token.ThrowIfCancellationRequested();
-                await using var cmd = new NpgsqlCommand(
-                    """
-                    SELECT wr.current_node
-                    FROM bifrost_server.workflow_run AS wr
-                    JOIN bifrost_server.workflow_queue AS wq
-                      ON wq.tenant = wr.tenant
-                     AND wq.workflow_name = wr.workflow_name
-                     AND wq.workflow_version = wr.workflow_version
-                     AND wq.scope = wr.scope
-                    WHERE wr.tenant = $1
-                      AND wr.workflow_name = 'sleep-order-wf'
-                      AND wr.workflow_version = 1
-                      AND wr.scope = $2
-                      AND wr.status = 'Waiting'
-                      AND wq.queue_kind = 2
-                    """,
-                    probeConn);
-                cmd.Parameters.AddWithValue(tenant);
-                cmd.Parameters.AddWithValue(scope);
-                if (await cmd.ExecuteScalarAsync(waitCts.Token) is string node &&
-                    string.Equals(node, "cooldown-sleep", StringComparison.Ordinal))
-                {
-                    break;
-                }
-
-                await Task.Delay(15, waitCts.Token);
+                await listener.WaitAsync(waitCts.Token);
             }
+
+            await using var unsubscribe = new NpgsqlCommand(
+                "DROP TRIGGER cooldown_ready ON bifrost_server.workflow_run; DROP FUNCTION notify_cooldown()",
+                listener);
+            await unsubscribe.ExecuteNonQueryAsync(waitCts.Token);
         }
+
+        await using var probe = new NpgsqlConnection(db.ConnectionString);
+        await probe.OpenAsync();
+        await using var release = new NpgsqlCommand(
+            """
+            UPDATE bifrost_server.workflow_queue q SET not_before = clock_timestamp()
+            FROM bifrost_server.workflow_run r
+            WHERE r.tenant = $1 AND r.scope = $2 AND r.workflow_name = 'sleep-order-wf' AND r.workflow_version = 1
+              AND r.status = 'Waiting' AND r.current_node = 'cooldown-sleep'
+              AND (q.tenant, q.workflow_name, q.workflow_version, q.scope) = (r.tenant, r.workflow_name, r.workflow_version, r.scope)
+              AND q.queue_kind = 2 AND q.not_before > clock_timestamp()
+            """,
+            probe);
+        release.Parameters.AddWithValue(tenant);
+        release.Parameters.AddWithValue(scope);
+        await Assert.That(await release.ExecuteNonQueryAsync()).IsEqualTo(1);
 
         await using (var server2 = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri))
         {
@@ -216,7 +228,7 @@ public sealed partial class BifrostServerTests
             runtime2.RegisterWorkflowRoute("default", new string('a', 64), "sleep-order-wf", 1);
 
             using var attachCts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            await runtime2.RecoverInFlightWorkflowsAsync(CancellationToken.None);
+            await runtime2.RecoverInFlightWorkflowsAsync(attachCts.Token);
             var settled = await runtime2.AttachWorkflowAsync(tenant, "sleep-order-wf", 1, scope, attachCts.Token);
 
             await Assert.That(settled).IsNotNull();

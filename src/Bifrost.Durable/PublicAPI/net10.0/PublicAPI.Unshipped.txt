@@ -141,7 +141,6 @@ Bifrost.Durable.Workflow.DurableRecordSession.LoadAsync<T>(System.Guid id, Syste
 Bifrost.Durable.Workflow.DurableRecordSession.LoadAsync<T>(string! id, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<T?>!
 Bifrost.Durable.Workflow.DurableRecordSession.LoadManyAsync<T>(System.Collections.Generic.IEnumerable<System.Guid>! ids, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<T!>!>!
 Bifrost.Durable.Workflow.DurableRecordSession.LoadManyAsync<T>(System.Collections.Generic.IEnumerable<string!>! ids, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<T!>!>!
-Bifrost.Durable.Workflow.DurableRecordSession.LoadManyAsync<T>(System.Threading.CancellationToken cancellationToken, params System.Guid[]! ids) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<T!>!>!
 Bifrost.Durable.Workflow.DurableRecordSession.SaveChangesAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Bifrost.Durable.Workflow.DurableRecordSession.Store<T>(params T![]! entities) -> void
 Bifrost.Durable.Workflow.DurableRecordStore
@@ -215,3 +214,6 @@ static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this
 static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
 static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, string! connectionString, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
 static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
+Bifrost.Durable.Workflow.StepExecutionOutcome.IsFinalFailure.get -> bool
+Bifrost.Durable.Workflow.StepExecutionOutcome.IsFinalFailure.init -> void
+Bifrost.Durable.Workflow.DurableRecordStoreOptions.DurableRecordStoreOptions() -> void

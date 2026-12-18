@@ -33,6 +33,8 @@ public sealed record KernelTerminalNotice(
 
 public sealed class KernelTerminalInboxProbe
 {
+    public ConcurrentBag<KernelTerminalNotice> Arrivals { get; } = [];
+
     public ConcurrentBag<KernelTerminalNotice> Handled { get; } = [];
 }
 
@@ -43,8 +45,10 @@ public static class KernelTerminalNoticeHandler
         Envelope envelope,
         WorkflowTransactions transactions,
         KernelTerminalInboxProbe probe,
-        CancellationToken ct) =>
-        transactions.ExecuteAsync(ExecutionTransaction.Resume, message.EmissionId, envelope, async (context, token) =>
+        CancellationToken ct)
+    {
+        probe.Arrivals.Add(message);
+        return transactions.ExecuteAsync(ExecutionTransaction.Resume, message.EmissionId, envelope, async (context, token) =>
         {
             var verified = await WorkflowEmissionReceipt.ReadCurrentAsync(context, message.EmissionId, envelope.Body, token);
             if (verified is not null)
@@ -54,6 +58,7 @@ public static class KernelTerminalNoticeHandler
 
             return true;
         }, ct);
+    }
 }
 
 public sealed partial class WorkflowCoordinatorTests
@@ -285,11 +290,11 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 (DurableSignalDeliveryResult okRes, CallerTransactionCommit okCommit) = await client.SendSignalAsync(
                     runIdentity,
-                    new WorkflowSignal { Name = "sig.go", PayloadSchema = Schema, DeliveryKey = "deliv-ok" },
+                    new WorkflowSignal { Name = "sig.go", PayloadSchema = Schema, DeliveryKey = "deliv-rb" },
                     7,
                     okTx);
                 await Assert.That(okRes.Status).IsEqualTo(DurableSignalDeliveryStatus.Consumed);
-                await using (var ins = new NpgsqlCommand($"INSERT INTO {auditTable} VALUES ('deliv-ok')", conn, okTx))
+                await using (var ins = new NpgsqlCommand($"INSERT INTO {auditTable} VALUES ('deliv-rb')", conn, okTx))
                 {
                     await ins.ExecuteNonQueryAsync();
                 }
@@ -405,6 +410,8 @@ public sealed partial class WorkflowCoordinatorTests
             await fixture.WaitForAsync("both kernel terminal messages delivered via Wolverine outbox/inbox", () =>
                 Task.FromResult(probe.Handled.Count >= 2 ? (Guid?)Guid.NewGuid() : null));
 
+            await Assert.That(probe.Arrivals.Count(m => m.Run.Scope == approvalRun.Scope)).IsEqualTo(1);
+            await Assert.That(probe.Arrivals.Count(m => m.Run.Scope == dispatchRun.Scope)).IsEqualTo(1);
             var handledByScope = probe.Handled.ToDictionary(m => m.Run.Scope, StringComparer.Ordinal);
             await Assert.That(handledByScope[approvalRun.Scope].FinalState).IsEqualTo(10);
             await Assert.That(handledByScope[approvalRun.Scope].End).IsEqualTo("approved-end");

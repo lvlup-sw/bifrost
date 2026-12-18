@@ -1014,13 +1014,10 @@ public static class BifrostServerRegistration
             provider.GetRequiredService<ServerDirectClaimSession>(),
             provider.GetService<TimeProvider>()));
 
-        if (options.EnableBackgroundRecovery)
-        {
-            services.AddSingleton<IHostedService>(provider => new ServerRecoverySweeperHostedService(
+        services.AddSingleton<IHostedService>(provider => new ServerRecoverySweeperHostedService(
                 provider.GetRequiredService<ServerWorkflowRuntime>(),
                 options,
                 provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.Recovery") ?? NullLogger.Instance));
-        }
 
         var existingInspection = services.FirstOrDefault(d => d.ServiceType == typeof(IWorkflowInspectionSource));
         if (existingInspection is not null)
@@ -1656,7 +1653,11 @@ public static class BifrostServerRegistration
             TimeSpan cadence = TimeSpan.FromMilliseconds(Math.Clamp(options.StepLeaseDuration.TotalMilliseconds / 2.0, 50.0, 500.0));
             try
             {
-                await Task.Delay(cadence, stoppingToken);
+                if (!options.EnableBackgroundRecovery)
+            {
+                return;
+            }
+
                 using var timer = new PeriodicTimer(cadence);
                 while (!stoppingToken.IsCancellationRequested)
                 {

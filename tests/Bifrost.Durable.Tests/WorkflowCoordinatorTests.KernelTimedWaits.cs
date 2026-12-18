@@ -22,7 +22,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using Wolverine;
 
-#pragma warning disable BF113
+#pragma warning disable BF113 // These fixtures deliberately leave review-required dispatches suspended without a reducer.
 
 namespace Bifrost.Durable.Tests;
 
@@ -220,7 +220,7 @@ public sealed partial class WorkflowCoordinatorTests
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
         int computeCallsHost1 = 0;
         int computeCallsHost2 = 0;
-        var enteredCooldownGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Guid cooldownTicket;
 
         try
         {
@@ -247,7 +247,7 @@ public sealed partial class WorkflowCoordinatorTests
                     var client = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
                     var started = (WorkflowStartResult<KernelTimedWaitOrder>.Accepted)await client.StartAsync(
                         KernelTimedWaitCatalog.Workflows.FluentSleepV1,
-                        new KernelTimedWaitOrder(10, deadline, CooldownMs: 900),
+                        new KernelTimedWaitOrder(10, deadline, CooldownMs: 600_000),
                         "ha-sleep-" + Guid.NewGuid().ToString("N"),
                         ct);
                     receipt = started.Receipt;
@@ -261,7 +261,7 @@ public sealed partial class WorkflowCoordinatorTests
                         ct.ThrowIfCancellationRequested();
                         await using var cmd = new NpgsqlCommand(
                             """
-                            SELECT wr.current_node
+                            SELECT wq.invocation_id
                             FROM bifrost_server.workflow_run AS wr
                             JOIN bifrost_server.workflow_queue AS wq
                               ON wq.tenant = wr.tenant
@@ -272,7 +272,7 @@ public sealed partial class WorkflowCoordinatorTests
                               AND wr.workflow_name = $2
                               AND wr.workflow_version = $3
                               AND wr.scope = $4
-                              AND wr.status = 'Waiting'
+                              AND wr.status = 'Waiting' AND wr.current_node = 'cooldown-sleep'
                               AND wq.queue_kind = 2
                             """,
                             probeConn);
@@ -280,10 +280,9 @@ public sealed partial class WorkflowCoordinatorTests
                         cmd.Parameters.AddWithValue(receipt.Workflow);
                         cmd.Parameters.AddWithValue(receipt.Version);
                         cmd.Parameters.AddWithValue(receipt.Scope);
-                        if (await cmd.ExecuteScalarAsync(ct) is string node &&
-                            string.Equals(node, "cooldown-sleep", StringComparison.Ordinal))
+                        if (await cmd.ExecuteScalarAsync(ct) is Guid ticket)
                         {
-                            enteredCooldownGate.TrySetResult();
+                            cooldownTicket = ticket;
                             break;
                         }
 
@@ -291,8 +290,20 @@ public sealed partial class WorkflowCoordinatorTests
                     }
                 }
 
-                await enteredCooldownGate.Task.WaitAsync(ct);
                 await host1.StopAsync(ct);
+            }
+
+            await using (var release = source.CreateCommand(
+                """
+                UPDATE bifrost_server.workflow_queue SET not_before = clock_timestamp()
+                WHERE tenant = $1 AND scope = $2 AND invocation_id = $3 AND queue_kind = 2
+                  AND not_before > clock_timestamp()
+                """))
+            {
+                release.Parameters.AddWithValue(tenant);
+                release.Parameters.AddWithValue(receipt.Scope);
+                release.Parameters.AddWithValue(cooldownTicket);
+                await Assert.That(await release.ExecuteNonQueryAsync(ct)).IsEqualTo(1);
             }
 
             using (var host2 = BuildKernelTimedWaitHost(
@@ -395,7 +406,9 @@ public sealed partial class WorkflowCoordinatorTests
             var retryCancelled = await retryStart.Run.WaitForCompletionAsync(ct);
             await Assert.That(retryCancelled is WorkflowCompletion<KernelTimedWaitOrder>.Cancelled).IsTrue();
 
-            await Task.Delay(1700, ct);
+            var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+            await kernel.SweepPoolAsync(prefix, reclaimExpired: true, ct, checkTimedHorizon: true);
+            await kernel.SweepPoolAsync("__kernel_ctrl:" + prefix + "doc", reclaimExpired: true, ct, checkTimedHorizon: true);
             await Assert.That(Volatile.Read(ref sleepComputeCalls)).IsEqualTo(0);
             await Assert.That(Volatile.Read(ref retryCalls)).IsEqualTo(1);
             await Assert.That(await sleepingStart.Run.WaitForCompletionAsync(ct) is WorkflowCompletion<KernelTimedWaitOrder>.Cancelled).IsTrue();
@@ -403,9 +416,20 @@ public sealed partial class WorkflowCoordinatorTests
 
             await using var conn = await source.OpenConnectionAsync(ct);
             await using var queueCountCmd = new NpgsqlCommand(
-                "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool = $1",
+                """
+                SELECT count(*) FROM bifrost_server.workflow_queue
+                WHERE tenant = $1 AND ((workflow_name = $2 AND workflow_version = $3 AND scope = $4)
+                                    OR (workflow_name = $5 AND workflow_version = $6 AND scope = $7))
+                """,
                 conn);
-            queueCountCmd.Parameters.AddWithValue(prefix);
+            queueCountCmd.Parameters.AddWithValue(tenant);
+            foreach (var receipt in new[] { sleepingStart.Receipt, retryStart.Receipt })
+            {
+                queueCountCmd.Parameters.AddWithValue(receipt.Workflow);
+                queueCountCmd.Parameters.AddWithValue(receipt.Version);
+                queueCountCmd.Parameters.AddWithValue(receipt.Scope);
+            }
+
             long remainingQueue = (long)(await queueCountCmd.ExecuteScalarAsync(ct))!;
             await Assert.That(remainingQueue).IsEqualTo(0L);
 
@@ -469,7 +493,7 @@ public sealed partial class WorkflowCoordinatorTests
         int firstMemoExecutions = 0;
         int parkedAttemptCount = 0;
         var firstFailedAttempt1 = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondCompletedFlag = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        WorkflowStartResult<KernelTimedWaitOrder>.Accepted? secondRun = null;
         bool secondCompletedBeforeRetry = false;
         var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = "producer" };
         var jobKey = new JobKeyV1("kernel-timed-wait-proof", "execute", 1);
@@ -505,7 +529,8 @@ public sealed partial class WorkflowCoordinatorTests
                             throw new InvalidOperationException("timed-backoff-once");
                         }
 
-                        secondCompletedBeforeRetry = secondCompletedFlag.Task.IsCompleted;
+                        secondCompletedBeforeRetry = Volatile.Read(ref secondRun) is { } observed &&
+                            (await observed.Run.GetSnapshotAsync(token)).Completion is WorkflowCompletion<KernelTimedWaitOrder>.Succeeded;
                         return memoVal;
                     }
 
@@ -539,8 +564,8 @@ public sealed partial class WorkflowCoordinatorTests
                 new KernelTimedWaitOrder(200, deadline),
                 "timed-second-" + armTag,
                 ct);
+            Volatile.Write(ref secondRun, secondStarted);
             var secondCompletion = await secondStarted.Run.WaitForCompletionAsync(ct);
-            secondCompletedFlag.TrySetResult();
 
             var firstCompletion = await firstStarted.Run.WaitForCompletionAsync(ct);
             var firstSnapshot = await firstStarted.Run.GetSnapshotAsync(ct);
