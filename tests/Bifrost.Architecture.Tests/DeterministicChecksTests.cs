@@ -57,6 +57,12 @@ public class DeterministicChecksTests
     private static readonly Regex RuntimePackageReference = new(@"<PackageReference\s+Include=""(Wolverine|Marten)", RegexOptions.CultureInvariant);
     private static readonly Regex MartenPackageEntry = new(@"<Package(?:Reference|Version)\s+Include=""Marten", RegexOptions.CultureInvariant);
     private static readonly Regex WolverinePackageReference = new(@"<PackageReference\s+Include=""Wolverine", RegexOptions.CultureInvariant);
+    private static readonly Regex WolverineAdapterProjectReference = new(@"<ProjectReference\s+Include=""[^""]*Bifrost\.Durable\.(Wolverine|RabbitMQ)\.csproj", RegexOptions.CultureInvariant);
+    private static readonly string[] WolverineAdapterProjects =
+    [
+        "src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj",
+        "src/Bifrost.Durable.RabbitMQ/Bifrost.Durable.RabbitMQ.csproj",
+    ];
     private static readonly Regex SagaStorage = new(@"class\s+\w*Saga(Store|Repository|Persistence)\b", RegexOptions.CultureInvariant);
     private static readonly Regex WorkflowKernelStorage = new(@"\bbifrost_server\.|\bWorkflowKernel\b", RegexOptions.CultureInvariant);
     private static readonly Regex WorkflowKernelSubclass = new(@":\s*(?:[\w.]+\.)?WorkflowKernel\b", RegexOptions.CultureInvariant);
@@ -134,7 +140,7 @@ public class DeterministicChecksTests
         await AssertNoHits("1.1", "workflows run on DurableCoordinator; no ': Saga' base", hits);
     }
 
-    /// <summary>U-1 / 1.2: no src/ project or central package props references Marten, and only Bifrost.Durable.Wolverine references Wolverine.</summary>
+    /// <summary>U-1 / 1.2: no src/ project or central package props references Marten, and only the opt-in Wolverine adapters take Wolverine. An adapter stays a leaf: a product project that referenced one would take Wolverine transitively.</summary>
     [Test]
     public async Task Check_1_2_CoreAuthoringProjectDoesNotReferenceWolverineOrMarten()
     {
@@ -150,10 +156,13 @@ public class DeterministicChecksTests
         await AssertNoHits("1.2", "Marten is removed from Bifrost product projects and Directory.Packages.props", martenHits);
 
         var nonWolverineAdapterCsprojs = allSrcCsprojs
-            .Where(file => !RepoTree.Relative(file).Equals("src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj", StringComparison.Ordinal))
+            .Where(file => !WolverineAdapterProjects.Contains(RepoTree.Relative(file), StringComparer.Ordinal))
             .ToList();
         var wolverineHits = RepoTree.Grep(nonWolverineAdapterCsprojs, WolverinePackageReference, SourceText.StripXmlComments);
-        await AssertNoHits("1.2", "Wolverine PackageReferences under src/ are isolated exclusively to src/Bifrost.Durable.Wolverine", wolverineHits);
+        await AssertNoHits("1.2", "Wolverine PackageReferences under src/ are isolated to the opt-in adapters src/Bifrost.Durable.Wolverine and src/Bifrost.Durable.RabbitMQ", wolverineHits);
+
+        var adapterReferenceHits = RepoTree.Grep(nonWolverineAdapterCsprojs, WolverineAdapterProjectReference, SourceText.StripXmlComments);
+        await AssertNoHits("1.2", "no product project references a Wolverine adapter project", adapterReferenceHits);
     }
 
     /// <summary>U-1 / 1.3: no ad-hoc saga storage type in non-generator code.</summary>

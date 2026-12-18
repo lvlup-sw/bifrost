@@ -8,7 +8,7 @@ collects the mechanical grep and structural patterns per invariant.
 
 | Id | Formerly | Rule | Default severity |
 |---|---|---|---|
-| [U-1](U-1-workflow-durability-via-wolverine-marten.md) | INV-1 | Workflows compile into portable service graphs via `Bifrost.Generators` and execute durably via pure-SQL `Bifrost.Durable` (`LevelUp.Bifrost.Schema` + `WorkflowKernel`), with Wolverine isolated to opt-in `Bifrost.Durable.Wolverine` and zero Marten | blocking |
+| [U-1](U-1-workflow-durability-via-wolverine-marten.md) | INV-1 | Workflows compile into portable service graphs via `Bifrost.Generators` and execute durably via pure-SQL `Bifrost.Durable` (`LevelUp.Bifrost.Schema` + `WorkflowKernel`), with Wolverine isolated to the opt-in adapters `Bifrost.Durable.Wolverine` and `Bifrost.Durable.RabbitMQ` and zero Marten | blocking |
 | [U-2](U-2-ontology-analyzer-only-self-contained.md) | INV-2 | The ontology uses Roslyn analyzers (never generators) and takes no Wolverine or Marten dependency | blocking |
 | [U-3](U-3-mcp-first-class-latest-spec.md) | INV-3 | MCP is first-class and tracks the current protocol revision (2026-07-28) | advisory |
 | [U-4](U-4-concrete-dsl-nomenclature.md) | INV-4 | The workflow DSL uses concrete domain nomenclature, never graph-theory terms | advisory |

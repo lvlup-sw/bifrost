@@ -1,0 +1,15 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "FailureQueryV1.json",
+    "type": "object",
+    "properties": {
+        "launchId": {
+            "type": "string",
+            "maxLength": 36
+        }
+    },
+    "required": [
+        "launchId"
+    ],
+    "description": "One authorized launch identity."
+}

@@ -51,7 +51,7 @@ const LOWERED = new Set([
   "type", "const", "enum", "$ref", "anyOf", "oneOf", "additionalProperties",
   "properties", "required", "items",
   "minLength", "maxLength", "pattern",
-  "minimum", "maximum", "minItems", "minProperties",
+  "minimum", "maximum", "minItems", "maxItems", "minProperties",
   "unevaluatedProperties", "if", "then", "else",
 ]);
 const ANNOTATIONS = new Set(["$schema", "$id", "description", "format", "default", "title"]);
@@ -521,7 +521,7 @@ function compile(node, context) {
       ]);
       return objectExpression(node, context);
     case "array":
-      requireConsumed(node, context, ["type", "items", "minItems"]);
+      requireConsumed(node, context, ["type", "items", "minItems", "maxItems"]);
       return arrayExpression(node, context);
     case "string":
       requireConsumed(node, context, ["type", "minLength", "maxLength", "pattern"]);
@@ -789,6 +789,9 @@ function arrayExpression(node, context) {
   let expression = `z.array(${item})`;
   if ("minItems" in node) {
     expression = `${expression}.min(${node.minItems})`;
+  }
+  if ("maxItems" in node) {
+    expression = `${expression}.max(${node.maxItems})`;
   }
   return expression;
 }

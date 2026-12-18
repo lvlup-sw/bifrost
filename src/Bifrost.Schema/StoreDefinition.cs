@@ -59,6 +59,10 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000044_BatchedStandalonePermitFenceAndCompactWal", "0ad2b107040f907704ced88020ef040f4d1ad159e09c59f8ff707f063e0066c4"),
                 ("20261204000045_SupervisorQuotasBatchesAndEvidence", "e47fe18c6bfdcbe98c1ea39debe232fcdc30804daf8635937fcca2134bb60515"),
                 ("20261204000046_StandaloneAndSupervisedVisits", "5d2a97812b443a015d887ff315f3ee03424fb873fc1d7a3a359e0b9240aa09d4"),
+                ("20261204000047_ClaimReplica", "12b0cb04d8bbc959301a1c2d025e73b9657bdf2e29b164454bc58cb20841002e"),
+                ("20261204000048_LastClaim", "8781302190529e6e52ef8d492697b9617a53b1feacb59e1a417092befaf0e7e3"),
+                ("20261204000049_ContinuationTurns", "32f29aefe4fcdf3738aaf0ef926151b75fd20dca47a95babe23fa764ace9c944"),
+                ("20261217000050_OperatorQueues", "59cf37211ddb3e0aaedba116e32204bc35278f42f66ba56dd62287f8009953a0"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
@@ -71,6 +75,9 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000005_AttemptStepMemo", "9870459c9be65424b8ed005439bec14ce11d6f54c60c622dcc143db940c7525b"),
                 ("20261204000006_AgentBelief", "d61cf5f0bb5f4335cb0f3345c5b6902bd65974a7a6d554683acbb4801971d8fb"),
                 ("20261204000007_DurableAgentSessions", "86140174abb852ce88982d25c3f0a688681a3074ef8c49d399c5a468b151a21e"),
+                ("20261215000008_SharedCommands", "4bccb1b1b9e598d764709cc4c3f434157630ebc0f8f698c571cc19e213e6d608"),
+                ("20261215000009_CommandTiming", "8bb2222533dc7ce535f6c43b05bb97bfe23ba74cd7e0b400e1daa20a54426ef0"),
+                ("20261216000010_ProviderBudgets", "609d0612ea28ed07f827615b1511fdd02f709114ab695d87401a3100927df9d6"),
             ]),
         "scheduler" => new("scheduler", "bifrost_schedule", "811573072998744127", true,
             connection => new Scheduler.SchedulerContext(new DbContextOptionsBuilder<Scheduler.SchedulerContext>()
@@ -87,6 +94,9 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000009_CleanupFence", "ab00d38820bfa2c80f2581720ede25cce744425655ff05e9c98de43b4536121b"),
                 ("20261204000010_OccurrenceReason", "9df6aa7d8efc820889b8e302830572c0b946ced69406bc662cb46982caf94a61"),
                 ("20261204000011_ScheduleChangeHistory", "dd673250b1a5994f44adfd66daede391b66c2541716651f86de7ddf8f811a0a5"),
+                ("20261204000012_RuntimeCalendarRequests", "2478fbfcd9276125979c7bb0e5f9a8545f5d6681629d3734f5e7bfb58b1dcdec"),
+                ("20261204000013_CalendarOwnership", "bf970af0c7e40ca1e74a658ab89da735f0bb7e942c6aa0a3f3755a6339a28f20"),
+                ("20261204000014_CalendarReplica", "d374a5b57dee6212e76bcc985bcb71f2e3a012749e683ab6a27c48fc7c0143e5"),
             ]),
         "control" => new("control", "bifrost_recovery_control", "hashtextextended('bifrost_recovery_control.schema', 0)", false,
             connection => new Control.ControlContext(new DbContextOptionsBuilder<Control.ControlContext>()

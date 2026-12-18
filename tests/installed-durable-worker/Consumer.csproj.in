@@ -12,5 +12,6 @@
     <PackageReference Include="LevelUp.Bifrost.Client" Version="[$(CandidateVersion)]" />
     <PackageReference Include="LevelUp.Bifrost.Durable" Version="[$(CandidateVersion)]" />
     <PackageReference Include="LevelUp.Bifrost.Durable.Wolverine" Version="[$(CandidateVersion)]" />
+    <PackageReference Include="LevelUp.Bifrost.Schema" Version="[$(CandidateVersion)]" />
   </ItemGroup>
 </Project>

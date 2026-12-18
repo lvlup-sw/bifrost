@@ -28,6 +28,12 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - **Breaking: Wolverine is extracted to `LevelUp.Bifrost.Durable.Wolverine`.** `LevelUp.Bifrost.Durable` uses `PostgresDurableMessageTransport` for internal durable work queues and inbox deduplication. Pure-SQL hosts configure `services.AddBifrostDurableWorkflow(...)` or `AddBifrost(...).UsePostgres(connectionString, schemas)` without `UseWolverine`. Hosts that publish external `IWorkflowTerminalMessage` envelopes through Wolverine's PostgreSQL outbox or configure `WolverineRole` / `UseBifrostDurableWorkflow` on `WolverineOptions` add `LevelUp.Bifrost.Durable.Wolverine`.
 - **Qualification (`docs/architecture/benchmarks/2026-12-16-v42-pure-sql-kernel-benchmark.md`).** On PostgreSQL 16, pure-SQL embedded kernel execution reaches `3,988.5 runs/s` (`5.039x` over `UseWorkflowKernel = false`, `0.1805` top-level statements/run, `4,525.8` WAL B/run), and `Bifrost.Server` HTTP/2 loopback reaches `3,902.8 runs/s` median (`4,248.5` WAL B/run).
 
+### P2 recovery and diagnostics
+
+- Standalone jobs can commit logical duration receipts with their outcomes through `PostgresAllocator.CompleteAndCommitWithDurationAsync`.
+- Recovery partitions support automatic lease takeover, audited quarantine release and fenced definition promotion. Durable writers hold malformed results and uncertain external effects for review.
+- Hosts can configure a failure-code allowlist, attach local runner exceptions to diagnostics and replay pending notifications after a restart.
+
 ## [4.1.0] - 2026-12-15
 
 This is the first stable 4.1 release. The changes below cover the upgrade from 4.1.0-rc.8.

@@ -1,0 +1,40 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "VisitTraceV1.json",
+    "type": "object",
+    "properties": {
+        "invocationId": {
+            "type": "string"
+        },
+        "node": {
+            "type": "string"
+        },
+        "role": {
+            "type": "string"
+        },
+        "branch": {
+            "type": "string"
+        },
+        "launchId": {
+            "type": "string"
+        },
+        "attempt": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "failed": {
+            "type": "boolean"
+        },
+        "missingBinding": {
+            "type": "boolean"
+        }
+    },
+    "required": [
+        "invocationId",
+        "node",
+        "role",
+        "attempt",
+        "failed"
+    ]
+}

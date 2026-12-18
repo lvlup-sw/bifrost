@@ -1,0 +1,36 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "RunTraceV1.json",
+    "type": "object",
+    "properties": {
+        "runId": {
+            "type": "string"
+        },
+        "scope": {
+            "type": "string"
+        },
+        "expected": {
+            "type": "string"
+        },
+        "observed": {
+            "type": "string"
+        },
+        "truncated": {
+            "type": "boolean"
+        },
+        "visits": {
+            "type": "array",
+            "items": {
+                "$ref": "VisitTraceV1.json"
+            },
+            "maxItems": 200
+        }
+    },
+    "required": [
+        "runId",
+        "scope",
+        "expected",
+        "truncated",
+        "visits"
+    ]
+}

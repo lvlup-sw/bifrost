@@ -1,0 +1,14 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "TraceQueryV1.json",
+    "type": "object",
+    "properties": {
+        "runId": {
+            "type": "string"
+        },
+        "scope": {
+            "type": "string"
+        }
+    },
+    "description": "Exact run ID or an opaque session scope within the authenticated tenant."
+}

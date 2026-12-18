@@ -245,7 +245,8 @@ public sealed class WorkerBindings
         }
 
         if (batch != (contract.Batch is not null) ||
-            (batch && !manifest.Header.RequiredCapabilities.Contains(BatchPolicy.Capability)))
+            (batch && !manifest.Header.RequiredCapabilities.Contains(BatchPolicy.Capability)) ||
+            (contract.Batch?.FlushBeforeDeadline > TimeSpan.Zero && !manifest.Header.RequiredCapabilities.Contains(BatchPolicy.DeadlineCapability)))
             throw new InvalidOperationException("Batch jobs require an explicit batch handler and matching capability.");
 
         if (resumable != !contract.OperationDependencies.IsDefaultOrEmpty)

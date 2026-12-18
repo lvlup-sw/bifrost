@@ -1,0 +1,41 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "QueueCommandV1.json",
+    "type": "object",
+    "properties": {
+        "environment": {
+            "type": "string"
+        },
+        "action": {
+            "type": "string"
+        },
+        "revision": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "reason": {
+            "type": "string"
+        },
+        "requestId": {
+            "type": "string"
+        },
+        "confirmation": {
+            "type": "string"
+        },
+        "scope": {
+            "type": "string"
+        },
+        "workId": {
+            "type": "string"
+        },
+        "label": {
+            "type": "string"
+        }
+    },
+    "required": [
+        "environment",
+        "action"
+    ],
+    "description": "A dedicated queue. Confirmation repeats the exact preview with its server token."
+}

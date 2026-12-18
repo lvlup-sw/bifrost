@@ -35,6 +35,9 @@ public sealed class BifrostInspectorOptions
     /// </remarks>
     public bool AllowAnonymousInProduction { get; set; }
 
+    /// <summary>Shows authenticated run search and job tracking when the host maps Bifrost operations endpoints.</summary>
+    public bool EnableOperations { get; set; }
+
     /// <summary>
     /// Gets or sets the title displayed in the Inspector header.
     /// </summary>

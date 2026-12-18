@@ -44,6 +44,7 @@ public sealed partial class PostgresAllocatorTests
             await MigrateAsync("20261204000038_HeapLocalCompletions");
             await MigrateAsync("20261204000039_NewShardRecoveryRows");
             await MigrateAsync("20261204000040_ReuseHandoffScopes");
+            await MigrateAsync("20261217000050_OperatorQueues");
             foreach (var (pool, policy, expected) in new[] { ("fifo34", "Fifo", 9), ("relaxed35", "Relaxed", 17) })
             {
                 await using var dispatcher = new PostgresWorkDispatcher(

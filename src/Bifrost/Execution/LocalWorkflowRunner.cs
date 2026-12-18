@@ -84,6 +84,9 @@ public sealed class LocalWorkflowJobs
     /// <summary>The longest single timer interval that <see cref="Task.Delay(TimeSpan, TimeProvider, CancellationToken)"/> accepts.</summary>
     private static readonly TimeSpan MaximumDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
+    /// <summary>Receives terminal local job exceptions with the tenant and work ID. Observer errors are isolated.</summary>
+    public Func<string, Guid, Exception, Task>? FailureObserver { get; init; }
+
     /// <summary>
     /// Derives the operation key of a retry or a deferred attempt. A key that would pass the 128-character identifier limit
     /// keeps a prefix of the original key, a digest of the whole original key and the attempt suffix, so it stays unique.
@@ -153,7 +156,7 @@ public sealed class LocalWorkflowJobs
             JsonElement input,
             TimeProvider clock,
             CancellationToken cancellationToken,
-            Action<Guid>? recordSuccess = null, Guid? replayEffect = null);
+            Action<Guid>? recordSuccess = null, Guid? replayEffect = null, Func<string, Guid, Exception, Task>? failureObserver = null);
     }
 
     private sealed class TypedJobAdapter<TRequest, TResult>(
@@ -179,7 +182,7 @@ public sealed class LocalWorkflowJobs
             JsonElement input,
             TimeProvider clock,
             CancellationToken cancellationToken,
-            Action<Guid>? recordSuccess = null, Guid? replayEffect = null)
+            Action<Guid>? recordSuccess = null, Guid? replayEffect = null, Func<string, Guid, Exception, Task>? failureObserver = null)
         {
             TRequest typedInput = input.Deserialize(inputTypeInfo)
                 ?? throw new InvalidOperationException($"The request binding for '{job.Key.Name}@{job.Key.Version}' returned null.");
@@ -191,7 +194,7 @@ public sealed class LocalWorkflowJobs
             {
                 return await this.DispatchAttemptsAsync(
                     dispatcher, tenant, scope, generation, workClass, invocationId, operation, deadline, attemptTimeout,
-                    maxAttempts, retryDelay, effectId, typedInput, clock, cancellationToken, recordSuccess);
+                    maxAttempts, retryDelay, effectId, typedInput, clock, cancellationToken, recordSuccess, failureObserver);
             }
             finally
             {
@@ -218,7 +221,7 @@ public sealed class LocalWorkflowJobs
             TRequest typedInput,
             TimeProvider clock,
             CancellationToken cancellationToken,
-            Action<Guid>? recordSuccess = null)
+            Action<Guid>? recordSuccess = null, Func<string, Guid, Exception, Task>? failureObserver = null)
         {
             Guid lastWorkId = Guid.Empty;
             int deferrals = 0;
@@ -291,6 +294,17 @@ public sealed class LocalWorkflowJobs
                         continue;
                     }
 
+                    if (failureObserver is not null)
+                    {
+                        try
+                        {
+                            await failureObserver(tenant, lastWorkId, ex);
+                        }
+                        catch (Exception)
+                        {
+                        }
+                    }
+
                     return (EdgeKind.Failure, lastWorkId, default, ex.Message);
                 }
 
@@ -309,6 +323,7 @@ public sealed partial class LocalWorkflowRunner
 {
     private const int DefaultMaxRetainedSignalMailboxes = 16_384;
 
+    private readonly Func<string, Guid, Exception, Task>? failureObserver;
     private readonly CompiledService service;
     private readonly IContinuationBindings bindings;
     private readonly LocalDispatcher dispatcher;
@@ -342,6 +357,7 @@ public sealed partial class LocalWorkflowRunner
         this.bindings = bindings;
         this.dispatcher = dispatcher;
         this.jobs = jobs.Freeze();
+        this.failureObserver = jobs.FailureObserver;
         this.clock = clock ?? TimeProvider.System;
         this.approvalHandler = approvalHandler;
 
@@ -856,7 +872,7 @@ public sealed partial class LocalWorkflowRunner
             outcome = await adapter.DispatchAsync(
                 this.dispatcher, tenant, scope, generation, tracker.WorkClass, invocationId, opKey, deadline,
                 definition.Timeout, definition.Retry, request, this.clock, cancellationToken, effect is null ? null : Record,
-                this.ReplayIdentity?.Invoke(table.Key, node, ReplayId.Effect));
+                this.ReplayIdentity?.Invoke(table.Key, node, ReplayId.Effect), this.failureObserver);
             if (!succeeded && outcome.Kind == EdgeKind.Success && definition.Compensation is not null)
             {
                 Record(outcome.WorkId);
@@ -1120,7 +1136,7 @@ public sealed partial class LocalWorkflowRunner
                     request,
                     this.clock,
                     cancellationToken,
-                    replayEffect: this.ReplayIdentity?.Invoke(table.Key, visit.Node, ReplayId.CompensationEffect));
+                    replayEffect: this.ReplayIdentity?.Invoke(table.Key, visit.Node, ReplayId.CompensationEffect), failureObserver: this.failureObserver);
                 if (kind != EdgeKind.Success)
                 {
                     throw new InvalidOperationException($"Compensating job '{compDispatch.Job.Name}@{compDispatch.Job.Version}' for node '{visit.Node}' failed: {detail}");

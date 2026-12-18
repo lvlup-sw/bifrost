@@ -6,7 +6,7 @@
   <title>Bifrost Inspector · Workflows &amp; Pools</title>
   <link rel="stylesheet" href="{{BASE_PATH}}/assets/inspector.css" />
 </head>
-<body data-base-path="{{BASE_PATH}}">
+<body data-app-root="{{APP_ROOT}}" data-operations="{{OPERATIONS}}" data-base-path="{{BASE_PATH}}">
   <div class="bf-shell">
     <header class="bf-topbar">
       <div class="bf-brand">
@@ -32,17 +32,17 @@
       </div>
 
       <div class="bf-topbar-actions">
-        <button id="bf-probe-btn" type="button" class="bf-btn bf-btn-subtle" title="Trigger operator burst probe">
+        <button id="bf-probe-btn" type="button" class="bf-btn bf-btn-subtle" title="Trigger operator burst probe" data-zh="触发突发流量探测">
           Trigger Burst Probe
         </button>
         <button id="bf-approvals-toggle" type="button" class="bf-btn bf-btn-accent">
-          <span>Pending Approvals</span>
+          <span data-zh="待审批">Pending Approvals</span>
           <span id="bf-approvals-badge" class="bf-counter-badge">0</span>
         </button>
-        <button id="bf-refresh-btn" type="button" class="bf-btn bf-btn-outline" title="Refresh snapshots">
+        <button id="bf-refresh-btn" type="button" class="bf-btn bf-btn-outline" title="Refresh snapshots" data-zh="刷新">
           Refresh
         </button>
-        <button id="bf-theme-btn" type="button" class="bf-btn bf-btn-outline" title="Toggle Fluent dark/light theme">
+        <button id="bf-theme-btn" type="button" class="bf-btn bf-btn-outline" title="Toggle Fluent dark/light theme" data-zh="主题">
           Theme
         </button>
       </div>
@@ -52,32 +52,125 @@
 
     <section class="bf-kpi-strip" aria-label="Service telemetry summary">
       <article class="bf-card bf-kpi">
-        <span class="bf-kpi-label">Compiled Workflows</span>
+        <span class="bf-kpi-label" data-zh="已编译的工作流">Compiled Workflows</span>
         <strong id="bf-kpi-workflows" class="bf-kpi-value">0</strong>
       </article>
       <article class="bf-card bf-kpi">
-        <span class="bf-kpi-label">Managed Pools</span>
+        <span class="bf-kpi-label" data-zh="托管池">Managed Pools</span>
         <strong id="bf-kpi-pools" class="bf-kpi-value">0</strong>
       </article>
       <article class="bf-card bf-kpi">
-        <span class="bf-kpi-label">Active / Queued Jobs</span>
+        <span class="bf-kpi-label" data-zh="运行中 / 排队中的任务">Active / Queued Jobs</span>
         <strong id="bf-kpi-jobs" class="bf-kpi-value">0 / 0</strong>
       </article>
       <article class="bf-card bf-kpi">
-        <span class="bf-kpi-label">Pending Approvals</span>
+        <span class="bf-kpi-label" data-zh="待审批">Pending Approvals</span>
         <strong id="bf-kpi-approvals" class="bf-kpi-value bf-kpi-warn">0</strong>
       </article>
+    </section>
+
+    <section id="bf-operations" class="bf-card" hidden aria-labelledby="bf-operations-title">
+      <div class="bf-card-header">
+        <h2 id="bf-operations-title" class="bf-section-title" data-zh="运维">Operations</h2>
+        <span id="bf-observed" class="bf-section-sub" role="status"></span>
+      </div>
+      <form class="bf-lookup" id="bf-track">
+        <label><span data-zh="调用 ID">Invocation ID</span><input class="bf-input bf-mono" name="id" required maxlength="36" placeholder="Job invocation UUID" /></label>
+        <label><span data-zh="资源池">Pool</span><input class="bf-input" name="pool" maxlength="256" required /></label>
+        <label><span data-zh="公平调度键">Fairness key</span><input class="bf-input" name="key" maxlength="256" placeholder="All keys" /></label>
+        <button class="bf-btn bf-btn-accent" type="submit" data-zh="跟踪任务">Track job</button>
+        <button class="bf-btn bf-btn-outline" type="button" id="bf-stop" hidden data-zh="停止跟踪">Stop tracking</button>
+      </form>
+      <div class="bf-job-state" id="bf-job-state" hidden>
+        <strong id="bf-job-badge" class="bf-pill" role="status"></strong>
+        <span id="bf-job-id" class="bf-mono"></span>
+        <span id="bf-key-counts"></span>
+      </div>
+      <details class="bf-run-search">
+        <summary data-zh="搜索工作流和任务">Search workflow runs and job admissions</summary>
+        <form class="bf-lookup" id="bf-search">
+          <label><span data-zh="搜索范围">Search in</span><select name="collection" class="bf-select"><option value="runs" data-zh="工作流运行记录">Workflow runs</option><option value="jobs" data-zh="任务接收记录">Job admissions</option></select></label>
+          <label><span data-zh="名称">Name</span><input name="definition" maxlength="256" class="bf-input" placeholder="Exact name" /></label>
+          <label><span data-zh="状态">Status</span><select name="status" class="bf-select"><option value="" data-zh="不限">Any</option><option value="Running" data-zh="运行中">Running</option><option value="Success" data-zh="成功">Success</option><option value="Failure" data-zh="失败">Failure</option><option value="Cancelled" data-zh="已取消">Cancelled</option></select></label>
+          <label><span data-zh="来源">Origin</span><select name="origin" class="bf-select"><option value="" data-zh="不限">Any</option><option value="Manual" data-zh="手动">Manual</option><option value="Schedule" data-zh="计划">Schedule</option><option value="Automation" data-zh="自动化">Automation</option><option value="Unknown" data-zh="未知">Unknown</option></select></label>
+          <label><span data-zh="标签">Tag</span><input name="tag" class="bf-input" maxlength="256" placeholder="app:region=west" /></label>
+          <label><span data-zh="最新优先">Newest first</span><select name="sort" class="bf-select"><option value="Started" data-zh="开始时间">Started</option><option value="Completed" data-zh="完成时间">Completed</option></select></label>
+          <button class="bf-btn bf-btn-accent" type="submit" data-zh="搜索">Search</button>
+        </form>
+        <div class="bf-search-scroll">
+          <table class="bf-table" id="bf-result-table" hidden>
+            <thead><tr><th data-zh="名称">Name</th><th data-zh="运行或调用 ID">Run or invocation ID</th><th data-zh="状态">Status</th><th data-zh="来源">Origin</th><th data-zh="开始时间">Started</th><th data-zh="完成时间">Completed</th><th data-zh="标签">Tags</th></tr></thead>
+            <tbody id="bf-matches"></tbody>
+          </table>
+        </div>
+        <div class="bf-lookup"><span id="bf-search-summary" role="status"></span><button class="bf-btn bf-btn-outline" id="bf-next-page" hidden data-zh="下一页">Next page</button></div>
+      </details>
+      <details class="bf-control" id="bf-control">
+        <summary data-zh="队列管理">Queue management</summary>
+        <form class="bf-lookup" id="bf-queue">
+          <label><span data-zh="环境 ID">Environment ID</span><input name="environment" required class="bf-input bf-mono" maxlength="36" /></label>
+          <label><span data-zh="范围">Scope</span><input name="scope" class="bf-input" maxlength="256" /></label>
+          <label><span data-zh="工作 ID">Work ID</span><input name="workId" class="bf-input bf-mono" maxlength="36" /></label>
+          <button class="bf-btn bf-btn-outline" type="submit" data-zh="查询">Inspect</button>
+        </form>
+        <p id="bf-queue-state" role="status"></p>
+        <form class="bf-lookup" id="bf-action" hidden>
+          <label><span data-zh="操作">Action</span><select class="bf-select" name="action">
+            <option value="Retry" data-zh="重试">Retry</option><option value="Clear" data-zh="清除故障">Clear failures</option>
+            <option value="Pause" data-zh="暂停">Pause</option><option value="Resume" data-zh="恢复">Resume</option>
+            <option value="Purge" data-zh="清空待处理任务">Purge pending work</option><option value="Remove" data-zh="移除开发任务">Remove development jobs</option>
+            <option value="Rename" data-zh="重命名">Rename</option>
+          </select></label>
+          <label hidden><span data-zh="新名称">New name</span><input class="bf-input" name="label" maxlength="128" /></label>
+          <label><span data-zh="操作原因">Reason</span><input name="reason" class="bf-input" required maxlength="512" /></label>
+          <button class="bf-btn bf-btn-outline" type="submit" data-zh="预览">Preview</button>
+          <button class="bf-btn bf-btn-accent" type="button" id="bf-confirm" data-zh="确认操作" hidden>Confirm action</button>
+        </form>
+        <p id="bf-receipt" aria-live="polite"></p>
+        <div class="bf-search-scroll">
+          <table class="bf-table" hidden id="bf-selection">
+            <thead><tr><th data-zh="范围">Scope</th><th data-zh="工作 ID">Work ID</th><th data-zh="状态">Status</th><th data-zh="后续工作">Successor</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </details>
+      <details class="bf-control" id="bf-trace">
+        <summary data-zh="运行跟踪">Run trace</summary>
+        <form id="bf-find-trace" class="bf-lookup">
+          <label><span data-zh="会话键">Session key</span><input class="bf-input" name="scope" maxlength="512" required /></label>
+          <button class="bf-btn bf-btn-outline" data-zh="打开跟踪">Open trace</button>
+        </form>
+        <p id="bf-trace-state" role="status"></p>
+        <p id="bf-mismatch" role="alert"></p>
+        <div id="bf-visits"></div>
+        <pre id="bf-failure" aria-live="polite"></pre>
+      </details>
+      <details class="bf-control" id="bf-calendar">
+        <summary data-zh="日程编辑器">Edit cron schedule</summary>
+        <form id="bf-cron" class="bf-lookup">
+          <label><span data-zh="标识">Key</span><input class="bf-input" name="key" required /></label>
+          <label><span data-zh="模板">Template</span><input class="bf-input" name="template" required /></label>
+          <label>Cron<input class="bf-input" name="cron" maxlength="256" required /></label>
+          <label><span data-zh="时区">Time zone</span><input class="bf-input" name="timeZone" value="UTC" required /></label>
+          <label><span data-zh="输入 JSON">Input JSON</span><input class="bf-input" name="input" required /></label>
+          <label><span data-zh="代次">Generation</span><input type="number" class="bf-input" name="generation" min="1" /></label>
+          <label><span data-zh="修订号">Revision</span><input type="number" class="bf-input" name="revision" min="0" /></label>
+          <button class="bf-btn bf-btn-outline" type="submit" data-zh="预览">Preview</button>
+          <button class="bf-btn bf-btn-accent" type="button" id="bf-save" disabled data-zh="保存">Save</button>
+        </form>
+        <p id="bf-cron-state" role="status"></p>
+      </details>
     </section>
 
     <main class="bf-main-grid">
       <section class="bf-card bf-graph-panel" aria-labelledby="bf-flow-heading">
         <div class="bf-card-header">
           <div>
-            <h2 id="bf-flow-heading" class="bf-section-title">State Flow Graph</h2>
-            <p id="bf-workflow-meta" class="bf-section-sub">Layered Sugiyama topology from CompiledService.Transitions</p>
+            <h2 id="bf-flow-heading" class="bf-section-title" data-zh="状态流转图">State Flow Graph</h2>
+            <p id="bf-workflow-meta" class="bf-section-sub" data-zh="基于 CompiledService.Transitions 的分层拓扑图">Layered Sugiyama topology from CompiledService.Transitions</p>
           </div>
           <div class="bf-toolbar-controls">
-            <label for="bf-workflow-select" class="bf-sr-only">Select Workflow</label>
+            <label for="bf-workflow-select" class="bf-sr-only"><span data-zh="选择工作流">Select Workflow</span></label>
             <select id="bf-workflow-select" class="bf-select"></select>
           </div>
         </div>
@@ -93,19 +186,19 @@
         </div>
 
         <div id="bf-svg-stage" class="bf-svg-stage">
-          <div class="bf-empty">Loading workflow state flow graph…</div>
+          <div class="bf-empty" data-zh="正在加载状态流转图…">Loading workflow state flow graph…</div>
         </div>
       </section>
 
       <aside class="bf-card bf-inspector-panel" aria-labelledby="bf-node-heading">
         <div class="bf-card-header">
           <div>
-            <h2 id="bf-node-heading" class="bf-section-title">Node &amp; Cursor Inspector</h2>
-            <p class="bf-section-sub">Click any graph node to inspect schema, grants, transitions &amp; active runs</p>
+            <h2 id="bf-node-heading" class="bf-section-title" data-zh="节点与游标详情">Node &amp; Cursor Inspector</h2>
+            <p class="bf-section-sub" data-zh="点击节点查看架构、权限、转换和运行中的工作流">Click any graph node to inspect schema, grants, transitions &amp; active runs</p>
           </div>
         </div>
         <div id="bf-node-details" class="bf-node-details">
-          <div class="bf-empty">Select a node in the State Flow Graph to view its compiled contract.</div>
+          <div class="bf-empty" data-zh="选择状态流转图中的节点以查看编译后的契约。">Select a node in the State Flow Graph to view its compiled contract.</div>
         </div>
       </aside>
     </main>
@@ -113,12 +206,12 @@
     <section class="bf-card bf-pools-panel" aria-labelledby="bf-pools-heading">
       <div class="bf-card-header">
         <div>
-          <h2 id="bf-pools-heading" class="bf-section-title">Keyed Pool &amp; Fairness Matrix</h2>
-          <p class="bf-section-sub">Live ordering policy, worker slot concurrency, and per-tenant / fairness-key queue turns</p>
+          <h2 id="bf-pools-heading" class="bf-section-title" data-zh="按键分组的资源池与公平调度矩阵">Keyed Pool &amp; Fairness Matrix</h2>
+          <p class="bf-section-sub" data-zh="实时排序策略、工作线程并发数和各租户及调度键的队列轮次">Live ordering policy, worker slot concurrency, and per-tenant / fairness-key queue turns</p>
         </div>
       </div>
       <div id="bf-pools-container" class="bf-pools-container">
-        <div class="bf-empty">Loading pool fairness matrix…</div>
+        <div class="bf-empty" data-zh="正在加载资源池调度矩阵…">Loading pool fairness matrix…</div>
       </div>
     </section>
   </div>
@@ -126,16 +219,16 @@
   <aside id="bf-approvals-drawer" class="bf-drawer" hidden aria-labelledby="bf-drawer-title">
     <div class="bf-drawer-header">
       <div>
-        <h2 id="bf-drawer-title" class="bf-section-title">Pending Approvals Console</h2>
-        <p class="bf-section-sub">Authorize or reject parked workflow gates with committed receipts</p>
+        <h2 id="bf-drawer-title" class="bf-section-title" data-zh="审批控制台">Pending Approvals Console</h2>
+        <p class="bf-section-sub" data-zh="批准或拒绝暂停中的工作流并记录回执">Authorize or reject parked workflow gates with committed receipts</p>
       </div>
-      <button id="bf-drawer-close" type="button" class="bf-btn bf-btn-outline">Close</button>
+      <button id="bf-drawer-close" type="button" class="bf-btn bf-btn-outline" data-zh="关闭">Close</button>
     </div>
 
     <div id="bf-receipt-banner" class="bf-receipt-banner" hidden></div>
 
     <div id="bf-approvals-list" class="bf-approvals-list">
-      <div class="bf-empty">No workflows are currently parked at an approval gate.</div>
+      <div class="bf-empty" data-zh="当前没有待审批的工作流。">No workflows are currently parked at an approval gate.</div>
     </div>
   </aside>
 

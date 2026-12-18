@@ -31,7 +31,7 @@ Before you push, follow the "PR shape" section of the same skill: one feature in
 - **Microsoft.Extensions.AI** - AI abstractions for LLM integration
 - **Microsoft.CodeAnalysis** - Roslyn APIs for source generation
 - **Npgsql** - PostgreSQL driver for `Bifrost.Durable`, `Bifrost.Server`, and `Bifrost.Schema` (zero Marten or Wolverine dependencies in `Bifrost.Durable`)
-- **Wolverine** - Opt-in external PostgreSQL transactional outbox and durable inbox adapter in `Bifrost.Durable.Wolverine` (no sagas)
+- **Wolverine** - Opt-in external PostgreSQL transactional outbox and durable inbox adapter in `Bifrost.Durable.Wolverine`, and ordered delivery to RabbitMQ in `Bifrost.Durable.RabbitMQ` (no sagas)
 
 ## Code Organization
 
