@@ -202,13 +202,13 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
     private int ReserveBulkBoundedSlots(int requested, bool requireAll)
     {
-        int reserved = ReserveAvailable(requested, requireAll, allowPartial: _returnSweep is null);
-        if (reserved != 0 || _returnSweep is null)
+        int reserved = ReserveAvailable(requested, requireAll, allowPartial: _returns is null);
+        if (reserved != 0 || _returns is null)
         {
             return reserved;
         }
 
-        return ReserveAfterSweep(requested, requireAll);
+        return ReserveAfterSweep(_returns, requested, requireAll);
     }
 
     /// <summary>
@@ -216,23 +216,14 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// counter, so the final reservation sees every available slot at one instant. Only sweeps
     /// serialize here. No stripe lock or user comparison participates in the sweep.
     /// </summary>
-    private int ReserveAfterSweep(int requested, bool requireAll)
+    private int ReserveAfterSweep(BoundedSlotCache cache, int requested, bool requireAll)
     {
-        lock (_returnSweep!)
+        lock (cache.SweepLock)
         {
-            int returned = 0;
-            foreach (var stripe in _queues)
-            {
-                returned += stripe.FreezeReturns();
-            }
-
+            int returned = cache.Freeze();
             Interlocked.Add(ref _boundedCounter![SubQueue<TElement, TPriority>.BoundedCounterSlot], -returned);
             int reserved = ReserveAvailable(requested, requireAll, allowPartial: true);
-            foreach (var stripe in _queues)
-            {
-                stripe.ResumeReturns();
-            }
-
+            cache.Resume();
             return reserved;
         }
     }

@@ -94,7 +94,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// <remarks>
     /// <para>
     /// A bounded enqueue reserves one slot before the resample loop. A failed push returns
-    /// that reservation to the shared counter, including when it came from a stripe cache.
+    /// that reservation to the shared counter, including when it came from a return cache.
     /// </para>
     /// <para>
     /// The unbounded path executes no atomic: the reservation is guarded by
@@ -223,7 +223,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         TPriority priority)
     {
         int index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
-        if ((_returnSweep is null || !queues[index].TryReuseReturnedSlot()) && ReserveBulkBoundedSlots(1, requireAll: true) == 0)
+        if ((_returns is null || !_returns.TryTake(index)) && ReserveBulkBoundedSlots(1, requireAll: true) == 0)
         {
             return false;
         }

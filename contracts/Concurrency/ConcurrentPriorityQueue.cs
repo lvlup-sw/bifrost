@@ -159,7 +159,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// so bounded CAS traffic never false-shares with readonly queue shell metadata.
     /// </summary>
     private readonly int[]? _boundedCounter;
-    private readonly Lock? _returnSweep;
+    private readonly BoundedSlotCache? _returns;
 
     /// <summary>Contiguous 128-byte-strided top-publication slab for eager stripe topologies (<c>null</c> when stripes are deferred).</summary>
     private readonly ulong[]? _topArena;
@@ -375,9 +375,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         _subQueueMask = count - 1;
         _boundedCounter = boundedCapacity > 0 ? new int[65] : null;
 
-        if (!deferStripes && boundedCapacity / 16 >= count)
+        if (!deferStripes && boundedCapacity / BoundedSlotCache.BucketLimit >= count)
         {
-            _returnSweep = new Lock();
+            _returns = new BoundedSlotCache(count);
         }
 
         if (localityBias && count >= 16)
@@ -415,7 +415,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     arena,
                     arenaBase + (i << TopSlotArena.StrideShift),
                     OccupancyStrideShift,
-                    cacheReturns: _returnSweep is not null);
+                    _returns);
             }
         }
     }
@@ -462,16 +462,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 return 0;
             }
 
-            int total = Volatile.Read(ref _boundedCounter[SubQueue<TElement, TPriority>.BoundedCounterSlot]);
-            if (_returnSweep is not null)
-            {
-                foreach (var stripe in _queues)
-                {
-                    total -= stripe.ReturnedSlots;
-                }
-            }
-
-            return total;
+            return Volatile.Read(ref _boundedCounter[SubQueue<TElement, TPriority>.BoundedCounterSlot]) - (_returns?.Count ?? 0);
         }
     }
 

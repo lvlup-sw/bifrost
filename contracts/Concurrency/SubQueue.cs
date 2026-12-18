@@ -91,9 +91,7 @@ internal sealed class SubQueue<TElement, TPriority>
     private readonly int _occupancyWordOffset;
     private readonly ulong _occupancyMask;
     private readonly int[]? _boundedCounter;
-
-    // Negative disables local returns, permanently on small queues or during a capacity sweep.
-    private int _returnedSlots;
+    private readonly BoundedSlotCache? _returns;
 
     /// <summary>
     /// TEST-ONLY instrumentation: the number of times this sub-queue wrote its occupancy bit (a set
@@ -253,7 +251,7 @@ internal sealed class SubQueue<TElement, TPriority>
         ulong[]? topArena = null,
         int topSlotOffset = -1,
         int occupancyStrideShift = 0,
-        bool cacheReturns = false)
+        BoundedSlotCache? returns = null)
     {
         Debug.Assert(
             bufferCapacity is >= 0 and <= BufferCapacityMax,
@@ -266,7 +264,7 @@ internal sealed class SubQueue<TElement, TPriority>
         _occupancyMask = 1UL << (index & 63);
         _bufferCapacity = bufferCapacity;
         _boundedCounter = boundedCounter;
-        _returnedSlots = cacheReturns ? 0 : -1;
+        _returns = returns;
 
         _nodes = [];
         if (UseIndirectPayload)
@@ -301,13 +299,20 @@ internal sealed class SubQueue<TElement, TPriority>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryEnterLock()
     {
-        int owner = Volatile.Read(ref _header.LockState);
 #if !DEBUG
         if (HasNonThrowingComparer)
         {
-            return owner == 0 && Interlocked.CompareExchange(ref _header.LockState, -1, 0) == 0;
+            return Volatile.Read(ref _header.LockState) == 0 &&
+                Interlocked.CompareExchange(ref _header.LockState, -1, 0) == 0;
         }
 #endif
+        return TryEnterOwnedLock();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryEnterOwnedLock()
+    {
+        int owner = Volatile.Read(ref _header.LockState);
         int current = Environment.CurrentManagedThreadId;
         if (owner == current)
         {
@@ -985,37 +990,26 @@ internal sealed class SubQueue<TElement, TPriority>
         }
     }
 
-    internal int ReturnedSlots => Math.Max(0, Volatile.Read(ref _returnedSlots));
-
-    internal int FreezeReturns() => Interlocked.Exchange(ref _returnedSlots, -1);
-
-    internal void ResumeReturns() => Volatile.Write(ref _returnedSlots, 0);
-
-    internal bool TryReuseReturnedSlot()
-    {
-        int slots = Volatile.Read(ref _returnedSlots);
-        return slots > 0 && Interlocked.CompareExchange(ref _returnedSlots, slots - 1, slots) == slots;
-    }
-
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ReleaseBoundedSlotsUnderLock(int releasedCount)
     {
-        if (_boundedCounter is null || releasedCount == 0)
+        if (_boundedCounter is { } counter && releasedCount > 0)
         {
-            return;
+            ReleaseBoundedSlotsCore(counter, releasedCount);
         }
+    }
 
-        int slots = Volatile.Read(ref _returnedSlots);
-        if (slots >= 0 && releasedCount <= 16 - slots &&
-            Interlocked.CompareExchange(ref _returnedSlots, slots + releasedCount, slots) == slots)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReleaseBoundedSlotsCore(int[] counter, int releasedCount)
+    {
+        if (_returns is null || !_returns.TryReturn(_index, releasedCount))
         {
-            return;
+            Interlocked.Add(ref counter[BoundedCounterSlot], -releasedCount);
         }
-
-        Interlocked.Add(ref _boundedCounter[BoundedCounterSlot], -releasedCount);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int AllocPayloadSlot(TElement element)
+    private int AllocPayloadSlot(in TElement element)
     {
         int handle;
         int freeCount = _freeHandleCount;
@@ -1107,7 +1101,7 @@ internal sealed class SubQueue<TElement, TPriority>
         }
     }
 
-    private void IndirectPushHeldCore(TElement element, TPriority priority)
+    private void IndirectPushHeldCore(in TElement element, TPriority priority)
     {
         bool nonThrowing = HasNonThrowingComparer;
         int handle = AllocPayloadSlot(element);
@@ -1502,8 +1496,25 @@ internal sealed class SubQueue<TElement, TPriority>
     /// was observed (the caller resamples; progress may depend on the lock holder resuming).
     /// </returns>
     internal SubQueuePopStatus TryLockedPop(out TElement element, out TPriority priority)
-        => TryLockedPop(out element, out priority, out _);
+    {
+        if (!TryEnterLock())
+        {
+            element = default!;
+            priority = default!;
+            return SubQueuePopStatus.Contended;
+        }
 
+        try
+        {
+            return PopHeldRoot(out element, out priority);
+        }
+        finally
+        {
+            ExitLock();
+        }
+    }
+
+    /// <summary>Only verification needs an empty version captured before the stripe lock is released.</summary>
     internal SubQueuePopStatus TryLockedPop(out TElement element, out TPriority priority, out ulong emptyVersion)
     {
         if (!TryEnterLock())

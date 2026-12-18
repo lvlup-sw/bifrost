@@ -183,7 +183,8 @@ internal static class TopSlot<TPriority>
             return TryReadInlineSpin(ref slot, out top, out empty);
         }
 
-        return TryReadSeqlockInline(ref slot, out top, out empty);
+        return TryReadSeqlockInline(ref slot, out top, out empty) ||
+            RetrySeqlockInline(ref slot, out top, out empty);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -251,33 +252,46 @@ internal static class TopSlot<TPriority>
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryReadSeqlockInline(ref ulong slot, out TPriority top, out bool empty)
     {
-        SpinWait spinner = default;
-        for (int attempt = 0; attempt < ReadRetryLimit; attempt++)
+        ulong before = Volatile.Read(ref slot);
+        if ((before & TopSlotArena.TopStatusMask) == TopSlotArena.TopEmptyBit)
         {
-            ulong before = Volatile.Read(ref slot);
-            if ((before & TopSlotArena.TopStatusMask) == TopSlotArena.TopEmptyBit)
+            top = default!;
+            empty = true;
+            return true;
+        }
+
+        if ((before & TopSlotArena.TopWriterBit) == 0UL)
+        {
+            TPriority candidate = Unsafe.As<ulong, TPriority>(ref Unsafe.Add(ref slot, 1));
+            Volatile.ReadBarrier();
+            ulong after = Volatile.Read(ref slot);
+            if (before == after)
             {
-                top = default!;
-                empty = true;
+                top = candidate;
+                empty = false;
                 return true;
             }
+        }
 
-            if ((before & TopSlotArena.TopWriterBit) == 0UL)
-            {
-                TPriority candidate = Unsafe.As<ulong, TPriority>(ref Unsafe.Add(ref slot, 1));
-                Volatile.ReadBarrier();
-                ulong after = Volatile.Read(ref slot);
-                if (before == after)
-                {
-                    top = candidate;
-                    empty = false;
-                    return true;
-                }
-            }
+        top = default!;
+        empty = false;
+        return false;
+    }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool RetrySeqlockInline(ref ulong slot, out TPriority top, out bool empty)
+    {
+        SpinWait spinner = default;
+        for (int attempt = 1; attempt < ReadRetryLimit; attempt++)
+        {
             spinner.SpinOnce();
+            if (TryReadSeqlockInline(ref slot, out top, out empty))
+            {
+                return true;
+            }
         }
 
         top = default!;

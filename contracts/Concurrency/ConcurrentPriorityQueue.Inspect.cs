@@ -163,7 +163,8 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
         for (int attempt = 0; attempt < DequeueMinRetryLimit; attempt++)
         {
-            if (!TryScanMinAndRunnerUp(out int winner, out _, out bool hasRunnerUp, out TPriority runnerUp))
+            int winner = ScanMinAndRunnerUp(out bool hasRunnerUp, out TPriority runnerUp);
+            if (winner < 0)
             {
                 break;
             }
@@ -265,11 +266,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         return found;
     }
 
-    private bool TryScanMinAndRunnerUp(
-        out int winner,
-        out TPriority minimum,
-        out bool hasRunnerUp,
-        out TPriority runnerUp)
+    private int ScanMinAndRunnerUp(out bool hasRunnerUp, out TPriority runnerUp)
     {
         ulong[] occupancy = _occupancy;
         int wordCount = _occupancyWords;
@@ -278,11 +275,10 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         int arenaBaseOffset = _topArenaBase;
         bool eager = _emptyStripe is null;
 
-        winner = -1;
-        minimum = default!;
-        runnerUp = default!;
-        bool found = false;
-        hasRunnerUp = false;
+        int winner = -1;
+        TPriority minimum = default!;
+        TPriority second = default!;
+        bool hasSecond = false;
 
         for (int w = 0; w < wordCount; w++)
         {
@@ -315,34 +311,29 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     }
                 }
 
-                if (!found)
+                if (winner < 0)
                 {
                     winner = i;
                     minimum = top;
-                    found = true;
                 }
                 else if (CompareEffective(top, minimum) < 0)
                 {
-                    runnerUp = minimum;
-                    hasRunnerUp = true;
+                    second = minimum;
+                    hasSecond = true;
                     minimum = top;
                     winner = i;
                 }
-                else if (!hasRunnerUp || CompareEffective(top, runnerUp) < 0)
+                else if (!hasSecond || CompareEffective(top, second) < 0)
                 {
-                    runnerUp = top;
-                    hasRunnerUp = true;
+                    second = top;
+                    hasSecond = true;
                 }
             }
         }
 
-        if (!found)
-        {
-            minimum = default!;
-            runnerUp = default!;
-        }
-
-        return found;
+        runnerUp = second;
+        hasRunnerUp = hasSecond;
+        return winner;
     }
 
     // CompareEffective (the dual-path queue-level comparer helper) is defined once for the

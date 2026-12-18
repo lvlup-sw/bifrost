@@ -311,6 +311,60 @@ public class BoundedCapacityEdgeTests
     }
 
     [Test]
+    public async Task ReturnBucketsShareOverflowAndStayFrozenDuringAdmission()
+    {
+        var cache = new BoundedSlotCache(2);
+        int other = (Environment.CurrentManagedThreadId & 1) ^ 1;
+        bool filled = cache.TryReturn(other, BoundedSlotCache.BucketLimit);
+        bool overflow = cache.TryReturn(other, 1);
+        int reclaimed;
+        bool spent;
+        bool returned;
+        lock (cache.SweepLock)
+        {
+            reclaimed = cache.Freeze();
+            spent = cache.TryTake(other);
+            returned = cache.TryReturn(other, 1);
+            cache.Resume();
+        }
+
+        await Assert.That(filled && overflow).IsTrue();
+        await Assert.That(reclaimed).IsEqualTo(BoundedSlotCache.BucketLimit + 1);
+        await Assert.That(spent || returned).IsFalse();
+        await Assert.That(cache.TryTake(other)).IsFalse();
+        bool reused = cache.TryReturn(other, 1) && cache.TryTake(other);
+        await Assert.That(reused).IsTrue();
+    }
+
+    [Test]
+    public async Task BatchCanReclaimCapacityAfterConsumersExit()
+    {
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 4, Capacity = 64 });
+        var entries = Enumerable.Range(0, 64).Select(i => (i, i)).ToArray();
+        queue.EnqueueRange(entries);
+
+        var consumers = Enumerable.Range(0, 8).Select(worker => Task.Factory.StartNew(() =>
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                if (!queue.TryDequeue(out _, out _))
+                {
+                    throw new InvalidOperationException($"Worker {worker} failed to remove item {i}.");
+                }
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+        await Task.WhenAll(consumers).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
+
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(32);
+        await Assert.That(() => queue.EnqueueRange(entries.AsSpan(0, 33))).Throws<InvalidOperationException>();
+        await Assert.That(queue.Count).IsEqualTo(32);
+        await Assert.That(queue.TryEnqueueRange(entries)).IsEqualTo(32);
+        await Assert.That(queue.TryEnqueue(100, 100)).IsFalse();
+        await Assert.That(queue.Count).IsEqualTo(64);
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(64);
+    }
+
+    [Test]
     public async Task MultiStripeBoundedQueue_PreservesExactCapacityRollbackAndClearConservation()
     {
         const int stripes = 4;

@@ -137,12 +137,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// distinct indices, so the round samples the single sub-queue as both choices. Each round reads
     /// both cached tops through <c>TryReadTop</c> without locking. An empty or unknown
     /// (<see langword="false"/>) read counts as +infinity, which loses every comparison, so the round
-    /// prefers the other (finite) sub-queue. If both reads are non-finite, the round pops from
-    /// <c>i</c>, observes Empty or Contended, and advances to the next round.
+    /// prefers the other (finite) sub-queue. Two observed empty tops can skip the lock and
+    /// resample. When neither is finite and a read was unknown, the round still tries stripe <c>i</c>.
     /// </para>
     /// <para>
-    /// After an Empty or Contended pop, <c>ResetStickyDequeue</c> ends the sticky period. Thus the next
-    /// round re-rolls a FRESH pair and does not re-sample the same drained or contended selection.
+    /// After a skipped pair or an Empty or Contended pop, <c>ResetStickyDequeue</c> ends the sticky period. Thus the next
+    /// round samples a fresh pair.
     /// A contended pair therefore never blocks, and stickiness stays retry-based. Neither outcome
     /// concludes that the queue is globally empty. Only the authoritative scan does that.
     /// </para>
@@ -223,6 +223,15 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 {
                     chosenIndex = j;
                 }
+                else if (emptyI && emptyJ)
+                {
+                    if (stickiness > 1)
+                    {
+                        handle.ResetStickyDequeue();
+                    }
+
+                    continue;
+                }
                 else
                 {
                     chosenIndex = i;
@@ -274,6 +283,15 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             else if (jFinite)
             {
                 chosen = qJ;
+            }
+            else if (emptyI && emptyJ)
+            {
+                if (stickiness > 1)
+                {
+                    handle.ResetStickyDequeue();
+                }
+
+                continue;
             }
             else
             {
