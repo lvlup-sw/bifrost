@@ -212,7 +212,7 @@ export interface ShootoutArm {
   id: string;
   label: string;
   shortLabel: string;
-  engineFamily: 'Bifrost' | 'Restate' | 'Warp' | 'TickerQ' | 'Hangfire' | 'DBOS';
+  engineFamily: 'Bifrost' | 'Restate' | 'Warp' | 'TickerQ' | 'Hangfire' | 'DBOS' | 'Inngest';
   mode: string;
   workersLabel: string;
   featuredInChart: boolean;

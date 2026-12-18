@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import compare
+import qualify
 
 
 class Reports(unittest.TestCase):
@@ -16,6 +17,48 @@ class Reports(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.out = Path(directory.name)
+
+    def test_qualification_requires_all_modes_and_successful_rounds_at_one_commit(self):
+        host = dict(bifrost_commit="abc", finished_utc="today", repeats=5,
+                    inngest_modes=",".join(qualify.MODES),
+                    rounds=[dict(round=n, order=list(qualify.MODES)) for n in range(1, 6)])
+        self.assertEqual(qualify.check_session(host, "abc"), 5)
+        with self.assertRaises(ValueError):
+            qualify.check_session(host, "old")
+        with self.assertRaises(ValueError):
+            qualify.check_session(dict(host, inngest_modes="inngest-live"), "abc")
+        host["rounds"][2]["failed_blocks"] = ["external"]
+        with self.assertRaises(ValueError):
+            qualify.check_session(host, "abc")
+
+    def test_paced_census_rejects_missing_duplicate_and_invalid_arrivals(self):
+        path = self.out / "paced.csv"
+        header = "job,handler_ms,complete_ms\n"
+        rows = [f"{i},15,5020\n" for i in range(3, 23)]
+        path.write_text(header + "".join(rows))
+        qualify.check_arrivals(path, 1)
+        for broken in (rows[:-1], rows[:-1] + rows[:1], rows[:-1] + ["22,15,nan\n"]):
+            path.write_text(header + "".join(broken))
+            with self.assertRaises(ValueError):
+                qualify.check_arrivals(path, 1)
+
+    def test_suspend_quarantines_only_the_interrupted_block(self):
+        previous = self.out / "external.r2.csv"
+        previous.touch()
+        prior = compare.block_samples(self.out, 2)
+        latency = self.out / "latency"
+        latency.mkdir()
+        current = [self.out / "inngest-latency.r2.csv", latency / "inngest__100__r2.csv"]
+        for path in current:
+            path.write_text("partial")
+        with patch.object(compare.time, "time", return_value=102), patch.object(compare.time, "monotonic", return_value=2):
+            compare.check_block_clock(self.out, 2, "inngest-latency", 100, prior)
+            with self.assertRaisesRegex(RuntimeError, "Clock changed"):
+                compare.check_block_clock(self.out, 2, "inngest-latency", 0, prior)
+        self.assertEqual(compare.block_samples(self.out, 2), {previous})
+        preserved = list((self.out / "interrupted").rglob("*.csv"))
+        self.assertEqual(sorted(f.name for f in preserved), sorted(f.name for f in current))
+        self.assertTrue(all(f.read_text() == "partial" for f in preserved))
 
     def test_store_directories_are_isolated_and_cleaned(self):
         existing = self.out / "existing"
@@ -110,6 +153,40 @@ class Reports(unittest.TestCase):
         self.assertEqual("200.000", row["complete_p99_ms_worst"])
         self.assertEqual("1", row["saturated_runs"])
 
+    def test_inngest_live_and_workflow_reports(self):
+        modes = ["inngest-live", "inngest-workflow"]
+        for mode in modes:
+            for rnd in (1, 2, 3):
+                compare.write_inngest(self.out / f"{mode}.r{rnd}.csv", mode,
+                                      [{"jobs": 100, "completed": 100, "seconds": rnd}], [100])
+            compare.merge_rounds(self.out, mode, 3)
+        compare.write_unified_csv(self.out)
+        compare.write_summary_csv(self.out)
+        with (self.out / "summary.csv").open() as stream:
+            rows = {r["arm"]: r for r in csv.DictReader(stream)}
+        live, workflow = (rows[m] for m in modes)
+        for row in rows.values():
+            self.assertEqual("Inngest", row["family"])
+            self.assertEqual("", row["wal_b_per_job_median"])
+            self.assertEqual("50.0", row["drain_per_s_median"])
+        self.assertEqual("", live["completed_workflows_per_s_median"])
+        self.assertEqual("50.0", workflow["completed_workflows_per_s_median"])
+        self.assertEqual("150.0", workflow["steps_per_s_median"])
+
+        validate = runpy.run_path(str(compare.ROOT / "scripts/benchmarks/postgres-dispatch-site-data.py"))["validate_cells"]
+        with patch.dict(validate.__globals__, DRAINS=set(), WORKFLOWS=set(), DEPTHS=("100",)):
+            validate(self.out, list(rows.values()), 3, paced=False, inngest_modes=",".join(modes))
+            with self.assertRaisesRegex(ValueError, "Unexpected matrix"):
+                validate(self.out, list(rows.values()), 3, paced=False)
+
+    def test_inngest_rejects_partial_or_invalid_measurements_before_writing(self):
+        path = self.out / "inngest.r1.csv"
+        for rows in ([], [{"jobs": 10, "completed": 9, "seconds": 1}],
+                     [{"jobs": 10, "completed": 10, "seconds": 0}]):
+            with self.assertRaises(ValueError):
+                compare.write_inngest(path, "inngest-live", rows, [10])
+            self.assertFalse(path.exists())
+
     def test_verify_dependencies_as_well_as_entry_points(self):
         path = self.out / "dependency.dll"
         path.write_bytes(b"original")
@@ -144,6 +221,22 @@ class Reports(unittest.TestCase):
                 path.write_text(original.replace("100,128,5", fault))
                 with self.assertRaises(ValueError):
                     validate(self.out, [row], 5, paced=False)
+
+    def test_inngest_latency_is_required_only_when_selected(self):
+        validate = runpy.run_path(str(compare.ROOT / "scripts/benchmarks/postgres-dispatch-site-data.py"))["validate_cells"]
+        rows = []
+        with (self.out / "latency.csv").open("w") as stream:
+            stream.write("arm,offered_per_s,run,jobs,completed,saturated,complete_p50_ms,complete_p99_ms\n")
+            for rate in (100, 1000, 4000):
+                stream.write(f"inngest-latency,{rate},1,{rate*20},{rate*20},True,15,110\n")
+                rows.append(dict(arm="inngest-latency", offered_per_s=str(rate), saturated_runs="1",
+                                 complete_p50_ms_median="15", complete_p99_ms_median="110", complete_p99_ms_worst="110"))
+        with patch.dict(validate.__globals__, PACED=set()):
+            validate(self.out, rows, 1, paced=True, inngest_modes="inngest-live,inngest-workflow,inngest-latency")
+            with self.assertRaises(ValueError):
+                validate(self.out, rows, 1, paced=True, inngest_modes="inngest-live")
+            with self.assertRaises(ValueError):
+                validate(self.out, rows[:-1], 1, paced=True, inngest_modes="inngest-latency")
 
     def test_site_requires_all_paced_rates_and_preserves_saturation(self):
         validate = runpy.run_path(str(compare.ROOT / "scripts/benchmarks/postgres-dispatch-site-data.py"))["validate_cells"]

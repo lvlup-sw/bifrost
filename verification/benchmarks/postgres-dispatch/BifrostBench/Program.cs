@@ -35,6 +35,23 @@ internal static partial class Program
     {
         ArgumentNullException.ThrowIfNull(args);
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        if (args is ["idle", var databases, var variant, var phase, var report])
+        {
+            await IdleAsync(int.Parse(databases, CultureInfo.InvariantCulture), variant == "B", phase == "screen", report);
+            return;
+        }
+
+        if (args is ["endurance", var id, var kind, var path])
+        {
+            await EnduranceAsync(id, kind == "screen", path);
+            return;
+        }
+
+        if (args is ["short-jobs", var count, var duration, var output])
+        {
+            await ShortJobsAsync(int.Parse(count, CultureInfo.InvariantCulture), int.Parse(duration, CultureInfo.InvariantCulture), output);
+            return;
+        }
 
         string host = args.Length > 0 ? args[0] : "Host=127.0.0.1;Port=5432;Username=postgres;Password=postgres";
         string modeFilter = args.Length > 1 ? args[1] : "all";

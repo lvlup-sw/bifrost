@@ -1,0 +1,155 @@
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
+using Npgsql;
+
+namespace Bifrost.Durable.Tests;
+
+public sealed partial class ScheduleJournalTests
+{
+    [Test]
+    [Property("Consumer", "46")]
+    public async Task BusyMinuteIsSkipped() =>
+        await CheckPollAsync(ScheduleOverlapPolicy.SkipIfActive, 1, TimeSpan.FromMinutes(1));
+
+    [Test]
+    [Property("Consumer", "50")]
+    [Arguments(ScheduleOverlapPolicy.SkipIfActive)]
+    [Arguments(ScheduleOverlapPolicy.KeepOnePending)]
+    public async Task PollDoesNotAccumulate(ScheduleOverlapPolicy policy) =>
+        await CheckPollAsync(policy, 20, TimeSpan.FromSeconds(30));
+
+    private static async Task CheckPollAsync(ScheduleOverlapPolicy policy, int ticks, TimeSpan interval)
+    {
+        await using var source = DataSource();
+        var journal = new PostgresWorkflowScheduleJournal(source);
+        await journal.InitializeAsync();
+        var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
+        var fixture = KeyedScheduleFixture.Create(now, "poll");
+        var spec = Recurring(fixture, "poll", policy, interval);
+        await journal.RegisterAsync(spec);
+        var first = (await journal.ReadDueAsync(fixture.ServiceKey, now.AddMinutes(2), 1)).Single();
+        now = first.DueAt;
+        await journal.ReconcileAsync(first, now);
+        var owner = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease))!;
+        var admitted = await fixture.Bindings.DeliverAsync(journal, owner, now, Lease);
+        await Assert.That(admitted?.Status).IsEqualTo(AdmissionStatus.Accepted);
+        for (var i = 0; i < ticks; i++)
+        {
+            now += interval;
+            if (i == ticks / 2)
+            {
+                journal = new(source);
+            }
+
+            await Assert.That(await journal.ReconcileDueAsync(fixture.ServiceKey, now, 5)).IsEqualTo(1);
+            await Assert.That(await journal.ClaimAsync(fixture.ServiceKey, now, Lease)).IsNull();
+        }
+
+        var history = (await journal.ReadHistoryAsync(spec.Scope)).Occurrences;
+        var keep = policy == ScheduleOverlapPolicy.KeepOnePending ? 1 : 0;
+        await Assert.That(history.Count).IsEqualTo(ticks + 1);
+        await Assert.That(history.Count(x => x.Reason == "OverlapSkipped" && x.Status == WorkflowOccurrenceStatus.Rejected)).IsEqualTo(ticks - keep);
+        await Assert.That(history.Count(x => x.Reason == "OverlapPending" && x.Status == WorkflowOccurrenceStatus.Pending)).IsEqualTo(keep);
+        await CancelPollAsync(source, fixture, admitted!.Value.Receipt!.WorkId);
+        await journal.ReconcileDueAsync(fixture.ServiceKey, now, 5);
+        if (keep == 1)
+        {
+            var next = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease))!;
+            await Assert.That(next.Occurrence.Id).IsEqualTo(history[1].Occurrence.Id);
+            await Assert.That((await fixture.Bindings.DeliverAsync(journal, next, now, Lease))?.Status).IsEqualTo(AdmissionStatus.Accepted);
+        }
+
+        await Assert.That(await journal.ClaimAsync(fixture.ServiceKey, now, Lease)).IsNull();
+    }
+
+    [Test]
+    public async Task UpdatedCalendarWaitsForOriginalExecution()
+    {
+        await using var source = DataSource();
+        var journal = new PostgresWorkflowScheduleJournal(source);
+        await journal.InitializeAsync();
+        var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
+        var fixture = KeyedScheduleFixture.Create(now, "poll");
+        var spec = Recurring(fixture, "poll", ScheduleOverlapPolicy.SkipIfActive, TimeSpan.FromMinutes(1));
+        await journal.RegisterAsync(spec);
+        var first = (await journal.ReadDueAsync(fixture.ServiceKey, now.AddMinutes(2), 1)).Single();
+        now = first.DueAt;
+        await journal.ReconcileAsync(first, now);
+        var original = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease))!;
+        var admitted = await fixture.Bindings.DeliverAsync(journal, original, now, Lease);
+        var replacement = spec with { Anchor = now, Definition = spec.Definition with { Generation = 2 } };
+        await Assert.That(await journal.RegisterAsync(replacement)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
+        now = (await journal.ReadDueAsync(fixture.ServiceKey, now.AddMinutes(2), 1)).Single().DueAt;
+        await journal.ReconcileDueAsync(fixture.ServiceKey, now, 2);
+        await Assert.That(await journal.ClaimAsync(fixture.ServiceKey, now, Lease)).IsNull();
+        await CancelPollAsync(source, fixture, admitted!.Value.Receipt!.WorkId);
+        now = now.AddMinutes(1);
+        await journal.ReconcileDueAsync(fixture.ServiceKey, now, 2);
+        var next = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease))!;
+        await Assert.That(next.Occurrence.Generation).IsEqualTo(2L);
+        await Assert.That((await fixture.Bindings.DeliverAsync(journal, next, now, Lease))?.Status).IsEqualTo(AdmissionStatus.Accepted);
+    }
+
+    [Test]
+    [Property("Consumer", "48")]
+    public async Task OverlapHonorsSharedCap()
+    {
+        await using var source = DataSource();
+        var journal = new PostgresWorkflowScheduleJournal(source);
+        await journal.InitializeAsync();
+        var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
+        var fixture = KeyedScheduleFixture.Create(now, "busy", "other");
+        var busy = Recurring(fixture, "busy", ScheduleOverlapPolicy.SkipIfActive, TimeSpan.FromMinutes(1));
+        await journal.RegisterAsync(busy);
+        var wake = (await journal.ReadDueAsync(fixture.ServiceKey, now.AddMinutes(2), 1)).Single();
+        now = wake.DueAt;
+        await journal.ReconcileAsync(wake, now);
+        var first = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease))!;
+        var owner = (await fixture.Bindings.DeliverAsync(journal, first, now, Lease))!.Value.Receipt!;
+        now = now.AddMinutes(1);
+        var other = fixture.Spec("other");
+        await journal.RegisterAsync(other with { Definition = other.Definition with { Cadence = CadenceDefinition.Once(now) } });
+        var replica = new PostgresWorkflowScheduleJournal(source);
+        var counts = await Task.WhenAll(journal.ReconcileDueAsync(fixture.ServiceKey, now, 5).AsTask(),
+            replica.ReconcileDueAsync(fixture.ServiceKey, now, 5).AsTask());
+        await Assert.That(counts.Sum()).IsEqualTo(2);
+        var second = (await replica.ClaimAsync(fixture.ServiceKey, now, Lease))!;
+        await Assert.That(second.Occurrence.Scope.Key).IsEqualTo("other");
+        var independent = (await fixture.Bindings.DeliverAsync(replica, second, now, Lease))!.Value.Receipt!;
+        await Assert.That(await journal.ClaimAsync(fixture.ServiceKey, now, Lease)).IsNull();
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            var allocator = new PostgresAllocator();
+            await Assert.That(await allocator.ClaimAsync(tx, fixture.Tenant, owner.WorkId, TimeSpan.FromMinutes(2))).IsNotNull();
+            await Assert.That(await allocator.ClaimAsync(tx, fixture.Tenant, independent.WorkId, TimeSpan.FromMinutes(2))).IsNotNull();
+            await tx.CommitAsync();
+        }
+
+        await Assert.That(await ReadScalarAsync(source,
+            "SELECT count(*) FROM bifrost_allocation.intent WHERE pool=$1 AND lease_expires_at > now()", fixture.Route.Pool)).IsEqualTo(2L);
+        await CancelPollAsync(source, fixture, owner.WorkId);
+        await CancelPollAsync(source, fixture, independent.WorkId);
+        await Assert.That(await fixture.PendingAsync(source)).IsEqualTo(0L);
+        await Assert.That(await ReadScalarAsync(source,
+            "SELECT active_count::bigint FROM bifrost_allocation.pool WHERE pool=$1", fixture.Route.Pool)).IsEqualTo(0L);
+    }
+
+    private static WorkflowSchedule Recurring(KeyedScheduleFixture fixture, string key, ScheduleOverlapPolicy policy, TimeSpan interval)
+    {
+        var original = fixture.Spec(key);
+        return original with { Overlap = policy, Anchor = fixture.Now, Definition = original.Definition with { Cadence = CadenceDefinition.Every(interval) } };
+    }
+
+    private static async Task CancelPollAsync(NpgsqlDataSource source, KeyedScheduleFixture fixture, Guid work)
+    {
+        await using var connection = await source.OpenConnectionAsync();
+        await using var tx = await connection.BeginTransactionAsync();
+        var settled = await new PostgresAllocator().DecideAsync(tx, fixture.Tenant, work,
+            new(Guid.NewGuid(), 0, "operator", "stop poll", new(AllocationOutcomeKind.Cancelled, Reason: "stop poll")));
+        await Assert.That(settled.Status).IsEqualTo(OutcomeStatus.Applied);
+        await tx.CommitAsync();
+    }
+}

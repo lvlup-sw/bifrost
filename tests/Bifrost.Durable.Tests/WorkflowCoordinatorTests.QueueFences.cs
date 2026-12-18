@@ -1,0 +1,316 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Bifrost.Client;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Server;
+using Npgsql;
+
+namespace Bifrost.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    private static async Task<Guid> EnqueueAsync(Fixture fixture, OperatorQueuePolicy queue, string name = "import")
+    {
+        await using var db = await fixture.Database.OpenConnectionAsync();
+        await using var tx = await db.BeginTransactionAsync();
+        var allocator = new PostgresAllocator();
+        var request = new AllocationRequest(queue.Tenant, name, 1, Guid.NewGuid(), queue.Pool, Guid.NewGuid().ToString(),
+            "{}", DateTimeOffset.UtcNow.AddHours(1));
+        await allocator.SetGenerationAsync(tx, request.Tenant, name, 1);
+        await allocator.RecordIntentAsync(tx, request);
+        var result = await allocator.AdmitAsync(tx, request, queue.Standalone!.Value);
+        await tx.CommitAsync();
+        return result.Receipt!.WorkId;
+    }
+
+    [Test]
+    [Property("Consumer", "314")]
+    public async Task DevelopmentRemovalIsScoped()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        var dev = Dedicated();
+        var prod = Dedicated(false);
+        var inactive = await EnqueueAsync(fixture, dev);
+        var active = await EnqueueAsync(fixture, dev);
+        var other = await EnqueueAsync(fixture, prod);
+        var lease = await fixture.ClaimAsync(dev.Tenant, active);
+        await using var host = await QueueHostAsync(fixture, dev);
+        using var http = QueueHttp(host);
+        var query = CommandFor(dev, "Remove") with { Scope = "import" };
+        var result = await ConfirmAsync(new BifrostClient(http), query);
+        await Assert.That(result.Items.Single().WorkId).IsEqualTo(inactive.ToString());
+        await host.StopAsync();
+        await using var restarted = await QueueHostAsync(fixture, dev);
+        using var again = QueueHttp(restarted);
+        await Assert.That((await ConfirmAsync(new BifrostClient(again), query)).Succeeded).IsEqualTo(1);
+        await Assert.That(await fixture.ClaimAsync(dev.Tenant, inactive)).IsNull();
+        await Assert.That(await fixture.ClaimAsync(prod.Tenant, other)).IsNotNull();
+        await Assert.That(lease).IsNotNull();
+        await Assert.That(await CountJobsAsync(fixture, dev, "lease_id IS NOT NULL")).IsEqualTo(1L);
+    }
+
+    [Test]
+    [Property("Consumer", "323")]
+    public async Task PurgeKeepsQueueAndLateArrivals()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        var queue = Dedicated(false);
+        var pending = await EnqueueAsync(fixture, queue);
+        var active = await EnqueueAsync(fixture, queue);
+        var held = await EnqueueAsync(fixture, queue);
+        await fixture.ClaimAsync(queue.Tenant, active);
+        await using var hold = fixture.Database.CreateCommand("UPDATE bifrost_allocation.intent SET external_recheck_at=now()+interval '1 hour' WHERE work_id=$1");
+        hold.Parameters.AddWithValue(held);
+        await hold.ExecuteNonQueryAsync();
+        await using var host = await QueueHostAsync(fixture, queue);
+        using var http = QueueHttp(host);
+        var client = new BifrostClient(http);
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.ManageQueueAsync(CommandFor(queue, "Remove")));
+        var query = CommandFor(queue, "Purge");
+        var preview = await client.ManageQueueAsync(query);
+        await host.StopAsync();
+        var late = await EnqueueAsync(fixture, queue);
+        await using var restarted = await QueueHostAsync(fixture, queue);
+        using var again = QueueHttp(restarted);
+        var result = await new BifrostClient(again).ManageQueueAsync(query with { Confirmation = preview.Confirmation });
+        await Assert.That((result.Succeeded, result.UnsafeCount)).IsEqualTo((1, 1));
+        await Assert.That(await fixture.ClaimAsync(queue.Tenant, pending)).IsNull();
+        await Assert.That(await fixture.ClaimAsync(queue.Tenant, late)).IsNotNull();
+        await Assert.That(await fixture.ClaimAsync(queue.Tenant, await EnqueueAsync(fixture, queue))).IsNotNull();
+        await Assert.That(await CountJobsAsync(fixture, queue, "external_recheck_at IS NOT NULL")).IsEqualTo(1L);
+        await Assert.That(await CountJobsAsync(fixture, queue, "lease_id IS NOT NULL")).IsEqualTo(3L);
+    }
+
+    [Test]
+    [Property("Consumer", "324")]
+    public async Task RenamePreservesEnvironmentIdentity()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        var queue = Dedicated();
+        var active = await EnqueueAsync(fixture, queue);
+        await fixture.ClaimAsync(queue.Tenant, active);
+        await using var host = await QueueHostAsync(fixture, queue);
+        await using var other = await QueueHostAsync(fixture, Dedicated(false));
+        using var http = QueueHttp(host);
+        var client = new BifrostClient(http);
+        var rename = CommandFor(queue, "Rename") with { Label = "Sandbox" };
+        var result = await ConfirmAsync(client, rename);
+        await Assert.That((result.Label, result.Revision, result.Environment)).IsEqualTo(("Sandbox", 2, rename.Environment));
+        await Assert.That((await ConfirmAsync(client, rename)).Revision).IsEqualTo(2);
+        await Assert.ThrowsAsync<HttpRequestException>(() => ConfirmAsync(client, CommandFor(queue, "Rename", 2) with { Label = "Production" }));
+        await Assert.ThrowsAsync<HttpRequestException>(() => ConfirmAsync(client, CommandFor(queue, "Rename") with { Label = "Stale" }));
+        await using var peer = await QueueHostAsync(fixture, queue);
+        using var remote = QueueHttp(peer);
+        var read = await new BifrostClient(remote).ManageQueueAsync(CommandFor(queue));
+        await Assert.That(read.Label).IsEqualTo("Sandbox");
+        await Assert.That(read.Items.Single().WorkId).IsEqualTo(active.ToString());
+        await Assert.That(await fixture.ClaimAsync(queue.Tenant, await EnqueueAsync(fixture, queue))).IsNotNull();
+    }
+
+    [Test]
+    [Property("Consumer", "320")]
+    public async Task QueuePauseFencesAllClaims()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        if (Environment.GetEnvironmentVariable(QueueReplica) is { } child)
+        {
+            await RunReplicaAsync(JsonSerializer.Deserialize<Replica>(child)!, deadline.Token);
+            return;
+        }
+
+        var runner = new SupervisorRunner { LoseResponse = false };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), terminalFirst: true);
+        var queue = Dedicated();
+        var active = await EnqueueAsync(fixture, queue);
+        var first = (await fixture.ClaimAsync(queue.Tenant, active))!;
+        await using var foreignHost = await QueueHostAsync(fixture, queue);
+        await Assert.ThrowsAsync<PostgresException>(() => EnqueueAsync(fixture, queue with { Tenant = "foreign" }));
+        var pending = await EnqueueAsync(fixture, queue);
+        await using var host = await QueueHostAsync(fixture, queue);
+        await using var replica = await QueueHostAsync(fixture, queue);
+        using var http = QueueHttp(host);
+        using var remote = QueueHttp(replica);
+        var client = new BifrostClient(http);
+        var peer = new BifrostClient(remote);
+        var pause = CommandFor(queue, "Pause");
+        var enqueue = EnqueueAsync(fixture, queue);
+        await Task.WhenAll(ConfirmAsync(client, pause), ConfirmAsync(peer, pause));
+        await Assert.That((await peer.ManageQueueAsync(CommandFor(queue))).Revision).IsEqualTo(2);
+        await host.StopAsync();
+        await using var db = await fixture.Database.OpenConnectionAsync();
+        var allocator = new PostgresAllocator();
+        await using (var tx = await db.BeginTransactionAsync())
+        {
+            await Assert.That(await allocator.ClaimAsync(tx, queue.Tenant, pending, TimeSpan.FromMinutes(1))).IsNull();
+            await Assert.That(await allocator.ClaimAsync(tx, queue.Tenant, await enqueue, TimeSpan.FromMinutes(1))).IsNull();
+            var done = await allocator.CompleteAsync(tx, queue.Tenant, active, first.LeaseId, new(AllocationOutcomeKind.Succeeded, "stored"));
+            await Assert.That(done.Status).IsEqualTo(OutcomeStatus.Applied);
+            await tx.CommitAsync();
+        }
+
+        var batch = Dedicated() with { Tenant = "batch-team" };
+        await using var batchHost = await QueueHostAsync(fixture, batch);
+        using var batchHttp = QueueHttp(batchHost);
+        var batchClient = new BifrostClient(batchHttp);
+        var limits = batch.Standalone!.Value;
+        await using (var tx = await db.BeginTransactionAsync())
+        {
+            var intent = new AllocationRequest(batch.Tenant, "fork", 1, Guid.NewGuid(), batch.Pool, "a", "{}", DateTimeOffset.UtcNow.AddHours(1));
+            await allocator.SetGenerationAsync(tx, batch.Tenant, "fork", 1);
+            await allocator.RecordWorkflowIntentAsync(tx, intent, new() { Pool = 10, PerTenant = 10 }, 0, limits);
+            await tx.CommitAsync();
+        }
+
+        await ConfirmAsync(batchClient, CommandFor(batch, "Pause"));
+        await Assert.That(await allocator.GrantBatchAsync(db, batch.Pool, 1, limits, TimeSpan.FromMinutes(1))).IsEmpty();
+        await ConfirmAsync(batchClient, CommandFor(batch, "Resume", 2));
+        await Assert.That((await allocator.GrantBatchAsync(db, batch.Pool, 1, limits, TimeSpan.FromMinutes(1))).Count).IsEqualTo(1);
+        var prefetched = await StartSupervisedAsync(fixture);
+        var supervised = Dedicated() with { Tenant = prefetched.Address.Tenant, Pool = fixture.PhysicalPool, Standalone = null };
+        await using var supervisorHost = await QueueHostAsync(fixture, supervised);
+        using var supervisorHttp = QueueHttp(supervisorHost);
+        await ConfirmAsync(new BifrostClient(supervisorHttp), CommandFor(supervised, "Pause"));
+        await Assert.That((await fixture.Supervisor.AdvanceAsync(prefetched)).LaunchId).IsNull();
+        await Assert.That(await fixture.ClaimAsync(queue.Tenant, pending)).IsNull();
+        await ConfirmAsync(peer, CommandFor(queue, "Resume", 2));
+        await Assert.That(await fixture.ClaimAsync(queue.Tenant, pending)).IsNotNull();
+        await VerifyEmbeddedPauseAsync(fixture, deadline.Token);
+    }
+
+    private const string QueueReplica = "BIFROST_TEST_QUEUE_REPLICA";
+    private static readonly AllocationLimits ReplicaLimits = new() { Pool = 8, PerTenant = 8, FirstInFirstOut = true };
+    private sealed record Replica(string Pool, string Folder, int Index);
+
+    private static async Task RunReplicaAsync(Replica replica, CancellationToken token)
+    {
+        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        var folder = replica.Folder;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var dispatcher = new PostgresWorkDispatcher(source, replica.Pool, ReplicaLimits, async (grant, _) =>
+        {
+            await File.WriteAllTextAsync(Path.Combine(folder, grant.WorkId + ".start"), replica.Index.ToString(System.Globalization.CultureInfo.InvariantCulture), token);
+            while (!File.Exists(Path.Combine(folder, "release"))) await Task.Delay(15, token);
+            return new(AllocationOutcomeKind.Succeeded, "{}");
+        }, new() { WorkerCount = 1, PrefetchPerWorker = 1, MaxGrantBatchSize = 2, EnableListenNotifyWake = false });
+        var running = dispatcher.RunAsync(stop.Token);
+        string marker = Path.Combine(folder, "worker-" + replica.Index);
+        while (!File.Exists(Path.Combine(folder, "release")))
+        {
+            if (running.IsCompleted) await running;
+            await Task.Delay(20, token);
+        }
+
+        var request = new AllocationRequest("incident-team", replica.Pool, 1, Guid.NewGuid(), replica.Pool,
+            Guid.NewGuid().ToString("N"), "{}", DateTimeOffset.UtcNow.AddMinutes(5));
+        var grants = await dispatcher.StartAndClaimAsync([request], new() { Pool = 32, PerTenant = 32 }, token);
+        await Assert.That(grants).IsZero();
+        await File.WriteAllTextAsync(marker, "paused", token);
+        while (!File.Exists(Path.Combine(folder, "stop"))) await Task.Delay(20, token);
+        await stop.CancelAsync();
+        try
+        {
+            await running;
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+        }
+    }
+
+    private static async Task VerifyEmbeddedPauseAsync(Fixture fixture, CancellationToken token)
+    {
+        var queue = Dedicated() with { Label = "Embedded", Standalone = ReplicaLimits };
+        await using var host = await QueueHostAsync(fixture, queue);
+        using var http = QueueHttp(host);
+        var client = new BifrostClient(http);
+        await using var db = await fixture.Database.OpenConnectionAsync(token);
+        var allocator = new PostgresAllocator();
+        await using (var tx = await db.BeginTransactionAsync(token))
+        {
+            await allocator.SetGenerationAsync(tx, queue.Tenant, queue.Pool, 1, token);
+            for (int i = 0; i < 4; i++)
+            {
+                var request = new AllocationRequest(queue.Tenant, queue.Pool, 1, Guid.NewGuid(), queue.Pool,
+                    Guid.NewGuid().ToString("N"), "{}", DateTimeOffset.UtcNow.AddMinutes(5));
+                await allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 32, PerTenant = 32 }, 0, ReplicaLimits, token);
+            }
+
+            await tx.CommitAsync(token);
+        }
+
+        var folder = Directory.CreateTempSubdirectory("bifrost-replicas-");
+        var workers = new List<Process>();
+        try
+        {
+            for (int index = 0; index < 2; index++)
+            {
+                var start = new ProcessStartInfo("dotnet")
+                {
+                    UseShellExecute = false,
+                    ArgumentList =
+                    {
+                        typeof(WorkflowCoordinatorTests).Assembly.Location, "--treenode-filter",
+                        "/*/*/WorkflowCoordinatorTests/" + nameof(QueuePauseFencesAllClaims),
+                    },
+                    Environment = { [QueueReplica] = JsonSerializer.Serialize(new Replica(queue.Pool, folder.FullName, index)) },
+                };
+                workers.Add(Process.Start(start)!);
+            }
+
+            while (folder.GetFiles("*.start").Length < 2 || await CountJobsAsync(fixture, queue, "lease_id IS NOT NULL") < 4)
+                await WaitAsync();
+            await ConfirmAsync(client, CommandFor(queue, "Pause"));
+            await File.WriteAllTextAsync(Path.Combine(folder.FullName, "release"), "", token);
+            while (folder.GetFiles("worker-*").Length < 2 || await CountJobsAsync(fixture, queue, "outcome_kind=1") < 2 ||
+                await CountJobsAsync(fixture, queue, "lease_expires_at > clock_timestamp() AND outcome_kind IS NULL") != 0)
+                await WaitAsync();
+            await Assert.That(folder.GetFiles("*.start").Length).IsEqualTo(2);
+            await File.WriteAllTextAsync(Path.Combine(folder.FullName, "stop"), "", token);
+            foreach (var worker in workers)
+            {
+                await worker.WaitForExitAsync(token);
+                await Assert.That(worker.ExitCode).IsZero();
+            }
+
+            await using var restarted = await QueueHostAsync(fixture, queue);
+            using var remote = QueueHttp(restarted);
+            await Assert.That(await allocator.GrantBatchAsync(db, queue.Pool, 8, ReplicaLimits, TimeSpan.FromMinutes(1), token)).IsEmpty();
+            var expired = new List<Guid>();
+            await using (var read = fixture.Database.CreateCommand("""
+                SELECT work_id FROM bifrost_allocation.intent WHERE pool=$1 AND lease_id IS NOT NULL AND outcome_kind IS NULL
+                """))
+            {
+                read.Parameters.AddWithValue(queue.Pool);
+                await using var rows = await read.ExecuteReaderAsync(token);
+                while (await rows.ReadAsync(token)) expired.Add(rows.GetGuid(0));
+            }
+
+            await Assert.That(expired.Count).IsEqualTo(2);
+            foreach (var id in expired) await Assert.That(await fixture.ClaimAsync(queue.Tenant, id)).IsNull();
+            var resume = CommandFor(queue, "Resume", 2);
+            await Task.WhenAll(ConfirmAsync(client, resume), ConfirmAsync(new BifrostClient(remote), resume));
+            await Assert.That((await client.ManageQueueAsync(CommandFor(queue))).Revision).IsEqualTo(3);
+            foreach (var id in expired) await Assert.That(await fixture.ClaimAsync(queue.Tenant, id)).IsNotNull();
+            var admitted = await allocator.GrantBatchAsync(db, queue.Pool, 8, ReplicaLimits, TimeSpan.FromMinutes(1), token);
+            await Assert.That(admitted.Count).IsEqualTo(2);
+            await Assert.That(await CountJobsAsync(fixture, queue, "lease_expires_at > clock_timestamp() AND outcome_kind IS NULL")).IsEqualTo(4L);
+        }
+        finally
+        {
+            foreach (var worker in workers)
+            {
+                if (!worker.HasExited) worker.Kill(entireProcessTree: true);
+                await worker.WaitForExitAsync();
+                worker.Dispose();
+            }
+
+            folder.Delete(recursive: true);
+        }
+
+        async Task WaitAsync()
+        {
+            if (workers.Any(p => p.HasExited)) throw new InvalidOperationException("Dispatcher exited early.");
+            await Task.Delay(25, token);
+        }
+    }
+}

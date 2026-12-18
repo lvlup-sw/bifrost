@@ -2,9 +2,11 @@
 
 Reproducible durable-dispatch benchmark that drains the same backlog through Bifrost `PostgresWorkDispatcher` and through **Restate 1.8.1**, **DBOS Transact 1.10.0**, upstream **Warp**, **TickerQ 10.3.0** and **Hangfire 1.8.25** (`Hangfire.PostgreSql` 1.21.1). Each job is an empty handler whose completion is durable. The suite measures how fast each engine turns a backlog into durable completions, and what it writes to do it.
 
+The optional [Inngest comparison](#inngest) measures live submissions for single handlers and three-step workflows.
+
 ## The shared contract
 
-Every arm follows the same rules, so a difference in the numbers is a difference in the engine:
+The backlog arms follow these rules. The live arms include submission time.
 
 - **Warm engine, same process.** The engine is started, connected and has drained a 200-job warm-up before the clock starts. The warm-up runs through the measured pool or host, never through a second one.
 - **One gate.** The backlog is written first in a state the engine cannot run, then made eligible by one committed transaction. The clock starts immediately before that commit:
@@ -56,6 +58,44 @@ Every engine has a vendor-default arm and arms matched to Bifrost's in-flight li
 - `DbosBench/`: the DBOS arms (Go 1.26+).
 - `Shared/`: the CPU reader and the open-loop latency producer the .NET benches compile in (`DbosBench/cpu.go` and `DbosBench/latency.go` are the Go equivalents).
 - `compare.py`: runs the session and writes `<engine>.r<round>.csv`, the merged `<engine>.csv`, `warp/*.json`, `unified.csv`, `summary.csv`, `latency/`, `latency.csv`, `latency-summary.csv` and `host.json`.
+
+## Inngest
+
+Add `--inngest-modes inngest-live,inngest-workflow,inngest-latency` to a source run for the full randomized matrix. Each mode also works alone. The default is `none`. The harness needs Linux host networking, Node.js 20+ and npm. It installs the locked dependencies in `InngestBench/` with lifecycle scripts disabled. Prebuilt bundles omit this worker.
+
+Run just the Inngest smoke test from the repository root with
+
+```bash
+python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/inngest-smoke \
+  --inngest-modes inngest-live,inngest-workflow --depths 64,128 --repeats 1 \
+  --bifrost-modes none --bifrost-server-modes none --external-modes none \
+  --restate-modes none --dbos-modes none --latency-rates none --skip-warp
+```
+
+Each arm gets a fresh [self-hosted Inngest](https://www.inngest.com/docs/self-hosting) 1.57.0 server, PostgreSQL history store and Redis queue with append-only persistence and `appendfsync always`. They share the store CPUs. The SDK (4.28.0), event producer and HTTP handler share a Node process on the worker CPUs. Each depth reuses the warmed process and stores. The harness records the image digests and SDK version in `host.json`.
+
+- `inngest-live` warms up with 200 jobs and measures one handler per event. Compare its timing with `tickerq-live`. Parked backlog arms exclude submission time.
+- `inngest-workflow` warms up with 64 runs. Each run increments a value in three sequential `step.run` calls. Like the live Bifrost workflow arms, the timer includes submission and terminal confirmation.
+- `inngest-latency` uses the shared 5 ms producer tick and three-second ramp. Each job is due at its original position in the offered stream, including when submission falls behind. The recorded times use SDK handler entry and the matching terminal history row in PostgreSQL. Each measured window defaults to 20 seconds at 100, 1,000 and 4,000 jobs per second. Keep saturated rows in the results. The worker waits for every durable finish.
+
+For the two drain modes, timing begins at the first SDK send after a checkpoint. The producer awaits each batch of up to 100 events. After all handlers return their results, the worker polls PostgreSQL at 5 ms intervals for the exact run IDs, successful status and expected output. Warm-up runs and earlier depths cannot satisfy that check. A failed block appears in `host.json`. Check it before interpreting `summary.csv`. CPU and database cost columns are blank because PostgreSQL alone accounts for only part of the work. These trials do not simulate crashes.
+
+## Full seven-engine qualification
+
+Run on a clean source checkout with four dedicated logical CPUs. Choose CPU sets that match the host's physical cores. Keep other activity off the host for release comparisons. Use a fresh output directory and retain it even if a block fails. For development runs, report any concurrent disk, memory or CPU load.
+
+```sh
+bench=verification/benchmarks/postgres-dispatch
+revision=$(git rev-parse HEAD)
+python3 "$bench/compare.py" /tmp/dispatch-qualification \
+  --engine podman --store-cpus 4,5 --worker-cpus 6,7 --seed 587 --repeats 5 \
+  --depths 64,2048,20000 --bifrost-modes default,hosted,hosted128,cold,strict4,window32 \
+  --bifrost-server-modes default,keyed,workflow \
+  --inngest-modes inngest-live,inngest-workflow,inngest-latency
+python3 "$bench/qualify.py" /tmp/dispatch-qualification "$revision"
+```
+
+The final check requires every selected engine, workload, rate and round. It checks the original sequence of measured Inngest arrivals after each ramp and rebuilds both latency reports from the per-job files for every engine. A saturated round remains in the results. Report the achieved rate and number of saturated rounds alongside the offered load. Do not rank saturated latency as steady-state performance. The check leaves the session and published site unchanged.
 
 ## Run
 
