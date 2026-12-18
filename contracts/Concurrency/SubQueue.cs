@@ -294,14 +294,21 @@ internal sealed class SubQueue<TElement, TPriority>
     }
 
     /// <summary>
-    /// Attempts to acquire the reentrant stripe writer lock using a read-first TTAS probe so a
+    /// Tracks ownership for user comparisons. Trusted comparisons cannot call back into the queue.
+    /// Attempts to acquire the stripe writer lock using a read-first TTAS probe so a
     /// contended stripe stays in shared cache state without stealing ownership from the active writer.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryEnterLock()
     {
-        int current = Environment.CurrentManagedThreadId;
         int owner = Volatile.Read(ref _header.LockState);
+#if !DEBUG
+        if (HasNonThrowingComparer)
+        {
+            return owner == 0 && Interlocked.CompareExchange(ref _header.LockState, -1, 0) == 0;
+        }
+#endif
+        int current = Environment.CurrentManagedThreadId;
         if (owner == current)
         {
             _header.RecursionDepth++;
@@ -314,7 +321,9 @@ internal sealed class SubQueue<TElement, TPriority>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ExitLock()
     {
+#if DEBUG
         Debug.Assert(IsLockHeldByCurrentThread, "ExitLock requires the current thread to own the stripe.");
+#endif
         if (_header.RecursionDepth > 0)
         {
             _header.RecursionDepth--;
@@ -324,7 +333,9 @@ internal sealed class SubQueue<TElement, TPriority>
         Volatile.Write(ref _header.LockState, 0);
     }
 
+#if DEBUG
     internal bool IsLockHeldByCurrentThread => _header.LockState == Environment.CurrentManagedThreadId;
+#endif
 
     /// <summary>Acquires the stripe writer lock with SpinWait backoff for cold collection operations and tests.</summary>
     internal LockScope EnterLockScope()

@@ -16,7 +16,7 @@ namespace Bifrost.Concurrency;
 [StructLayout(LayoutKind.Explicit, Size = 384)]
 internal struct SubQueueHeader
 {
-    /// <summary>TTAS writer lock owner (0 = unlocked, otherwise managed thread ID), isolated at offset 128.</summary>
+    /// <summary>TTAS writer lock owner (0 = unlocked, -1 = trusted path, otherwise managed thread ID), isolated at offset 128.</summary>
     [FieldOffset(128)]
     internal int LockState;
 

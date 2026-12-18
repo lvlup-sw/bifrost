@@ -20,7 +20,7 @@ internal static class Program
         new("Q1", Clear, "t.LockedClear();", "continue;", "Q1GeneratedSuccessfulEffectsConserveIncludingClear"),
         new("Q2", "ConcurrentPriorityQueue.Batch.cs", "int avail = cap - current;", "int avail = cap - current + 1;", "Q2GeneratedCapacityBoundariesRejectWithoutChangeAndRefill"),
         new("Q3", "ConcurrentPriorityQueue.Inspect.cs", "if (found && CompareEffective(top, minimum) >= 0)", "if (found && CompareEffective(top, minimum) <= 0)", "Q3LawfulComparerMinimaAtQuiescence"),
-        new("Q4", Enqueue, "Interlocked.Decrement(ref _boundedCounter![SubQueue<TElement, TPriority>.BoundedCounterSlot]);", string.Empty, "Q4ReachableFaultPositionsPreserveSnapshotAndRecover"),
+        new("Q4", Enqueue, "Interlocked.Decrement(ref _boundedCounter![SubQueue<TElement, TPriority>.BoundedCounterSlot]);", "Interlocked.Add(ref _boundedCounter![SubQueue<TElement, TPriority>.BoundedCounterSlot], 0);", "Q4ReachableFaultPositionsPreserveSnapshotAndRecover"),
         new("Q5", Enqueue, Push, Push.Replace("return true;", "stripe.TryLockedPush(element, priority);\n                    return true;", StringComparison.Ordinal), "Q5ControlledActorSchedulesHaveNoInventedEffects"),
         new("M", Clear, "t.LockedClear();", "continue;", "MetamorphicQuiescentRelations"),
     ];

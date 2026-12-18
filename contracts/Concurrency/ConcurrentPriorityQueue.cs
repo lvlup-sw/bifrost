@@ -24,8 +24,9 @@ namespace Bifrost.Concurrency;
 /// Measure ordering quality for the intended workload. Equal priorities are not FIFO-stable.</para>
 /// <para>Use Create with explicit options for bounded capacity and tuning. Capacity is an item limit,
 /// not an initial allocation size. Unbounded operations do not touch a global capacity counter.</para>
-/// <para>A thrown comparer leaves the failing operation's resident contents and capacity reservation
-/// unchanged. Other concurrent operations may proceed. Comparers must define a consistent ordering,
+/// <para>A comparer failure leaves the failing entry's contents and reservation unchanged.
+/// A range operation keeps its completed prefix. Other concurrent operations may proceed.
+/// Comparers must define a consistent ordering,
 /// be safe for concurrent calls, and must not reenter or mutate this queue. Mutating stored priority
 /// values is unsupported. Allocation failures and process-fatal failures are outside this guarantee.</para>
 /// <para>Count, IsEmpty, inspection and enumeration are observations, not synchronization protocols.
