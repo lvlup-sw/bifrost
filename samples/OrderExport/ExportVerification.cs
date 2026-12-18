@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json;
 
 using Bifrost.Contracts;
-using Marten;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -17,8 +16,6 @@ using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
-
-using Wolverine;
 
 namespace Bifrost.Samples.OrderExport;
 
@@ -61,24 +58,24 @@ internal static partial class ExportVerification
         await using var source = NpgsqlDataSource.Create(connection);
         var fence = new ExportGenerationFence(source);
         var artifacts = new ExportArtifacts(Path.Combine(scratch, "rendered"));
-        using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
+        using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).ConfigureServices(services =>
         {
-            options.Services.AddSingleton(catalog);
-            ExportProducer.Register(options.Services);
-            options.Services.AddSingleton<IDurableResultReader>(new ExportResultReader(artifactDigest));
-            ExportWorkers.Register(options.Services, graph.Worker, activation, artifacts);
-            options.Services.AddSingleton(new DurableDispatchRoutes([graph.Dispatcher], graph.Dispatcher.Jobs.Select(
+            services.AddSingleton(catalog);
+            ExportProducer.Register(services);
+            services.AddSingleton<IDurableResultReader>(new ExportResultReader(artifactDigest));
+            ExportWorkers.Register(services, graph.Worker, activation, artifacts);
+            services.AddSingleton(new DurableDispatchRoutes([graph.Dispatcher], graph.Dispatcher.Jobs.Select(
                 job => new DurableJobRoute(graph.Digest, job.Key, pool, new() { Pool = slots, PerTenant = slots }))));
-            options.Services.AddSingleton(services => new LocalExportWorker(candidates, activation, fence, artifacts,
-                services.GetRequiredService<DurableWorkerHandlers>()));
-            options.Services.AddSingleton<IIsolatedWorkerLauncher>(services => services.GetRequiredService<LocalExportWorker>());
-            options.Services.AddSingleton<IWorkerArtifactVerifier>(services => services.GetRequiredService<LocalExportWorker>());
-            options.Services.AddSingleton<IWorkerEffectReconciler>(services => services.GetRequiredService<LocalExportWorker>());
-            options.Services.AddSingleton(new SupervisorLimits { Budget = pool, CpuSlots = slots, ProviderPermits = slots, SpendLimit = 12, LaunchSpend = 2, WaitSlots = 1, ExternalWait = TimeSpan.FromMinutes(1), HeartbeatLease = TimeSpan.FromSeconds(20), ExecutionTimeout = TimeSpan.FromMinutes(2) });
-            options.UseBifrostDurableWorkflow(connection, new DurableWorkflowSchemas { Documents = schema + "docs", Messages = schema + "messages", Queues = schema + "queues" },
+            services.AddSingleton(provider => new LocalExportWorker(candidates, activation, fence, artifacts,
+                provider.GetRequiredService<DurableWorkerHandlers>()));
+            services.AddSingleton<IIsolatedWorkerLauncher>(provider => provider.GetRequiredService<LocalExportWorker>());
+            services.AddSingleton<IWorkerArtifactVerifier>(provider => provider.GetRequiredService<LocalExportWorker>());
+            services.AddSingleton<IWorkerEffectReconciler>(provider => provider.GetRequiredService<LocalExportWorker>());
+            services.AddSingleton(new SupervisorLimits { Budget = pool, CpuSlots = slots, ProviderPermits = slots, SpendLimit = 12, LaunchSpend = 2, WaitSlots = 1, ExternalWait = TimeSpan.FromMinutes(1), HeartbeatLease = TimeSpan.FromSeconds(20), ExecutionTimeout = TimeSpan.FromMinutes(2) });
+            services.AddBifrostDurableWorkflow(connection, new DurableWorkflowSchemas { Documents = schema + "docs", Messages = schema + "messages", Queues = schema + "queues" },
                 Check(RoleArtifacts.Requirements(graph.Coordinator)), Check(RoleArtifacts.Requirements(graph.Dispatcher)));
-            options.UseBifrostWorkflowSupervisor();
-            options.Services.AddBifrostWorkflowEffects([destination.Protection(Tenant)]);
+            services.AddBifrostWorkflowSupervisor();
+            services.AddBifrostWorkflowEffects([destination.Protection(Tenant)]);
         }).Build();
         await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
         await host.Services.MigrateBifrostWorkflowEffectsAsync(ct);
@@ -87,7 +84,7 @@ internal static partial class ExportVerification
         {
             await using var scope = host.Services.CreateAsyncScope();
             var services = scope.ServiceProvider;
-            var documents = services.GetRequiredService<IDocumentStore>();
+            var documents = services.GetRequiredService<DurableRecordStore>();
             var supervisor = services.GetRequiredService<AttemptSupervisor>();
             var runner = services.GetRequiredService<LocalExportWorker>();
             runner.Supervisor = supervisor;
@@ -114,7 +111,7 @@ internal static partial class ExportVerification
     }
 
     // Downstream claim assertions inspect the visit only after the producer has received its committed receipt.
-    private static async Task<DispatchIntent?> StartIssuedAsync(ExportPublication publisher, IDocumentStore documents,
+    private static async Task<DispatchIntent?> StartIssuedAsync(ExportPublication publisher, DurableRecordStore documents,
         WorkflowRunIdentity run, ExportState state, CancellationToken ct)
     {
         var decision = await publisher.StartAsync(run, state, ct);
@@ -142,7 +139,7 @@ internal static partial class ExportVerification
     // Even equal bytes do not change the version pinned by the original generation.
     // Restore the original destination evidence in the fixture.
     private static async Task VerifyFlowAsync(CompiledService graph, string scopeSuffix,
-        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, IDocumentStore documents,
+        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, DurableRecordStore documents,
         IServiceProvider services, string sourcePath, ExportFileDestination destination, string destinationPath,
         WorkflowEffectJournal effects, PublicationFault fault, CancellationToken ct)
     {
@@ -294,7 +291,7 @@ internal static partial class ExportVerification
     }
 
     private static async Task VerifyCandidateFenceAsync(CompiledService graph, string scopeSuffix,
-        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, IDocumentStore documents,
+        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, DurableRecordStore documents,
         string sourcePath, string candidates, CancellationToken ct)
     {
         var oldRun = new WorkflowRunIdentity(Tenant, Scope + ":" + scopeSuffix + ":candidate-fence",
@@ -365,7 +362,7 @@ internal static partial class ExportVerification
     }
 
     private static async Task VerifyConcurrentStartsAsync(CompiledService graph, string suffix,
-        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, IDocumentStore documents,
+        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, DurableRecordStore documents,
         string sourcePath, CancellationToken ct)
     {
         var source = await CaptureSourceAsync(sourcePath, "snapshot/parallel", [new("order-parallel", 1)], ct);
@@ -407,7 +404,7 @@ internal static partial class ExportVerification
     }
 
     private static async Task<WorkflowEffectCase?> ReadCaseAsync(
-        WorkflowEffectJournal effects, IDocumentStore documents, WorkflowRunIdentity run, ExportResult result, CancellationToken ct)
+        WorkflowEffectJournal effects, DurableRecordStore documents, WorkflowRunIdentity run, ExportResult result, CancellationToken ct)
     {
         await using var session = documents.QuerySession();
         var saved = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
@@ -464,7 +461,7 @@ internal static partial class ExportVerification
             requirements.Header.RequiredCapabilities, []), requirements.Header.Role,
             requirements.Header.GraphDigest, HostConfigurationSource.CSharp("OrderExportDefinition.cs", 1));
 
-    private static async Task<Guid> WaitForWorkAsync(IDocumentStore store, Guid id, CancellationToken ct)
+    private static async Task<Guid> WaitForWorkAsync(DurableRecordStore store, Guid id, CancellationToken ct)
     {
         while (true)
         {
@@ -479,7 +476,7 @@ internal static partial class ExportVerification
         }
     }
 
-    private static async Task<ExportResult> WaitForResultAsync(IDocumentStore store, WorkflowRunIdentity run, CancellationToken ct)
+    private static async Task<ExportResult> WaitForResultAsync(DurableRecordStore store, WorkflowRunIdentity run, CancellationToken ct)
     {
         while (true)
         {

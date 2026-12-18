@@ -4,14 +4,13 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Bifrost.Schema.Allocator.Migrations;
 
 [DbContext(typeof(AllocatorContext))]
-[Migration("20261204000047_ContinuationTurns")]
-internal sealed class ContinuationTurns : Microsoft.EntityFrameworkCore.Migrations.Migration
+[Migration("20261204000047_ClaimReplica")]
+internal sealed class ClaimReplica : Microsoft.EntityFrameworkCore.Migrations.Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.Sql("""
-            ALTER TABLE bifrost_allocation.intent ADD COLUMN is_continuation boolean NOT NULL DEFAULT false;
-            ALTER TABLE bifrost_allocation.workflow_key_turn ADD COLUMN continuation_streak integer NOT NULL DEFAULT 0;
+            ALTER TABLE bifrost_allocation.attempt_event ADD COLUMN replica text;
             """);
         migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 47, schema: "bifrost_allocation");
     }

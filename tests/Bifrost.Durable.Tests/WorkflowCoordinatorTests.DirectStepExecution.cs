@@ -4,7 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -58,11 +57,10 @@ public sealed partial class WorkflowCoordinatorTests
 
         await Assert.That(Volatile.Read(ref executedSteps)).IsEqualTo(2);
 
-        await using var verify = fixture.Documents.QuerySession();
-        int launchCount = await verify.Query<WorkflowSupervisorLaunch>().CountAsync(ct);
-        int budgetCount = await verify.Query<WorkflowSupervisorBudget>().CountAsync(ct);
-        int depTransitionCount = await verify.Query<WorkflowDependencyTransition>().CountAsync(ct);
-        int outputDocCount = await verify.Query<InProcessLaunchOutputDocument>().CountAsync(ct);
+        int launchCount = await SqlSupervisorAndBatchStore.CountAllLaunchesAsync(fixture.Documents, ct);
+        int budgetCount = await SqlSupervisorAndBatchStore.CountBudgetsAsync(fixture.Documents, ct);
+        int depTransitionCount = await SqlSupervisorAndBatchStore.CountDependencyTransitionsAsync(fixture.Documents, ct);
+        int outputDocCount = await SqlSupervisorAndBatchStore.CountLaunchOutputsAsync(fixture.Documents, ct);
 
         await Assert.That(launchCount).IsEqualTo(0);
         await Assert.That(budgetCount).IsEqualTo(0);
@@ -103,9 +101,8 @@ public sealed partial class WorkflowCoordinatorTests
             return doc?.TerminalOutcome == Bifrost.Services.EdgeKind.Success ? doc.LastTerminalInvocation : null;
         });
 
-        await using var verify = fixture.Documents.QuerySession();
-        int launchCount = await verify.Query<WorkflowSupervisorLaunch>().CountAsync(ct);
-        int budgetCount = await verify.Query<WorkflowSupervisorBudget>().CountAsync(ct);
+        int launchCount = await SqlSupervisorAndBatchStore.CountAllLaunchesAsync(fixture.Documents, ct);
+        int budgetCount = await SqlSupervisorAndBatchStore.CountBudgetsAsync(fixture.Documents, ct);
 
         await Assert.That(launchCount).IsGreaterThanOrEqualTo(2);
         await Assert.That(budgetCount).IsEqualTo(1);

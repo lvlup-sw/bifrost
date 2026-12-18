@@ -325,7 +325,13 @@ internal sealed partial class LocalPool
 
                 if (emptyKeys is { Count: > 0 })
                 {
-                    foreach (var keyName in emptyKeys) tenant.Keys.Remove(keyName);
+                    foreach (var keyName in emptyKeys)
+                    {
+                        if (tenant.Keys.Remove(keyName, out var removedKey))
+                        {
+                            removedKey.Attached = false;
+                        }
+                    }
                 }
 
                 if (tenant.Active == 0 && tenant.Pending == 0)
@@ -336,7 +342,13 @@ internal sealed partial class LocalPool
 
             if (emptyTenants is { Count: > 0 })
             {
-                foreach (var tenantName in emptyTenants) this.tenants.Remove(tenantName);
+                foreach (var tenantName in emptyTenants)
+                {
+                    if (this.tenants.Remove(tenantName, out var removedTenant))
+                    {
+                        removedTenant.Attached = false;
+                    }
+                }
             }
 
             if (totalCancelled == 0) return;

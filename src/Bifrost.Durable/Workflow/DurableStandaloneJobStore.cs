@@ -5,7 +5,6 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Contracts;
-using Marten;
 using Npgsql;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
@@ -38,7 +37,7 @@ public delegate ValueTask<JobStartResult.Rejected?> PostgresJobAdmissionEffect(
 /// <summary>Issues standalone work through the same PostgreSQL admission and lease authority as workflow visits.</summary>
 public sealed partial class DurableStandaloneJobStore(
     WorkflowTransactions transactions, PostgresAllocator allocator, WorkflowActivationCatalog activations,
-    DurableDispatchRoutes routes, IJobStartPolicy policy, IEnumerable<RemoteJobInput> inputs, IDocumentStore documents,
+    DurableDispatchRoutes routes, IJobStartPolicy policy, IEnumerable<RemoteJobInput> inputs, DurableRecordStore documents,
     NpgsqlDataSource database, DurableProducerCatalog catalog, DurableDispatcher dispatcher, TimeSpan admissionWindow) : IStandaloneJobStore
 {
     private const int MaxWireEnvelopeBytes = 1_048_576;
@@ -195,7 +194,7 @@ public sealed partial class DurableStandaloneJobStore(
                 new RecoveryScope(principal.TenantId, scope), async (context, cancellationToken) =>
                 {
                     var generation = await allocator.AdvanceGenerationAsync(context.Transaction, principal.TenantId, scope, 1, cancellationToken);
-                    if (!generation.Active && await context.Documents.LoadAsync<WorkflowBatchItem>(id, cancellationToken) is { } member)
+                    if (!generation.Active && await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(context, id, cancellationToken) is { } member)
                         return replayDenied ?? ReplayMember(member, principal, key, start);
                     var prior = await context.Documents.LoadAsync<WorkflowVisitDocument>(id, cancellationToken);
                     if (prior is not null)
@@ -338,11 +337,12 @@ public sealed partial class DurableStandaloneJobStore(
         }
 
         var id = DeliveryId(principal.TenantId, "job", key.Job, key.DeliveryKey);
-        await using var session = documents.QuerySession();
-        if (routes.HasBatches && await session.LoadAsync<WorkflowBatchItem>(id, cancellationToken) is { } member)
+        string serviceSchema = documents.Options.DatabaseSchemaName;
+        if (routes.HasBatches && await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(database, serviceSchema, id, cancellationToken) is { } member)
             return ReplayMember(member, principal, key);
+        await using var session = documents.QuerySession();
         var visit = await session.LoadAsync<WorkflowVisitDocument>(id, cancellationToken);
-        if (visit is null && !routes.HasBatches && await session.LoadAsync<WorkflowBatchItem>(id, cancellationToken) is { } retained)
+        if (visit is null && !routes.HasBatches && await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(database, serviceSchema, id, cancellationToken) is { } retained)
             return ReplayMember(retained, principal, key);
         if (visit?.Origin?.Key != key || visit.Visit.Intent.Run.Tenant != principal.TenantId)
         {
@@ -364,9 +364,10 @@ public sealed partial class DurableStandaloneJobStore(
         if (await this.DenialAsync(principal, job, JobStartOperation.Read, cancellationToken) is not null)
             return default;
 
-        await using var session = documents.QuerySession();
-        if (routes.HasBatches && await session.LoadAsync<WorkflowBatchItem>(workId, cancellationToken) is { } member)
+        string serviceSchema = documents.Options.DatabaseSchemaName;
+        if (routes.HasBatches && await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(database, serviceSchema, workId, cancellationToken) is { } member)
             return member.Visible(principal, job) ? (member.Status, member) : default;
+        await using var session = documents.QuerySession();
         await using (var connection = await database.OpenConnectionAsync(cancellationToken))
         await using (var tx = await connection.BeginTransactionAsync(cancellationToken))
         {
@@ -382,7 +383,7 @@ public sealed partial class DurableStandaloneJobStore(
             }
         }
 
-        if (!routes.HasBatches && await session.LoadAsync<WorkflowBatchItem>(workId, cancellationToken) is { } retained &&
+        if (!routes.HasBatches && await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemAsync(database, serviceSchema, workId, cancellationToken) is { } retained &&
             retained.Visible(principal, job))
             return (retained.Status, retained);
         return default;
@@ -424,7 +425,8 @@ public sealed partial class DurableStandaloneJobStore(
 
         await using var session = documents.QuerySession();
         var stored = await session.LoadAsync<WorkflowResultDocument>(id, cancellationToken);
-        var evidence = await session.LoadAsync<WorkflowInferenceEvidenceDocument>(id, cancellationToken);
+        var evidence = await Supervisor.SqlSupervisorAndBatchStore.LoadInferenceEvidenceAsync(
+            database, documents.Options.DatabaseSchemaName, id, cancellationToken);
         if (kind == OutcomeKindV1.Succeeded && stored is null && evidence?.Artifact is null)
         {
             return null;

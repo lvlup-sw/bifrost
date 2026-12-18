@@ -3,7 +3,6 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Marten;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -13,7 +12,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
-using JasperFx;
+using Npgsql;
 
 namespace Bifrost.PrAssurance;
 
@@ -29,13 +28,9 @@ internal sealed class AssuranceViewer(string tenant, long installation, string r
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, port));
         await using var app = builder.Build();
-        using var store = DocumentStore.For(options =>
-        {
-            options.Connection(database);
-            options.DatabaseSchemaName = AssuranceHostDefinition.Documents.Schema;
-            options.AutoCreateSchemaObjects = AutoCreate.None;
-            AssuranceHostDefinition.Documents.Apply(options);
-        });
+        await using var dataSource = NpgsqlDataSource.Create(database);
+        var store = new DurableRecordStore(dataSource, AssuranceHostDefinition.DocumentSchema);
+        AssuranceHostDefinition.RegisterCustomRecords(store);
         var reader = new WorkflowHistoryReader(store);
 
         app.Use(async (context, next) =>

@@ -1,4 +1,3 @@
-using Marten;
 using Bifrost.Durable.Allocation;
 using System.Diagnostics;
 using System.Net;

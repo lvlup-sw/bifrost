@@ -10,6 +10,7 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -550,29 +551,61 @@ public sealed class DurableDispatchRoutes
     internal string[] PoolsFor(IReadOnlySet<string> graphs) => this.routes.Values
         .Where(route => graphs.Contains(route.GraphDigest)).Select(route => route.Pool).Distinct(StringComparer.Ordinal).ToArray();
 
+    internal static async ValueTask<bool> HasCustomWorkerEffectReconcilerAsync(IServiceProvider services)
+    {
+        await using var scope = services.CreateAsyncScope();
+        return HasCustomWorkerEffectReconcilerInScope(scope.ServiceProvider);
+    }
+
+    internal static bool HasCustomWorkerEffectReconcilerInScope(IServiceProvider scopedServices)
+    {
+        try
+        {
+            return scopedServices.GetService<IWorkerEffectReconciler>() is not null and not JournalWorkerEffectReconciler;
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains(nameof(JournalWorkerEffectReconciler), StringComparison.Ordinal))
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsKernelTimedRetriesEnabled(IServiceProvider services)
+    {
+        var options = services.GetService<DurableWorkflowOptions>();
+        return options?.UseWorkflowKernel == true &&
+            services.GetService<Bifrost.Durable.Workflow.Recovery.RecoveryRuntimeSession>() is null &&
+            services.GetService<ITransactionObserver>() is null;
+    }
+
     internal string[] DirectPoolsFor(
         IReadOnlySet<string> graphs,
         IsolatedWorkerLaunchers? customLaunchers,
         bool recoveryEnabled,
-        WorkflowActivationCatalog? activations) =>
+        WorkflowActivationCatalog? activations,
+        bool customEffectReconciler = false,
+        bool kernelTimedRetries = false) =>
         this.PoolsFor(graphs)
-            .Where(pool => !this.PoolRequiresSupervision(pool, customLaunchers, recoveryEnabled, activations))
+            .Where(pool => !this.PoolRequiresSupervision(pool, customLaunchers, recoveryEnabled, activations, customEffectReconciler, kernelTimedRetries))
             .ToArray();
 
     internal string[] SupervisedPoolsFor(
         IReadOnlySet<string> graphs,
         IsolatedWorkerLaunchers? customLaunchers,
         bool recoveryEnabled,
-        WorkflowActivationCatalog? activations) =>
+        WorkflowActivationCatalog? activations,
+        bool customEffectReconciler = false,
+        bool kernelTimedRetries = false) =>
         this.PoolsFor(graphs)
-            .Where(pool => this.PoolRequiresSupervision(pool, customLaunchers, recoveryEnabled, activations))
+            .Where(pool => this.PoolRequiresSupervision(pool, customLaunchers, recoveryEnabled, activations, customEffectReconciler, kernelTimedRetries))
             .ToArray();
 
     internal bool PoolRequiresSupervision(
         string physicalPool,
         IsolatedWorkerLaunchers? customLaunchers,
         bool recoveryEnabled,
-        WorkflowActivationCatalog? activations)
+        WorkflowActivationCatalog? activations,
+        bool customEffectReconciler = false,
+        bool kernelTimedRetries = false)
     {
         if (recoveryEnabled)
         {
@@ -586,7 +619,7 @@ public sealed class DurableDispatchRoutes
                 continue;
             }
 
-            if (this.RequiresSupervision(key, route, customLaunchers, activations))
+            if (this.RequiresSupervision(key, route, customLaunchers, activations, customEffectReconciler, kernelTimedRetries))
             {
                 return true;
             }
@@ -599,7 +632,9 @@ public sealed class DurableDispatchRoutes
         (string Graph, VersionedKey Job) key,
         DurableJobRoute route,
         IsolatedWorkerLaunchers? customLaunchers,
-        WorkflowActivationCatalog? activations)
+        WorkflowActivationCatalog? activations,
+        bool customEffectReconciler = false,
+        bool kernelTimedRetries = false)
     {
         if (route.Batch is not null
             || route.LaunchSpend is not null
@@ -619,7 +654,8 @@ public sealed class DurableDispatchRoutes
             foreach (var activation in activations.Activations)
             {
                 if (string.Equals(activation.Manifest.GraphDigest, key.Graph, StringComparison.Ordinal)
-                    && (InferenceCompletion.RequiresEvidence(activation.Manifest, key.Job) || HasAuthoredRetry(activation, key.Job)))
+                    && (InferenceCompletion.RequiresEvidence(activation.Manifest, key.Job)
+                        || HasAuthoredRetry(activation, key.Job, customEffectReconciler, kernelTimedRetries)))
                 {
                     return true;
                 }
@@ -630,10 +666,14 @@ public sealed class DurableDispatchRoutes
     }
 
     /// <summary>
-    /// Finds an authored retry for the job in the activation. Direct execution commits the first failure, so a retried job
-    /// stays with the supervisor, which schedules the next attempt.
+    /// Finds an authored retry for the job that still requires supervisor parking or custom effect reconciliation.
+    /// When the workflow kernel is active, timed retries release their tenant place directly via <c>workflow_queue</c>.
     /// </summary>
-    private static bool HasAuthoredRetry(WorkflowActivation activation, VersionedKey job)
+    private static bool HasAuthoredRetry(
+        WorkflowActivation activation,
+        VersionedKey job,
+        bool customEffectReconciler,
+        bool kernelTimedRetries)
     {
         foreach (var workflow in activation.Coordinator.Workflows)
         {
@@ -644,7 +684,10 @@ public sealed class DurableDispatchRoutes
 
             foreach (var node in table.Nodes.Values)
             {
-                if (node.Dispatch is { } dispatch && dispatch.Job == job && node.Retry is { MaxAttempts: > 1 })
+                if (node.Dispatch is { } dispatch &&
+                    dispatch.Job == job &&
+                    node.Retry is { MaxAttempts: > 1 } retry &&
+                    (customEffectReconciler || (!kernelTimedRetries && retry.Delay.Ticks > 0)))
                 {
                     return true;
                 }

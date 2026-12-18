@@ -9,7 +9,6 @@ using Bifrost.Execution;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Bifrost.Durable.Tests;
@@ -79,7 +78,7 @@ public sealed partial class WorkflowCoordinatorTests
         });
         var sends = new ConcurrentQueue<(DateTimeOffset At, int Count)>();
         await using var host = await Fixture.StartAsync(service: compiled, effects: true, effectPlan: new EffectFreeReentryPlan(),
-            allocationLimits: new() { Pool = 3, PerTenant = 3 }, supervisedLimits: NewSupervisorLimits() with { CpuSlots = 3, SpendLimit = 24 },
+            allocationLimits: new() { Pool = 3, PerTenant = 3 }, supervisedLimits: NewSupervisorLimits() with { CpuSlots = 3, ProviderPermits = 3, SpendLimit = 24 },
             polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(50), MaxOwned = 3, ScanBatch = 8 },
             configureRoute: route => route with { Batch = binding },
             configureProducer: services =>
@@ -127,8 +126,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(times[0] >= held.EligibleAt && times[0] >= cooling.GrantedAt!.Value.AddSeconds(2)).IsTrue();
         await Assert.That(times.Zip(times.Skip(1), (a, b) => b - a).All(d => d >= TimeSpan.FromMilliseconds(500))).IsTrue();
         await Assert.That(sends.Sum(x => x.Count)).IsEqualTo(5);
-        await using var db = host.Documents.QuerySession();
-        var groups = await db.Query<WorkflowBatchGroup>().ToListAsync(ct);
+        var groups = await SqlSupervisorAndBatchStore.ListBatchGroupsAsync(host.Documents, ct);
         await Assert.That(groups.Count(g => g.Reason == BatchFlushReason.Count)).IsEqualTo(2);
         await Assert.That(groups.Count(g => g.Reason == BatchFlushReason.Age)).IsEqualTo(1);
     }

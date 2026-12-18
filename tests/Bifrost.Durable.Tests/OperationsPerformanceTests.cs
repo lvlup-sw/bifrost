@@ -66,7 +66,7 @@ public sealed class OperationsPerformanceTests
             await Assert.That(selected.SequenceEqual(truth)).IsTrue();
             await using var plan = source.CreateCommand($"""
                 EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT run_id,definition,status,started_at,completed_at,origin,source,tags
-                FROM public.operations_run_v1 WHERE tenant='bench' AND {conditions[index]}
+                FROM bifrost_allocation.operations_run WHERE service_schema='public' AND tenant='bench' AND {conditions[index]}
                 AND pg_visible_in_snapshot(born,pg_current_snapshot()) AND (retired IS NULL OR NOT pg_visible_in_snapshot(retired,pg_current_snapshot()))
                 ORDER BY started_at,run_id LIMIT 51
                 """);
@@ -187,11 +187,15 @@ public sealed class OperationsPerformanceTests
     internal static async Task<OperationsStore> PopulateAsync(NpgsqlDataSource database)
     {
         if (Scale is not (70 or 700)) throw new InvalidOperationException("Unrecognized benchmark scale.");
-        await using var setup = database.CreateCommand("""
-            CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
-            CREATE TABLE mt_doc_workflowrundocument(id uuid PRIMARY KEY,data jsonb NOT NULL);
-            """);
+        await using var setup = database.CreateCommand("CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
         await setup.ExecuteNonQueryAsync();
+        await using (var connection = await database.OpenConnectionAsync())
+        await using (var migration = await connection.BeginTransactionAsync())
+        {
+            await Bifrost.Schema.SchemaMigrator.ApplyAsync("allocator", Bifrost.Schema.SchemaMigrator.CurrentTarget("allocator"), migration);
+            await migration.CommitAsync();
+        }
+
         var store = new OperationsStore(database, "public", RandomNumberGenerator.GetBytes(32));
         await store.InstallAsync();
         await using var seed = database.CreateCommand($$"""
@@ -199,12 +203,14 @@ public sealed class OperationsPerformanceTests
                 CASE WHEN n%3=1 THEN 'Failure' ELSE 'Running' END AS status,
                 ARRAY['app:region='||(n%10)::text] AS tags
                 FROM generate_series(1,{{Scale / 7 * 1000}}) n;
-            INSERT INTO mt_doc_workflowrundocument
-                SELECT id,jsonb_build_object('Run',jsonb_build_object('Tenant','bench','Workflow',jsonb_build_object('Name',definition)),
+            INSERT INTO bifrost_allocation.coordinator_record(service_schema,record_kind,record_id,tenant,run_id,payload)
+                SELECT 'public','run',replace(id::text,'-',''),'bench',id,
+                    jsonb_build_object('Run',jsonb_build_object('Tenant','bench','Workflow',jsonb_build_object('Name',definition)),
                     'Inputs',jsonb_build_object('CapturedAt',timestamptz '2026-01-01 UTC'+n*interval '1 second'),
                     'TerminalOutcome',CASE WHEN status='Failure' THEN 6 END) FROM seed;
-            UPDATE operations_run_v1 r SET tags=r.tags||s.tags FROM seed s WHERE s.id=r.run_id;
-            ANALYZE operations_run_v1;
+            UPDATE bifrost_allocation.operations_run r SET tags=r.tags||s.tags FROM seed s
+                WHERE r.service_schema='public' AND s.id=r.run_id;
+            ANALYZE bifrost_allocation.operations_run;
             """);
         seed.CommandTimeout = 180;
         await seed.ExecuteNonQueryAsync();

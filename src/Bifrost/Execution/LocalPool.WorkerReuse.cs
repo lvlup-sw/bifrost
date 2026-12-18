@@ -1,5 +1,9 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+
+using Bifrost.Concurrency;
+using Bifrost.Services;
 
 namespace Bifrost.Execution;
 
@@ -11,6 +15,7 @@ internal sealed partial class LocalPool
         (limits.FairnessKey is not null || limits.Autoscaling is not null || topology.StripeCount == 1) ? new() : null;
 
     private const int MaximumWorkerCredits = 16;
+    private const int LiveGuardCount = 64;
 
     [StructLayout(LayoutKind.Explicit, Size = 128)]
     private struct PaddedWorkerState
@@ -22,8 +27,8 @@ internal sealed partial class LocalPool
         internal int Credits;
     }
 
-    // A claimer decrements Budget before popping and counts the pop in Claims. A writer commits Claims,
-    // never Budget, so an over-decrement or a failed pop cannot skew the pending counts.
+    // A claimer decrements Budget via non-negative CAS before popping and counts the pop in Claims.
+    // A writer commits Claims - Added, never Budget, so a failed pop cannot skew pending counts.
     [StructLayout(LayoutKind.Explicit, Size = 128)]
     private struct PaddedKeyGrant
     {
@@ -32,6 +37,15 @@ internal sealed partial class LocalPool
 
         [FieldOffset(4)]
         internal int Claims;
+
+        [FieldOffset(8)]
+        internal int Added;
+
+        [FieldOffset(12)]
+        internal int ReservedAdds;
+
+        [FieldOffset(16)]
+        internal int BaseKeyPending;
     }
 
     [StructLayout(LayoutKind.Explicit, Size = 128)]
@@ -54,6 +68,20 @@ internal sealed partial class LocalPool
 
         [FieldOffset(24)]
         internal int Blocked;
+
+        [FieldOffset(28)]
+        internal int ReservedAdds;
+
+        [FieldOffset(32)]
+        internal int BaseTenantPending;
+    }
+
+    private readonly struct WindowKeyLookupEntry(string? tenant, string? key, int tenantIndex, int keyIndex)
+    {
+        internal readonly string? Tenant = tenant;
+        internal readonly string? Key = key;
+        internal readonly int TenantIndex = tenantIndex;
+        internal readonly int KeyIndex = keyIndex;
     }
 
     // Only this worker spends State.Credits and updates ActiveTenant/ActiveKey while InClaim is set.
@@ -66,6 +94,32 @@ internal sealed partial class LocalPool
         internal KeyQueue WindowStartKey = key;
         internal TenantQueue ActiveTenant = tenant;
         internal KeyQueue ActiveKey = key;
+        internal ConcurrentPriorityQueue<int, DispatchRank>? SessionQueue;
+        internal ConcurrentPriorityQueue<int, DispatchRank>.WorkerSession Session;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void BindSession(ConcurrentPriorityQueue<int, DispatchRank> queue)
+        {
+            if (!ReferenceEquals(this.SessionQueue, queue))
+            {
+                this.SessionQueue = queue;
+                this.Session = queue.CreateSession();
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal bool TryDequeueFrom(ConcurrentPriorityQueue<int, DispatchRank> queue, out int slot, out DispatchRank rank)
+        {
+            this.BindSession(queue);
+            return this.Session.TryDequeue(out slot, out rank);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void ClearSession()
+        {
+            this.SessionQueue = null;
+            this.Session = default;
+        }
     }
 
     private sealed class WorkerWindow
@@ -90,23 +144,46 @@ internal sealed partial class LocalPool
 
         internal PaddedKeyGrant[]? Grants { get; init; }
 
+        internal WindowKeyLookupEntry[]? LookupTable { get; init; }
+
+        internal int LookupMask { get; init; }
+
         internal int KeyCount { get; init; }
 
         internal int KeyMask { get; init; }
 
         internal int InitialGrants { get; init; }
 
+        internal int BasePoolPending { get; init; }
+
+        internal int BaseTenantPending { get; init; }
+
+        internal int BaseKeyPending { get; init; }
+
+        internal int MaxCreditSlack { get; init; }
+
         internal int Remaining;
+
+        internal int CreditsTaken;
+
+        internal int ReservedAdds;
+
+        internal int AddedGrants;
 
         internal long NextTurn;
 
         internal bool Blocked { get; init; }
+
+        internal int LiveMisses;
     }
 
     private sealed class WorkerReuse
     {
         internal WorkerWindow? Window;
         internal uint Epoch;
+        internal int LiveAdmissionOpen;
+        internal ulong TouchedLiveGuardsMask;
+        internal readonly PaddedFastGuard[] LiveGuards = new PaddedFastGuard[LiveGuardCount];
         internal List<WorkerGrant> Workers { get; } = [];
         internal int Depth;
         internal TenantQueue[]? TenantsBuffer;
@@ -114,6 +191,7 @@ internal sealed partial class LocalPool
         internal KeyQueue[]? KeysBuffer;
         internal DequeueLane[]? LanesBuffer;
         internal PaddedKeyGrant[]? GrantsBuffer;
+        internal WindowKeyLookupEntry[]? LookupBuffer;
         internal List<KeyQueue>? CappedKeys;
         internal List<TenantQueue>? CappedTenants;
 
@@ -126,6 +204,22 @@ internal sealed partial class LocalPool
             Array.Resize(ref this.GrantsBuffer, size);
         }
 
+        internal WindowKeyLookupEntry[] EnsureLookupCapacity(int keyCount, out int mask)
+        {
+            int size = Math.Max(16, (int)BitOperations.RoundUpToPowerOf2((uint)(keyCount * 2)));
+            if (this.LookupBuffer is null || this.LookupBuffer.Length < size)
+            {
+                this.LookupBuffer = new WindowKeyLookupEntry[size];
+            }
+            else
+            {
+                Array.Clear(this.LookupBuffer, 0, size);
+            }
+
+            mask = size - 1;
+            return this.LookupBuffer;
+        }
+
         internal void EnsureTenantCapacity(int required)
         {
             if (this.TenantsBuffer is not null && this.TenantsBuffer.Length >= required) return;
@@ -133,10 +227,114 @@ internal sealed partial class LocalPool
             Array.Resize(ref this.TenantsBuffer, size);
             Array.Resize(ref this.TenantSlicesBuffer, size);
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal bool TryEnterLiveAdmission(out int slot)
+        {
+            if (Volatile.Read(ref this.LiveAdmissionOpen) == 0)
+            {
+                slot = -1;
+                return false;
+            }
+
+            slot = (int)((uint)(Environment.CurrentManagedThreadId * -1640531527) >> 26);
+            ulong bit = 1UL << slot;
+            if ((Volatile.Read(ref this.TouchedLiveGuardsMask) & bit) == 0)
+            {
+                Interlocked.Or(ref this.TouchedLiveGuardsMask, bit);
+            }
+
+            Interlocked.Increment(ref this.LiveGuards[slot].ActiveReaders);
+            if (Volatile.Read(ref this.LiveAdmissionOpen) != 0)
+            {
+                return true;
+            }
+
+            Interlocked.Decrement(ref this.LiveGuards[slot].ActiveReaders);
+            slot = -1;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void ExitLiveAdmission(int slot) => Interlocked.Decrement(ref this.LiveGuards[slot].ActiveReaders);
+
+        internal void DrainLiveReaders()
+        {
+            ulong mask = Volatile.Read(ref this.TouchedLiveGuardsMask);
+            while (mask != 0)
+            {
+                int i = BitOperations.TrailingZeroCount(mask);
+                mask &= mask - 1;
+                SpinWait spinner = default;
+                while (Volatile.Read(ref this.LiveGuards[i].ActiveReaders) != 0)
+                {
+                    spinner.SpinOnce();
+                }
+            }
+        }
+    }
+
+    private ref struct LiveWindowGuard(WorkerReuse owner, int slot)
+    {
+        private int activeSlot = slot;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Dispose()
+        {
+            if (this.activeSlot >= 0)
+            {
+                owner.ExitLiveAdmission(this.activeSlot);
+                this.activeSlot = -1;
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int HashWindowScope(string? tenant, string key) =>
+        tenant is null
+            ? StringComparer.Ordinal.GetHashCode(key)
+            : (StringComparer.Ordinal.GetHashCode(tenant) * 397) ^ StringComparer.Ordinal.GetHashCode(key);
+
+    private static void InsertLookupEntry(WindowKeyLookupEntry[] table, int mask, string? tenant, string key, int tenantIndex, int keyIndex)
+    {
+        int slot = HashWindowScope(tenant, key) & mask;
+        while (table[slot].Key is not null)
+        {
+            slot = (slot + 1) & mask;
+        }
+
+        table[slot] = new(tenant, key, tenantIndex, keyIndex);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryLookupWindowKey(WindowKeyLookupEntry[] table, int mask, string? tenant, string key, out int tenantIndex, out int keyIndex)
+    {
+        int slot = HashWindowScope(tenant, key) & mask;
+        while (true)
+        {
+            ref readonly var entry = ref table[slot];
+            if (entry.Key is null)
+            {
+                tenantIndex = -1;
+                keyIndex = -1;
+                return false;
+            }
+
+            if (StringComparer.Ordinal.Equals(entry.Key, key) &&
+                (tenant is null || StringComparer.Ordinal.Equals(entry.Tenant, tenant)))
+            {
+                tenantIndex = entry.TenantIndex;
+                keyIndex = entry.KeyIndex;
+                return true;
+            }
+
+            slot = (slot + 1) & mask;
+        }
     }
 
     // All access to ordinary pool state goes through this scope. A caller that acquires
     // the pool gate closes the current grant window before observing any pending counts.
+    // A miss can close admission before earlier producers exit, so always drain the readers.
     // Rotate back to the tenant and key where the next ticket would have started.
     private PoolScope EnterPool()
     {
@@ -144,6 +342,10 @@ internal sealed partial class LocalPool
         this.GetFast()?.EnterGate();
         if (this.workerReuse is { } reuse && reuse.Depth++ == 0)
         {
+            Volatile.Write(ref reuse.LiveAdmissionOpen, 0);
+            Interlocked.MemoryBarrier();
+            reuse.DrainLiveReaders();
+
             Volatile.Write(ref reuse.Epoch, reuse.Epoch + 1);
             if (Interlocked.Exchange(ref reuse.Window, null) is { } window)
             {
@@ -178,16 +380,21 @@ internal sealed partial class LocalPool
                 if (window.SoleLane is { } soleLane)
                 {
                     var tenant = window.Tenant!;
-                    int claims = window.InitialGrants - Volatile.Read(ref window.Remaining) - unused;
+                    int added = Volatile.Read(ref window.AddedGrants);
+                    int claims = window.InitialGrants + added - Volatile.Read(ref window.Remaining) - unused;
+                    int netConsumed = claims - added;
                     var key = window.Key!;
-                    key.Concurrent!.CommitReusedClaims(claims);
-                    soleLane.Count -= claims;
-                    tenant.Pending -= claims;
-                    this.pending -= claims;
-                    if (window.Blocked)
+                    if (netConsumed != 0)
                     {
-                        tenant.Blocked -= claims;
-                        this.blocked -= claims;
+                        key.Concurrent!.CommitReusedClaims(netConsumed);
+                        soleLane.Count -= netConsumed;
+                        tenant.Pending -= netConsumed;
+                        this.pending -= netConsumed;
+                        if (window.Blocked)
+                        {
+                            tenant.Blocked -= netConsumed;
+                            this.blocked -= netConsumed;
+                        }
                     }
 
                     this.UpdateTurn(tenant, key);
@@ -204,23 +411,26 @@ internal sealed partial class LocalPool
                     {
                         var tenant = tenants[t];
                         ref var slice = ref slices[t];
-                        int totalClaims = 0;
+                        int totalNetConsumed = 0;
                         for (int k = 0; k < slice.KeyCount; k++)
                         {
                             int idx = slice.KeyStart + k;
-                            int keyClaims = grants[idx].Claims;
-                            if (keyClaims == 0) continue;
-                            keys[idx].Concurrent!.CommitReusedClaims(keyClaims);
-                            lanes[idx].Count -= keyClaims;
-                            totalClaims += keyClaims;
+                            int keyNetConsumed = grants[idx].Claims - grants[idx].Added;
+                            if (keyNetConsumed == 0) continue;
+                            keys[idx].Concurrent!.CommitReusedClaims(keyNetConsumed);
+                            lanes[idx].Count -= keyNetConsumed;
+                            totalNetConsumed += keyNetConsumed;
                         }
 
-                        tenant.Pending -= totalClaims;
-                        this.pending -= totalClaims;
-                        if (slice.Blocked != 0)
+                        if (totalNetConsumed != 0)
                         {
-                            tenant.Blocked -= totalClaims;
-                            this.blocked -= totalClaims;
+                            tenant.Pending -= totalNetConsumed;
+                            this.pending -= totalNetConsumed;
+                            if (slice.Blocked != 0)
+                            {
+                                tenant.Blocked -= totalNetConsumed;
+                                this.blocked -= totalNetConsumed;
+                            }
                         }
                     }
 
@@ -244,6 +454,10 @@ internal sealed partial class LocalPool
                     Array.Clear(tenants, 0, tenantCount);
                     Array.Clear(keys, 0, totalKeys);
                     Array.Clear(lanes, 0, totalKeys);
+                    if (window.LookupTable is { } lookupTable)
+                    {
+                        Array.Clear(lookupTable, 0, window.LookupMask + 1);
+                    }
                 }
                 else
                 {
@@ -252,22 +466,25 @@ internal sealed partial class LocalPool
                     var lanes = window.Lanes!;
                     var grants = window.Grants!;
                     int keyCount = window.KeyCount;
-                    int totalClaims = 0;
+                    int totalNetConsumed = 0;
                     for (int i = 0; i < keyCount; i++)
                     {
-                        int keyClaims = grants[i].Claims;
-                        if (keyClaims == 0) continue;
-                        keys[i].Concurrent!.CommitReusedClaims(keyClaims);
-                        lanes[i].Count -= keyClaims;
-                        totalClaims += keyClaims;
+                        int keyNetConsumed = grants[i].Claims - grants[i].Added;
+                        if (keyNetConsumed == 0) continue;
+                        keys[i].Concurrent!.CommitReusedClaims(keyNetConsumed);
+                        lanes[i].Count -= keyNetConsumed;
+                        totalNetConsumed += keyNetConsumed;
                     }
 
-                    tenant.Pending -= totalClaims;
-                    this.pending -= totalClaims;
-                    if (window.Blocked)
+                    if (totalNetConsumed != 0)
                     {
-                        tenant.Blocked -= totalClaims;
-                        this.blocked -= totalClaims;
+                        tenant.Pending -= totalNetConsumed;
+                        this.pending -= totalNetConsumed;
+                        if (window.Blocked)
+                        {
+                            tenant.Blocked -= totalNetConsumed;
+                            this.blocked -= totalNetConsumed;
+                        }
                     }
 
                     int next = (int)((ulong)Volatile.Read(ref window.NextTurn) % (uint)keyCount);
@@ -280,6 +497,10 @@ internal sealed partial class LocalPool
 
                     Array.Clear(keys, 0, keyCount);
                     Array.Clear(lanes, 0, keyCount);
+                    if (window.LookupTable is { } lookupTable)
+                    {
+                        Array.Clear(lookupTable, 0, window.LookupMask + 1);
+                    }
                 }
             }
         }
@@ -297,6 +518,12 @@ internal sealed partial class LocalPool
                 {
                     pool.PublishWorkerGrants(reuse);
                     Volatile.Write(ref reuse.Epoch, reuse.Epoch + 1);
+                    if (reuse.Window is { } publishedWindow &&
+                        pool.CanOpenLiveAdmission() &&
+                        (publishedWindow.SoleLane is not null || publishedWindow.LookupTable is not null))
+                    {
+                        Volatile.Write(ref reuse.LiveAdmissionOpen, 1);
+                    }
                 }
 
                 pool.GetFast()?.ExitGate(!pool.stopped && !pool.aborting && pool.waitingProducers == 0);
@@ -307,6 +534,18 @@ internal sealed partial class LocalPool
             }
         }
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IsLiveAdmissionOpen() =>
+        this.workerReuse is { } reuse && Volatile.Read(ref reuse.LiveAdmissionOpen) != 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool CanOpenLiveAdmission() =>
+        !this.stopped && !this.aborting &&
+        this.waitingProducers == 0 &&
+        this.guarantees is null &&
+        this.active >= this.concurrencyTarget &&
+        this.pending >= Math.Max(8, this.concurrencyTarget * 2);
 
     // In a multi-key or multi-tenant window, active workers fit under each participating scope's cap.
     // A scope blocked only by that cap joins after the ready ring, where releasing its slot would place it.
@@ -344,6 +583,10 @@ internal sealed partial class LocalPool
                 Key = key,
                 SoleLane = lane,
                 InitialGrants = grants,
+                BasePoolPending = this.pending,
+                BaseTenantPending = tenant.Pending,
+                BaseKeyPending = key.Count,
+                MaxCreditSlack = reuse.Workers.Count * MaximumWorkerCredits,
                 Remaining = grants,
                 Blocked = tenant.Active >= perTenantConcurrency || key.Active >= keyLimit,
             };
@@ -382,6 +625,10 @@ internal sealed partial class LocalPool
                 Key = onlyKey,
                 SoleLane = onlyLane,
                 InitialGrants = grants,
+                BasePoolPending = this.pending,
+                BaseTenantPending = tenant.Pending,
+                BaseKeyPending = onlyKey.Count,
+                MaxCreditSlack = reuse.Workers.Count * MaximumWorkerCredits,
                 Remaining = grants,
                 Blocked = tenant.Active >= perTenantConcurrency,
             };
@@ -398,6 +645,9 @@ internal sealed partial class LocalPool
         var keys = reuse.KeysBuffer!;
         var lanes = reuse.LanesBuffer!;
         var keyGrants = reuse.GrantsBuffer!;
+        bool buildLookup = this.CanOpenLiveAdmission();
+        int lookupMask = 0;
+        var lookup = buildLookup ? reuse.EnsureLookupCapacity(readyCount, out lookupMask) : null;
         int index = 0;
         for (var node = tenant.ReadyKeys.First; node is not null; node = node.Next)
         {
@@ -416,8 +666,12 @@ internal sealed partial class LocalPool
             Keys = keys,
             Lanes = lanes,
             Grants = keyGrants,
+            LookupTable = lookup,
+            LookupMask = lookupMask,
             KeyCount = readyCount,
             KeyMask = BitOperations.IsPow2(readyCount) ? readyCount - 1 : -1,
+            BasePoolPending = this.pending,
+            BaseTenantPending = tenant.Pending,
             Blocked = tenant.Active >= perTenantConcurrency,
         };
         Volatile.Write(ref reuse.Window, multiWindow);
@@ -427,7 +681,12 @@ internal sealed partial class LocalPool
             var lane = windowKey.Concurrent!.SoleLane!;
             keys[index] = windowKey;
             lanes[index] = lane;
-            keyGrants[index] = new() { Budget = lane.Available };
+            keyGrants[index] = new() { Budget = lane.Available, BaseKeyPending = windowKey.Count };
+            if (lookup is not null)
+            {
+                InsertLookupEntry(lookup, lookupMask, null, windowKey.Name, -1, index);
+            }
+
             ++index;
         }
     }
@@ -490,6 +749,24 @@ internal sealed partial class LocalPool
             }
         }
 
+        var keysFinal = reuse.KeysBuffer!;
+        bool buildLookup = this.CanOpenLiveAdmission();
+        int lookupMask = 0;
+        var lookup = buildLookup ? reuse.EnsureLookupCapacity(totalKeys, out lookupMask) : null;
+        if (lookup is not null)
+        {
+            for (int t = 0; t < tenantCount; t++)
+            {
+                string tName = tenants[t].Name;
+                ref readonly var s = ref slices[t];
+                for (int k = 0; k < s.KeyCount; k++)
+                {
+                    int kIdx = s.KeyStart + k;
+                    InsertLookupEntry(lookup, lookupMask, tName, keysFinal[kIdx].Name, t, kIdx);
+                }
+            }
+        }
+
         SnapshotWorkerStarts(reuse);
         var window = new WorkerWindow
         {
@@ -497,10 +774,13 @@ internal sealed partial class LocalPool
             TenantSlices = slices,
             TenantCount = tenantCount,
             TenantMask = BitOperations.IsPow2(tenantCount) ? tenantCount - 1 : -1,
-            Keys = reuse.KeysBuffer!,
+            Keys = keysFinal,
             Lanes = reuse.LanesBuffer!,
             Grants = reuse.GrantsBuffer!,
+            LookupTable = lookup,
+            LookupMask = lookupMask,
             KeyCount = totalKeys,
+            BasePoolPending = this.pending,
         };
         Volatile.Write(ref reuse.Window, window);
 
@@ -543,7 +823,7 @@ internal sealed partial class LocalPool
                 var lane = k.Concurrent!.SoleLane!;
                 keys[totalKeys] = k;
                 lanes[totalKeys] = lane;
-                grants[totalKeys] = new() { Budget = lane.Available };
+                grants[totalKeys] = new() { Budget = lane.Available, BaseKeyPending = k.Count };
                 tenantAvailable += lane.Available;
                 ++totalKeys;
             }
@@ -555,7 +835,7 @@ internal sealed partial class LocalPool
                     var lane = k.Concurrent!.SoleLane!;
                     keys[totalKeys] = k;
                     lanes[totalKeys] = lane;
-                    grants[totalKeys] = new() { Budget = lane.Available };
+                    grants[totalKeys] = new() { Budget = lane.Available, BaseKeyPending = k.Count };
                     tenantAvailable += lane.Available;
                     ++totalKeys;
                 }
@@ -569,6 +849,7 @@ internal sealed partial class LocalPool
                 KeyCount = keyCount,
                 KeyMask = BitOperations.IsPow2(keyCount) ? keyCount - 1 : -1,
                 Blocked = tenant.Active >= perTenantConcurrency || tenant.ReadyKeys.Count == 0 ? 1 : 0,
+                BaseTenantPending = tenant.Pending,
             };
             ++tIndex;
             return true;
@@ -594,16 +875,490 @@ internal sealed partial class LocalPool
         }
     }
 
-    // Wait for a writer that has temporarily closed a valid window, preserving the grant it publishes.
-    private QueuedAttempt? RevalidateWorkerSlot(WorkerGrant worker)
+    private bool TryReserveLiveWindowSlot<TRequest>(WorkerWindow window, LocalDispatchRequest<TRequest> request, string fairnessKey,
+        out TenantQueue tenant, out KeyQueue key, out DequeueLane lane, out int tenantSliceIndex, out int keyGrantIndex,
+        out int upperKeyPending, out bool isBlocked)
     {
-        bool published;
-        using (this.gate.EnterScope())
+        int poolCeiling = limits.Pending;
+        if (limits.PriorityAdmission is not null)
         {
-            published = Volatile.Read(ref this.workerReuse!.Window) is not null;
+            int classCeiling = request.Class switch
+            {
+                PoolWorkClass.Batch => this.batchCeiling,
+                PoolWorkClass.Interactive => this.interactiveCeiling,
+                _ => this.defaultCeiling,
+            };
+            if (classCeiling < poolCeiling)
+            {
+                poolCeiling = classCeiling;
+            }
         }
 
-        return published ? this.TryReuseSlot(worker) : null;
+        int tenantCeiling = request.Class == PoolWorkClass.Batch
+            ? limits.BatchPendingPerTenant ?? limits.PendingPerTenant
+            : limits.PendingPerTenant;
+        int keyCeiling = limits.FairnessKey?.Pending ?? int.MaxValue;
+
+        if (window.SoleLane is { } soleLane)
+        {
+            var soleTenant = window.Tenant!;
+            var soleKey = window.Key!;
+            if (!StringComparer.Ordinal.Equals(soleTenant.Name, request.Tenant) ||
+                !StringComparer.Ordinal.Equals(soleKey.Name, fairnessKey))
+            {
+                tenant = null!;
+                key = null!;
+                lane = null!;
+                tenantSliceIndex = -1;
+                keyGrantIndex = -1;
+                upperKeyPending = 0;
+                isBlocked = false;
+                return false;
+            }
+
+            int reserved = Interlocked.Increment(ref window.ReservedAdds);
+            int guaranteedPopped = Math.Max(0, Volatile.Read(ref window.CreditsTaken) - window.MaxCreditSlack);
+            int upperPool = window.BasePoolPending + reserved - guaranteedPopped;
+            int upperTenant = window.BaseTenantPending + reserved - guaranteedPopped;
+            int upperKey = window.BaseKeyPending + reserved - guaranteedPopped;
+            if (upperPool > poolCeiling || upperTenant > tenantCeiling || upperKey > keyCeiling)
+            {
+                Interlocked.Decrement(ref window.ReservedAdds);
+                tenant = null!;
+                key = null!;
+                lane = null!;
+                tenantSliceIndex = -1;
+                keyGrantIndex = -1;
+                upperKeyPending = 0;
+                isBlocked = false;
+                return false;
+            }
+
+            tenant = soleTenant;
+            key = soleKey;
+            lane = soleLane;
+            tenantSliceIndex = -1;
+            keyGrantIndex = -1;
+            upperKeyPending = upperKey;
+            isBlocked = window.Blocked;
+            return true;
+        }
+
+        if (window.Tenants is { } tenants)
+        {
+            if (window.LookupTable is not { } lookup ||
+                !TryLookupWindowKey(lookup, window.LookupMask, request.Tenant, fairnessKey, out int tIdx, out int kIdx))
+            {
+                tenant = null!;
+                key = null!;
+                lane = null!;
+                tenantSliceIndex = -1;
+                keyGrantIndex = -1;
+                upperKeyPending = 0;
+                isBlocked = false;
+                return false;
+            }
+
+            var slices = window.TenantSlices!;
+            var grants = window.Grants!;
+            int poolRes = Interlocked.Increment(ref window.ReservedAdds);
+            int tenantRes = Interlocked.Increment(ref slices[tIdx].ReservedAdds);
+            int keyRes = Interlocked.Increment(ref grants[kIdx].ReservedAdds);
+
+            int keyClaimed = Volatile.Read(ref grants[kIdx].Claims);
+            int upperKey = grants[kIdx].BaseKeyPending + keyRes - keyClaimed;
+            bool fitsKey = upperKey <= keyCeiling;
+            bool fitsPool = window.BasePoolPending + poolRes <= poolCeiling;
+            bool fitsTenant = slices[tIdx].BaseTenantPending + tenantRes <= tenantCeiling;
+
+            if (fitsKey && !fitsTenant)
+            {
+                int tenantClaimed = 0;
+                int kStart = slices[tIdx].KeyStart;
+                int kEnd = kStart + slices[tIdx].KeyCount;
+                for (int i = kStart; i < kEnd; i++)
+                {
+                    tenantClaimed += Volatile.Read(ref grants[i].Claims);
+                }
+
+                fitsTenant = slices[tIdx].BaseTenantPending + tenantRes - tenantClaimed <= tenantCeiling;
+            }
+
+            if (fitsKey && fitsTenant && !fitsPool)
+            {
+                int poolClaimed = 0;
+                int kTotal = window.KeyCount;
+                for (int i = 0; i < kTotal; i++)
+                {
+                    poolClaimed += Volatile.Read(ref grants[i].Claims);
+                }
+
+                fitsPool = window.BasePoolPending + poolRes - poolClaimed <= poolCeiling;
+            }
+
+            if (!fitsKey || !fitsTenant || !fitsPool)
+            {
+                Interlocked.Decrement(ref grants[kIdx].ReservedAdds);
+                Interlocked.Decrement(ref slices[tIdx].ReservedAdds);
+                Interlocked.Decrement(ref window.ReservedAdds);
+                tenant = null!;
+                key = null!;
+                lane = null!;
+                tenantSliceIndex = -1;
+                keyGrantIndex = -1;
+                upperKeyPending = 0;
+                isBlocked = false;
+                return false;
+            }
+
+            tenant = tenants[tIdx];
+            key = window.Keys![kIdx];
+            lane = window.Lanes![kIdx];
+            tenantSliceIndex = tIdx;
+            keyGrantIndex = kIdx;
+            upperKeyPending = upperKey;
+            isBlocked = slices[tIdx].Blocked != 0;
+            return true;
+        }
+
+        var singleTenant = window.Tenant!;
+        if (window.LookupTable is not { } singleLookup ||
+            !StringComparer.Ordinal.Equals(singleTenant.Name, request.Tenant) ||
+            !TryLookupWindowKey(singleLookup, window.LookupMask, null, fairnessKey, out _, out int singleKeyIdx))
+        {
+            tenant = null!;
+            key = null!;
+            lane = null!;
+            tenantSliceIndex = -1;
+            keyGrantIndex = -1;
+            upperKeyPending = 0;
+            isBlocked = false;
+            return false;
+        }
+
+        var singleGrants = window.Grants!;
+        int sPoolRes = Interlocked.Increment(ref window.ReservedAdds);
+        int sKeyRes = Interlocked.Increment(ref singleGrants[singleKeyIdx].ReservedAdds);
+        int sKeyClaimed = Volatile.Read(ref singleGrants[singleKeyIdx].Claims);
+        int sUpperKey = singleGrants[singleKeyIdx].BaseKeyPending + sKeyRes - sKeyClaimed;
+        bool sFitsKey = sUpperKey <= keyCeiling;
+        bool sFitsPool = window.BasePoolPending + sPoolRes <= poolCeiling;
+        bool sFitsTenant = window.BaseTenantPending + sPoolRes <= tenantCeiling;
+
+        if (sFitsKey && (!sFitsPool || !sFitsTenant))
+        {
+            int totalClaimed = 0;
+            int kTotal = window.KeyCount;
+            for (int i = 0; i < kTotal; i++)
+            {
+                totalClaimed += Volatile.Read(ref singleGrants[i].Claims);
+            }
+
+            sFitsPool = window.BasePoolPending + sPoolRes - totalClaimed <= poolCeiling;
+            sFitsTenant = window.BaseTenantPending + sPoolRes - totalClaimed <= tenantCeiling;
+        }
+
+        if (!sFitsKey || !sFitsTenant || !sFitsPool)
+        {
+            Interlocked.Decrement(ref singleGrants[singleKeyIdx].ReservedAdds);
+            Interlocked.Decrement(ref window.ReservedAdds);
+            tenant = null!;
+            key = null!;
+            lane = null!;
+            tenantSliceIndex = -1;
+            keyGrantIndex = -1;
+            upperKeyPending = 0;
+            isBlocked = false;
+            return false;
+        }
+
+        tenant = singleTenant;
+        key = window.Keys![singleKeyIdx];
+        lane = window.Lanes![singleKeyIdx];
+        tenantSliceIndex = -1;
+        keyGrantIndex = singleKeyIdx;
+        upperKeyPending = sUpperKey;
+        isBlocked = window.Blocked;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void PublishLiveWindowGrant(WorkerWindow window, int tenantSliceIndex, int keyGrantIndex, bool isBlocked)
+    {
+        ExecutionTelemetry.ChangePending(1);
+        if (isBlocked)
+        {
+            ExecutionTelemetry.ChangeBlocked(1);
+        }
+
+        if (keyGrantIndex < 0)
+        {
+            Interlocked.Increment(ref window.AddedGrants);
+            Interlocked.Increment(ref window.Remaining);
+        }
+        else
+        {
+            var grants = window.Grants!;
+            Interlocked.Increment(ref grants[keyGrantIndex].Added);
+            Interlocked.Increment(ref window.AddedGrants);
+            Interlocked.Increment(ref grants[keyGrantIndex].Budget);
+            if (tenantSliceIndex >= 0)
+            {
+                Interlocked.Increment(ref window.TenantSlices![tenantSliceIndex].Remaining);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private long ComputeAdmittedAtMicroseconds(long timestamp)
+    {
+        if (ordering == PoolOrdering.FirstInFirstOut)
+        {
+            return 0;
+        }
+
+        long frequency = clock.TimestampFrequency;
+        long delta = timestamp - this.clockOrigin;
+        if (frequency == 1_000_000_000L && delta >= 0)
+        {
+            return delta / 1_000L;
+        }
+
+        if (frequency == 10_000_000L && delta >= 0)
+        {
+            return delta / 10L;
+        }
+
+        var elapsed = ((Int128)timestamp - this.clockOrigin) * 1_000_000 / frequency;
+        return (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
+    }
+
+    internal int CurrentLiveGrants => this.workerReuse is { } reuse && Volatile.Read(ref reuse.Window) is { } window
+        ? Volatile.Read(ref window.AddedGrants)
+        : 0;
+
+    private bool TryAdmitThroughLiveWindow<TRequest, TResult>(LocalDispatchRequest<TRequest> request, string fairnessKey,
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler,
+        CancellationToken cancellationToken, out LocalAdmission<TResult> admission)
+    {
+        if (this.workerReuse is not { } reuse || Volatile.Read(ref reuse.LiveAdmissionOpen) == 0 ||
+            Volatile.Read(ref this.waitingProducers) != 0)
+        {
+            admission = default;
+            return false;
+        }
+
+        CallerRelay? preRelay = null;
+        byte preRelayShard = 0;
+        if (cancellationToken.CanBeCanceled)
+        {
+            if (Volatile.Read(ref this.stopped))
+            {
+                admission = new(LocalAdmissionOutcome.Stopped);
+                return true;
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                admission = new(Volatile.Read(ref this.stopped) ? LocalAdmissionOutcome.Stopped : LocalAdmissionOutcome.Cancelled);
+                return true;
+            }
+
+            long hintSeq = Volatile.Read(ref this.admissionSequence) + 1;
+            preRelay = this.RentCallerRelayFast(cancellationToken, hintSeq, out preRelayShard);
+        }
+
+        if (!reuse.TryEnterLiveAdmission(out int guardSlot))
+        {
+            preRelay?.Release(preRelayShard);
+            admission = default;
+            return false;
+        }
+
+        bool transferred = false;
+        var guard = new LiveWindowGuard(reuse, guardSlot);
+        try
+        {
+            if (this.stopped || this.aborting || Volatile.Read(ref this.waitingProducers) != 0 ||
+                Volatile.Read(ref reuse.Window) is not { } window)
+            {
+                admission = default;
+                return false;
+            }
+
+            if (cancellationToken.IsCancellationRequested || (preRelay is not null && preRelay.IsCallerCancelled))
+            {
+                admission = new(LocalAdmissionOutcome.Cancelled);
+                return true;
+            }
+
+            var now = clock.GetUtcNow();
+            if (now >= request.Deadline)
+            {
+                admission = new(LocalAdmissionOutcome.DeadlineElapsed);
+                return true;
+            }
+
+            long timestamp = clock.GetTimestamp();
+            long admittedAt = this.ComputeAdmittedAtMicroseconds(timestamp);
+
+            if (!this.TryReserveLiveWindowSlot(window, request, fairnessKey, out var tenant, out var key, out var lane,
+                out int tSliceIdx, out int kGrantIdx, out int upperKeyPending, out bool isBlocked))
+            {
+                if (Interlocked.Increment(ref window.LiveMisses) >= 4)
+                {
+                    Volatile.Write(ref reuse.LiveAdmissionOpen, 0);
+                }
+
+                admission = default;
+                return false;
+            }
+
+            long sequence = Interlocked.Increment(ref this.admissionSequence);
+            var rank = ordering == PoolOrdering.FirstInFirstOut
+                ? new DispatchRank(0, sequence)
+                : DispatchRank.Create(admittedAt, sequence, request.Class, limits.InteractiveBoost, limits.BatchPenalty);
+            var attempt = new TypedAttempt<TRequest, TResult>(this, tenant, key, rank, request, handler, timestamp, cancellationToken)
+            {
+                CallerRelay = preRelay,
+                RelayShard = preRelayShard,
+            };
+            var ticket = attempt.Ticket;
+            lane.AddConcurrent(attempt, upperKeyPending);
+            transferred = true;
+            PublishLiveWindowGrant(window, tSliceIdx, kGrantIdx, isBlocked);
+            guard.Dispose();
+            attempt.Watch(cancellationToken);
+            if (preRelay is not null && preRelay.IsCallerCancelled)
+            {
+                this.CancelQueued(tenant, key, attempt);
+            }
+
+            admission = new(LocalAdmissionOutcome.Accepted, ticket);
+            return true;
+        }
+        finally
+        {
+            guard.Dispose();
+            if (!transferred)
+            {
+                preRelay?.Release(preRelayShard);
+            }
+        }
+    }
+
+    private bool TryAdmitValueThroughLiveWindow<TRequest, TResult>(LocalDispatchRequest<TRequest> request, string fairnessKey,
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler,
+        ValueAttemptSlab<TRequest, TResult> slab, CancellationToken cancellationToken,
+        out LocalValueAdmission<TResult> admission)
+    {
+        if (this.workerReuse is not { } reuse || Volatile.Read(ref reuse.LiveAdmissionOpen) == 0 ||
+            Volatile.Read(ref this.waitingProducers) != 0)
+        {
+            admission = default;
+            return false;
+        }
+
+        CallerRelay? preRelay = null;
+        byte preRelayShard = 0;
+        if (cancellationToken.CanBeCanceled)
+        {
+            if (Volatile.Read(ref this.stopped))
+            {
+                admission = new(LocalAdmissionOutcome.Stopped);
+                return true;
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                admission = new(Volatile.Read(ref this.stopped) ? LocalAdmissionOutcome.Stopped : LocalAdmissionOutcome.Cancelled);
+                return true;
+            }
+
+            long hintSeq = Volatile.Read(ref this.admissionSequence) + 1;
+            preRelay = this.RentCallerRelayFast(cancellationToken, hintSeq, out preRelayShard);
+        }
+
+        if (!reuse.TryEnterLiveAdmission(out int guardSlot))
+        {
+            preRelay?.Release(preRelayShard);
+            admission = default;
+            return false;
+        }
+
+        bool transferred = false;
+        var guard = new LiveWindowGuard(reuse, guardSlot);
+        try
+        {
+            if (this.stopped || this.aborting || Volatile.Read(ref this.waitingProducers) != 0 ||
+                Volatile.Read(ref reuse.Window) is not { } window)
+            {
+                admission = default;
+                return false;
+            }
+
+            if (cancellationToken.IsCancellationRequested || (preRelay is not null && preRelay.IsCallerCancelled))
+            {
+                admission = new(LocalAdmissionOutcome.Cancelled);
+                return true;
+            }
+
+            var now = clock.GetUtcNow();
+            if (now >= request.Deadline)
+            {
+                admission = new(LocalAdmissionOutcome.DeadlineElapsed);
+                return true;
+            }
+
+            long timestamp = ordering != PoolOrdering.FirstInFirstOut || ExecutionTelemetry.QueueWaitEnabled || ExecutionTelemetry.HandlerDurationEnabled
+                ? clock.GetTimestamp()
+                : 0;
+            long admittedAt = this.ComputeAdmittedAtMicroseconds(timestamp);
+
+            if (!this.TryReserveLiveWindowSlot(window, request, fairnessKey, out var tenant, out var key, out var lane,
+                out int tSliceIdx, out int kGrantIdx, out int upperKeyPending, out bool isBlocked))
+            {
+                if (Interlocked.Increment(ref window.LiveMisses) >= 4)
+                {
+                    Volatile.Write(ref reuse.LiveAdmissionOpen, 0);
+                }
+
+                admission = default;
+                return false;
+            }
+
+            long sequence = Interlocked.Increment(ref this.admissionSequence);
+            var rank = ordering == PoolOrdering.FirstInFirstOut
+                ? new DispatchRank(0, sequence)
+                : DispatchRank.Create(admittedAt, sequence, request.Class, limits.InteractiveBoost, limits.BatchPenalty);
+            var attempt = slab.Rent(this, tenant, key, null, rank, request, handler, timestamp, cancellationToken);
+            attempt.CallerRelay = preRelay;
+            attempt.RelayShard = preRelayShard;
+            var ticket = attempt.ValueTicket;
+            lane.AddConcurrent(attempt, upperKeyPending);
+            transferred = true;
+            PublishLiveWindowGrant(window, tSliceIdx, kGrantIdx, isBlocked);
+            guard.Dispose();
+            if (cancellationToken.CanBeCanceled)
+            {
+                attempt.Watch(cancellationToken);
+                if (preRelay is not null && preRelay.IsCallerCancelled)
+                {
+                    this.CancelQueued(tenant, key, attempt);
+                }
+            }
+
+            admission = new(LocalAdmissionOutcome.Accepted, ticket);
+            return true;
+        }
+        finally
+        {
+            guard.Dispose();
+            if (!transferred)
+            {
+                preRelay?.Release(preRelayShard);
+            }
+        }
     }
 
     // The worker's full fence pairs with the writer's exchange of Window. Either the worker sees the
@@ -623,7 +1378,7 @@ internal sealed partial class LocalPool
             {
                 if (worker.State.Credits == 0 && !Refill(window, worker)) return null;
 
-                attempt = PopLive(soleLane);
+                attempt = PopLive(soleLane, worker);
                 if (attempt is null) return null;
                 --worker.State.Credits;
                 worker.ActiveTenant = window.Tenant!;
@@ -651,9 +1406,9 @@ internal sealed partial class LocalPool
                     {
                         int kIdx = slice.KeyStart;
                         ref var grant = ref grants[kIdx];
-                        if (Volatile.Read(ref grant.Budget) <= 0 || Interlocked.Decrement(ref grant.Budget) < 0) continue;
+                        if (!TryClaimBudget(ref grant.Budget)) continue;
                         Interlocked.Decrement(ref slice.Remaining);
-                        attempt = PopLive(lanes[kIdx]);
+                        attempt = PopLive(lanes[kIdx], worker);
                         if (attempt is null) return null;
                         Interlocked.Increment(ref grant.Claims);
                         chosenTenant = tenants[tIndex];
@@ -675,9 +1430,9 @@ internal sealed partial class LocalPool
                     {
                         int kIdx = kStart + kOffset;
                         ref var grant = ref grants[kIdx];
-                        if (Volatile.Read(ref grant.Budget) <= 0 || Interlocked.Decrement(ref grant.Budget) < 0) continue;
+                        if (!TryClaimBudget(ref grant.Budget)) continue;
                         Interlocked.Decrement(ref slice.Remaining);
-                        attempt = PopLive(lanes[kIdx]);
+                        attempt = PopLive(lanes[kIdx], worker);
                         if (attempt is null) return null;
                         Interlocked.Increment(ref grant.Claims);
                         chosenTenant = tenants[tIndex];
@@ -715,8 +1470,8 @@ internal sealed partial class LocalPool
                 for (int step = 0; step < count; step++, index = index + 1 == count ? 0 : index + 1)
                 {
                     ref var grant = ref grants[index];
-                    if (Volatile.Read(ref grant.Budget) <= 0 || Interlocked.Decrement(ref grant.Budget) < 0) continue;
-                    attempt = PopLive(lanes[index]);
+                    if (!TryClaimBudget(ref grant.Budget)) continue;
+                    attempt = PopLive(lanes[index], worker);
                     if (attempt is null) return null;
                     Interlocked.Increment(ref grant.Claims);
                     break;
@@ -737,6 +1492,20 @@ internal sealed partial class LocalPool
         return attempt;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryClaimBudget(ref int budget)
+    {
+        int current = Volatile.Read(ref budget);
+        while (current > 0)
+        {
+            int observed = Interlocked.CompareExchange(ref budget, current - 1, current);
+            if (observed == current) return true;
+            current = observed;
+        }
+
+        return false;
+    }
+
     private static bool Refill(WorkerWindow window, WorkerGrant worker)
     {
         int available = Volatile.Read(ref window.Remaining);
@@ -747,6 +1516,7 @@ internal sealed partial class LocalPool
             int observed = Interlocked.CompareExchange(ref window.Remaining, available - take, available);
             if (observed == available)
             {
+                Interlocked.Add(ref window.CreditsTaken, take);
                 worker.State.Credits = take;
                 return true;
             }
@@ -757,9 +1527,10 @@ internal sealed partial class LocalPool
         return false;
     }
 
-    private static QueuedAttempt? PopLive(DequeueLane lane)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static QueuedAttempt? PopLive(DequeueLane lane, WorkerGrant worker)
     {
-        while (lane.Queue.TryDequeue(out int slot, out var rank))
+        while (worker.TryDequeueFrom(lane.Queue, out int slot, out var rank))
         {
             if (lane.Take(slot, rank) is { } attempt) return attempt;
         }

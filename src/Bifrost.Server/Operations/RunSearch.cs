@@ -67,7 +67,7 @@ public sealed partial class OperationsStore
                 (SELECT tenant,run_id,definition,started_at,tags,born,NULL::xid8 retired,NULL::timestamptz completed_at,
                     'Admitted'::text status,'Unknown'::text origin,NULL::text source FROM {this.schema}.operations_job_v1) jobs
                 """
-            : $"{this.schema}.operations_run_v1";
+            : $"(SELECT * FROM bifrost_allocation.operations_run WHERE service_schema={Bind(this.service)}) runs";
         var count = request.IncludeTotal == true && cursor is null ? "count(*) OVER()::integer" : "NULL::integer";
         int? total = cursor?.Total;
         if (cursor?.Id is { } id)

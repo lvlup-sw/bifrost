@@ -11,8 +11,6 @@ using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
-using Marten;
-
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -47,9 +45,7 @@ public sealed partial class ServerStepStore
         if (supervisor is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
         var address = new DispatchAddress(claims.Tenant, claims.Scope, claims.Generation, invocation);
         var claim = new SupervisedClaim(address, work, claims.LeaseId);
-        WorkflowSupervisorLaunch? launch;
-        await using (var read = services.GetRequiredService<IDocumentStore>().QuerySession())
-            launch = await read.LoadAsync<WorkflowSupervisorLaunch>(id, token);
+        var launch = await supervisor.Operations.FindLaunchAsync(id, token);
         if (launch is not { Metered: true } || launch.Request.Address != address || launch.WorkId != work ||
             launch.Request.EffectId.ToString("N") != claims.EffectScope)
             return Results.StatusCode(StatusCodes.Status403Forbidden);

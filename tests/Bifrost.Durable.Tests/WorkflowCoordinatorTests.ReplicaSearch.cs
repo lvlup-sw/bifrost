@@ -78,7 +78,7 @@ public sealed partial class WorkflowCoordinatorTests
             await SeedRunsAsync(fixture, source, store, seed, 2);
             await using var connection = await source.OpenConnectionAsync(token);
             await using var tx = await connection.BeginTransactionAsync(token);
-            await using var barrier = new NpgsqlCommand($"LOCK TABLE {shared.Schema}.operations_run_v1 IN ACCESS EXCLUSIVE MODE", connection, tx);
+            await using var barrier = new NpgsqlCommand("LOCK TABLE bifrost_allocation.operations_run IN ACCESS EXCLUSIVE MODE", connection, tx);
             await barrier.ExecuteNonQueryAsync(token);
             var interrupted = client.SearchRunsAsync(resume, token);
             await using var blocked = source.CreateCommand("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))");

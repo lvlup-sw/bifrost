@@ -11,13 +11,13 @@ Use the [two-tenant import](../../samples/operations-capacity/README.md) to rehe
 ```bash
 bifrost-schema plan allocator
 bifrost-schema plan scheduler
-bifrost-schema apply allocator 20261204000046_LastClaim
+bifrost-schema apply allocator 20261204000048_LastClaim
 bifrost-schema apply scheduler 20261204000014_CalendarReplica
 bifrost-schema status allocator
 bifrost-schema status scheduler
 ```
 
-Allocator 45 adds nullable worker attribution to the attempt log. Allocator 46 records the most recent lease grant on the intent, including batch claims without a physical attempt row. A renewal with the same lease ID leaves this timestamp alone. Scheduler 12 stores runtime requests, 13 adds ownership and successor indexes, and 14 adds observation time and replica names. Historical observations can lack attribution. Set a distinct non-sensitive Npgsql application name on each replica.
+Allocator 47 adds nullable worker attribution to the attempt log. Allocator 48 records the most recent lease grant on the intent, including batch claims without a physical attempt row. A renewal with the same lease ID leaves this timestamp alone. Scheduler 12 stores runtime requests, 13 adds ownership and successor indexes, and 14 adds observation time and replica names. Historical observations can lack attribution. Set a distinct non-sensitive Npgsql application name on each replica.
 
 Provision optional tables once with a deployment account. Keep schema changes out of the runtime account. Install the [EF producer](../../src/Bifrost.Durable.EntityFrameworkCore/README.md) with `ProducerStore.InstallAsync` on every selected tenant store. Install the [delivery worker](../../src/Bifrost.Durable.RabbitMQ/README.md) with `DeliveryWorker.InstallAsync` before enabling consumers. Predeclare durable queues. Grant the application roles only the required schema usage, table and sequence operations. Validate the grants by running an actual command and settlement as the runtime roles.
 
@@ -31,7 +31,7 @@ Provision optional tables once with a deployment account. Keep schema changes ou
 
 ## Serve and reconcile observations
 
-Install `OperationsStore` after Marten creates the workflow run table. Its installer locks that table while adding a trigger and backfilling history. Schedule a maintenance window for large databases. The writing role needs access to the projection as the trigger runs with caller privileges. The run index covers Marten workflow documents. A historical completion can have an unknown finish time or origin. Use `DescribeStartAsync` in the original transaction to record trusted automation or manual origins. Keep business payloads, personal data and secrets out of tags. Retired rows support snapshot paging. This release has no automatic pruning job. Monitor storage and only purge retired versions during maintenance after stopping reads, finishing open transactions and letting every five-minute cursor expire. Retain live versions.
+Apply allocator migration `20261217000050_OperatorQueues` before you install `OperationsStore`. The migration adds the run index tables and their triggers to the allocator schema. The installer enrolls the service, locks the workflow run records and adds existing runs to the index. Schedule a maintenance window for large databases. The writing role needs access to the index as the triggers run with caller privileges. The run index covers the run records of hosts that set `UseWorkflowKernel = false`. A historical completion can have an unknown finish time or origin. Use `DescribeStartAsync` in the original transaction to record trusted automation or manual origins. Keep business payloads, personal data and secrets out of tags. Retired rows support snapshot paging. This release has no automatic pruning job. Monitor storage and only purge retired versions during maintenance after stopping reads, finishing open transactions and letting every five-minute cursor expire. Retain live versions.
 
 Share the same 32-byte secret and document schema across replicas. Keep the secret outside the repository. Rotating it invalidates outstanding cursors. Configure the publisher map with trusted tenant data sources for outbox reads. Enable authenticated middleware before mapping routes.
 

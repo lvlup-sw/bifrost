@@ -25,7 +25,7 @@ public sealed partial class WorkflowCoordinatorTests
             var observer = new TransitionCut(cut);
             var services = host.Services;
             var transactions = new WorkflowTransactions(host.Database, host.Documents,
-                services.GetRequiredService<IWolverineRuntime>(), NullLogger<WorkflowTransactions>.Instance, observer: observer);
+                services, NullLogger<WorkflowTransactions>.Instance, observer: observer);
             var writer = new DurableOutcomeWriter(transactions, services.GetRequiredService<PostgresAllocator>(),
                 services.GetRequiredService<IDurableResultReader>());
             var run = host.NewRun();

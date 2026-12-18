@@ -10,21 +10,25 @@ namespace Bifrost.Durable.Workflow.Recovery;
 
 internal static partial class RecoveryPostgresSnapshot
 {
-    private static async Task ReadSupervisorArtifactsAsync(NpgsqlTransaction snapshot, string schema,
+    private static async Task ReadSupervisorArtifactsAsync(NpgsqlTransaction snapshot, string documentSchema,
         ImmutableArray<RecoveryArtifactRegistration>.Builder output, CancellationToken cancellationToken)
     {
         const string diagnostic = "snapshot-supervisor-artifact-unregistered";
-        var table = $"{schema}.mt_doc_workflowsupervisorlaunch";
-        await using (var exists = Command(snapshot, "SELECT to_regclass($1) IS NOT NULL"))
+        await using var sqlExists = Command(snapshot, "SELECT to_regclass('bifrost_allocation.supervisor_launch') IS NOT NULL");
+        if (await sqlExists.ExecuteScalarAsync(cancellationToken) is true)
         {
-            exists.Parameters.AddWithValue(table);
-            if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
-            {
-                return;
-            }
+            await using var sqlCmd = Command(
+                snapshot,
+                "SELECT payload::text FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1 ORDER BY launch_id");
+            sqlCmd.Parameters.AddWithValue(documentSchema);
+            await ReadSupervisorArtifactRowsAsync(sqlCmd, diagnostic, output, cancellationToken);
         }
+    }
 
-        await using var command = Command(snapshot, $"SELECT data::text FROM {table} ORDER BY id");
+    private static async Task ReadSupervisorArtifactRowsAsync(
+        NpgsqlCommand command, string diagnostic, ImmutableArray<RecoveryArtifactRegistration>.Builder output,
+        CancellationToken cancellationToken)
+    {
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         while (await rows.ReadAsync(cancellationToken))
         {

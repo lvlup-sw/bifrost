@@ -13,8 +13,6 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
-using Wolverine;
-
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>An existing workflow generation owns a different immutable start request.</summary>
@@ -143,8 +141,8 @@ public sealed partial class DurableCoordinator(
         var id = WorkflowRunDocument.Key(run);
         if (allowKernel && inputs.ExecutionDeadline is null &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
-            transactions.FastPathEnabled &&
-            !transactions.RecordHistoryEnabled &&
+            transactions.KernelPathEnabled &&
+            (!transactions.RecordHistoryEnabled || transactions.ExplicitKernelEnabled) &&
             run.Generation == 1)
         {
             return DurableTracing.TraceWorkflowStartAsync(
@@ -190,7 +188,7 @@ public sealed partial class DurableCoordinator(
 
     /// <summary>Advances the currently linked visit from its exact committed outcome.</summary>
     public Task<ContinuationDecision> ResumeAsync(
-        OutcomeNotification notice, Envelope? incoming = null, CancellationToken cancellationToken = default)
+        OutcomeNotification notice, DurableMessageEnvelope? incoming = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(notice);
         if (notice.Address is not { InvocationId: var invocation } || invocation == Guid.Empty ||
@@ -599,19 +597,7 @@ public sealed partial class DurableCoordinator(
             TerminalOutcome = !awaitingReview && entry.Cursor.Node is null ? outcome.Kind : null,
             LastTerminalInvocation = !awaitingReview && entry.Cursor.Node is null ? document.Id : null,
         };
-        bool useHotCursor = skipCompletedVisitRewrite &&
-            advanced.TerminalOutcome is null &&
-            advanced.Rollback is null &&
-            advanced.CompletedVisits.IsEmpty &&
-            WorkflowActivationStore.IsCursorTableReady(transactions.DataSource, transactions.DocumentStore.Options.DatabaseSchemaName);
-        if (useHotCursor)
-        {
-            context.StageRunCursorUpdate(advanced);
-        }
-        else
-        {
-            context.Documents.Store(advanced);
-        }
+        context.Documents.Store(advanced);
 
         await StoreTerminalChildAsync(context, advanced, recordedAt, cancellationToken);
         await context.ObserveWriteAsync("workflow-continuation", cancellationToken);
@@ -838,7 +824,7 @@ public sealed partial class DurableCoordinator(
 
     private static ContinuationDecision Reconcile(string reason) => new(ContinuationDisposition.Reconcile, Reason: reason);
 
-    private readonly record struct CoordinatorExecution(
+    internal sealed record CoordinatorExecution(
         WorkflowTransitionTable Table,
         DurableActivationExecutionCache.BoundContinuationPlanner Planner,
         IContinuationBindings Bindings,

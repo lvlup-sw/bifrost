@@ -12,8 +12,6 @@ using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Server;
 using Bifrost.Server.Sdk;
 
-using Marten;
-
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -183,8 +181,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await Assert.That(executions).IsEqualTo(drop == 2 ? 1 : 2);
             await Assert.That(replies).IsEqualTo(drop == 2 ? 2 : drop + 1);
-            await using var session = fixture.Documents.QuerySession();
-            var operation = await session.Query<WorkflowOperation>().SingleAsync(item => item.WorkId == claim.WorkId, token);
+            var operation = (await SqlSupervisorAndBatchStore.ListOperationsAsync(fixture.Documents, claim.WorkId, token)).Single();
             await Assert.That(operation.Holding).IsEqualTo(drop == 2);
             await Assert.That(operation.Ordinal).IsEqualTo(1);
             await Assert.That(sends.Count).IsEqualTo(drop == 3 ? 1 : 0);

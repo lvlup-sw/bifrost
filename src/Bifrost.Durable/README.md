@@ -15,7 +15,7 @@ The operator from a host registered with `AddBifrostWorkflowEffects` can read a 
 
 ## Start and observe an application workflow
 
-Inside the Wolverine host, build from `options.Services.AddBifrost(service, serializers)`, call `UsePostgres(options, connectionString, schemas)` or `UsePostgres(options, dataSource, schemas)`, add retained activations, then call `AddAllRoles<TAccess>(deployment, routes, limits, polling)` and bind each job. When the application owns the data source, call `ApplyBifrostDefaults()` on its `NpgsqlDataSourceBuilder` before building it. Provision storage first and supply an authenticated scoped principal, admission policy, result reader and effect reconciler. Enable `AddWorkflowHistory()` across writers before admission if callers will watch progress.
+Build from `services.AddBifrost(service, serializers)`, call `UsePostgres(connectionString, schemas)` or `UsePostgres(dataSource, schemas)` (or `UsePostgres(options, ...)` with `LevelUp.Bifrost.Durable.Wolverine` when publishing external Wolverine terminal outbox messages), add retained activations, then call `AddAllRoles<TAccess>(deployment, routes, limits, polling)` and bind each job. When the application owns the data source, call `ApplyBifrostDefaults()` on its `NpgsqlDataSourceBuilder` before building it. Provision storage first and supply an authenticated scoped principal, admission policy, result reader and effect reconciler. Enable `AddWorkflowHistory()` across writers before admission if callers will watch progress.
 
 Resolve `IWorkflowRunClient` per caller. Persist the accepted run ID and reopen it with the original handle in a fresh scope. Keep `DurableWorkflowClient` for staging alongside business writes. After a known commit, call `AfterCommitAsync()` before disposing the transaction or closing the connection. On a lost commit reply, reconcile business writes and retry with the same delivery key.
 
@@ -28,22 +28,22 @@ Keep the delivery key and normalized input when a commit reply is lost. Every at
 
 The version 1 delivery stores the exact admission receipt in the same transaction as the first transition. A start that waits before dispatch keeps a null `FirstInvocation` on replay even after completion. Scheduled starts use the delivery ID when this field is null.
 
-Before rollout, count legacy deliveries in each document schema. For example, in a read-only Marten query session, load `WorkflowDeliveryDocument` in bounded pages and count rows with a missing receipt or a version other than 1 after deserialization. Drain outstanding producer retries on the original deployment and retain the original activation for live runs. An unprovable receipt returns `Conflict`. Reconcile using the producer's original commit record and run ID. Never assign a replacement delivery key to recover that receipt.
+Before rollout, count legacy deliveries in the workflow store. Query `bifrost_server.workflow_delivery_receipt` in bounded pages and count rows with a missing receipt or a version other than 1. Drain outstanding producer retries on the original deployment and retain the original activation for live runs. An unprovable receipt returns `Conflict`. Reconcile using the producer's original commit record and run ID. Never assign a replacement delivery key to recover that receipt.
 
 With `StageStartAsync`, implement `ITransactionalWorkflowStartPolicy` to query grants on the caller's read-committed transaction. Ordinary policies that request another connection need spare pool capacity. The caller owns commit, rollback and retry. Invoke `AfterCommitAsync` only after confirming commit. A missed notification leaves the committed outbox available for recovery.
 
 ## Host registration
 
-Call `UseBifrostDurableWorkflow` with the shared PostgreSQL connection and the compiled roles in the host. Register the activation catalog and dispatch routes for a coordinator. Register the pinned result reader for a worker. Select the deployment profile with `AddBifrostHostProfile`.
+Call `services.AddBifrostDurableWorkflow` (or `options.UseBifrostDurableWorkflow` with `LevelUp.Bifrost.Durable.Wolverine`) with the shared PostgreSQL connection and the compiled roles in the host. Register the activation catalog and dispatch routes for a coordinator. Register the pinned result reader for a worker. Select the deployment profile with `AddBifrostHostProfile`.
 
-When the database needs a credential that a connection string cannot hold, such as a Microsoft Entra or managed-identity token, pass a data source builder callback after the connection string. This works like Npgsql's `AddNpgsqlDataSource`. Bifrost applies its auto-prepare defaults, runs the callback, and builds one data source. Marten, the allocator, step memoization, the health check and Wolverine's inbox, outbox and queues all use it, so the token refresh covers all of them:
+When the database needs a credential that a connection string cannot hold, such as a Microsoft Entra or managed-identity token, pass a data source builder callback after the connection string. This works like Npgsql's `AddNpgsqlDataSource`. Bifrost applies its auto-prepare defaults, runs the callback, and builds one data source. The workflow kernel, the allocator, step memoization, the health check and the durable message transport (or Wolverine's inbox, outbox and queues when `LevelUp.Bifrost.Durable.Wolverine` is installed) all use it, so the token refresh covers all of them:
 
 ```csharp
-options.UseBifrostDurableWorkflow(
+services.AddBifrostDurableWorkflow(
     connectionStringWithoutPassword,
-    (services, builder) =>
+    (sp, builder) =>
     {
-        var credential = services.GetRequiredService<TokenCredential>();
+        var credential = sp.GetRequiredService<TokenCredential>();
         builder.UsePeriodicPasswordProvider(
             async (_, ct) => (await credential.GetTokenAsync(new(["https://ossrdbms-aad.database.windows.net/.default"]), ct)).Token,
             TimeSpan.FromMinutes(30),
@@ -61,7 +61,7 @@ The defaults are `No Reset On Close=true` and auto-prepare of 64 statements afte
 Durable Bifrost hosts require a **direct PostgreSQL session connection** (typically port 5432). Do **not** point a durable host at a transaction pooler such as Cloudflare Hyperdrive, PgBouncer in transaction mode, or PlanetScale's pooled PgBouncer port (6432):
 
 - **Pool wakeups:** `PostgresWakeNotifier` uses `LISTEN bifrost_pool_wake` on an unpooled session (this can be disabled via `PostgresWorkDispatcher.EnableListenNotifyWake` or replaced with another `IPoolWakeNotifier` such as Redis).
-- **Wolverine queues and advisory locks:** Even if Bifrost's own `LISTEN` wakes are disabled, Wolverine PostgreSQL queues still require a non-multiplexed session for `LISTEN wolverine_queue_wakeup` and session-level advisory locks (`pg_advisory_lock` / `pg_advisory_unlock`) on its dedicated advisory-lock connection. Transaction poolers break `LISTEN` delivery and can leave session advisory locks stuck on pooled backend connections.
+- **Optional Wolverine queues and advisory locks:** Hosts that add `LevelUp.Bifrost.Durable.Wolverine` also require a non-multiplexed session for `LISTEN wolverine_queue_wakeup` and session-level advisory locks (`pg_advisory_lock` / `pg_advisory_unlock`). Transaction poolers break `LISTEN` delivery and can leave session advisory locks stuck on pooled backend connections.
 - **Startup preflight:** `DurableSchemaPreflight` runs a `LISTEN`/`NOTIFY` self-check at host startup and fails fast with a clear error when `LISTEN` does not deliver.
 - **Edge Workers:** A separate Worker (for example on Cloudflare Workers) can still use Hyperdrive for its own application data and interact with Bifrost through Bifrost's HTTP endpoints.
 
@@ -91,7 +91,7 @@ public sealed partial class OrderExportDefinitionContinuationBindings
 }
 ```
 
-Call `MigrateBifrostWorkflowStorageAsync` before starting listeners. The request, admission, outcome, and resume handlers use a common transaction boundary. Marten saves its changes into the active Npgsql transaction. Wolverine uses that transaction for outgoing envelopes and inbox acknowledgment.
+Call `MigrateBifrostWorkflowStorageAsync` before starting listeners. The request, admission, outcome, and resume handlers share a read-committed Npgsql transaction boundary across the workflow kernel, `DurableRecordStore`, and the durable message transport (or Wolverine's PostgreSQL outbox and inbox when `LevelUp.Bifrost.Durable.Wolverine` is registered).
 
 
 ### Native allocation pool discovery
@@ -161,7 +161,7 @@ cursors.
 
 Create one versioned input declaration with `RemoteJobInput.Create(jobKey, schemaId, jsonTypeInfo, validate)`. Register it with `AddBifrostTypedJobAdmission(input)` in a worker host. Resolve `GetRequiredKeyedService<IRemoteJobAdmission>(jobKey)` and submit the original request from `IssueWorkflowJobAsync` with a trusted tenant and actor. An HTTP host can pass the same declaration to `AddBifrostHttpJob(input, authorize)`. Both carriers check the input before admitting. When a validator changes, an authorized exact receipt lookup can still recover already committed work.
 
-To commit a receipt together with an application record, resolve `GetRequiredKeyedService<IPostgresRemoteJobAdmission>(jobKey)` and call `SubmitAsync(transaction, principal, request)` with an open read-committed `NpgsqlTransaction` on the durable store's database. Bifrost runs the same input check, visit grant, payload equality, capacity and receipt rules on that transaction and never commits, rolls back or disposes it. A rollback leaves no receipt or work; a commit makes both records visible together. After the commit succeeds, call `result.Commit.AfterCommitAsync()` to deliver durable messages and wake dispatchers at once; if it is skipped, Wolverine still recovers the committed outbox. Hosts protected by an independent recovery session reject this path, and the raw `PostgresAllocator.RecordIntentAsync` and `AdmitAsync` calls apply no job input contract.
+To commit a receipt together with an application record, resolve `GetRequiredKeyedService<IPostgresRemoteJobAdmission>(jobKey)` and call `SubmitAsync(transaction, principal, request)` with an open read-committed `NpgsqlTransaction` on the durable store's database. Bifrost runs the same input check, visit grant, payload equality, capacity and receipt rules on that transaction and never commits, rolls back or disposes it. A rollback leaves no receipt or work; a commit makes both records visible together. After the commit succeeds, call `result.Commit.AfterCommitAsync()` to deliver durable messages and wake dispatchers at once; if it is skipped, the durable message transport (or Wolverine outbox) still recovers the committed envelope. Hosts protected by an independent recovery session reject this path, and the raw `PostgresAllocator.RecordIntentAsync` and `AdmitAsync` calls apply no job input contract.
 
 Set `WorkflowPendingLimits.RoutePerTenant` on a batch job route to reserve admission headroom for interactive routes in the same physical pool. The threshold applies to all pending reservations for this tenant, including interactive work. Local dispatch has the same behavior through `LocalPoolLimits.BatchPendingPerTenant`. The shared pool and tenant ceilings continue to apply.
 
@@ -183,7 +183,7 @@ Declare a job dependency with `RequiresDependency("renderer")`. Configure the co
 
 By default a parked external operation retains its named permit. For a dependency that limits active claims, set `ReleaseDependencyWhileParked` on that route. The next provider observation must reacquire one named permit and rate token. The supervisor continues to track the original external launch and its global spend/provider commitment through a confirmed stop or terminal result. Routes sharing one dependency must agree on capacity, burst and refill rate. Existing registrations that use the supervisor budget name as their single dependency continue to use the deployed supervisor limits.
 
-Before starting a dispatcher that uses named quotas, the migration identity runs `MigrateBifrostWorkflowStorageAsync` for the document, message and queue schemas. Marten owns `mt_doc_workflowdependencybucket` in the deployment's document schema. Grant the runtime its usual table DML privileges on the newly provisioned table. Named-resource startup reads the table before listeners open.
+Before starting a dispatcher that uses named quotas, the migration identity runs `MigrateBifrostWorkflowStorageAsync`. `LevelUp.Bifrost.Schema` owns `bifrost_allocation.dependency_bucket` and `bifrost_allocation.dependency_journal`. Grant the runtime its usual table DML privileges on the provisioned tables. Named-resource startup reads the quota table before listeners open.
 
 To read the stored quota, call `GetBifrostDependencyQuotaAsync(key)`. To change it, register the replacement policy on a trusted deployment host and call `ChangeBifrostDependencyQuotaAsync(key, expected, replacement)`, or `ChangeBifrostDependencyQuotaAsync(key, replacement)` when you do not hold the old value; both record the replaced quota as `PreviousQuota` with `AdjustedAt`. The transaction refills the existing balance using the old rate, caps it at the new burst, and preserves live reservations. A retry retains that balance. Active visits adopt the stored limits on their next reservation. New dispatchers must declare the replacement limits. If a dispatcher stops during a claim-only wake, that wake consumes its start token and the temporary named permit expires with the claim. The external operation remains tracked separately until the provider confirms its outcome.
 
@@ -209,24 +209,21 @@ Both sets use the same PostgreSQL connection and run `MigrateBifrostWorkflowStor
 
 ### In-process worker on a trusted host
 
-When every bound handler is trusted to share the supervisor's process, one host can run both roles. Bind the handlers with `AddBifrostDurableWorker`, call `AddBifrostInProcessWorker`, register the worker role, and then call `UseBifrostWorkflowSupervisor`. The supervisor then accepts the worker role. `InProcessWorkerLauncher` replaces the default launcher and artifact verifier:
+When every bound handler is trusted to share the supervisor's process, one host can run both roles. Bind the handlers with `AddBifrostDurableWorker`, call `AddBifrostInProcessWorker`, register the worker role, and then call `AddBifrostWorkflowSupervisor` (or `UseBifrostWorkflowSupervisor` on `WolverineOptions`):
 
 <!-- snippet: durable-in-process-worker -->
 ```csharp
+var schemas = new DurableWorkflowSchemas { Documents = "documents", Messages = "messages", Queues = "queues" };
 builder.Services.AddBifrostDurableWorker(Documents.CompiledService.Worker, activation, activation.Workers, json)
     .For(Documents.Jobs.RenderV1).Use<PdfRenderer>();
 builder.Services.AddBifrostInProcessWorker();
-builder.UseWolverine(options =>
-{
-    var schemas = new DurableWorkflowSchemas { Documents = "documents", Messages = "messages", Queues = "queues" };
-    options.UseBifrostDurableWorkflow(connectionString, schemas, coordinator, dispatcher, worker);
-    options.UseBifrostWorkflowSupervisor();
-});
+builder.Services.AddBifrostDurableWorkflow(connectionString, schemas, coordinator, dispatcher, worker);
+builder.Services.AddBifrostWorkflowSupervisor();
 ```
 
 - Each launch runs under its own cancellation. It ends at the request's execution deadline, when the supervisor stops the launch, or at host shutdown.
 - The supervisor still reserves CPU slots, provider permits, spend and any dependency quota of the route for every launch.
-- Running launches are held in memory. Each completed output is written to the workflow document store (`InProcessLaunchOutputDocument`) before the supervisor sees it, and kept until a day after the launch's execution deadline. After a restart, a completed launch still reads as succeeded and its output is collected without running the handler again. A launch that was still running reads as missing, and the supervisor starts it again under the same effect ID, so handlers must still be idempotent on `JobAttemptContext.EffectId`. Run `MigrateBifrostWorkflowStorageAsync` after upgrading to create the new document table.
+- Running launches are held in memory. Each completed output is written to `bifrost_allocation.in_process_launch_output` before the supervisor sees it, and kept until a day after the launch's execution deadline. After a restart, a completed launch still reads as succeeded and its output is collected without running the handler again. A launch that was still running reads as missing, and the supervisor starts it again under the same effect ID, so handlers must still be idempotent on `JobAttemptContext.EffectId`. Run `MigrateBifrostWorkflowStorageAsync` after upgrading to apply the latest schema migrations.
 - Register an `IWorkerEffectReconciler` and an `IDurableResultReader`, as for any supervised host.
 - Jobs routed with `AddBifrostIsolatedWorkerLauncher` keep their own launcher. The supervisor checks each result with the launcher that ran it when that launcher implements `IWorkerArtifactVerifier`, and with the host's verifier otherwise. To verify routed results that way, register your own `IWorkerArtifactVerifier`, before or after `AddBifrostInProcessWorker`. The in-process launcher still verifies its own launches.
 

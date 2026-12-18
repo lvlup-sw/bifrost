@@ -13,7 +13,7 @@ internal static class Program
     private static readonly Dictionary<string, string[]> PilotReferences = new(StringComparer.Ordinal)
     {
         ["OrderExport"] = ["LevelUp.Bifrost", "LevelUp.Bifrost.Durable"],
-        ["Bifrost.PrAssurance"] = ["LevelUp.Bifrost", "LevelUp.Bifrost.Durable", "LevelUp.Bifrost.Knowledge"],
+        ["Bifrost.PrAssurance"] = ["LevelUp.Bifrost", "LevelUp.Bifrost.Durable", "LevelUp.Bifrost.Durable.Wolverine", "LevelUp.Bifrost.Knowledge"],
     };
     private static readonly string[] Forbidden =
     [
@@ -289,6 +289,8 @@ internal static class Program
             var frameworks = doc.RootElement.GetProperty("targets").EnumerateObject().SelectMany(t => t.Value.EnumerateObject())
                 .Where(t => t.Value.TryGetProperty("frameworkReferences", out _)).SelectMany(t => t.Value.GetProperty("frameworkReferences").EnumerateArray());
             Require(!closure.Contains("LevelUp.Bifrost.AspNetCore") && frameworks.All(f => f.GetString() != "Microsoft.AspNetCore.App"), "Worker-only package depends on ASP.NET Core.");
+            Require(!closure.Any(p => p.StartsWith("Marten", StringComparison.OrdinalIgnoreCase) || p.StartsWith("Wolverine", StringComparison.OrdinalIgnoreCase)),
+                "Bifrost.Durable unexpectedly depends on Marten or Wolverine.");
         }
         else if (role is "Bifrost.Knowledge" or "Bifrost.Mcp")
         {

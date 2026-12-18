@@ -7,11 +7,10 @@ using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 
-using JasperFx.Events;
-using Marten;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Npgsql;
 
 namespace Bifrost.Durable.Tests;
 
@@ -33,12 +32,19 @@ public sealed partial class WorkflowCoordinatorTests
             services.AddDurableWorkflowStarts(JsonSerializerOptions.Web);
         });
         var store = await ModuleStoreAsync(fixture.Database, tenant);
-        using var documents = DocumentStore.For(database.ConnectionString);
         var stream = Guid.NewGuid();
-        await using (var initial = documents.LightweightSession())
+        await using (var create = fixture.Database.CreateCommand("""
+            CREATE TABLE application_stream (stream uuid NOT NULL, version bigint NOT NULL, revision integer NOT NULL,
+                PRIMARY KEY (stream, version))
+            """))
         {
-            initial.Events.StartStream(stream, new RevisionChanged(-1));
-            await initial.SaveChangesAsync();
+            await create.ExecuteNonQueryAsync();
+        }
+
+        await using (var initial = fixture.Database.CreateCommand("INSERT INTO application_stream VALUES ($1, 1, -1)"))
+        {
+            initial.Parameters.AddWithValue(stream);
+            await initial.ExecuteNonQueryAsync();
         }
 
         var builder = WebApplication.CreateBuilder();
@@ -61,9 +67,26 @@ public sealed partial class WorkflowCoordinatorTests
                     }
 
                     await ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
-                    if (!await session.TryAppendAsync(documents, stream, 1, new RevisionChanged(index)))
+                    if (!await session.TryAppendAsync(stream, 1, ReadVersionAsync, AppendAsync))
                     {
                         throw new VersionConflict();
+                    }
+
+                    async Task<long> ReadVersionAsync(NpgsqlTransaction transaction, CancellationToken token)
+                    {
+                        await using var read = new NpgsqlCommand(
+                            "SELECT coalesce(max(version), 0) FROM application_stream WHERE stream = $1", transaction.Connection, transaction);
+                        read.Parameters.AddWithValue(stream);
+                        return (long)(await read.ExecuteScalarAsync(token))!;
+                    }
+
+                    async Task AppendAsync(NpgsqlTransaction transaction, CancellationToken token)
+                    {
+                        await using var write = new NpgsqlCommand(
+                            "INSERT INTO application_stream VALUES ($1, 2, $2)", transaction.Connection, transaction);
+                        write.Parameters.AddWithValue(stream);
+                        write.Parameters.AddWithValue(index);
+                        await write.ExecuteNonQueryAsync(token);
                     }
 
                     await session.StageWorkflowAsync(async transaction =>
@@ -75,7 +98,7 @@ public sealed partial class WorkflowCoordinatorTests
                 });
                 return Results.Json(receipt);
             }
-            catch (Exception error) when (error is VersionConflict or EventStreamUnexpectedMaxEventIdException)
+            catch (Exception error) when (error is VersionConflict or PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
             {
                 return Results.Conflict();
             }
@@ -96,14 +119,14 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(single.FirstInvocation).IsEqualTo(receipt.FirstInvocation);
         var visit = await runs.Query<WorkflowVisitDocument>().SingleAsync();
         await Assert.That(visit.Visit.Intent.InvocationId).IsEqualTo(receipt.FirstInvocation!.Value);
-        await using var verify = documents.QuerySession();
-        var history = await verify.Events.FetchStreamAsync(stream);
-        await Assert.That(history.Count).IsEqualTo(2);
-        await Assert.That(((RevisionChanged)history[1].Data).Index).IsEqualTo(winner);
+        await using var verify = fixture.Database.CreateCommand(
+            "SELECT array_agg(revision ORDER BY version) FROM application_stream WHERE stream = $1");
+        verify.Parameters.AddWithValue(stream);
+        var history = (int[])(await verify.ExecuteScalarAsync())!;
+        await Assert.That(history.Length).IsEqualTo(2);
+        await Assert.That(history[1]).IsEqualTo(winner);
         await host.StopAsync();
     }
 
     private sealed class VersionConflict : Exception;
-
-    public sealed record RevisionChanged(int Index);
 }

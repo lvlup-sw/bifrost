@@ -12,7 +12,7 @@ Start with the [producer and calendar rollout](p0-workflow-rollout.md). Use the 
 
 ```sh
 bifrost-schema plan allocator
-bifrost-schema apply allocator 20261204000047_ContinuationTurns
+bifrost-schema apply allocator 20261204000049_ContinuationTurns
 bifrost-schema status allocator
 bifrost-schema plan effects
 bifrost-schema apply effects 20261216000010_ProviderBudgets
@@ -21,7 +21,7 @@ bifrost-schema status effects
 
 | Migration | Existing data and new responsibilities |
 | --- | --- |
-| Allocator 47 | Existing intents start as fresh work and continuation streaks start at zero. Leave `ContinuationBurst` at zero to retain default ordering. Values 1 through 1000 require capacity mode without virtual priority. |
+| Allocator 49 | Existing intents start as fresh work and continuation streaks start at zero. Leave `ContinuationBurst` at zero to retain default ordering. Values 1 through 1000 require capacity mode without virtual priority. |
 | Effects 8 | New command and result tables retain the winning key and SHA-256 digest. The workload role needs select, insert, update and delete on commands, plus select and insert on results. |
 | Effects 9 | Revision zero keeps the original caller-managed delay. New policies store absolute UTC bounds, attempt limits and the chosen retry instant. |
 | Effects 10 | Existing commands have no provider resources. Grant the trusted role select on `provider_authority` and select, insert and update on `provider_budget`. The partial GIN index covers sending and review rows. |

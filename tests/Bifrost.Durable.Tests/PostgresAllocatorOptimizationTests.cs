@@ -2308,8 +2308,8 @@ public sealed class PostgresAllocatorOptimizationTests
             {
                 if (!sql.Contains("p.virtual_policy", StringComparison.Ordinal))
                     return new RowSpec([OidInt8, OidUuid], [[EncodeInt8(1L), EncodeUuid(this.sample.InvocationId)]], "SELECT 1");
-                return new RowSpec([OidInt8, OidUuid, OidText, OidText],
-                    [[EncodeInt8(1L), EncodeUuid(this.sample.InvocationId), EncodeText(this.sample.Pool), null]], "SELECT 1");
+                return new RowSpec([OidInt8, OidUuid, OidText, OidText, OidBool],
+                    [[EncodeInt8(1L), EncodeUuid(this.sample.InvocationId), EncodeText(this.sample.Pool), null, EncodeBool(false)]], "SELECT 1");
             }
 
             if (sql.Contains("SELECT c.lease_expires_at, c.payload", StringComparison.Ordinal))

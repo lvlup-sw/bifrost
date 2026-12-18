@@ -21,7 +21,7 @@ public enum PoolWorkClass
 /// </remarks>
 /// <param name="VirtualTime">The admission time less the class credit, in microseconds.</param>
 /// <param name="AdmissionSequence">A unique, monotonically increasing sequence in the pool.</param>
-public readonly record struct DispatchRank(long VirtualTime, long AdmissionSequence) : IComparable<DispatchRank>
+public readonly record struct DispatchRank(long VirtualTime, long AdmissionSequence) : IComparable<DispatchRank>, Bifrost.Concurrency.ITrustedNonThrowingComparable
 {
     /// <summary>Creates the shared rank for an admission without changing its tie breaker.</summary>
     /// <param name="admittedAtMicroseconds">Original admission time on the pool's monotonic axis.</param>

@@ -107,7 +107,7 @@ public class BufferedSubQueueTests
     private static List<int> DrainAll(SubQueue<int, int> subQueue)
     {
         var drained = new List<int>();
-        lock (subQueue.SyncLock)
+        using (subQueue.EnterLockScope())
         {
             while (subQueue.PopHeldRoot(out _, out int priority) == SubQueuePopStatus.Success)
             {
@@ -116,6 +116,74 @@ public class BufferedSubQueueTests
         }
 
         return drained;
+    }
+
+    /// <summary>Exercise strict minima and interior insertions across different logical buffer limits.</summary>
+    [Test]
+    [Arguments(1)]
+    [Arguments(2)]
+    [Arguments(6)]
+    [Arguments(16)]
+    public async Task Drain_AfterMixedInsertions_PreservesOrderAndPayload(int bufferCapacity)
+    {
+        var random = new Random(7129);
+        for (int size = 1; size <= 96; size++)
+        {
+            var queue = NewSubQueue(bufferCapacity);
+            int[] priorities = Enumerable.Range(0, size).ToArray();
+            random.Shuffle(priorities);
+            foreach (int priority in priorities)
+            {
+                queue.TryLockedPush(~priority, priority);
+            }
+
+            var actual = new List<(int, int)>();
+            while (queue.TryLockedPop(out int element, out int poppedPriority) == SubQueuePopStatus.Success)
+            {
+                actual.Add((element, poppedPriority));
+            }
+
+            await Assert.That(actual.SequenceEqual(Enumerable.Range(0, size).Select(i => (~i, i)))).IsTrue();
+        }
+    }
+
+    /// <summary>Only a strict new minimum can append. A full buffer must still evict its maximum.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task NewMinimum_RespectsEqualPrioritiesAndFullBuffer(bool batch)
+    {
+        var queue = NewSubQueue(4);
+        queue.TryLockedPush(1, 20);
+        queue.TryLockedPush(2, 10);
+        (int Element, int Priority)[] entries = [(3, 10), (4, 5)];
+        if (batch)
+        {
+            await Assert.That(queue.TryLockedPushBatch(entries, out int pushed)).IsTrue();
+            await Assert.That(pushed).IsEqualTo(entries.Length);
+        }
+        else
+        {
+            foreach (var entry in entries)
+            {
+                queue.TryLockedPush(entry.Element, entry.Priority);
+            }
+        }
+
+        await Assert.That(queue.TryReadTop(out int top, out bool empty)).IsTrue();
+        await Assert.That(empty).IsFalse();
+        await Assert.That(top).IsEqualTo(5);
+
+        queue.TryLockedPush(5, int.MinValue);
+        await Assert.That(queue.TryReadTop(out int afterEviction, out _)).IsTrue();
+        await Assert.That(afterEviction).IsEqualTo(int.MinValue);
+        var elements = new List<int>();
+        while (queue.TryLockedPop(out int element, out _) == SubQueuePopStatus.Success)
+        {
+            elements.Add(element);
+        }
+
+        await Assert.That(elements.SequenceEqual(new[] { 5, 4, 2, 3, 1 })).IsTrue();
     }
 
     /// <summary>
@@ -285,12 +353,12 @@ public class BufferedSubQueueTests
             }
             else
             {
-                lock (buffered.SyncLock)
+                using (buffered.EnterLockScope())
                 {
                     buffered.PopHeldRoot(out _, out _);
                 }
 
-                lock (unbuffered.SyncLock)
+                using (unbuffered.EnterLockScope())
                 {
                     unbuffered.PopHeldRoot(out _, out _);
                 }
@@ -346,7 +414,7 @@ public class BufferedSubQueueTests
             }
             else
             {
-                lock (buffered.SyncLock)
+                using (buffered.EnterLockScope())
                 {
                     if (buffered.PopHeldRoot(out _, out _) == SubQueuePopStatus.Success)
                     {
@@ -398,7 +466,7 @@ public class BufferedSubQueueTests
         buffered.TryLockedPush(90, 90);
         await Assert.That(buffered.TryReadTop(out int top3, out _)).IsTrue();
         await Assert.That(top3).IsEqualTo(20).Because("a larger key does not change D.front(), so the publication stays 20");
-        lock (buffered.SyncLock)
+        using (buffered.EnterLockScope())
         {
             buffered.PopHeldRoot(out _, out _);
         }
@@ -442,7 +510,7 @@ public class BufferedSubQueueTests
             }
             else
             {
-                lock (buffered.SyncLock)
+                using (buffered.EnterLockScope())
                 {
                     if (buffered.PopHeldRoot(out _, out _) == SubQueuePopStatus.Success)
                     {
@@ -493,7 +561,7 @@ public class BufferedSubQueueTests
         const int n = 200;
         var weakRefs = new List<WeakReference>(n);
         PopulateReferenceSubQueue(sub, n, weakRefs);
-        lock (sub.SyncLock)
+        using (sub.EnterLockScope())
         {
             while (sub.PopHeldRoot(out _, out _) == SubQueuePopStatus.Success)
             {
@@ -581,12 +649,12 @@ public class BufferedSubQueueTests
 
             if (step % 3 == 0)
             {
-                lock (off.SyncLock)
+                using (off.EnterLockScope())
                 {
                     off.PopHeldRoot(out _, out _);
                 }
 
-                lock (baseline.SyncLock)
+                using (baseline.EnterLockScope())
                 {
                     baseline.PopHeldRoot(out _, out _);
                 }
@@ -693,7 +761,7 @@ public class BufferedSubQueueTests
         await Assert.That(sub.HeapSize).IsEqualTo(2).Because("the two flushed entries (10, 9) now live in the heap");
         long hitsBefore = sub.DebugBufferPopHitCountForTest;
         long refillsBefore = sub.DebugBufferRefillCountForTest;
-        lock (sub.SyncLock)
+        using (sub.EnterLockScope())
         {
             sub.PopHeldRoot(out _, out int first);
             sub.PopHeldRoot(out _, out int second);
@@ -704,7 +772,7 @@ public class BufferedSubQueueTests
         await Assert.That(sub.DebugBufferRefillCountForTest - refillsBefore).IsEqualTo(1L).Because(
             "emptying D while I/heap are populated triggers exactly one refill");
         var drained = new List<int> { 6, 7 };
-        lock (sub.SyncLock)
+        using (sub.EnterLockScope())
         {
             while (sub.PopHeldRoot(out _, out int p) == SubQueuePopStatus.Success)
             {
@@ -752,7 +820,7 @@ public class BufferedSubQueueTests
         await Assert.That(sub.HeapSize).IsEqualTo(0).Because("nothing has reached the heap yet");
 
         long refillsBefore = sub.DebugBufferRefillCountForTest;
-        lock (sub.SyncLock)
+        using (sub.EnterLockScope())
         {
             for (int i = 0; i < cap; i++)
             {
@@ -812,7 +880,7 @@ public class BufferedSubQueueTests
             }
             else
             {
-                lock (sub.SyncLock)
+                using (sub.EnterLockScope())
                 {
                     if (sub.PopHeldRoot(out _, out _) == SubQueuePopStatus.Success)
                     {
@@ -890,7 +958,7 @@ public class BufferedSubQueueTests
             "K >> C leaves the bulk of the population in the heap, so refills must walk it during the drain");
         var drained = new List<int>(n);
         long popHitsBefore = sub.DebugBufferPopHitCountForTest;
-        lock (sub.SyncLock)
+        using (sub.EnterLockScope())
         {
             while (sub.PopHeldRoot(out _, out int p) == SubQueuePopStatus.Success)
             {

@@ -4,7 +4,6 @@ using System.Text.Json;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services.Compilation;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -13,27 +12,27 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     // Keep the reader transaction open. Another replica must not request an exclusive lock.
+    // The pure-SQL store has no per-service cursor table to upgrade, so registration only writes activation records.
     [Test]
-    public async Task RegistrationUpgradesOldCursorsButSkipsDdlOnCurrentStores()
+    public async Task RegistrationSkipsDdlOnCurrentStores()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         var ct = timeout.Token;
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
         await using var host = await Fixture.StartAsync(connectionString: db.ConnectionString);
-        var schema = host.Documents.Options.DatabaseSchemaName;
-        await using var old = host.Database.CreateCommand($"ALTER TABLE {schema}.workflow_run_cursor DROP COLUMN step_deadline");
-        await old.ExecuteNonQueryAsync(ct);
-        await WorkflowActivationStore.PreseedCatalogAsync(host.Database, host.Documents, null, ct);
+        var catalog = host.Services.GetRequiredService<WorkflowActivationCatalog>();
+        await Assert.That(catalog.Activations).IsNotEmpty();
 
         await using var reader = await host.Database.OpenConnectionAsync(ct);
         await using var tx = await reader.BeginTransactionAsync(ct);
-        await using var read = new NpgsqlCommand($"SELECT step_deadline FROM {schema}.workflow_run_cursor LIMIT 1", reader, tx);
-        await read.ExecuteScalarAsync(ct);
+        await using var read = new NpgsqlCommand(
+            "SELECT record_id FROM bifrost_allocation.coordinator_record WHERE record_kind = 'activation' LIMIT 1", reader, tx);
+        await Assert.That(await read.ExecuteScalarAsync(ct)).IsNotNull();
         await using var replica = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.ConnectionString)
         {
             Options = "-c lock_timeout=1000",
         }.ConnectionString);
-        await WorkflowActivationStore.PreseedCatalogAsync(replica, host.Documents, null, ct);
+        await WorkflowActivationStore.PreseedCatalogAsync(replica, host.Documents, catalog, ct);
         await tx.RollbackAsync(ct);
     }
 

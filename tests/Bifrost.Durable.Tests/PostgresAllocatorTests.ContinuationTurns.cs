@@ -18,7 +18,7 @@ public sealed partial class PostgresAllocatorTests
         await connection.OpenAsync(ct);
         await using (var old = await connection.BeginTransactionAsync(ct))
         {
-            await SchemaMigrator.ApplyAsync("allocator", "20261204000046_LastClaim", old, ct);
+            await SchemaMigrator.ApplyAsync("allocator", "20261204000048_LastClaim", old, ct);
             await old.CommitAsync(ct);
         }
 

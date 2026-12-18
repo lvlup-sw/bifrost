@@ -1,6 +1,6 @@
 # Dedicated operator queues
 
-Reserve a separate physical PostgreSQL pool per tenant and environment. Quiesce submissions during first registration. Apply allocator migration `20261217000048_OperatorQueues` before starting any updated workers. Grant workers read and row-lock privileges on `bifrost_allocation.operator_queue`. Grant the operations host permission to register queues, update labels and pause state and create the audit tables in its existing document schema.
+Reserve a separate physical PostgreSQL pool per tenant and environment. Quiesce submissions during first registration. Apply allocator migration `20261217000050_OperatorQueues` before starting any updated workers. Grant workers read and row-lock privileges on `bifrost_allocation.operator_queue`. Grant the operations host permission to register queues, update labels and pause state and create the audit tables in its existing document schema.
 
 Register the same `OperatorQueuePolicy` with `OperationsStore.RegisterQueueAsync` on every operations replica. Use a permanent UUID. The initial label is used only at registration. Re-registering preserves the last label, pause and revision. Enable operations explicitly on the Inspector and require authenticated production access. Grant exactly one tenant and subject, `bifrost.operations=read`, `bifrost.environment=<uuid>` and one `bifrost.queue` claim per permitted action. Use Status for visibility. Pause, Resume, Rename, Clear, Retry, Remove and Purge are separate grants. Keep credentialed cross-origin requests disabled.
 

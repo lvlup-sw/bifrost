@@ -73,8 +73,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using var scope = fixture.OpenEffectScope();
         var launcher = scope.ServiceProvider.GetRequiredService<InProcessWorkerLauncher>();
-        await using var session = fixture.Documents.QuerySession();
-        var handed = new IsolatedWorkerLaunch((await session.LoadAsync<WorkflowSupervisorLaunch>(launch, ct))!.Request);
+        var handed = new IsolatedWorkerLaunch((await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launch, ct))!.Request);
         var retire = new IsolatedWorkerStop { Scope = new(claim.Address.Tenant, claim.Address.Scope) };
         await Assert.That((await launcher.LookupAsync(handed, ct)).State).IsEqualTo(IsolatedWorkerState.Running);
         var stopped = await launcher.StopAsync(handed, retire, ct);
@@ -105,8 +104,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
         }
 
-        await using var session = fixture.Documents.QuerySession();
-        var launch = (await session.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct))!;
+        var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId, ct))!;
         using var restarted = new InProcessWorkerLauncher(fixture.Services.GetRequiredService<DurableWorkerHandlers>(),
             fixture.Services.GetRequiredService<IServiceScopeFactory>(), fixture.Documents);
 
@@ -156,9 +154,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(stored.GetProperty("Deferred").GetBoolean()).IsTrue();
         await Assert.That(stored.GetProperty("WaitReason").GetString()).IsEqualTo("classifier throttled");
         await Assert.That((await supervisor.ReadProviderOccupancyAsync(claim.Address.Tenant)).Total).IsEqualTo(0);
-        await using (var session = fixture.Documents.QuerySession())
         {
-            var budget = (await session.LoadAsync<WorkflowSupervisorBudget>(limits.Budget, ct))!;
+            var budget = (await SqlSupervisorAndBatchStore.LoadBudgetAsync(fixture.Documents, limits.Budget, ct))!;
             await Assert.That((budget.Cpu, budget.Providers, budget.Spend)).IsEqualTo((0, 0, 0L));
         }
 
@@ -252,11 +249,8 @@ public sealed partial class WorkflowCoordinatorTests
         public void Dispose() { }
     }
 
-    private static async Task<InProcessLaunchOutputDocument?> FindOutputAsync(Fixture fixture, Guid launchId, CancellationToken ct)
-    {
-        await using var session = fixture.Documents.QuerySession();
-        return await session.LoadAsync<InProcessLaunchOutputDocument>(launchId, ct);
-    }
+    private static Task<InProcessLaunchOutputDocument?> FindOutputAsync(Fixture fixture, Guid launchId, CancellationToken ct) =>
+        SqlSupervisorAndBatchStore.LoadLaunchOutputAsync(fixture.Documents, launchId, ct);
 
     [Test]
     public async Task InProcessWorkerReplacesOnlyAnUnregisteredDefaultLauncher()

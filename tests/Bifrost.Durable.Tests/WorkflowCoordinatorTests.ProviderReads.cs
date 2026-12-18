@@ -3,7 +3,6 @@ using Bifrost.Client;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Server;
-using Marten;
 
 namespace Bifrost.Durable.Tests;
 
@@ -112,9 +111,9 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(state.Active).IsEqualTo(3);
         await Assert.That(state.Targets!.Sum(x => x.Count)).IsEqualTo(3);
         await Assert.That(state.Targets!.Where(x => x.Count == 1).Select(x => x.Target).ToArray()).IsEquivalentTo(destinations.ToArray());
-        await using var documents = fixture.Documents.QuerySession();
-        var bucket = await documents.LoadAsync<WorkflowDependencyBucket>("provider");
+        var bucket = await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(fixture.Documents, "provider");
         await Assert.That(bucket!.Tokens).IsLessThan(1m);
-        await Assert.That(await documents.Query<WorkflowOperation>().CountAsync(x => x.Holding)).IsEqualTo(3);
+        var held = await SqlSupervisorAndBatchStore.ListOperationsAsync(fixture.Documents);
+        await Assert.That(held.Count(x => x.Holding)).IsEqualTo(3);
     }
 }

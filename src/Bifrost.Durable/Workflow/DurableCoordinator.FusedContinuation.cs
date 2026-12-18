@@ -299,43 +299,10 @@ public sealed partial class DurableCoordinator
     private static WorkflowRunDocument? TryPeekStagedRunDocument(
         WorkflowTransactionContext context,
         Guid runId,
-        long expectedRevision)
-    {
-        var cursors = context.TakeStagedRunCursors();
-        if (cursors is not null)
-        {
-            WorkflowRunDocument? found = null;
-            foreach (var (id, doc) in cursors)
-            {
-                context.StageRunCursorUpdate(doc);
-                if (id == runId && doc.Revision == expectedRevision)
-                {
-                    found = doc;
-                }
-            }
-
-            if (found is not null)
-            {
-                return found;
-            }
-        }
-
-        if (context.Documents.PendingChanges is { } pendingChanges)
-        {
-            WorkflowRunDocument? updated = null;
-            foreach (var doc in pendingChanges.UpdatesFor<WorkflowRunDocument>())
-            {
-                if (doc.Id == runId && doc.Revision == expectedRevision)
-                {
-                    updated = doc;
-                }
-            }
-
-            return updated;
-        }
-
-        return null;
-    }
+        long expectedRevision) =>
+        context.Documents.TryPeekStaged<WorkflowRunDocument>(runId) is { } staged && staged.Revision == expectedRevision
+            ? staged
+            : null;
 
     private static void FlushDeferredVisitsToSession(
         WorkflowTransactionContext context,

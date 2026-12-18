@@ -16,7 +16,6 @@ using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Workflow;
 using Bifrost.Server;
 using Bifrost.Services;
-using SessionOptions = Marten.Services.SessionOptions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging;
@@ -251,7 +250,7 @@ public sealed partial class WorkflowCoordinatorTests
         var list = new List<WorkflowRunDocument>();
         await using var connection = await database.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
-        await using var session = fixture.Documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
+        await using var session = fixture.Documents.LightweightSession(transaction);
         string[] names = ["import", "poll", "heartbeat"];
         for (int i = 0; i < count; i++)
         {
