@@ -9,6 +9,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -653,6 +654,8 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         string? tenant = null,
         string? scope = null,
         bool activeOnly = false,
+        VersionedKey? workflow = null,
+        int? limit = null,
         CancellationToken cancellationToken = default) =>
         this.WithConnectionAsync<IReadOnlyList<WorkflowRunDocument>>(
             async (conn, tx, ct) =>
@@ -666,7 +669,13 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
                       AND ($2::text IS NULL OR tenant = $2)
                       AND ($3::text IS NULL OR scope = $3)
                       AND (NOT $4::boolean OR payload->>'TerminalOutcome' IS NULL)
-                    ORDER BY updated_at DESC, record_id ASC
+                      AND ($5::text IS NULL OR (payload #>> '{Run,Workflow,Name}' = $5
+                           AND payload #>> '{Run,Workflow,Version}' = $6))
+                    ORDER BY (payload->>'TerminalOutcome' IS NOT NULL),
+                             CASE WHEN payload->>'TerminalOutcome' IS NULL THEN updated_at
+                                  ELSE (payload #>> '{Inputs,CapturedAt}')::timestamptz END DESC,
+                             record_id
+                    LIMIT $7
                     """,
                     conn,
                     tx);
@@ -674,6 +683,9 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
                 cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)tenant ?? DBNull.Value });
                 cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)scope ?? DBNull.Value });
                 cmd.Parameters.AddWithValue(activeOnly);
+                cmd.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)workflow?.Name ?? DBNull.Value);
+                cmd.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)workflow?.Version.ToString(CultureInfo.InvariantCulture) ?? DBNull.Value);
+                cmd.Parameters.AddWithValue(NpgsqlDbType.Integer, (object?)limit ?? DBNull.Value);
 
                 var list = new List<WorkflowRunDocument>();
                 await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -687,8 +699,9 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
             cancellationToken);
 
     internal Task<IReadOnlyList<WorkflowApprovalDocument>> QueryApprovalsAsync(
-        string? tenant = null,
-        string? scope = null,
+        string? tenant,
+        bool includeResolved,
+        int limit,
         CancellationToken cancellationToken = default) =>
         this.WithConnectionAsync<IReadOnlyList<WorkflowApprovalDocument>>(
             async (conn, tx, ct) =>
@@ -700,14 +713,16 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
                     WHERE service_schema = $1
                       AND record_kind = 'approval'
                       AND ($2::text IS NULL OR tenant = $2)
-                      AND ($3::text IS NULL OR scope = $3)
-                    ORDER BY updated_at DESC, record_id ASC
+                      AND ($3 OR payload->>'Outcome' IS NULL)
+                    ORDER BY (payload->>'OpenedAt')::timestamptz DESC, record_id
+                    LIMIT $4
                     """,
                     conn,
                     tx);
                 cmd.Parameters.AddWithValue(this.DocumentStore.SchemaName);
                 cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)tenant ?? DBNull.Value });
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)scope ?? DBNull.Value });
+                cmd.Parameters.AddWithValue(includeResolved);
+                cmd.Parameters.AddWithValue(limit);
 
                 var list = new List<WorkflowApprovalDocument>();
                 await using var reader = await cmd.ExecuteReaderAsync(ct);
