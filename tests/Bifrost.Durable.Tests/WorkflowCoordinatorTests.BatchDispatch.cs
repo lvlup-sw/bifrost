@@ -189,6 +189,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))!.WakeAt).IsNotEqualTo(intent.AdmissionDeadline);
     }
 
+    /// <remarks>Idle sweeps skip locked rows, so polling continues until the turn is released.</remarks>
     [Test]
     public async Task AKeyTurnStaysResidentWhileActiveAndSweepsWhenIdleBeforeReSeeding()
     {
@@ -221,8 +222,15 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
-        var emptyAfterDrain = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default);
-        await Assert.That(emptyAfterDrain?.Count).IsEqualTo(0);
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
+        while (true)
+        {
+            var emptyAfterDrain = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, timeout.Token);
+            await Assert.That(emptyAfterDrain?.Count).IsEqualTo(0);
+            if (await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool) is 0L) break;
+            await Task.Delay(50, timeout.Token);
+        }
+
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(0L);
 
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), inputs);

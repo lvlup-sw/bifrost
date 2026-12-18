@@ -6,6 +6,7 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    /// <remarks>The test delivers the stale and rearmed wakes itself after both hosts restart.</remarks>
     [Test]
     public async Task ChildWaitSurvivesRestart()
     {
@@ -55,7 +56,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(runner.StartCount).IsEqualTo(1);
 
         Task<Fixture> HostAsync() => Fixture.StartAsync(service: compiled, providerSchema: schema,
-            supervisedRunner: runner, supervisedLimits: limits, productionFastPath: true, useWorkflowKernel: true);
+            supervisedRunner: runner, supervisedLimits: limits, productionFastPath: true, useWorkflowKernel: true,
+            configureHost: options =>
+            {
+                options.DisableAllExternalListeners = true;
+                options.Durability.ScheduledJobPollingTime = TimeSpan.FromHours(1);
+            });
     }
 
     [Test]
