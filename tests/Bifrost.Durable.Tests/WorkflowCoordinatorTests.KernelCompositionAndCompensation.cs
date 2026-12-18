@@ -145,6 +145,7 @@ public sealed partial class WorkflowCoordinatorTests
         var service = CompileThreeStepWorkflow();
         var effectPlan = new ToggleEffectFreePlan { AllowEffectFree = false };
         var seenEffects = new ConcurrentQueue<Guid>();
+        var seenWork = new ConcurrentQueue<Guid>();
         int step2Calls = 0;
 
         await using var source = NpgsqlDataSource.Create(baseConn);
@@ -163,6 +164,7 @@ public sealed partial class WorkflowCoordinatorTests
                     {
                         int n = Interlocked.Increment(ref step2Calls);
                         seenEffects.Enqueue(attemptCtx.EffectId);
+                        seenWork.Enqueue(attemptCtx.WorkId);
                         if (n == 1)
                         {
                             throw new InvalidOperationException("transient-unproven-failure");
@@ -214,6 +216,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             var effectsArray = seenEffects.ToArray();
             await Assert.That(effectsArray.Length).IsEqualTo(2);
+            await Assert.That(seenWork.Last()).IsEqualTo(issued.Receipt.Allocation.WorkId);
             await Assert.That(effectsArray[1]).IsEqualTo(effectsArray[0]);
 
             int martenDocs = await CountAllMartenDocsInSchemaAsync(source, prefix + "doc", ct);
@@ -446,8 +449,11 @@ public sealed partial class WorkflowCoordinatorTests
         var releaseAllArms = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int postJoinCalls = 0;
 
-        Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> armWorker = async (_, input, _, token) =>
+        var owners = new ConcurrentDictionary<Guid, string>();
+
+        Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> ArmWorker(string owner) => async (_, input, context, token) =>
         {
+            owners[context.InvocationId] = owner;
             if (Interlocked.Increment(ref armsEntered) == 4)
             {
                 allArmsReady.TrySetResult(true);
@@ -471,8 +477,8 @@ public sealed partial class WorkflowCoordinatorTests
             poolName,
             useWorkflowKernel,
             InvokeFourArmForkBindings,
-            [("arm-job", armWorker), ("post-join-job", postJoinWorker)],
-            maxInFlight: 8);
+            [("arm-job", ArmWorker("A")), ("post-join-job", postJoinWorker)],
+            maxInFlight: 8, hostLimit: twoHosts ? 2 : 8);
         using var hostB = twoHosts
             ? BuildKernelCompositionHost(
                 source,
@@ -482,8 +488,8 @@ public sealed partial class WorkflowCoordinatorTests
                 poolName,
                 useWorkflowKernel,
                 InvokeFourArmForkBindings,
-                [("arm-job", armWorker), ("post-join-job", postJoinWorker)],
-                maxInFlight: 8)
+                [("arm-job", ArmWorker("B")), ("post-join-job", postJoinWorker)],
+                maxInFlight: 8, hostLimit: twoHosts ? 2 : 8)
             : null;
         try
         {
@@ -501,6 +507,8 @@ public sealed partial class WorkflowCoordinatorTests
             var started = (WorkflowStartResult<int>.Accepted)await runs.StartAsync(handle, 0, "fork-deliv-1", ct);
             await allArmsReady.Task.WaitAsync(ct);
             releaseAllArms.TrySetResult(true);
+            await Assert.That(owners.Count).IsEqualTo(4);
+            await Assert.That(owners.Values.Distinct().Count()).IsEqualTo(twoHosts ? 2 : 1);
 
             var completion = await started.Run.WaitForCompletionAsync(ct);
             var snapshot = await started.Run.GetSnapshotAsync(ct);
@@ -814,7 +822,8 @@ public sealed partial class WorkflowCoordinatorTests
         TimeSpan? kernelLeaseDuration = null,
         IWorkerEffectPlan? effectPlan = null,
         bool enableEffectFreeReruns = false,
-        bool proveAllCompensableVisits = false)
+        bool proveAllCompensableVisits = false,
+        int? hostLimit = null)
     {
         var serializers = JsonSerializerOptions.Web;
         var schemas = new DurableWorkflowSchemas
@@ -892,7 +901,7 @@ public sealed partial class WorkflowCoordinatorTests
                         deployment,
                         routes,
                         supLimits,
-                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = maxInFlight, ScanBatch = 16 },
+                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = hostLimit ?? maxInFlight, ScanBatch = 16 },
                         configure: workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel);
 
                 foreach (var (jobName, handler) in jobHandlers)

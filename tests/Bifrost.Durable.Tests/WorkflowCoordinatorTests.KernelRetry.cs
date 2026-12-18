@@ -107,7 +107,7 @@ internal sealed class FluentRetryWorkflow : Workflow<KernelRetryOrder>
                         Finish("recovered-end"),
                     ]),
             ],
-            otherwise: [Finish("terminal-fail")]),
+            otherwise: [Step("record-failure", static s => s with { Status = "failure-recorded" }), Finish("terminal-fail")]),
     ];
 }
 
@@ -147,6 +147,7 @@ internal sealed class ImperativeRetryWorkflow : IWorkflow<KernelRetryOrder>
                 }
                 else
                 {
+                    state = workflow.Step("record-failure", state with { Status = "failure-recorded" });
                     return workflow.Finish("terminal-fail", state);
                 }
         }
@@ -284,7 +285,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(kernelResult.Revision).IsEqualTo(2L);
             await Assert.That(kernelResult.DispatchedNodes.SequenceEqual(["primary"])).IsTrue();
             await Assert.That(kernelResult.FallbackAttempts).IsEqualTo(0);
-            await Assert.That(kernelResult.Snapshot.State.Status).IsEqualTo("primary-failed");
+            await Assert.That(kernelResult.Snapshot.State.Status).IsEqualTo("failure-recorded");
         }
     }
 
@@ -383,7 +384,7 @@ public sealed partial class WorkflowCoordinatorTests
         var effectIds = new ConcurrentDictionary<(string Scope, int Input), Guid>();
         Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> retryHandler = (_, input, ctx, _) =>
         {
-            string keyScope = ctx.EffectId.ToString("N");
+            string keyScope = ctx.InvocationId.ToString("N");
             int attempt = attemptCounts.AddOrUpdate((keyScope, input), 1, static (_, c) => c + 1);
             Guid recorded = effectIds.GetOrAdd((keyScope, input), ctx.EffectId);
             if (recorded != ctx.EffectId)
@@ -546,6 +547,12 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     await Task.Delay(15, ct);
                 }
+            }
+
+            await Assert.That(attemptCounts.Count).IsEqualTo(6);
+            foreach (var visit in attemptCounts)
+            {
+                await Assert.That(visit.Value).IsEqualTo(visit.Key.Input < 50 ? 3 : 2);
             }
 
             var txFinalState = settledTxDoc.State.Deserialize<KernelRetryOrder>(JsonSerializerOptions.Web)!;
@@ -953,6 +960,13 @@ public sealed partial class WorkflowCoordinatorTests
                 var attemptHistoryV2 = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistoryV2>();
                 var v1Page = (await attemptHistoryV1.FindAttemptHistoryAsync(principal, jobKey, settledWorkId, 0, 20, ct))!;
                 var v2Page = (await attemptHistoryV2.FindAttemptHistoryV2Async(principal, jobKey, settledWorkId, 0, 20, ct))!;
+                if (transientFailures > 0)
+                {
+                    await Assert.That(settledWorkId).IsNotEqualTo(workIds[0]);
+                    var prior = await attemptHistoryV2.FindAttemptHistoryV2Async(principal, jobKey, workIds[0], 0, 20, ct);
+                    await Assert.That(prior?.Entries.Count()).IsEqualTo(transientFailures + 2);
+                }
+
                 kernelSecondaryV1 = v1Page.Entries.Count();
                 kernelSecondaryV2 = v2Page.Entries.Count();
             }
@@ -1465,7 +1479,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         var ct = timeout.Token;
-        string outputPath = Environment.GetEnvironmentVariable("BIFROST_KERNEL_RETRY_BENCH_JSON")!;
+        string outputPath = Path.GetFullPath(Environment.GetEnvironmentVariable("BIFROST_KERNEL_RETRY_BENCH_JSON")!);
         string adminConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
 
         const int runsPerCell = 512;
@@ -1605,9 +1619,8 @@ public sealed partial class WorkflowCoordinatorTests
             await host.StartAsync(ct);
 
             var deadline = DateTimeOffset.UtcNow.AddMinutes(15);
-            int completedSecondarySteps = 0;
 
-            await DriveClosedLoopBatchAsync(host, source, prefix, schemas.Documents, useWorkflowKernel, handle, warmupRuns, warmupRuns, producerCount, slotCount, deadline, "warmup", () => Volatile.Read(ref completedSecondarySteps), ct);
+            await DriveClosedLoopBatchAsync(host, handle, warmupRuns, producerCount, slotCount, deadline, "warmup", ct);
 
             Interlocked.Exchange(ref dispatchCounter, 0);
             failedOnceEffects.Clear();
@@ -1632,7 +1645,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             long startTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
-            await DriveClosedLoopBatchAsync(host, source, prefix, schemas.Documents, useWorkflowKernel, handle, measuredRuns, warmupRuns + measuredRuns, producerCount, slotCount, deadline, "measure", () => Volatile.Read(ref completedSecondarySteps), ct);
+            await DriveClosedLoopBatchAsync(host, handle, measuredRuns, producerCount, slotCount, deadline, "measure", ct);
             double elapsedSeconds = System.Diagnostics.Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds;
 
             long walBytes;
@@ -1730,95 +1743,46 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task DriveClosedLoopBatchAsync(
         IHost host,
-        NpgsqlDataSource source,
-        string pool,
-        string docSchema,
-        bool useWorkflowKernel,
         WorkflowHandle<KernelRetryOrder> handle,
         int runCount,
-        int expectedTotalSettled,
         int producerCount,
         int slotCount,
         DateTimeOffset deadline,
         string tag,
-        Func<int> readSecondaryDone,
         CancellationToken ct)
     {
-        _ = readSecondaryDone;
-        int nextIndex = 0;
-        using var inFlight = new SemaphoreSlim(slotCount, slotCount);
-        var tasks = new Task[producerCount];
-        for (int p = 0; p < producerCount; p++)
+        using var producers = new SemaphoreSlim(producerCount, producerCount);
+        int nextIndex = -1;
+        await Task.WhenAll(Enumerable.Range(0, Math.Min(slotCount, runCount)).Select(async _ =>
         {
-            tasks[p] = Task.Run(
-                async () =>
+            await using var scope = host.Services.CreateAsyncScope();
+            var client = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+            while (true)
+            {
+                int index = Interlocked.Increment(ref nextIndex);
+                if (index >= runCount)
                 {
-                    await using var scope = host.Services.CreateAsyncScope();
-                    var client = scope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
-                    while (true)
-                    {
-                        int idx = Interlocked.Increment(ref nextIndex) - 1;
-                        if (idx >= runCount)
-                        {
-                            break;
-                        }
+                    break;
+                }
 
-                        await inFlight.WaitAsync(ct);
-                        try
-                        {
-                            var res = await client.StartWorkflowAsync(
-                                handle,
-                                new KernelRetryOrder(50, deadline),
-                                $"{tag}-{idx}",
-                                ct);
-                            if (res is not WorkflowStartResult.Accepted)
-                            {
-                                throw new InvalidOperationException($"Unexpected start result: {res}");
-                            }
-                        }
-                        finally
-                        {
-                            inFlight.Release();
-                        }
-                    }
-                },
-                ct);
-        }
+                WorkflowStartResult<KernelRetryOrder> start;
+                await producers.WaitAsync(ct);
+                try
+                {
+                    start = await client.StartAsync(handle, new KernelRetryOrder(50, deadline), $"{tag}-{index}", ct);
+                }
+                finally
+                {
+                    producers.Release();
+                }
 
-        await Task.WhenAll(tasks);
-
-        await using var probeConn = await source.OpenConnectionAsync(ct);
-        string probeSql = useWorkflowKernel
-            ? """
-              /* bench_settled_probe */
-              SELECT (COALESCE((SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1), 0)
-                    + (SELECT count(*)::integer FROM bifrost_server.workflow_queue WHERE pool = $1)) = 0
-                 AND (SELECT count(*)::integer FROM bifrost_server.workflow_run WHERE service_schema = $2 AND status = 'Succeeded') = $3
-              """
-            : $"""
-               /* bench_settled_probe */
-               SELECT (COALESCE((SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1), 0)
-                     + (SELECT count(*)::integer FROM bifrost_allocation.open_work WHERE pool = $1)) = 0
-                  AND (SELECT count(*)::integer FROM {docSchema}.mt_doc_workflowrundocument) = $2
-               """;
-        while (true)
-        {
-            ct.ThrowIfCancellationRequested();
-            await using var cmd = new NpgsqlCommand(probeSql, probeConn);
-            cmd.Parameters.AddWithValue(pool);
-            if (useWorkflowKernel)
-            {
-                cmd.Parameters.AddWithValue(docSchema);
+                if (start is not WorkflowStartResult<KernelRetryOrder>.Accepted accepted ||
+                    await accepted.Run.WaitForCompletionAsync(ct) is not WorkflowCompletion<KernelRetryOrder>.Succeeded)
+                {
+                    throw new InvalidOperationException($"Benchmark run {tag}-{index} did not succeed.");
+                }
             }
-
-            cmd.Parameters.AddWithValue(expectedTotalSettled);
-            if (await cmd.ExecuteScalarAsync(ct) is true)
-            {
-                break;
-            }
-
-            await Task.Delay(5, ct);
-        }
+        }));
     }
 
     internal sealed record KernelRetryBenchCellResult(

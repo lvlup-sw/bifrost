@@ -22,7 +22,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using Wolverine;
 
-#pragma warning disable BF113
+#pragma warning disable BF113 // These fixtures deliberately leave review-required dispatches suspended without a reducer.
 
 namespace Bifrost.Durable.Tests;
 
@@ -569,7 +569,15 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(kernelObs.Snapshot).IsEqualTo(martenObs.Snapshot);
         await Assert.That(kernelObs.Revision).IsEqualTo(martenObs.Revision);
         await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(martenObs.TerminalOutcome ?? EdgeKind.Success);
-        await Assert.That(kernelObs.ResolvedApprovalStatus).IsEqualTo(martenObs.ResolvedApprovalStatus);
+        string expectedStatus = mode switch { "approve" => "Approved", "reject" => "Rejected", _ => "TimedOut" };
+        foreach (var observed in new[] { kernelObs, martenObs })
+        {
+            await Assert.That(observed.ResolvedApprovalStatus).IsEqualTo(expectedStatus);
+            await Assert.That(observed.Snapshot.State.OrderScore).IsEqualTo(mode == "approve" ? 1L : 0L);
+            await Assert.That(observed.Snapshot.State.Value).IsEqualTo(mode == "approve" ? 315 : 15);
+            await Assert.That(observed.Snapshot.State.Status).IsEqualTo(mode == "approve" ? "settled" : "awaiting-approval");
+        }
+
         await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
     }

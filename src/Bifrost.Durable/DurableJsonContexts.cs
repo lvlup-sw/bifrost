@@ -157,4 +157,5 @@ internal sealed record EmbeddedKernelRunOrigin(
     [property: JsonPropertyName("i"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FirstInvocationId = null,
     [property: JsonPropertyName("u"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FirstCursorId = null,
     [property: JsonPropertyName("k"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FirstOperationKey = null,
-    [property: JsonPropertyName("d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? DeliveryId = null);
+    [property: JsonPropertyName("d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? DeliveryId = null,
+    [property: JsonPropertyName("initial"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? SubmittedState = null);

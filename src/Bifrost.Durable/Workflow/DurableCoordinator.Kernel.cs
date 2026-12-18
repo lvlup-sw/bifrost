@@ -147,7 +147,8 @@ public sealed partial class DurableCoordinator
             firstIntent?.InvocationId,
             firstCursorId,
             firstIntent?.OperationKey,
-            DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey));
+            DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey),
+            SubmittedState: state);
         string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
 
         var transition = new EmbeddedKernelTransition(
@@ -373,7 +374,8 @@ public sealed partial class DurableCoordinator
             Service: currentActivation.Manifest.Service,
             firstIntent?.InvocationId,
             firstCursorId,
-            firstIntent?.OperationKey);
+            firstIntent?.OperationKey,
+            SubmittedState: initialState);
         string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
 
         var transition = new EmbeddedKernelTransition(
@@ -675,19 +677,25 @@ public sealed partial class DurableCoordinator
 
             if (firstIntent is not null)
             {
+                await using (var poolLock = new NpgsqlCommand(
+                    "SELECT 1 FROM bifrost_allocation.pool WHERE pool = $1 FOR NO KEY UPDATE",
+                    conn,
+                    transaction))
+                {
+                    poolLock.Parameters.AddWithValue(startPoolName);
+                    await poolLock.ExecuteNonQueryAsync(cancellationToken);
+                }
+
                 await using var capCmd = new NpgsqlCommand(
                     """
-                    SELECT (
-                        SELECT count(*)::int
-                        FROM bifrost_server.workflow_queue AS wq
-                        WHERE wq.pool = $1 AND wq.queue_kind IN (0, 1, 3)
-                    ) < $3
-                    AND (
-                        SELECT count(*)::int
-                        FROM bifrost_server.workflow_queue AS wq
-                        WHERE wq.pool = $1 AND wq.tenant = $2 AND wq.queue_kind IN (0, 1, 3)
-                    ) < $4
-                    FROM (SELECT pg_advisory_xact_lock(hashtextextended('bifrost.kernel.pending.' || $1, 0))) AS _lock
+                    SELECT ($3::integer <= 0 OR count(*) < $3)
+                       AND ($4::integer <= 0 OR count(*) FILTER (WHERE tenant = $2) < $4)
+                    FROM (
+                        SELECT tenant FROM bifrost_allocation.workflow_pending WHERE pool = $1
+                        UNION ALL
+                        SELECT tenant FROM bifrost_server.workflow_queue
+                        WHERE pool = $1 AND queue_kind = 0 AND not_before IS NULL
+                    ) AS pending
                     """,
                     conn,
                     transaction);
@@ -713,7 +721,8 @@ public sealed partial class DurableCoordinator
                 firstIntent?.InvocationId,
                 firstCursorId,
                 firstIntent?.OperationKey,
-                deliveryId);
+                deliveryId,
+                SubmittedState: state);
             string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
 
             var transition = new EmbeddedKernelTransition(

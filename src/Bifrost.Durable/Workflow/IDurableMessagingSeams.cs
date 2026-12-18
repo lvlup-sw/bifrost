@@ -174,6 +174,7 @@ internal sealed class LegacyWolverineTerminalOutboxEmitter(IWolverineRuntime run
         ReadOnlyMemory<byte> expectedBodyUtf8,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         await context.Outbox.SendAsync(message, DurableTracing.CreateOutboxOptions());
         var envelope = context.Outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
         if (envelope.Destination != expectedDestination || !expectedBodyUtf8.Span.SequenceEqual(envelope.Body.Span))
@@ -198,7 +199,9 @@ internal sealed class LegacyWolverineTerminalOutboxEmitter(IWolverineRuntime run
         }
 
         var outbox = new MessageContext(runtime);
+        cancellationToken.ThrowIfCancellationRequested();
         await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
+        cancellationToken.ThrowIfCancellationRequested();
         await outbox.SendAsync(message, DurableTracing.CreateOutboxOptions());
         var envelope = outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
         if (envelope.Destination != expectedDestination || !expectedBodyUtf8.Span.SequenceEqual(envelope.Body.Span))
@@ -216,7 +219,11 @@ internal sealed class LegacyWolverineTerminalOutboxEmitter(IWolverineRuntime run
 
     private sealed class WolverineOutboxFlushHandle(MessageContext outbox) : IOutboxFlushHandle
     {
-        public Task FlushAsync(CancellationToken cancellationToken = default) => outbox.FlushOutgoingMessagesAsync();
+        public Task FlushAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return outbox.FlushOutgoingMessagesAsync();
+        }
     }
 }
 
@@ -225,9 +232,7 @@ internal sealed class LegacyWolverineDurableInboxTransaction(IWolverineRuntime r
     public TimeSpan KeepAfterHandling => runtime.Options.Durability.KeepAfterMessageHandling;
 
     public bool IsValidIncoming(DurableMessageEnvelope incoming) =>
-        incoming.NativeEnvelope is Envelope env
-            ? env.WasPersistedInInbox && env.Destination is not null
-            : incoming.PersistedInInbox && incoming.Destination is not null;
+        incoming.NativeEnvelope is Envelope { WasPersistedInInbox: true, Destination: not null };
 
     public Task MarkHandledAsync(
         NpgsqlConnection connection,
@@ -241,7 +246,7 @@ internal sealed class LegacyWolverineDurableInboxTransaction(IWolverineRuntime r
             throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
         }
 
-        if (incoming.NativeEnvelope is not Envelope env)
+        if (incoming.NativeEnvelope is not Envelope { WasPersistedInInbox: true, Destination: not null } env)
         {
             throw new InvalidOperationException("Expected a Wolverine envelope in LegacyWolverineDurableInboxTransaction.");
         }

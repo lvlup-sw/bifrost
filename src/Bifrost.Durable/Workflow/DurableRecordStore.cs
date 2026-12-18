@@ -16,7 +16,14 @@ namespace Bifrost.Durable.Workflow;
 
 /// <summary>Schema options for <see cref="DurableRecordStore"/>.</summary>
 /// <param name="DatabaseSchemaName">Logical service schema partition key.</param>
-public sealed record DurableRecordStoreOptions(string DatabaseSchemaName);
+public sealed record DurableRecordStoreOptions(string DatabaseSchemaName)
+{
+    /// <summary>Initializes options for configuration binding.</summary>
+    public DurableRecordStoreOptions()
+        : this(string.Empty)
+    {
+    }
+}
 
 /// <summary>
 /// Pure-SQL PostgreSQL persistence store for standalone visits, work results, and allocator-backed coordinator records
@@ -30,7 +37,7 @@ public sealed class DurableRecordStore
     public DurableRecordStore(NpgsqlDataSource dataSource, string schemaName)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
-        ArgumentNullException.ThrowIfNull(schemaName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(schemaName);
         this.DataSource = dataSource;
         this.SchemaName = schemaName;
         this.Options = new DurableRecordStoreOptions(schemaName);
@@ -90,10 +97,6 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
 
         return this.LoadByKeyAsync<T>(NormalizeStringKey<T>(id), Guid.Empty, cancellationToken);
     }
-
-    /// <summary>Loads multiple records by <see cref="Guid"/> primary keys.</summary>
-    public Task<IReadOnlyList<T>> LoadManyAsync<T>(CancellationToken cancellationToken, params Guid[] ids) where T : class =>
-        this.LoadManyAsync<T>((IEnumerable<Guid>)ids, cancellationToken);
 
     internal Task<IReadOnlyList<T>> LoadManyAsync<T>(CancellationToken cancellationToken, IEnumerable<Guid> ids) where T : class =>
         this.LoadManyAsync<T>(ids, cancellationToken);
@@ -772,12 +775,11 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         ArgumentNullException.ThrowIfNull(entity);
         Type runtimeType = entity.GetType();
         var meta = ExtractMetadata(entity);
-        if (this.indexByKey.TryGetValue((meta.Kind, meta.Key), out var existing))
+        if (!insertOnly && this.indexByKey.TryGetValue((meta.Kind, meta.Key), out var existing) && !existing.InsertOnly)
         {
-            bool effectiveInsertOnly = !existing.Deleted && (existing.InsertOnly || insertOnly);
-            var updated = new PendingMutation(runtimeType, meta, entity, Deleted: false, InsertOnly: effectiveInsertOnly);
+            var updated = new PendingMutation(runtimeType, meta, entity, Deleted: false, InsertOnly: false);
             this.mutations[existing.Index] = updated;
-            this.indexByKey[(meta.Kind, meta.Key)] = (false, effectiveInsertOnly, existing.Index, entity);
+            this.indexByKey[(meta.Kind, meta.Key)] = (false, false, existing.Index, entity);
             return;
         }
 
@@ -789,7 +791,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
     private void StageDelete(Type clrType, string kind, string key, Guid guidId)
     {
         var meta = new RecordMetadata(kind, key, guidId, null, null, null, null, null, null);
-        if (this.indexByKey.TryGetValue((kind, key), out var existing))
+        if (this.indexByKey.TryGetValue((kind, key), out var existing) && !existing.InsertOnly)
         {
             this.mutations[existing.Index] = new PendingMutation(clrType, meta, null, Deleted: true, InsertOnly: false);
             this.indexByKey[(kind, key)] = (true, false, existing.Index, null);

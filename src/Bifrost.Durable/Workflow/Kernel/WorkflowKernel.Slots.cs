@@ -1279,6 +1279,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         maxDirectLeaseCount,
                         originJsons);
 
+                    var accepted = new List<int>(kernelCount);
+                    int queuedStarts = 0;
                     List<int>? appliedWithAttempts = needsSettledAttemptTx ? new List<int>(kernelCount) : null;
                     await using (var reader = await cmd.ExecuteReaderAsync(CancellationToken.None))
                     {
@@ -1288,8 +1290,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                             short resultKind = reader.GetInt16(0);
                             if (resultKind == SlotResultFinish)
                             {
-                                termApplied[ord] = true;
-                                termEvaluated[ord] = true;
+                                accepted.Add(ord);
                                 kernelTermApplied++;
                                 if (appliedWithAttempts is not null && terminalBatch[ord].SettledAttempt > 0)
                                 {
@@ -1317,7 +1318,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                             }
                             else if (this.QueueDeniedStarts && canDirect[ord] && startedTimes[ord].HasValue)
                             {
-                                Interlocked.Increment(ref this.pendingQueuedStarts);
+                                queuedStarts++;
                             }
                         }
                     }
@@ -1331,6 +1332,14 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
                         await advanceTx.CommitAsync(CancellationToken.None);
                     }
+
+                    foreach (int ord in accepted)
+                    {
+                        termApplied[ord] = true;
+                        termEvaluated[ord] = true;
+                    }
+
+                    Interlocked.Add(ref this.pendingQueuedStarts, queuedStarts);
 
                     if (startCount > 0)
                     {

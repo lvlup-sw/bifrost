@@ -1589,6 +1589,20 @@ internal static class SqlSupervisorAndBatchStore
             return;
         }
 
+        await using var import = await conn.BeginTransactionAsync(cancellationToken);
+        await using (var mark = new NpgsqlCommand(
+            "INSERT INTO bifrost_allocation.legacy_import (service_schema) VALUES ($1) ON CONFLICT DO NOTHING",
+            conn,
+            import))
+        {
+            mark.Parameters.AddWithValue(serviceSchema);
+            if (await mark.ExecuteNonQueryAsync(cancellationToken) == 0)
+            {
+                await import.RollbackAsync(cancellationToken);
+                return;
+            }
+        }
+
         if (presentTables.Contains("mt_doc_workflowreconciliationdocument"))
         {
             foreach (string json in await ReadLegacyJsonRowsAsync(conn, serviceSchema, "mt_doc_workflowreconciliationdocument", cancellationToken))
@@ -1627,7 +1641,7 @@ internal static class SqlSupervisorAndBatchStore
             {
                 if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowBatchGroup) is { } group)
                 {
-                    await WriteBatchGroupAsync(conn, null, serviceSchema, group, upsert: true, cancellationToken);
+                    await WriteBatchGroupAsync(conn, import, serviceSchema, group, upsert: true, cancellationToken);
                 }
             }
         }
@@ -1638,7 +1652,7 @@ internal static class SqlSupervisorAndBatchStore
             {
                 if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowBatchItem) is { } item)
                 {
-                    await WriteBatchItemAsync(conn, null, serviceSchema, item, upsert: true, cancellationToken);
+                    await WriteBatchItemAsync(conn, import, serviceSchema, item, upsert: true, cancellationToken);
                 }
             }
         }
@@ -1660,7 +1674,7 @@ internal static class SqlSupervisorAndBatchStore
             {
                 if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowSupervisorLaunch) is { } launch)
                 {
-                    await WriteLaunchAsync(conn, null, serviceSchema, launch, upsert: true, cancellationToken);
+                    await WriteLaunchAsync(conn, import, serviceSchema, launch, upsert: true, cancellationToken);
                 }
             }
         }
@@ -1698,7 +1712,7 @@ internal static class SqlSupervisorAndBatchStore
             {
                 if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowDependencyBucket) is { } bucket)
                 {
-                    await StoreDependencyBucketAsync(conn, null, serviceSchema, bucket, cancellationToken);
+                    await StoreDependencyBucketAsync(conn, import, serviceSchema, bucket, cancellationToken);
                 }
             }
         }
@@ -1799,7 +1813,7 @@ internal static class SqlSupervisorAndBatchStore
                 {
                     if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowDeliveryDocument) is { } del)
                     {
-                        await SqlDeliveryAndEmissionStore.StoreDeliveryOnConnectionAsync(conn, null, serviceSchema, del, cancellationToken);
+                        await SqlDeliveryAndEmissionStore.StoreDeliveryOnConnectionAsync(conn, import, serviceSchema, del, cancellationToken);
                     }
                 }
             }
@@ -1810,11 +1824,13 @@ internal static class SqlSupervisorAndBatchStore
                 {
                     if (JsonSerializer.Deserialize(json, LegacyMartenJsonContext.WorkflowEmissionReceipt) is { } em)
                     {
-                        await SqlDeliveryAndEmissionStore.StoreEmissionOnConnectionAsync(conn, null, serviceSchema, em, cancellationToken);
+                        await SqlDeliveryAndEmissionStore.StoreEmissionOnConnectionAsync(conn, import, serviceSchema, em, cancellationToken);
                     }
                 }
             }
         }
+
+        await import.CommitAsync(cancellationToken);
     }
 
     private static async Task<List<string>> ReadLegacyJsonRowsAsync(

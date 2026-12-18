@@ -49,30 +49,33 @@ internal abstract partial class WorkflowKernel
     }
 
     private const string RotateKernelLeaseForRetrySql = """
-        WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
+        WITH locked AS MATERIALIZED (
+            SELECT run_id, lease_expires_at
+            FROM bifrost_server.workflow_run
+            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+              AND active_work_id = $5 AND lease_id = $6 AND status = 'Running'
+            FOR NO KEY UPDATE
+        ),
+        timing AS MATERIALIZED (
+            SELECT locked.*, clock_timestamp() AS now FROM locked
+        ),
         rotated AS MATERIALIZED (
             UPDATE bifrost_server.workflow_run AS wr
             SET lease_id = $7,
                 lease_expires_at = t.now + $8,
                 attempt = wr.attempt + 1
             FROM timing AS t
-            WHERE wr.tenant = $1
-              AND wr.workflow_name = $2
-              AND wr.workflow_version = $3
-              AND wr.scope = $4
-              AND wr.active_work_id = $5
-              AND wr.lease_id = $6
-              AND wr.status = 'Running'
-            RETURNING wr.lease_expires_at, wr.attempt, t.now
+            WHERE wr.run_id = t.run_id AND t.lease_expires_at > t.now
+            RETURNING wr.lease_expires_at, wr.attempt, t.now, wr.run_id, wr.revision
         ),
         journal AS (
-            INSERT INTO bifrost_server.workflow_attempt_event (tenant, work_id, attempt, recorded_at)
+            INSERT INTO bifrost_server.workflow_attempt_event (tenant, work_id, attempt, recorded_at, run_id, revision)
             SELECT $1, $5, 1,
-                   COALESCE((SELECT s.taken_at FROM bifrost_server.workflow_slot AS s WHERE s.tenant = $1 AND s.work_id = $5 LIMIT 1), r.now)
+                   COALESCE((SELECT s.taken_at FROM bifrost_server.workflow_slot AS s WHERE s.tenant = $1 AND s.work_id = $5 LIMIT 1), r.now), r.run_id, r.revision
             FROM rotated AS r
             WHERE r.attempt = 1
             UNION ALL
-            SELECT $1, $5, r.attempt + 1, r.now
+            SELECT $1, $5, r.attempt + 1, r.now, r.run_id, r.revision
             FROM rotated AS r
             ON CONFLICT (tenant, work_id, attempt) DO NOTHING
         )
@@ -381,13 +384,19 @@ internal abstract partial class WorkflowKernel
         FROM bifrost_server.workflow_queue AS wq
         WHERE wq.pool = $1
           AND wq.not_before IS NOT NULL
+          AND EXISTS (
+              SELECT 1 FROM bifrost_server.workflow_run AS wr
+              WHERE wr.tenant = wq.tenant AND wr.workflow_name = wq.workflow_name
+                AND wr.workflow_version = wq.workflow_version AND wr.scope = wq.scope
+                AND wr.service_schema = $2)
         """;
 
     internal async ValueTask<DateTimeOffset?> ReadEarliestDueWakeAsync(string pool, CancellationToken cancellationToken)
     {
         await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(ReadEarliestDueWakeSql, conn);
+        await using var cmd = new PlannerPinnedCommand(ReadEarliestDueWakeSql, conn);
         cmd.Parameters.AddWithValue(pool);
+        cmd.Parameters.AddWithValue(this.ServiceSchema);
         return await cmd.ExecuteScalarAsync(cancellationToken) switch
         {
             DateTimeOffset dto => dto,

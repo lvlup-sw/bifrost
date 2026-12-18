@@ -90,7 +90,7 @@ public sealed record StepExecutionOutcome
     public string? YieldReason { get; init; }
 
     /// <summary>Gets a value indicating whether the handler reported a non-retryable final failure.</summary>
-    internal bool IsFinalFailure { get; init; }
+    public bool IsFinalFailure { get; init; }
 }
 
 /// <summary>Configures supervisor-free step claiming, concurrency, and batched lease renewal.</summary>

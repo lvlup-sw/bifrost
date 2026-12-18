@@ -461,8 +461,10 @@ public sealed partial class ServerWorkflowRuntime
         cancellationToken.ThrowIfCancellationRequested();
         int effectivePageSize = Math.Max(1, pageSize);
         bool explicitSweep = !cancellationToken.CanBeCanceled;
-        if (explicitSweep || this.kernel.HasPotentialQueuedWaiters)
+        if (explicitSweep || this.kernel.HasPotentialQueuedWaiters || Stopwatch.GetElapsedTime(this.lastWaitScanTicks) >= TimeSpan.FromSeconds(1))
         {
+            this.lastWaitScanTicks = Stopwatch.GetTimestamp();
+            await this.RecoverServerWaitsAsync(effectivePageSize, cancellationToken);
             await this.DrainDueTimedWaitsAsync(cancellationToken, refreshHorizon: true);
         }
 
@@ -770,6 +772,69 @@ public sealed partial class ServerWorkflowRuntime
         }
     }
 
+    private long lastWaitScanTicks;
+
+    private async Task RecoverServerWaitsAsync(int limit, CancellationToken cancellationToken)
+    {
+        var waits = new List<(string Tenant, string Name, int Version, string Scope, string Deployment, long Generation,
+            int Revision, string Node, Guid? Approval, Guid? Decision, string? Actor, string? Outcome, string Digest, string State, string? Loops)>();
+        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        {
+            await using var cmd = new PlannerPinnedCommand(
+                """
+                WITH due AS MATERIALIZED (
+                    SELECT ctid FROM bifrost_server.workflow_run
+                    WHERE service_schema = '' AND status = 'Waiting' AND current_node IS NOT NULL
+                      AND wait_recovery_due <= statement_timestamp()
+                    ORDER BY wait_recovery_due
+                    LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED
+                ), claimed AS (
+                    UPDATE bifrost_server.workflow_run AS r
+                    SET wait_recovery_due = clock_timestamp() + interval '5 seconds'
+                    FROM due WHERE r.ctid = due.ctid
+                    RETURNING r.*
+                )
+                SELECT r.tenant, r.workflow_name, r.workflow_version, r.scope, r.deployment_id,
+                       r.generation, r.revision, r.current_node,
+                       a.approval_id, a.decision_id, a.actor, a.status, r.graph_digest, cp.state_envelope::text, cp.loop_iterations::text
+                FROM claimed r
+                JOIN bifrost_server.workflow_checkpoint cp ON cp.run_id = r.run_id AND cp.revision = r.revision
+                LEFT JOIN bifrost_server.workflow_approval a
+                  ON a.tenant = r.tenant AND a.workflow_name = r.workflow_name AND a.workflow_version = r.workflow_version
+                 AND a.scope = r.scope AND a.generation = r.generation AND a.revision = r.revision
+                 AND a.node_key = r.current_node AND a.status IN ('Approved', 'Rejected')
+                """,
+                conn);
+            cmd.Parameters.AddWithValue(limit);
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                bool decided = !await reader.IsDBNullAsync(8, cancellationToken);
+                waits.Add((reader.GetString(0), reader.GetString(1), reader.GetInt32(2), reader.GetString(3),
+                    reader.GetString(4), reader.GetInt64(5), reader.GetInt32(6), reader.GetString(7),
+                    decided ? reader.GetGuid(8) : null, decided ? reader.GetGuid(9) : null,
+                    decided ? reader.GetString(10) : null, decided ? reader.GetString(11) : null,
+                    reader.GetString(12), reader.GetString(13), await reader.IsDBNullAsync(14, cancellationToken) ? null : reader.GetString(14)));
+            }
+        }
+
+        foreach (var wait in waits)
+        {
+            if (wait.Outcome is { } outcome && wait.Decision is { } decision && wait.Actor is { } actor)
+            {
+                await this.ContinueSavedApprovalAsync(
+                    wait.Tenant, wait.Name, wait.Version, wait.Scope, wait.Deployment, wait.Digest, wait.Generation, wait.Revision,
+                    wait.Node, wait.State, wait.Loops, outcome, actor, decision, cancellationToken);
+            }
+            else
+            {
+                await this.EnsureServerWaitCursorRegisteredAsync(
+                    wait.Tenant, wait.Name, wait.Version, wait.Scope, wait.Deployment, wait.Generation,
+                    wait.Revision, wait.Node, cancellationToken);
+            }
+        }
+    }
+
     internal async Task DrainDueTimedWaitsAsync(CancellationToken cancellationToken, bool refreshHorizon = true)
     {
         if (Volatile.Read(ref this.timersDisposed) || cancellationToken.IsCancellationRequested)
@@ -779,9 +844,9 @@ public sealed partial class ServerWorkflowRuntime
 
         try
         {
+            Interlocked.Exchange(ref this.pendingTimedResweep, 1);
             if (!await this.timedSweepGate.WaitAsync(0, cancellationToken))
             {
-                Interlocked.Exchange(ref this.pendingTimedResweep, 1);
                 return;
             }
         }
@@ -919,7 +984,8 @@ public sealed partial class ServerWorkflowRuntime
                 var transition = new ServerTransition(this, cont, validated);
                 if (transition.HasDispatch && transition.NextNode is not null)
                 {
-                    bool canUseKernelQueue = transition.CanDirect && !this.AdmitThroughAllocatorOnly && kernelQueueCompatible;
+                    bool canUseKernelQueue = transition.CanDirect && !this.AdmitThroughAllocatorOnly && kernelQueueCompatible &&
+                        cont.NextDispatch is { } dispatch && !IsStagedDeadlinePassed(dispatch, this.clock.GetUtcNow());
                     object? reservedToken = null;
                     int reserved = 0;
                     if (canUseKernelQueue && this.dispatcher.AvailableDirectSlots > 0)
@@ -1185,6 +1251,7 @@ public sealed partial class ServerWorkflowRuntime
                 SET status = 'TimedOut',
                     resolved_at = clock_timestamp()
                 WHERE cursor_id = $1
+                  AND generation = $2 AND revision = $3 AND node_key = $4
                   AND status = 'Pending'
                   AND timeout_at IS NOT NULL
                   AND clock_timestamp() >= timeout_at
@@ -1201,6 +1268,7 @@ public sealed partial class ServerWorkflowRuntime
                      AND wr.scope = sc.scope
                     WHERE sc.cursor_id = $1
                       AND sc.status = 'TimedOut'
+                  AND sc.generation = $2 AND sc.revision = $3 AND sc.node_key = $4
                       AND wr.generation = $2
                       AND wr.revision = $3
                       AND wr.status = 'Waiting'

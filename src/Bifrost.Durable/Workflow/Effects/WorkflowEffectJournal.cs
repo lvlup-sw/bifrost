@@ -250,7 +250,7 @@ public sealed partial class WorkflowEffectJournal(
                 context,
                 claim,
                 cancellationToken);
-            return kernelOwned ? (true, new OwnedVisitAuthority(kernelTransfer)) : (false, null);
+            return kernelOwned && kernelTransfer is not null ? (true, new OwnedVisitAuthority(kernelTransfer)) : (false, null);
         }
 
         if (observed.ActiveGeneration != address.Generation || observed.VisitGeneration != address.Generation ||

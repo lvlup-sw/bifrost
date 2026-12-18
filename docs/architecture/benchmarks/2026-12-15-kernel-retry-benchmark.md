@@ -1,5 +1,7 @@
 # Issue #575 Stage 1A — WorkflowKernel Bounded Zero-Backoff Retry Benchmark (2026-12-15)
 
+> These figures describe the original run. The current driver limits concurrent starts to 16 and keeps each of the 128 in-flight slots occupied through successful completion in both arms. Rerun both arms together before comparing performance under that protocol.
+
 ## 1. Environment and Reproducibility
 
 - **Branch**: `issue575_optimal_approach` (based on `14256c79`)
@@ -9,6 +11,7 @@
 - **Protocol**: Paired 4-cell ABBA (`A = UseWorkflowKernel: false`, `B = UseWorkflowKernel: true`, `B = UseWorkflowKernel: true`, `A = UseWorkflowKernel: false`) per failure rate (`0%`, `5%`, `25%` deterministic first-attempt transient failures across dispatches). Each cell provisions an isolated database, runs `32` warmup runs, resets `pg_stat_statements` and records `pg_current_wal_insert_lsn()`, drives `512` measured runs across `16` concurrent producers against a `128`-slot pool (`AllocationLimits { Pool = 128, PerTenant = 128 }`), and drops the cell database on completion.
 - **Reproduce Command**:
   ```bash
+  dotnet build tests/Bifrost.Durable.Tests -c Release
   BIFROST_ALLOCATION_TEST_CONN="Host=127.0.0.1;Port=5432;Database=bifrost_test;Username=postgres;Password=postgres" \
   BIFROST_KERNEL_RETRY_BENCH_JSON="artifacts/kernel-retry-abba.json" \
     ./tests/Bifrost.Durable.Tests/bin/Release/net10.0/Bifrost.Durable.Tests \
@@ -19,7 +22,7 @@ Before `#575`, any workflow containing `RetryPolicy(MaxAttempts > 1, TimeSpan.Ze
 
 ## 2. Paired ABBA Summary (`512` Runs/Cell, `16` Producers, `128` Slots)
 
-| First-attempt failure rate | Arm | Mean `runs/s` | Peak `runs/s` | Mean top-level `statements/run` | Mean `WAL B/run` | Measured Marten run / visit docs | Measured `intent` rows | Measured `workflow_run` / `checkpoint` rows |
+| First-attempt failure rate | Arm | Mean `runs/s` | Peak `runs/s` | Mean top-level `statements/run` | Mean `WAL B/run` | Measured Marten runs / total visits including warmup | Measured `intent` rows | Measured `workflow_run` / `checkpoint` rows |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|
 | **`0%`** | `UseWorkflowKernel = false` (A) | `377.9` | `393.0` | `4.688` | `11,894.9` | `512` / `1,088` | `512` | `0` / `0` |
 | **`0%`** | `UseWorkflowKernel = true` (B) | **`945.2`** (`2.50x`) | **`1,105.2`** (`2.81x`) | **`0.298`** (`0.064x`) | **`4,104.6`** (`0.345x`) | **`0` / `0`** | **`0`** | `512` / `1,536` |
