@@ -1498,6 +1498,7 @@ public sealed partial class LocalWorkflowRunner
             }
         }
 
+        /// <summary>Waits for a signal and disposes its deadline before callers observe the result in virtual time.</summary>
         public async Task<(bool Evicted, SignalEntry? Entry)> WaitForDeliveryAsync(
             string expectedPayloadSchema,
             TimeSpan? timeout,
@@ -1544,7 +1545,6 @@ public sealed partial class LocalWorkflowRunner
                 waiter.Expire();
             }
 
-            // Dispose the deadline before publishing the result to callers tracking virtual time.
             using var timer = completion.Task.IsCompleted || limit == Timeout.InfiniteTimeSpan
                 ? null
                 : clock.CreateTimer(static state => ((SignalWaiter)state!).Expire(), waiter, limit, Timeout.InfiniteTimeSpan);
