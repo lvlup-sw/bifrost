@@ -153,7 +153,26 @@ public class SeqlockTearTests
     {
         var sq32 = new SubQueue<int, PackedCheck32>(comparer: null, index: 0, occupancy: new ulong[1]);
         var sq64 = new SubQueue<int, PackedCheck64>(comparer: null, index: 0, occupancy: new ulong[1]);
-        using var storm = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+        foreach (bool empty in new[] { false, true, false })
+        {
+            using (sq32.EnterLockScope())
+            {
+                sq32.PublishTop(PackedCheck32.FromSeed(23), empty);
+            }
+
+            using (sq64.EnterLockScope())
+            {
+                sq64.PublishTop(PackedCheck64.FromSeed(42), empty);
+            }
+
+            await Assert.That(sq32.TryReadTop(out _, out bool empty32)).IsTrue();
+            await Assert.That(empty32).IsEqualTo(empty);
+            await Assert.That(sq64.TryReadTop(out _, out bool empty64)).IsTrue();
+            await Assert.That(empty64).IsEqualTo(empty);
+        }
+
+        using var storm = new CancellationTokenSource();
+        using var start = new Barrier(ReaderCount + 1, _ => storm.CancelAfter(TimeSpan.FromMilliseconds(500)));
 
         long bad32 = 0;
         long bad64 = 0;
@@ -162,6 +181,7 @@ public class SeqlockTearTests
 
         var writer = new Thread(() =>
         {
+            start.SignalAndWait();
             ushort s16 = 1;
             uint s32 = 1;
             int step = 0;
@@ -189,6 +209,7 @@ public class SeqlockTearTests
         {
             readers[i] = new Thread(() =>
             {
+                start.SignalAndWait();
                 long local32 = 0;
                 long local64 = 0;
                 while (!storm.IsCancellationRequested)

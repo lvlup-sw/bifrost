@@ -87,6 +87,18 @@ public sealed class ContinuationPlanner
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentException.ThrowIfNullOrWhiteSpace(node);
+        this.ValidateVisit(run, cursorId, state);
+
+        if (!this.transitions.TryGetNode(node, out var slot))
+        {
+            throw new ArgumentException("The node must be a compiled dispatch with a registered job contract.", nameof(node));
+        }
+
+        return this.PrepareSlot(run, in slot, cursorId, state, nameof(node));
+    }
+
+    private void ValidateVisit(WorkflowRunIdentity run, Guid cursorId, JsonElement state)
+    {
         _ = new OperationKey(run.Tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(run.Scope);
         if (!this.Matches(run) || run.Generation is < 1 or > MaxWireInteger
@@ -95,13 +107,6 @@ public sealed class ContinuationPlanner
         {
             throw new ArgumentException("The visit must match the pinned workflow, generation and cursor.", nameof(run));
         }
-
-        if (!this.transitions.TryGetNode(node, out var slot))
-        {
-            throw new ArgumentException("The node must be a compiled dispatch with a registered job contract.", nameof(node));
-        }
-
-        return this.PrepareSlot(run, in slot, cursorId, state, nameof(node));
     }
 
     private DispatchIntent PrepareSlot(
@@ -162,14 +167,7 @@ public sealed class ContinuationPlanner
         ArgumentException.ThrowIfNullOrWhiteSpace(node);
         ArgumentNullException.ThrowIfNull(context);
         ArgumentOutOfRangeException.ThrowIfLessThan(attempt, 1);
-        _ = new OperationKey(run.Tenant);
-        ArgumentException.ThrowIfNullOrWhiteSpace(run.Scope);
-        if (!this.Matches(run) || run.Generation is < 1 or > MaxWireInteger
-            || (run.Scope.Length > 128 && Encoding.UTF8.GetByteCount(run.Scope) > 512)
-            || cursorId == Guid.Empty || state.ValueKind == JsonValueKind.Undefined)
-        {
-            throw new ArgumentException("The visit must match the pinned workflow, generation and cursor.", nameof(run));
-        }
+        this.ValidateVisit(run, cursorId, state);
 
         if (!this.transitions.TryGetNode(node, out var compSlot)
             || compSlot.Definition.Compensation?.Dispatch is not { } compDispatch
@@ -353,6 +351,7 @@ public sealed class ContinuationPlanner
                 ref readonly var nextSlot = ref this.transitions.SlotAt(targetIndex);
                 if (nextSlot.Definition.Kind == NodeKind.Dispatch)
                 {
+                    this.ValidateVisit(visit.Intent.Run, nextCursor!.Value, state);
                     nextIntent = this.PrepareSlot(visit.Intent.Run, in nextSlot, nextCursor!.Value, state);
                 }
             }

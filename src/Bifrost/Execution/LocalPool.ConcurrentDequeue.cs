@@ -1364,9 +1364,7 @@ internal sealed partial class LocalPool
             if (caller.IsCancellationRequested || abort.IsCancellationRequested)
             {
                 ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled, elapsed);
-                this.core.SetException(failure is OperationCanceledException
-                    ? failure
-                    : new OperationCanceledException(caller.IsCancellationRequested ? caller : abort));
+                this.core.SetException(new OperationCanceledException(caller.IsCancellationRequested ? caller : abort));
                 return;
             }
 
@@ -3014,9 +3012,11 @@ internal sealed partial class LocalPool
             }
 
             DateTimeOffset now;
+            long timestamp;
+            long admittedAt;
             try
             {
-                now = this.pool.Clock.GetUtcNow();
+                (now, timestamp, admittedAt) = this.ReadAdmissionClock(request.Deadline);
             }
             catch
             {
@@ -3037,7 +3037,6 @@ internal sealed partial class LocalPool
             {
                 ExecutionTelemetry.ChangeActive(1);
                 guard.Dispose();
-                long timestamp = this.CaptureTimestampIfNeeded(needForRank: false);
                 var attempt = new TypedAttempt<TRequest, TResult>(this.pool, tenant, null, default, request, handler, timestamp, cancellationToken);
                 attempt.MarkLeftQueueFast();
                 attempt.CallerRelay = preRelay;
@@ -3060,10 +3059,9 @@ internal sealed partial class LocalPool
                 return new(reject);
             }
 
-            long queuedTimestamp = this.CaptureTimestampIfNeeded(needForRank: !this.isFifo);
             long queueSeq = this.isFifo ? 0 : Interlocked.Increment(ref this.pool.admissionSequence);
-            var rank = this.isFifo ? default : this.CreateRank(queuedTimestamp, queueSeq, request.Class);
-            var queuedAttempt = new TypedAttempt<TRequest, TResult>(this.pool, tenant, null, rank, request, handler, queuedTimestamp, cancellationToken)
+            var rank = this.isFifo ? default : this.CreateRank(admittedAt, queueSeq, request.Class);
+            var queuedAttempt = new TypedAttempt<TRequest, TResult>(this.pool, tenant, null, rank, request, handler, timestamp, cancellationToken)
             {
                 CallerRelay = preRelay,
                 RelayShard = preRelayShard,
@@ -3100,9 +3098,11 @@ internal sealed partial class LocalPool
             }
 
             DateTimeOffset now;
+            long timestamp;
+            long admittedAt;
             try
             {
-                now = this.pool.Clock.GetUtcNow();
+                (now, timestamp, admittedAt) = this.ReadAdmissionClock(request.Deadline);
             }
             catch
             {
@@ -3123,7 +3123,6 @@ internal sealed partial class LocalPool
             {
                 ExecutionTelemetry.ChangeActive(1);
                 guard.Dispose();
-                long timestamp = this.CaptureTimestampIfNeeded(needForRank: false);
                 var attempt = slab.Rent(this.pool, null, null, tenant, default, request, handler, timestamp, cancellationToken);
                 attempt.MarkLeftQueueFast();
                 attempt.CallerRelay = preRelay;
@@ -3146,10 +3145,9 @@ internal sealed partial class LocalPool
                 return new(reject);
             }
 
-            long queuedTimestamp = this.CaptureTimestampIfNeeded(needForRank: !this.isFifo);
             long queueSeq = this.isFifo ? 0 : Interlocked.Increment(ref this.pool.admissionSequence);
-            var rank = this.isFifo ? default : this.CreateRank(queuedTimestamp, queueSeq, request.Class);
-            var queuedAttempt = slab.Rent(this.pool, null, null, tenant, rank, request, handler, queuedTimestamp, cancellationToken);
+            var rank = this.isFifo ? default : this.CreateRank(admittedAt, queueSeq, request.Class);
+            var queuedAttempt = slab.Rent(this.pool, null, null, tenant, rank, request, handler, timestamp, cancellationToken);
             queuedAttempt.CallerRelay = preRelay;
             queuedAttempt.RelayShard = preRelayShard;
             var acceptedTicket = queuedAttempt.ValueTicket;
@@ -3190,7 +3188,20 @@ internal sealed partial class LocalPool
                 return new(LocalAdmissionOutcome.Cancelled);
             }
 
-            if (this.pool.Clock.GetUtcNow() >= request.Deadline)
+            DateTimeOffset now;
+            long timestamp;
+            long admittedAt;
+            try
+            {
+                (now, timestamp, admittedAt) = this.ReadAdmissionClock(request.Deadline);
+            }
+            catch
+            {
+                preRelay?.Release(preRelayShard);
+                throw;
+            }
+
+            if (now >= request.Deadline)
             {
                 preRelay?.Release(preRelayShard);
                 return new(LocalAdmissionOutcome.DeadlineElapsed);
@@ -3204,10 +3215,9 @@ internal sealed partial class LocalPool
                 return new(reject);
             }
 
-            long ts = this.CaptureTimestampIfNeeded(needForRank: !this.isFifo);
             long seq = this.isFifo ? 0 : Interlocked.Increment(ref this.pool.admissionSequence);
-            var rank = this.isFifo ? default : this.CreateRank(ts, seq, request.Class);
-            var attempt = new TypedAttempt<TRequest, TResult>(this.pool, tenant, null, rank, request, handler, ts, cancellationToken)
+            var rank = this.isFifo ? default : this.CreateRank(admittedAt, seq, request.Class);
+            var attempt = new TypedAttempt<TRequest, TResult>(this.pool, tenant, null, rank, request, handler, timestamp, cancellationToken)
             {
                 CallerRelay = preRelay,
                 RelayShard = preRelayShard,
@@ -3243,7 +3253,20 @@ internal sealed partial class LocalPool
                 return new(LocalAdmissionOutcome.Cancelled);
             }
 
-            if (this.pool.Clock.GetUtcNow() >= request.Deadline)
+            DateTimeOffset now;
+            long timestamp;
+            long admittedAt;
+            try
+            {
+                (now, timestamp, admittedAt) = this.ReadAdmissionClock(request.Deadline);
+            }
+            catch
+            {
+                preRelay?.Release(preRelayShard);
+                throw;
+            }
+
+            if (now >= request.Deadline)
             {
                 preRelay?.Release(preRelayShard);
                 return new(LocalAdmissionOutcome.DeadlineElapsed);
@@ -3257,10 +3280,9 @@ internal sealed partial class LocalPool
                 return new(reject);
             }
 
-            long ts = this.CaptureTimestampIfNeeded(needForRank: !this.isFifo);
             long seq = this.isFifo ? 0 : Interlocked.Increment(ref this.pool.admissionSequence);
-            var rank = this.isFifo ? default : this.CreateRank(ts, seq, request.Class);
-            var attempt = slab.Rent(this.pool, null, null, tenant, rank, request, handler, ts, cancellationToken);
+            var rank = this.isFifo ? default : this.CreateRank(admittedAt, seq, request.Class);
+            var attempt = slab.Rent(this.pool, null, null, tenant, rank, request, handler, timestamp, cancellationToken);
             attempt.CallerRelay = preRelay;
             attempt.RelayShard = preRelayShard;
             var ticket = attempt.ValueTicket;
@@ -3490,41 +3512,20 @@ internal sealed partial class LocalPool
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private long CaptureTimestampIfNeeded(bool needForRank)
+        private (DateTimeOffset Now, long Timestamp, long AdmittedAt) ReadAdmissionClock(DateTimeOffset deadline)
         {
-            if (!needForRank && !ExecutionTelemetry.QueueWaitEnabled && !ExecutionTelemetry.HandlerDurationEnabled)
+            DateTimeOffset now = this.pool.Clock.GetUtcNow();
+            if (now >= deadline || (this.isFifo && !ExecutionTelemetry.QueueWaitEnabled && !ExecutionTelemetry.HandlerDurationEnabled))
             {
-                return 0;
+                return (now, 0, 0);
             }
 
-            return this.pool.Clock.GetTimestamp();
+            long timestamp = this.pool.Clock.GetTimestamp();
+            return (now, timestamp, this.pool.ComputeAdmittedAtMicroseconds(timestamp));
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private DispatchRank CreateRank(long timestamp, long sequence, PoolWorkClass workClass)
+        private DispatchRank CreateRank(long admittedAt, long sequence, PoolWorkClass workClass)
         {
-            if (this.isFifo)
-            {
-                return new DispatchRank(0, sequence);
-            }
-
-            long frequency = this.pool.Clock.TimestampFrequency;
-            long delta = timestamp - this.pool.clockOrigin;
-            long admittedAt;
-            if (frequency == 1_000_000_000L && delta >= 0)
-            {
-                admittedAt = delta / 1_000L;
-            }
-            else if (frequency == 10_000_000L && delta >= 0)
-            {
-                admittedAt = delta / 10L;
-            }
-            else
-            {
-                var elapsed = ((Int128)timestamp - this.pool.clockOrigin) * 1_000_000 / frequency;
-                admittedAt = (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
-            }
-
             return DispatchRank.Create(admittedAt, sequence, workClass, this.limits.InteractiveBoost, this.limits.BatchPenalty);
         }
 

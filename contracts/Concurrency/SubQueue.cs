@@ -91,9 +91,9 @@ internal sealed class SubQueue<TElement, TPriority>
     private readonly int _occupancyWordOffset;
     private readonly ulong _occupancyMask;
     private readonly int[]? _boundedCounter;
-    private readonly int _boundedCapacity;
-    private readonly int _creditBatch;
-    private int _boundedCredits;
+
+    // Negative disables local returns, permanently on small queues or during a capacity sweep.
+    private int _returnedSlots;
 
     /// <summary>
     /// TEST-ONLY instrumentation: the number of times this sub-queue wrote its occupancy bit (a set
@@ -250,11 +250,10 @@ internal sealed class SubQueue<TElement, TPriority>
         ulong[] occupancy,
         int bufferCapacity = 0,
         int[]? boundedCounter = null,
-        int boundedCapacity = -1,
-        int creditBatch = 0,
         ulong[]? topArena = null,
         int topSlotOffset = -1,
-        int occupancyStrideShift = 0)
+        int occupancyStrideShift = 0,
+        bool cacheReturns = false)
     {
         Debug.Assert(
             bufferCapacity is >= 0 and <= BufferCapacityMax,
@@ -267,8 +266,7 @@ internal sealed class SubQueue<TElement, TPriority>
         _occupancyMask = 1UL << (index & 63);
         _bufferCapacity = bufferCapacity;
         _boundedCounter = boundedCounter;
-        _boundedCapacity = boundedCapacity;
-        _creditBatch = creditBatch;
+        _returnedSlots = cacheReturns ? 0 : -1;
 
         _nodes = [];
         if (UseIndirectPayload)
@@ -296,38 +294,37 @@ internal sealed class SubQueue<TElement, TPriority>
     }
 
     /// <summary>
-    /// Attempts to acquire the non-reentrant stripe writer lock using a read-first TTAS probe so a
+    /// Attempts to acquire the reentrant stripe writer lock using a read-first TTAS probe so a
     /// contended stripe stays in shared cache state without stealing ownership from the active writer.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryEnterLock()
     {
-        if (Volatile.Read(ref _header.LockState) != 0 ||
-            Interlocked.CompareExchange(ref _header.LockState, 1, 0) != 0)
+        int current = Environment.CurrentManagedThreadId;
+        int owner = Volatile.Read(ref _header.LockState);
+        if (owner == current)
         {
-            return false;
+            _header.RecursionDepth++;
+            return true;
         }
 
-#if DEBUG
-        _header.LockOwnerThreadId = Environment.CurrentManagedThreadId;
-#endif
-        return true;
+        return owner == 0 && Interlocked.CompareExchange(ref _header.LockState, current, 0) == 0;
     }
 
-    /// <summary>Releases the stripe writer lock with a release store (no atomic RMW on unlock).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ExitLock()
     {
-#if DEBUG
-        Debug.Assert(_header.LockOwnerThreadId == Environment.CurrentManagedThreadId, "ExitLock requires the sub-queue lock held by the current thread.");
-        _header.LockOwnerThreadId = 0;
-#endif
+        Debug.Assert(IsLockHeldByCurrentThread, "ExitLock requires the current thread to own the stripe.");
+        if (_header.RecursionDepth > 0)
+        {
+            _header.RecursionDepth--;
+            return;
+        }
+
         Volatile.Write(ref _header.LockState, 0);
     }
 
-#if DEBUG
-    internal bool IsLockHeldByCurrentThread => _header.LockOwnerThreadId == Environment.CurrentManagedThreadId;
-#endif
+    internal bool IsLockHeldByCurrentThread => _header.LockState == Environment.CurrentManagedThreadId;
 
     /// <summary>Acquires the stripe writer lock with SpinWait backoff for cold collection operations and tests.</summary>
     internal LockScope EnterLockScope()
@@ -977,188 +974,33 @@ internal sealed class SubQueue<TElement, TPriority>
         }
     }
 
-    /// <summary>
-    /// Attempts to acquire the sub-queue lock and push an entry, maintaining the published top
-    /// and the striped count. Never blocks: a contended lock yields an immediate
-    /// <see langword="false"/> so the caller can resample another sub-queue.
-    /// </summary>
-    /// <param name="element">The element to store.</param>
-    /// <param name="priority">The priority that orders the entry.</param>
-    /// <returns>
-    /// <see langword="true"/> when the entry was pushed; <see langword="false"/> when the lock
-    /// was contended and nothing was done.
-    /// </returns>
-    /// <remarks>
-    /// Buffering is opt-in (<c>_bufferCapacity &gt; 0</c>). When the insertion buffer <c>I</c> is
-    /// full, one push causes several heap mutations, so an unknown comparer needs the rollback of
-    /// <see cref="BufferedTransaction"/>. Built-in numeric comparisons cannot throw. The
-    /// <see cref="HasNonThrowingComparer"/> test comes first, so those comparers skip the field reads
-    /// that trigger the transaction.
-    /// </remarks>
-    internal int VolatileBoundedCreditsForTest => Volatile.Read(ref _boundedCredits);
+    internal int ReturnedSlots => Math.Max(0, Volatile.Read(ref _returnedSlots));
 
-    internal int DrainBoundedCredits()
+    internal int FreezeReturns() => Interlocked.Exchange(ref _returnedSlots, -1);
+
+    internal void ResumeReturns() => Volatile.Write(ref _returnedSlots, 0);
+
+    internal bool TryReuseReturnedSlot()
     {
-        if (Volatile.Read(ref _boundedCredits) == 0)
-        {
-            return 0;
-        }
-
-        using (EnterLockScope())
-        {
-            int credits = _boundedCredits;
-            if (credits > 0)
-            {
-                _boundedCredits = 0;
-                Interlocked.Add(ref _boundedCounter![BoundedCounterSlot], -credits);
-            }
-
-            return credits;
-        }
+        int slots = Volatile.Read(ref _returnedSlots);
+        return slots > 0 && Interlocked.CompareExchange(ref _returnedSlots, slots - 1, slots) == slots;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ReleaseBoundedSlotsUnderLock(int releasedCount)
     {
-        int[]? counter = _boundedCounter;
-        if (counter is not null && releasedCount > 0)
+        if (_boundedCounter is null || releasedCount == 0)
         {
-            ReleaseBoundedSlotsCore(counter, releasedCount);
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void ReleaseBoundedSlotsCore(int[] counter, int releasedCount)
-    {
-        int batch = _creditBatch;
-        if (batch > 0)
-        {
-            int totalCredits = _boundedCredits + releasedCount;
-            int cap = batch << 1;
-            if (totalCredits <= cap)
-            {
-                _boundedCredits = totalCredits;
-                return;
-            }
-
-            int keep = batch;
-            int flush = totalCredits - keep;
-            _boundedCredits = keep;
-            Interlocked.Add(ref counter[BoundedCounterSlot], -flush);
             return;
         }
 
-        Interlocked.Add(ref counter[BoundedCounterSlot], -releasedCount);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ReleaseBoundedSlotUnderLock()
-    {
-        int[]? counter = _boundedCounter;
-        if (counter is not null)
+        int slots = Volatile.Read(ref _returnedSlots);
+        if (slots >= 0 && releasedCount <= 16 - slots &&
+            Interlocked.CompareExchange(ref _returnedSlots, slots + releasedCount, slots) == slots)
         {
-            ReleaseBoundedSlotCore(counter);
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void ReleaseBoundedSlotCore(int[] counter)
-    {
-        int batch = _creditBatch;
-        if (batch > 0)
-        {
-            int credits = _boundedCredits;
-            if (credits < (batch << 1))
-            {
-                _boundedCredits = credits + 1;
-                return;
-            }
-
-            _boundedCredits = credits - batch;
-            Interlocked.Add(ref counter[BoundedCounterSlot], -(batch + 1));
             return;
         }
 
-        Interlocked.Decrement(ref counter[BoundedCounterSlot]);
-    }
-
-    private int ReserveBatchFromGlobal()
-    {
-        int[] counter = _boundedCounter!;
-        int cap = _boundedCapacity;
-        int targetBatch = _creditBatch;
-
-        while (true)
-        {
-            int current = Volatile.Read(ref counter[BoundedCounterSlot]);
-            int available = cap - current;
-            if (available <= 0)
-            {
-                return 0;
-            }
-
-            int take = targetBatch > 1 ? Math.Min(targetBatch, Math.Max(1, available >> 1)) : 1;
-            if (Interlocked.CompareExchange(ref counter[BoundedCounterSlot], current + take, current) == current)
-            {
-                return take;
-            }
-        }
-    }
-
-    internal bool TryLockedPushBounded(TElement element, TPriority priority, out bool observedFull)
-    {
-        if (!TryEnterLock())
-        {
-            observedFull = false;
-            return false;
-        }
-
-        bool consumedCredit = false;
-        try
-        {
-            int credits = _boundedCredits;
-            if (credits > 0)
-            {
-                _boundedCredits = credits - 1;
-                consumedCredit = true;
-            }
-            else
-            {
-                int granted = ReserveBatchFromGlobal();
-                if (granted == 0)
-                {
-                    observedFull = true;
-                    return false;
-                }
-
-                _boundedCredits = granted - 1;
-                consumedCredit = true;
-            }
-
-            PushHeldCore(element, priority);
-            observedFull = false;
-            return true;
-        }
-        catch
-        {
-            if (consumedCredit)
-            {
-                if (_creditBatch > 0)
-                {
-                    _boundedCredits++;
-                }
-                else
-                {
-                    Interlocked.Decrement(ref _boundedCounter![BoundedCounterSlot]);
-                }
-            }
-
-            throw;
-        }
-        finally
-        {
-            ExitLock();
-        }
+        Interlocked.Add(ref _boundedCounter[BoundedCounterSlot], -releasedCount);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1187,12 +1029,13 @@ internal sealed class SubQueue<TElement, TPriority>
         return handle;
     }
 
+    /// <summary>The slab length controls admission. Grow the return stack first so every handle can be freed even after a failed resize.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GrowPayloadSlab()
     {
         int newCapacity = ComputeGrownCapacity(_payloadSlab.Length);
-        Array.Resize(ref _payloadSlab, newCapacity);
         Array.Resize(ref _freeHandles, newCapacity);
+        Array.Resize(ref _payloadSlab, newCapacity);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1257,15 +1100,9 @@ internal sealed class SubQueue<TElement, TPriority>
     {
         bool nonThrowing = HasNonThrowingComparer;
         int handle = AllocPayloadSlot(element);
-        if (nonThrowing)
-        {
-            IndirectPushCommitted(handle, priority, nonThrowing: true);
-            return;
-        }
-
         try
         {
-            IndirectPushCommitted(handle, priority, nonThrowing: false);
+            IndirectPushCommitted(handle, priority, nonThrowing);
         }
         catch
         {
@@ -1347,6 +1184,24 @@ internal sealed class SubQueue<TElement, TPriority>
         Volatile.Write(ref _header.Count, _size);
     }
 
+    /// <summary>
+    /// Attempts to acquire the sub-queue lock and push an entry, maintaining the published top
+    /// and the striped count. Never blocks: a contended lock yields an immediate
+    /// <see langword="false"/> so the caller can resample another sub-queue.
+    /// </summary>
+    /// <param name="element">The element to store.</param>
+    /// <param name="priority">The priority that orders the entry.</param>
+    /// <returns>
+    /// <see langword="true"/> when the entry was pushed; <see langword="false"/> when the lock
+    /// was contended and nothing was done.
+    /// </returns>
+    /// <remarks>
+    /// Buffering is opt-in (<c>_bufferCapacity &gt; 0</c>). When the insertion buffer <c>I</c> is
+    /// full, one push causes several heap mutations, so an unknown comparer needs the rollback of
+    /// <see cref="BufferedTransaction"/>. Built-in numeric comparisons cannot throw. The
+    /// <see cref="HasNonThrowingComparer"/> test comes first, so those comparers skip the field reads
+    /// that trigger the transaction.
+    /// </remarks>
     internal bool TryLockedPush(TElement element, TPriority priority)
     {
         if (!TryEnterLock())
@@ -1365,6 +1220,7 @@ internal sealed class SubQueue<TElement, TPriority>
         }
     }
 
+    /// <summary>Reserve space for every possible flush before mutating a batch that publishes only once.</summary>
     internal bool TryLockedPushBatch(ReadOnlySpan<(TElement Element, TPriority Priority)> batch, out int pushedCount)
     {
         if (!TryEnterLock())
@@ -1380,6 +1236,11 @@ internal sealed class SubQueue<TElement, TPriority>
             {
                 if (_bufferCapacity > 0)
                 {
+                    if (_insertionCount + batch.Length > _bufferCapacity)
+                    {
+                        EnsureHeapCapacity(checked(_size + _insertionCount + batch.Length));
+                    }
+
                     bool wasEmpty = _deletionCount == 0;
                     bool minChanged = wasEmpty;
                     for (int k = 0; k < batch.Length; k++)
@@ -1423,11 +1284,7 @@ internal sealed class SubQueue<TElement, TPriority>
                 {
                     bool wasEmpty = _size == 0;
                     bool minChanged = wasEmpty;
-                    int needed = _size + batch.Length;
-                    while (_nodes.Length < needed)
-                    {
-                        Grow();
-                    }
+                    EnsureHeapCapacity(checked(_size + batch.Length));
 
                     int curSize = _size;
                     for (int k = 0; k < batch.Length; k++)
@@ -1474,11 +1331,10 @@ internal sealed class SubQueue<TElement, TPriority>
         Span<(TElement Element, TPriority Priority)> destination,
         bool hasUpperBound,
         TPriority upperBound,
-        out int poppedCount)
+        ref int totalPopped)
     {
         if (!TryEnterLock())
         {
-            poppedCount = 0;
             return SubQueuePopStatus.Contended;
         }
 
@@ -1489,8 +1345,12 @@ internal sealed class SubQueue<TElement, TPriority>
                 int initialCount = _deletionCount;
                 if (initialCount == 0)
                 {
-                    poppedCount = 0;
                     return SubQueuePopStatus.Empty;
+                }
+
+                if (destination.Length >= initialCount)
+                {
+                    EnsureHeapCapacity(checked(_size + _insertionCount));
                 }
 
                 TPriority initialMin = DeletionSpan(initialCount)[initialCount - 1].Priority;
@@ -1541,17 +1401,17 @@ internal sealed class SubQueue<TElement, TPriority>
                 }
 
                 ReleaseBoundedSlotsUnderLock(popped);
-                poppedCount = popped;
+                totalPopped += popped;
                 return SubQueuePopStatus.Success;
             }
 
             if (PopHeldRoot(out TElement firstElem, out TPriority firstPrio) != SubQueuePopStatus.Success)
             {
-                poppedCount = 0;
                 return SubQueuePopStatus.Empty;
             }
 
             destination[0] = (firstElem, firstPrio);
+            totalPopped++;
             int total = 1;
             while (total < destination.Length)
             {
@@ -1566,9 +1426,9 @@ internal sealed class SubQueue<TElement, TPriority>
                 }
 
                 destination[total++] = (nextElem, nextPrio);
+                totalPopped++;
             }
 
-            poppedCount = total;
             return SubQueuePopStatus.Success;
         }
         finally
@@ -1731,7 +1591,7 @@ internal sealed class SubQueue<TElement, TPriority>
                 Volatile.Write(ref _header.Count, _size);
             }
 
-            ReleaseBoundedSlotUnderLock();
+            ReleaseBoundedSlotsUnderLock(1);
             return SubQueuePopStatus.Success;
         }
 
@@ -1798,7 +1658,7 @@ internal sealed class SubQueue<TElement, TPriority>
             WriteBufferedCount();
         }
 
-        ReleaseBoundedSlotUnderLock();
+        ReleaseBoundedSlotsUnderLock(1);
         return SubQueuePopStatus.Success;
     }
 
@@ -1847,7 +1707,7 @@ internal sealed class SubQueue<TElement, TPriority>
             Volatile.Write(ref _header.Count, _size);
         }
 
-        ReleaseBoundedSlotUnderLock();
+        ReleaseBoundedSlotsUnderLock(1);
         return SubQueuePopStatus.Success;
     }
 
@@ -1955,6 +1815,11 @@ internal sealed class SubQueue<TElement, TPriority>
             return SubQueuePopStatus.Empty;
         }
 
+        if (count == 1)
+        {
+            EnsureHeapCapacity(checked(_size + _insertionCount));
+        }
+
         int last = count - 1;
         Span<(TElement Element, TPriority Priority)> d = DeletionSpan(count);
         (element, priority) = d[last];
@@ -1989,13 +1854,9 @@ internal sealed class SubQueue<TElement, TPriority>
             WriteBufferedCount();
         }
 
-        ReleaseBoundedSlotUnderLock();
+        ReleaseBoundedSlotsUnderLock(1);
         return SubQueuePopStatus.Success;
     }
-
-    private static readonly bool s_hasNonThrowingAttribute =
-        typeof(TPriority).IsValueType
-        && typeof(TPriority).IsDefined(typeof(NonThrowingComparableAttribute), inherit: false);
 
     // Built-in value default comparers and trusted structs cannot invoke throwing user code.
     // Preserve their single-pass sift and non-journaled buffered hot paths; arbitrary user comparers use preflight/rollback.
@@ -2004,7 +1865,6 @@ internal sealed class SubQueue<TElement, TPriority>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => _comparer is null &&
             (typeof(TPriority).IsEnum ||
-             s_hasNonThrowingAttribute ||
              typeof(ITrustedNonThrowingComparable).IsAssignableFrom(typeof(TPriority)) ||
              typeof(TPriority) == typeof(int) || typeof(TPriority) == typeof(long) ||
              typeof(TPriority) == typeof(uint) || typeof(TPriority) == typeof(ulong) ||
@@ -2058,13 +1918,9 @@ internal sealed class SubQueue<TElement, TPriority>
 
         ref (TElement Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(_nodes);
 
-        while (true)
+        while (index <= ((count - 2) >> 2))
         {
             int firstChild = (index << 2) + 1;
-            if (firstChild >= count)
-            {
-                break;
-            }
 
             int minChild;
             TPriority minPriority;
@@ -2128,13 +1984,9 @@ internal sealed class SubQueue<TElement, TPriority>
         ref (TElement Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(_nodes);
         int index = startIndex;
 
-        while (true)
+        while (index <= ((count - 2) >> 2))
         {
             int firstChild = (index << 2) + 1;
-            if (firstChild >= count)
-            {
-                break;
-            }
 
             int minChild;
             if (firstChild + 3 < count)
@@ -2464,11 +2316,7 @@ internal sealed class SubQueue<TElement, TPriority>
         Span<(TElement Element, TPriority Priority)> i = InsertionSpan(insCount);
         if (HasNonThrowingComparer)
         {
-            int needed = _size + insCount;
-            while (_nodes.Length < needed)
-            {
-                Grow();
-            }
+            EnsureHeapCapacity(checked(_size + insCount));
 
             int curSize = _size;
             for (int k = 0; k < i.Length; k++)
@@ -2489,6 +2337,14 @@ internal sealed class SubQueue<TElement, TPriority>
         ClearInsertion(insCount);
         _insertionCount = 0;
         CountFlush();
+    }
+
+    private void EnsureHeapCapacity(int needed)
+    {
+        while (_nodes.Length < needed)
+        {
+            Grow();
+        }
     }
 
     private void RefillDeletion()
@@ -2619,8 +2475,6 @@ internal sealed class SubQueue<TElement, TPriority>
         using (EnterLockScope())
         {
             int removed = _insertionCount + _deletionCount + _size;
-            int credits = _boundedCredits;
-            _boundedCredits = 0;
 
             if (removed > 0)
             {
@@ -2658,12 +2512,7 @@ internal sealed class SubQueue<TElement, TPriority>
                 ClearOccupancyBit();
             }
 
-            int totalRelease = removed + credits;
-            if (_boundedCounter is not null && totalRelease > 0)
-            {
-                Interlocked.Add(ref _boundedCounter[BoundedCounterSlot], -totalRelease);
-            }
-
+            ReleaseBoundedSlotsUnderLock(removed);
             return removed;
         }
     }

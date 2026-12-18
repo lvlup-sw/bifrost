@@ -183,17 +183,6 @@ internal static partial class ServiceDeclarationPipeline
             .Append("        public @").Append(bindingsClass).Append('(').Append(Json).Append("JsonSerializerOptions json)\n        {\n")
             .Append("            global::System.ArgumentNullException.ThrowIfNull(json);\n")
             .Append("            this.json = json;\n");
-        if (typeSlots.Count != 0)
-        {
-            source.Append("            if (json.IsReadOnly)\n            {\n");
-            foreach (var (_, fieldName) in typeSlots)
-            {
-                source.Append("                this.PreloadTypeInfo(ref this.").Append(fieldName).Append(");\n");
-            }
-
-            source.Append("            }\n");
-        }
-
         if (signals.Length != 0)
         {
             var interpreter = new DeclarationInterpreter(compilation, null, CancellationToken.None);
@@ -533,14 +522,10 @@ internal static partial class ServiceDeclarationPipeline
             .Append("                ScalarJsonOptions, ").Append(Json).Append("Serialization.Metadata.JsonMetadataServices.Int64Converter);\n")
             .Append("        private static readonly ").Append(Json).Append("JsonElement TrueFlag = ParseConstant(\"true\"u8);\n")
             .Append("        private static readonly ").Append(Json).Append("JsonElement FalseFlag = ParseConstant(\"false\"u8);\n\n")
-            .Append("        private void PreloadTypeInfo<T>(ref ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>? slot)\n        {\n")
-            .Append("            if (this.json.TryGetTypeInfo(typeof(T), out var info))\n            {\n")
-            .Append("                slot = (").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>)info;\n")
-            .Append("            }\n        }\n\n")
             .Append("        private ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T> ResolveTypeInfo<T>(\n")
             .Append("            ref ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>? slot)\n        {\n")
             .Append("            var resolved = (").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>)this.json.GetTypeInfo(typeof(T));\n")
-            .Append("            global::System.Threading.Volatile.Write(ref slot, resolved);\n")
+            .Append("            if (this.json.IsReadOnly) global::System.Threading.Volatile.Write(ref slot, resolved);\n")
             .Append("            return resolved;\n        }\n\n")
             .Append("        private static void Expect(global::Bifrost.Services.BindingReference binding, ")
             .Append(Immutable).Append("ImmutableArray<").Append(Json).Append("JsonElement> arguments, int count)\n        {\n")

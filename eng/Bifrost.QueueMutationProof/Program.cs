@@ -17,12 +17,12 @@ internal static class Program
     private sealed record Mutation(string Id, string File, string Before, string After, string Test);
     private static readonly Mutation[] Cases =
     [
-        new("Q1", Clear, "int removed = t.LockedClear();", "int removed = 0;", "Q1GeneratedSuccessfulEffectsConserveIncludingClear"),
-        new("Q2", Enqueue, "if (count >= _boundedCapacity) return false;", "if (count > _boundedCapacity) return false;", "Q2GeneratedCapacityBoundariesRejectWithoutChangeAndRefill"),
+        new("Q1", Clear, "t.LockedClear();", "continue;", "Q1GeneratedSuccessfulEffectsConserveIncludingClear"),
+        new("Q2", "ConcurrentPriorityQueue.Batch.cs", "int avail = cap - current;", "int avail = cap - current + 1;", "Q2GeneratedCapacityBoundariesRejectWithoutChangeAndRefill"),
         new("Q3", "ConcurrentPriorityQueue.Inspect.cs", "if (found && CompareEffective(top, minimum) >= 0)", "if (found && CompareEffective(top, minimum) <= 0)", "Q3LawfulComparerMinimaAtQuiescence"),
-        new("Q4", Enqueue, "Interlocked.Decrement(ref _boundedCount);", "Interlocked.Add(ref _boundedCount, 0);", "Q4ReachableFaultPositionsPreserveSnapshotAndRecover"),
+        new("Q4", Enqueue, "Interlocked.Decrement(ref _boundedCounter![SubQueue<TElement, TPriority>.BoundedCounterSlot]);", string.Empty, "Q4ReachableFaultPositionsPreserveSnapshotAndRecover"),
         new("Q5", Enqueue, Push, Push.Replace("return true;", "stripe.TryLockedPush(element, priority);\n                    return true;", StringComparison.Ordinal), "Q5ControlledActorSchedulesHaveNoInventedEffects"),
-        new("M", Clear, "int removed = t.LockedClear();", "int removed = 0;", "MetamorphicQuiescentRelations"),
+        new("M", Clear, "t.LockedClear();", "continue;", "MetamorphicQuiescentRelations"),
     ];
 
     private static async Task<int> Main(string[] args)

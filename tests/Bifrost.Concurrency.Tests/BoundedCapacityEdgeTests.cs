@@ -282,24 +282,36 @@ public class BoundedCapacityEdgeTests
             "the reservation gate ends at the same value in both regimes — buffering takes no extra (or fewer) reservations");
     }
 
-    /// <summary>
-    /// Credit-batched bounded capacity (<c>boundedCapacity &gt;= 16 * subQueueCount</c>, activating
-    /// <c>_creditBatch = 8</c>): exercises per-stripe credit leases, slow-path credit reclamation across
-    /// stripes near the capacity ceiling, exact rejection past the bound, hysteresis credit flush on
-    /// dequeue, comparer-throw rollback, and <see cref="ConcurrentPriorityQueue{TElement, TPriority}.Clear"/>
-    /// conservation.
-    /// </summary>
-    /// <remarks>
-    /// A bound of 64 across 4 stripes satisfies <c>boundedCapacity == 16 * subQueueCount</c> and activates
-    /// <c>_creditBatch = 8</c>. Filling all 64 slots forces the final admissions to reclaim unused leased
-    /// credits from sibling stripes, while the 65th item must be rejected without leaking credits. Draining
-    /// 40 items drives per-stripe credit hysteresis past <c>2 * _creditBatch</c> (16) so excess credits flush
-    /// back to the global counter, after which a throwing push verifies reservation rollback and
-    /// <see cref="ConcurrentPriorityQueue{TElement, TPriority}.Clear"/> plus a full 64-item refill prove
-    /// total capacity conservation.
-    /// </remarks>
     [Test]
-    public async Task CreditBatchedBoundedQueue_PreservesExactCapacityRollbackAndClearConservation()
+    [Arguments(3)]
+    [Arguments(32)]
+    public async Task FullQueueRejectsWhileStripeIsBusy(int capacity)
+    {
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 1, Capacity = capacity });
+        queue.EnqueueRange(Enumerable.Range(0, capacity).Select(i => (i, i)).ToArray());
+        using var release = new ManualResetEventSlim();
+        var locked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = Task.Run(() =>
+        {
+            using var stripe = queue.SubQueuesForTest[0].EnterLockScope();
+            locked.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(10));
+        });
+
+        try
+        {
+            await locked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.That(await Task.Run(() => queue.TryEnqueue(1, 1)).WaitAsync(TimeSpan.FromSeconds(5))).IsFalse();
+        }
+        finally
+        {
+            release.Set();
+            await holder;
+        }
+    }
+
+    [Test]
+    public async Task MultiStripeBoundedQueue_PreservesExactCapacityRollbackAndClearConservation()
     {
         const int stripes = 4;
         const int bound = 64;
@@ -317,7 +329,7 @@ public class BoundedCapacityEdgeTests
 
         await Assert.That(queue.Count).IsEqualTo(bound);
         await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(bound).Because(
-            "logical bounded count (global counter minus hoarded stripe credits) equals exact occupancy");
+            "the shared counter equals exact occupancy");
 
         await Assert.That(queue.TryEnqueue(999, 999)).IsFalse();
         await Assert.That(() => queue.Enqueue(1000, 1000)).Throws<InvalidOperationException>();
@@ -331,11 +343,12 @@ public class BoundedCapacityEdgeTests
         await Assert.That(queue.Count).IsEqualTo(bound - 40);
         await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(bound - 40);
 
+        var probe = new ConcurrentPriorityQueue<int, int>(subQueueCount: 1, boundedCapacity: bound, comparer: comparer);
+        probe.Enqueue(1, 1);
         comparer.Throw = true;
-        await Assert.That(() => queue.Enqueue(500, 500)).Throws<InvalidOperationException>();
+        await Assert.That(() => probe.Enqueue(500, 500)).Throws<InvalidOperationException>();
         comparer.Throw = false;
-        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(bound - 40).Because(
-            "a throwing push returns its credit to the stripe without inflating logical bounded count");
+        await Assert.That(probe.DebugBoundedCountForTest).IsEqualTo(1);
 
         queue.Clear();
         await Assert.That(queue.Count).IsEqualTo(0);

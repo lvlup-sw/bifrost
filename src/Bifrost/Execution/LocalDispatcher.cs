@@ -573,6 +573,8 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
 
     internal void EvaluatePoolAutoscaling(string pool) => this.RequirePool(pool).EvaluateAutoscaling();
 
+    internal int ReadLiveGrants(string pool) => this.RequirePool(pool).CurrentLiveGrants;
+
     private LocalPool RequirePool(string pool)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);

@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -215,16 +216,22 @@ public sealed class NonThrowingComparableAnalyzer : DiagnosticAnalyzer
                     return false;
                 }
 
-                if (binary.OperatorMethod is not null && !IsTrustedValueType(binary.OperatorMethod.ContainingType, marker))
+                if (binary.OperatorMethod is not null)
                 {
                     Report(context, ownerType, op, $"invokes unverified operator on '{binary.OperatorMethod.ContainingType.Name}'.");
                     return false;
                 }
 
+                if (binary.Type?.SpecialType == SpecialType.System_Decimal || binary.Type?.IsReferenceType == true)
+                {
+                    Report(context, ownerType, op, "must not use decimal arithmetic or reference-producing operators.");
+                    return false;
+                }
+
                 return true;
 
-            case IUnaryOperation unary when unary.IsChecked:
-                Report(context, ownerType, op, "must not use checked unary arithmetic.");
+            case IUnaryOperation unary when unary.IsChecked || unary.OperatorMethod is not null:
+                Report(context, ownerType, op, "must not use checked or overloaded unary operators.");
                 return false;
 
             case IConversionOperation conv:
@@ -234,21 +241,16 @@ public sealed class NonThrowingComparableAnalyzer : DiagnosticAnalyzer
                     return false;
                 }
 
-                if (conv.Conversion.IsUserDefined
-                    && conv.OperatorMethod is not null
-                    && !IsTrustedValueType(conv.OperatorMethod.ContainingType, marker))
+                Conversion conversion = conv.GetConversion();
+                if (conversion.IsIdentity || conversion.IsEnumeration ||
+                    (conversion.IsNumeric && conv.Type?.SpecialType != SpecialType.System_Decimal &&
+                     conv.Operand.Type?.SpecialType != SpecialType.System_Decimal))
                 {
-                    Report(context, ownerType, op, "must not invoke unverified user-defined conversions.");
-                    return false;
+                    return true;
                 }
 
-                if (conv.Type?.IsReferenceType == true)
-                {
-                    Report(context, ownerType, op, "must not box or cast to reference types.");
-                    return false;
-                }
-
-                return true;
+                Report(context, ownerType, op, "uses an unverified conversion, boxing, unboxing or nullable unwrap.");
+                return false;
 
             case IPropertyReferenceOperation propRef:
                 if (SymbolEqualityComparer.Default.Equals(propRef.Property.ContainingType, ownerType))
@@ -262,7 +264,7 @@ public sealed class NonThrowingComparableAnalyzer : DiagnosticAnalyzer
                     return false;
                 }
 
-                if (IsTrustedValueType(propRef.Property.ContainingType, marker))
+                if (IsTrustedValueType(propRef.Property.ContainingType))
                 {
                     return true;
                 }
@@ -284,7 +286,7 @@ public sealed class NonThrowingComparableAnalyzer : DiagnosticAnalyzer
                     return false;
                 }
 
-                if (IsTrustedExternalCall(target, marker))
+                if (IsTrustedExternalCall(target, marker, context.Compilation))
                 {
                     return true;
                 }
@@ -292,8 +294,29 @@ public sealed class NonThrowingComparableAnalyzer : DiagnosticAnalyzer
                 Report(context, ownerType, op, $"must not call unverified method '{target.ContainingType?.Name}.{target.Name}'.");
                 return false;
 
-            default:
+            case IBlockOperation:
+            case IReturnOperation:
+            case IConditionalOperation:
+            case IVariableDeclarationGroupOperation:
+            case IVariableDeclarationOperation:
+            case IVariableDeclaratorOperation:
+            case IVariableInitializerOperation:
+            case IExpressionStatementOperation:
+            case ISimpleAssignmentOperation { Target: ILocalReferenceOperation }:
+            case ILocalReferenceOperation:
+            case IParameterReferenceOperation:
+            case IInstanceReferenceOperation:
+            case IFieldReferenceOperation { Instance: null or { Type.IsValueType: true } }:
+            case IArgumentOperation:
+            case ILiteralOperation:
+            case IDefaultValueOperation:
+            case IUnaryOperation:
+            case IParenthesizedOperation:
                 return true;
+
+            default:
+                Report(context, ownerType, op, $"uses unverified operation '{op.Kind}'.");
+                return false;
         }
     }
 
@@ -310,7 +333,7 @@ public sealed class NonThrowingComparableAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    private static bool IsTrustedExternalCall(IMethodSymbol method, INamedTypeSymbol marker)
+    private static bool IsTrustedExternalCall(IMethodSymbol method, INamedTypeSymbol marker, Compilation compilation)
     {
         INamedTypeSymbol? containing = method.ContainingType;
         if (containing is null)
@@ -318,7 +341,7 @@ public sealed class NonThrowingComparableAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
-        if (IsTrustedValueType(containing, marker)
+        if (IsTrustedValueType(containing)
             && method.Name is "CompareTo" or "Equals"
             && method.Parameters.Length == 1
             && SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, containing))
@@ -326,15 +349,20 @@ public sealed class NonThrowingComparableAnalyzer : DiagnosticAnalyzer
             return true;
         }
 
-        if (containing.ToDisplayString() == "System.Math" && method.Name == "Sign")
+        if (method.Name == "CompareTo" && HasAttribute(containing, marker) &&
+            compilation.GetTypeByMetadataName("System.IComparable`1") is { } comparable &&
+            FindSelfComparableInterface(containing, comparable)?.GetMembers("CompareTo").FirstOrDefault() is { } member)
         {
-            return true;
+            return SymbolEqualityComparer.Default.Equals(containing.FindImplementationForInterfaceMember(member), method);
         }
 
-        return false;
+        return containing.ToDisplayString() == "System.Math" && method.Name == "Sign" &&
+            method.Parameters.Length == 1 && method.Parameters[0].Type.SpecialType is
+                SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_Int32 or
+                SpecialType.System_Int64 or SpecialType.System_Decimal;
     }
 
-    private static bool IsTrustedValueType(ITypeSymbol? type, INamedTypeSymbol marker)
+    private static bool IsTrustedValueType(ITypeSymbol? type)
     {
         if (type is null || !type.IsValueType)
         {
@@ -368,11 +396,6 @@ public sealed class NonThrowingComparableAnalyzer : DiagnosticAnalyzer
 
         if (type is INamedTypeSymbol named)
         {
-            if (HasAttribute(named, marker))
-            {
-                return true;
-            }
-
             string fullName = named.ToDisplayString();
             if (TrustedMetadataNames.Contains(fullName))
             {

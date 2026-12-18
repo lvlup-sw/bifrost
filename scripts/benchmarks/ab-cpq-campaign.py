@@ -144,8 +144,8 @@ static void MeasureIntPair(int pop, int buffer, int stickiness)
         }
     }
 
-    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     double[] samples = new double[11];
+    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     uint state = 0x12345678u;
     for (int b = 0; b < samples.Length; b++)
     {
@@ -163,7 +163,7 @@ static void MeasureIntPair(int pop, int buffer, int stickiness)
     }
     long allocAfter = GC.GetAllocatedBytesForCurrentThread();
     Array.Sort(samples);
-    long bytesPerPair = (allocAfter - allocBefore) / (samples.Length * batchOps);
+    double bytesPerPair = (double)(allocAfter - allocBefore) / (samples.Length * batchOps);
     Console.WriteLine($"latency,Int_Pop{pop}_C{buffer}_S{stickiness},ns,{samples[samples.Length / 2]:F3},{bytesPerPair}");
 }
 
@@ -183,8 +183,8 @@ static void MeasureRefPair(int pop, int buffer, string[] payloads)
         }
     }
 
-    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     double[] samples = new double[11];
+    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     ulong state = 0x9E3779B97F4A7C15UL;
     for (int b = 0; b < samples.Length; b++)
     {
@@ -202,7 +202,7 @@ static void MeasureRefPair(int pop, int buffer, string[] payloads)
     }
     long allocAfter = GC.GetAllocatedBytesForCurrentThread();
     Array.Sort(samples);
-    long bytesPerPair = (allocAfter - allocBefore) / (samples.Length * batchOps);
+    double bytesPerPair = (double)(allocAfter - allocBefore) / (samples.Length * batchOps);
     Console.WriteLine($"latency,Ref_Pop{pop}_C{buffer}_S1,ns,{samples[samples.Length / 2]:F3},{bytesPerPair}");
 }
 
@@ -222,8 +222,8 @@ static void MeasureRankPair(int pop, int buffer)
         }
     }
 
-    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     double[] samples = new double[11];
+    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     uint state = 0xCAFEBABEu;
     long seq = pop;
     for (int b = 0; b < samples.Length; b++)
@@ -242,7 +242,7 @@ static void MeasureRankPair(int pop, int buffer)
     }
     long allocAfter = GC.GetAllocatedBytesForCurrentThread();
     Array.Sort(samples);
-    long bytesPerPair = (allocAfter - allocBefore) / (samples.Length * batchOps);
+    double bytesPerPair = (double)(allocAfter - allocBefore) / (samples.Length * batchOps);
     Console.WriteLine($"latency,Rank16_Pop{pop}_C{buffer}_S1,ns,{samples[samples.Length / 2]:F3},{bytesPerPair}");
 }
 
@@ -263,8 +263,8 @@ static void MeasureLargeStructPair(int pop, int buffer)
         }
     }
 
-    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     double[] samples = new double[11];
+    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     ulong state = 0xABCDEF0123456789UL;
     for (int b = 0; b < samples.Length; b++)
     {
@@ -282,7 +282,7 @@ static void MeasureLargeStructPair(int pop, int buffer)
     }
     long allocAfter = GC.GetAllocatedBytesForCurrentThread();
     Array.Sort(samples);
-    long bytesPerPair = (allocAfter - allocBefore) / (samples.Length * batchOps);
+    double bytesPerPair = (double)(allocAfter - allocBefore) / (samples.Length * batchOps);
     Console.WriteLine($"latency,Payload64_Pop{pop}_C{buffer}_S1,ns,{samples[samples.Length / 2]:F3},{bytesPerPair}");
 }
 
@@ -379,8 +379,8 @@ static void RunProbes(string direction, TimeSpan window)
             }) { IsBackground = true };
             workers[t].Start();
         }
-        barrier.SignalAndWait();
         var sw = Stopwatch.StartNew();
+        barrier.SignalAndWait();
         Thread.Sleep(window);
         Volatile.Write(ref stop, true);
         foreach (var w in workers) w.Join();
@@ -532,8 +532,8 @@ static void MeasureConcurrentLoop(string label, int threads, TimeSpan window, Ac
         }) { IsBackground = true };
         workers[t].Start();
     }
-    barrier.SignalAndWait();
     var sw = Stopwatch.StartNew();
+    barrier.SignalAndWait();
     Thread.Sleep(window);
     Volatile.Write(ref stop, true);
     foreach (var w in workers) w.Join();
@@ -559,8 +559,8 @@ static void MeasureLargeStructPairCustom(string kind, string name, int pop, int 
         }
     }
 
-    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     double[] samples = new double[9];
+    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     ulong state = 0xABCDEF0123456789UL;
     for (int b = 0; b < samples.Length; b++)
     {
@@ -576,7 +576,7 @@ static void MeasureLargeStructPairCustom(string kind, string name, int pop, int 
     }
     long allocAfter = GC.GetAllocatedBytesForCurrentThread();
     Array.Sort(samples);
-    long bytesPerPair = (allocAfter - allocBefore) / (samples.Length * batchOps);
+    double bytesPerPair = (double)(allocAfter - allocBefore) / (samples.Length * batchOps);
     Console.WriteLine($"{kind},{name}_C{buffer},ns,{samples[samples.Length / 2]:F3},{bytesPerPair}");
 }
 
@@ -596,8 +596,8 @@ static void MeasureRefStructPair(string kind, string name, int pop, int buffer, 
         }
     }
 
-    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     double[] samples = new double[9];
+    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     ulong state = 0x13579BDF2468ACE0UL;
     for (int b = 0; b < samples.Length; b++)
     {
@@ -613,7 +613,7 @@ static void MeasureRefStructPair(string kind, string name, int pop, int buffer, 
     }
     long allocAfter = GC.GetAllocatedBytesForCurrentThread();
     Array.Sort(samples);
-    long bytesPerPair = (allocAfter - allocBefore) / (samples.Length * batchOps);
+    double bytesPerPair = (double)(allocAfter - allocBefore) / (samples.Length * batchOps);
     Console.WriteLine($"{kind},{name}_C{buffer},ns,{samples[samples.Length / 2]:F3},{bytesPerPair}");
 }
 
@@ -633,8 +633,8 @@ static void MeasureRank1MPair()
         }
     }
 
-    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     double[] samples = new double[9];
+    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     uint state = 0xCAFEBABEu;
     long seq = 1_000_000;
     for (int b = 0; b < samples.Length; b++)
@@ -651,7 +651,7 @@ static void MeasureRank1MPair()
     }
     long allocAfter = GC.GetAllocatedBytesForCurrentThread();
     Array.Sort(samples);
-    long bytesPerPair = (allocAfter - allocBefore) / (samples.Length * batchOps);
+    double bytesPerPair = (double)(allocAfter - allocBefore) / (samples.Length * batchOps);
     Console.WriteLine($"sota,Rank16_Pop1000000_C0,ns,{samples[samples.Length / 2]:F3},{bytesPerPair}");
 }
 
@@ -701,8 +701,8 @@ static void MeasureBatchThroughput(int k, int threads, TimeSpan window)
         }) { IsBackground = true };
         workers[t].Start();
     }
-    barrier.SignalAndWait();
     var sw = Stopwatch.StartNew();
+    barrier.SignalAndWait();
     Thread.Sleep(window);
     Volatile.Write(ref stop, true);
     foreach (var w in workers) w.Join();
@@ -734,8 +734,8 @@ static void MeasureWorkerSessionLatency()
 #endif
         }
     }
-    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     double[] samples = new double[11];
+    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     uint state = 0x12345678u;
     for (int b = 0; b < samples.Length; b++)
     {
@@ -756,7 +756,7 @@ static void MeasureWorkerSessionLatency()
     }
     long allocAfter = GC.GetAllocatedBytesForCurrentThread();
     Array.Sort(samples);
-    long bytesPerPair = (allocAfter - allocBefore) / (samples.Length * batchOps);
+    double bytesPerPair = (double)(allocAfter - allocBefore) / (samples.Length * batchOps);
     Console.WriteLine($"sota,WorkerSession_Pop1000_C16,ns,{samples[samples.Length / 2]:F3},{bytesPerPair}");
 }
 
@@ -797,8 +797,8 @@ static void MeasureWorkerSessionThroughput(TimeSpan window)
         }) { IsBackground = true };
         workers[t].Start();
     }
-    barrier.SignalAndWait();
     var sw = Stopwatch.StartNew();
+    barrier.SignalAndWait();
     Thread.Sleep(window);
     Volatile.Write(ref stop, true);
     foreach (var w in workers) w.Join();
@@ -824,8 +824,8 @@ static void MeasureDomainPriorityPair()
         }
     }
 
-    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     double[] samples = new double[9];
+    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
     uint state = 0xDEADBEEFu;
     int seq = 100_000;
     for (int b = 0; b < samples.Length; b++)
@@ -842,7 +842,7 @@ static void MeasureDomainPriorityPair()
     }
     long allocAfter = GC.GetAllocatedBytesForCurrentThread();
     Array.Sort(samples);
-    long bytesPerPair = (allocAfter - allocBefore) / (samples.Length * batchOps);
+    double bytesPerPair = (double)(allocAfter - allocBefore) / (samples.Length * batchOps);
     Console.WriteLine($"sota,DomainPriority24_Pop100000_C16,ns,{samples[samples.Length / 2]:F3},{bytesPerPair}");
 }
 
@@ -1019,7 +1019,7 @@ def run_abba(
                             "metric": metric_id,
                             "unit": unit,
                             "value": float(val_s),
-                            "allocated": int(alloc_s),
+                            "allocated": float(alloc_s),
                         }
                     )
     return rows
@@ -1027,7 +1027,7 @@ def run_abba(
 
 def summarize(rows: list[dict], ref_name: str, cand_name: str) -> dict:
     grouped: dict[tuple[str, str, str], dict[str, list[float]]] = {}
-    max_alloc: dict[tuple[str, str], int] = {}
+    max_alloc: dict[tuple[str, str], float] = {}
     for r in rows:
         key = (r["kind"], r["metric"], r["unit"])
         grouped.setdefault(key, {}).setdefault(r["variant"], []).append(r["value"])
@@ -1048,7 +1048,7 @@ def summarize(rows: list[dict], ref_name: str, cand_name: str) -> dict:
             # Lower ns is faster -> positive speedup shown as negative latency delta
             pct = ((cand_med / ref_med) - 1.0) * 100.0
         alloc = max_alloc.get((metric, cand_name), 0)
-        print(f"{kind:10} {metric:30} {unit:5} {ref_med:11.3f} {cand_med:11.3f} {pct:+8.2f}% {alloc:5d}B")
+        print(f"{kind:10} {metric:30} {unit:5} {ref_med:11.3f} {cand_med:11.3f} {pct:+8.2f}% {alloc:5.4g}B")
         summary[f"{kind}:{metric}"] = {
             "unit": unit,
             ref_name: ref_med,

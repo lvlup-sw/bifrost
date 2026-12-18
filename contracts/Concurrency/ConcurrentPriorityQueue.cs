@@ -158,9 +158,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// so bounded CAS traffic never false-shares with readonly queue shell metadata.
     /// </summary>
     private readonly int[]? _boundedCounter;
-
-    /// <summary>Per-stripe hysteresis credit batch size (<c>8</c> when capacity exceeds <c>16 × stripes</c>, else <c>0</c>).</summary>
-    private readonly int _creditBatch;
+    private readonly Lock? _returnSweep;
 
     /// <summary>Contiguous 128-byte-strided top-publication slab for eager stripe topologies (<c>null</c> when stripes are deferred).</summary>
     private readonly ulong[]? _topArena;
@@ -375,7 +373,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         _boundedCapacity = boundedCapacity;
         _subQueueMask = count - 1;
         _boundedCounter = boundedCapacity > 0 ? new int[65] : null;
-        _creditBatch = boundedCapacity >= (16 * count) ? 8 : 0;
+
+        if (!deferStripes && boundedCapacity / 16 >= count)
+        {
+            _returnSweep = new Lock();
+        }
 
         if (localityBias && count >= 16)
         {
@@ -393,7 +395,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         _queues = new SubQueue<TElement, TPriority>[count];
         if (deferStripes)
         {
-            _emptyStripe = new(comparer, 0, _occupancy, _bufferCapacity, _boundedCounter, boundedCapacity, _creditBatch, occupancyStrideShift: OccupancyStrideShift);
+            _emptyStripe = new(comparer, 0, _occupancy, _bufferCapacity, _boundedCounter, occupancyStrideShift: OccupancyStrideShift);
             Array.Fill(_queues, _emptyStripe);
         }
         else
@@ -409,11 +411,10 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     _occupancy,
                     _bufferCapacity,
                     _boundedCounter,
-                    boundedCapacity,
-                    _creditBatch,
                     arena,
                     arenaBase + (i << TopSlotArena.StrideShift),
-                    OccupancyStrideShift);
+                    OccupancyStrideShift,
+                    cacheReturns: _returnSweep is not null);
             }
         }
     }
@@ -449,7 +450,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
     /// <summary>
     /// TEST-ONLY: a volatile snapshot of net live bounded-capacity reservations
-    /// (global counter minus cached per-stripe idle credits). Permanently zero on an unbounded queue.
+    /// including in-flight pushes. Permanently zero on an unbounded queue.
     /// </summary>
     internal int DebugBoundedCountForTest
     {
@@ -461,19 +462,15 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             }
 
             int total = Volatile.Read(ref _boundedCounter[SubQueue<TElement, TPriority>.BoundedCounterSlot]);
-            if (_creditBatch > 0)
+            if (_returnSweep is not null)
             {
-                for (int i = 0; i < _queues.Length; i++)
+                foreach (var stripe in _queues)
                 {
-                    var sq = Volatile.Read(ref _queues[i]);
-                    if (sq != _emptyStripe)
-                    {
-                        total -= sq.VolatileBoundedCreditsForTest;
-                    }
+                    total -= stripe.ReturnedSlots;
                 }
             }
 
-            return total < 0 ? 0 : total;
+            return total;
         }
     }
 

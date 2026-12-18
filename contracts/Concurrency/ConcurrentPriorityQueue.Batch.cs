@@ -79,8 +79,21 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// The number of entries written to the prefix of <paramref name="destination"/>, or <c>0</c> if
     /// <paramref name="destination"/> is empty or the queue was observed empty across a full verification scan.
     /// </returns>
+    /// <remarks>If a comparison throws, the exception's <see cref="Exception.Data"/> entry
+    /// <c>Bifrost.DequeuedCount</c> gives the length of the prefix already removed and written.</remarks>
     public int TryDequeueRange(Span<(TElement Element, TPriority Priority)> destination)
-        => TryDequeueRangeCore(ThreadHandle.Current, destination);
+    {
+        int totalPopped = 0;
+        try
+        {
+            return TryDequeueRangeCore(ThreadHandle.Current, destination, ref totalPopped);
+        }
+        catch (Exception exception)
+        {
+            exception.Data["Bifrost.DequeuedCount"] = totalPopped;
+            throw;
+        }
+    }
 
     internal void EnqueueRangeCore(ThreadHandle handle, ReadOnlySpan<(TElement Element, TPriority Priority)> items)
     {
@@ -189,24 +202,51 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
     private int ReserveBulkBoundedSlots(int requested, bool requireAll)
     {
+        int reserved = ReserveAvailable(requested, requireAll, allowPartial: _returnSweep is null);
+        if (reserved != 0 || _returnSweep is null)
+        {
+            return reserved;
+        }
+
+        return ReserveAfterSweep(requested, requireAll);
+    }
+
+    /// <summary>
+    /// Freeze each cache before collecting its slots. Subsequent returns go directly to the shared
+    /// counter, so the final reservation sees every available slot at one instant. Only sweeps
+    /// serialize here. No stripe lock or user comparison participates in the sweep.
+    /// </summary>
+    private int ReserveAfterSweep(int requested, bool requireAll)
+    {
+        lock (_returnSweep!)
+        {
+            int returned = 0;
+            foreach (var stripe in _queues)
+            {
+                returned += stripe.FreezeReturns();
+            }
+
+            Interlocked.Add(ref _boundedCounter![SubQueue<TElement, TPriority>.BoundedCounterSlot], -returned);
+            int reserved = ReserveAvailable(requested, requireAll, allowPartial: true);
+            foreach (var stripe in _queues)
+            {
+                stripe.ResumeReturns();
+            }
+
+            return reserved;
+        }
+    }
+
+    private int ReserveAvailable(int requested, bool requireAll, bool allowPartial)
+    {
         int[] counter = _boundedCounter!;
         int cap = _boundedCapacity;
-        bool reclaimed = false;
 
         while (true)
         {
             int current = Volatile.Read(ref counter[SubQueue<TElement, TPriority>.BoundedCounterSlot]);
             int avail = cap - current;
-            if (avail < requested && !reclaimed && _creditBatch > 0)
-            {
-                reclaimed = true;
-                if (ReclaimAllStripeCredits(_queues, _emptyStripe) > 0)
-                {
-                    continue;
-                }
-            }
-
-            if (requireAll ? avail >= requested : avail > 0)
+            if (avail >= requested || (allowPartial && !requireAll && avail > 0))
             {
                 int take = requireAll ? requested : Math.Min(requested, avail);
                 if (Interlocked.CompareExchange(ref counter[SubQueue<TElement, TPriority>.BoundedCounterSlot], current + take, current) == current)
@@ -221,7 +261,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
     }
 
-    internal int TryDequeueRangeCore(ThreadHandle handle, Span<(TElement Element, TPriority Priority)> destination)
+    private int TryDequeueRangeCore(ThreadHandle handle, Span<(TElement Element, TPriority Priority)> destination, ref int totalPopped)
     {
         if (destination.IsEmpty)
         {
@@ -233,7 +273,6 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         ulong[]? arena = _topArena;
         int arenaBaseOffset = _topArenaBase;
         bool eagerStripes = _emptyStripe is null;
-        int totalPopped = 0;
         int lastSampledI = 0;
 
         while (totalPopped < destination.Length)
@@ -307,9 +346,8 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 }
 
                 SubQueue<TElement, TPriority> chosen = eagerStripes ? queues[chosenIndex] : Volatile.Read(ref queues[chosenIndex]);
-                if (chosen.TryLockedPopBatch(destination.Slice(totalPopped, sliceCap), hasBound, bound, out int got) == SubQueuePopStatus.Success)
+                if (chosen.TryLockedPopBatch(destination.Slice(totalPopped, sliceCap), hasBound, bound, ref totalPopped) == SubQueuePopStatus.Success)
                 {
-                    totalPopped += got;
                     roundMadeProgress = true;
                     break;
                 }

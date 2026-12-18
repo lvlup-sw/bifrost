@@ -319,6 +319,9 @@ public sealed partial class LocalWorkflowRunner
     private readonly ConcurrentDictionary<(string Tenant, string Scope, long Generation, string SignalName), SignalMailbox> signalMailboxes = new();
     private readonly ConcurrentQueue<(string Tenant, string Scope, long Generation, string SignalName)> mailboxOrder = new();
     private readonly FrozenSet<(string SignalName, string PayloadSchema)> signalContracts;
+    // A generation can receive retries even after its last waiter has completed. Keep the
+    // delivery history for the runner lifetime, independently of the evictable FIFO and waiters.
+    private readonly ConcurrentDictionary<(string Tenant, string Scope, long Generation, string SignalName, string DeliveryId), SignalEntry> signalHistory = new();
     private int mailboxCount;
 
     /// <summary>Creates an in-process runner over a compiled service, deterministic bindings, and a local dispatcher.</summary>
@@ -640,7 +643,7 @@ public sealed partial class LocalWorkflowRunner
                         _ = table.FindEdge(slot.Key, EdgeKind.Next);
                     }
 
-                    state = this.bindings.Invoke(definition.Function!, [state]);
+                    state = this.bindings.Invoke(definition.Function!, [state]).Clone();
                     var nextEdge = slot.FindEdge(EdgeKind.Next, out int nextTarget);
                     nodeIndex = AdvanceToTarget(table, nextEdge, nextTarget);
                     break;
@@ -703,7 +706,7 @@ public sealed partial class LocalWorkflowRunner
                         break;
                     }
 
-                    JsonElement childInput = this.bindings.Invoke(sub.Input!, [state]);
+                    JsonElement childInput = this.bindings.Invoke(sub.Input!, [state]).Clone();
                     var childTracker = new VisitTracker(tracker.WorkClass);
                     var childResult = await this.ExecuteTableAsync(
                         childTable,
@@ -728,8 +731,8 @@ public sealed partial class LocalWorkflowRunner
                     if (childEdge.Function is { } childReducer)
                     {
                         state = childResult.Outcome == EdgeKind.Success
-                            ? this.bindings.Invoke(childReducer, [state, childResult.State])
-                            : this.bindings.Invoke(childReducer, [state, OutcomePayload(childResult.Outcome, "subworkflow-terminal")]);
+                            ? this.bindings.Invoke(childReducer, [state, childResult.State]).Clone()
+                            : this.bindings.Invoke(childReducer, [state, OutcomePayload(childResult.Outcome, "subworkflow-terminal")]).Clone();
                     }
 
                     if (childEdge.Target is null)
@@ -831,7 +834,7 @@ public sealed partial class LocalWorkflowRunner
         }
 
         ImmutableArray<JsonElement> stateArg = [state];
-        JsonElement request = this.bindings.Invoke(dispatch.Request!, stateArg);
+        JsonElement request = this.bindings.Invoke(dispatch.Request!, stateArg).Clone();
         Guid invocationId = this.ReplayIdentity?.Invoke(table.Key, node, ReplayId.Invocation) ?? LocalPool.NextEphemeralGuid();
         OperationKey opKey = dispatch.Operation is { } opBinding
             ? new OperationKey(this.bindings.Invoke(opBinding, stateArg).GetString()!)
@@ -885,8 +888,8 @@ public sealed partial class LocalWorkflowRunner
 
         JsonElement nextState = edge.Function is { } reducer
             ? (kind == EdgeKind.Success
-                ? this.bindings.Invoke(reducer, [state, resultJson])
-                : this.bindings.Invoke(reducer, [state, OutcomePayload(kind, detail)]))
+                ? this.bindings.Invoke(reducer, [state, resultJson]).Clone()
+                : this.bindings.Invoke(reducer, [state, OutcomePayload(kind, detail)]).Clone())
             : state;
 
         if (stopFlag?.IsTripped == true || edge.Target is null)
@@ -1014,7 +1017,7 @@ public sealed partial class LocalWorkflowRunner
                         _ = table.FindEdge(slot.Key, EdgeKind.Next);
                     }
 
-                    state = this.bindings.Invoke(definition.Function!, [state]);
+                    state = this.bindings.Invoke(definition.Function!, [state]).Clone();
                     var nextEdge = slot.FindEdge(EdgeKind.Next, out int nextTarget);
                     nodeIndex = AdvanceToTarget(table, nextEdge, nextTarget);
                     break;
@@ -1094,7 +1097,7 @@ public sealed partial class LocalWorkflowRunner
                 }
 
                 ImmutableArray<JsonElement> args = [state, contextJson];
-                JsonElement request = this.bindings.Invoke(compDispatch.Request!, args);
+                JsonElement request = this.bindings.Invoke(compDispatch.Request!, args).Clone();
                 Guid compInvId = this.ReplayIdentity?.Invoke(table.Key, visit.Node, ReplayId.CompensationInvocation) ?? LocalPool.NextEphemeralGuid();
                 OperationKey opKey = compDispatch.Operation is { } opBinding
                     ? new OperationKey(this.bindings.Invoke(opBinding, args).GetString()!)
@@ -1125,14 +1128,14 @@ public sealed partial class LocalWorkflowRunner
 
                 if (compDispatch.OnSuccess is { } onSuccess)
                 {
-                    state = this.bindings.Invoke(onSuccess, [state, resultJson]);
+                    state = this.bindings.Invoke(onSuccess, [state, resultJson]).Clone();
                 }
 
                 tracker.MarkRolledBack(visit.Sequence);
             }
             else if (transition.Function is { } fn)
             {
-                state = this.bindings.Invoke(fn, [state, contextJson]);
+                state = this.bindings.Invoke(fn, [state, contextJson]).Clone();
                 tracker.MarkRolledBack(visit.Sequence);
             }
 
@@ -1215,10 +1218,10 @@ public sealed partial class LocalWorkflowRunner
                     return existing;
                 }
 
-                this.signalMailboxes.TryRemove(new KeyValuePair<(string Tenant, string Scope, long Generation, string SignalName), SignalMailbox>(key, existing));
+                this.RemoveMailbox(key, existing);
             }
 
-            var created = new SignalMailbox();
+            var created = new SignalMailbox(this, key);
             if (this.signalMailboxes.TryAdd(key, created))
             {
                 this.mailboxOrder.Enqueue(key);
@@ -1230,6 +1233,14 @@ public sealed partial class LocalWorkflowRunner
 
                 return created;
             }
+        }
+    }
+
+    private void RemoveMailbox((string Tenant, string Scope, long Generation, string SignalName) key, SignalMailbox mailbox)
+    {
+        if (this.signalMailboxes.TryRemove(new KeyValuePair<(string Tenant, string Scope, long Generation, string SignalName), SignalMailbox>(key, mailbox)))
+        {
+            Interlocked.Decrement(ref this.mailboxCount);
         }
     }
 
@@ -1246,10 +1257,7 @@ public sealed partial class LocalWorkflowRunner
 
             if (candidate.TryMarkEvictedIfQuiescent())
             {
-                if (this.signalMailboxes.TryRemove(new KeyValuePair<(string Tenant, string Scope, long Generation, string SignalName), SignalMailbox>(candidateKey, candidate)))
-                {
-                    Interlocked.Decrement(ref this.mailboxCount);
-                }
+                this.RemoveMailbox(candidateKey, candidate);
             }
             else
             {
@@ -1350,7 +1358,7 @@ public sealed partial class LocalWorkflowRunner
             var timedOutEdge = slot.FindEdge(EdgeKind.TimedOut, out int timedOutTarget)
                 ?? throw new InvalidOperationException($"Signal node '{node}' has no compiled TimedOut edge.");
             JsonElement timedOutState = timedOutEdge.Function is { } timeoutReducer
-                ? this.bindings.Invoke(timeoutReducer, [state])
+                ? this.bindings.Invoke(timeoutReducer, [state]).Clone()
                 : state;
             if (timedOutEdge.Target is null)
             {
@@ -1362,7 +1370,7 @@ public sealed partial class LocalWorkflowRunner
 
         var signaledEdge = slot.FindEdge(EdgeKind.Signaled, out int signaledTarget)
             ?? throw new InvalidOperationException($"Signal node '{node}' has no compiled Signaled edge.");
-        JsonElement nextState = this.bindings.Invoke(signaledEdge.Function!, [state, delivered.Payload]);
+        JsonElement nextState = this.bindings.Invoke(signaledEdge.Function!, [state, delivered.Payload]).Clone();
         if (signaledEdge.Target is null)
         {
             return (EdgeKind.Signaled, nextState, -1, false);
@@ -1373,10 +1381,10 @@ public sealed partial class LocalWorkflowRunner
 
     // Deduplicates deliveries per signal name, and keeps one FIFO buffer per payload schema, so a delivery is only
     // ever handed to a waiter or buffer of its own contract and can never block another contract.
-    private sealed class SignalMailbox
+    private sealed class SignalMailbox(LocalWorkflowRunner runner, (string Tenant, string Scope, long Generation, string SignalName) key)
     {
         private readonly Lock gate = new();
-        private readonly Dictionary<string, SignalEntry> deliveries = new(StringComparer.Ordinal);
+        private bool initialized;
         private readonly Dictionary<string, Queue<SignalEntry>> buffered = new(StringComparer.Ordinal);
         private readonly List<SignalWaiter> waiters = [];
         private int bufferedCount;
@@ -1398,7 +1406,7 @@ public sealed partial class LocalWorkflowRunner
                 }
 
                 this.waiters.RemoveAll(static waiter => waiter.Expired);
-                if (this.waiters.Count != 0 || this.bufferedCount != 0)
+                if (!this.initialized || this.waiters.Count != 0 || this.bufferedCount != 0)
                 {
                     return false;
                 }
@@ -1419,8 +1427,11 @@ public sealed partial class LocalWorkflowRunner
                     return null;
                 }
 
-                if (this.deliveries.TryGetValue(deliveryId, out var existing))
+                this.initialized = true;
+                var deliveryKey = (key.Tenant, key.Scope, key.Generation, key.SignalName, deliveryId);
+                if (!runner.signalHistory.TryAdd(deliveryKey, incoming))
                 {
+                    var existing = runner.signalHistory[deliveryKey];
                     if (!StringComparer.Ordinal.Equals(existing.PayloadSchema, payloadSchema)
                         || !JsonElement.DeepEquals(existing.Payload, payload))
                     {
@@ -1430,7 +1441,6 @@ public sealed partial class LocalWorkflowRunner
                     return WorkflowSignalDisposition.Duplicate;
                 }
 
-                this.deliveries.Add(deliveryId, incoming);
                 this.waiters.RemoveAll(static waiter => waiter.Expired);
                 int index = this.waiters.FindIndex(waiter => StringComparer.Ordinal.Equals(waiter.ExpectedPayloadSchema, payloadSchema));
                 if (index >= 0)
@@ -1512,9 +1522,8 @@ public sealed partial class LocalWorkflowRunner
 
                 waiter = new SignalWaiter(this, expectedPayloadSchema, completion, cancellationToken);
                 this.waiters.Add(waiter);
+                this.initialized = true;
             }
-
-            untimedSignalWaiting?.Invoke();
 
             using var reg = cancellationToken.CanBeCanceled
                 ? cancellationToken.UnsafeRegister(static state => ((SignalWaiter)state!).ExpireOnCancel(), waiter)
@@ -1522,6 +1531,11 @@ public sealed partial class LocalWorkflowRunner
 
             if (timeout is not { } limit)
             {
+                if (!completion.Task.IsCompleted)
+                {
+                    untimedSignalWaiting?.Invoke();
+                }
+
                 return (false, await completion.Task);
             }
 

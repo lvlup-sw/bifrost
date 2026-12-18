@@ -3063,11 +3063,23 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void MarkLeftQueueFast() => Volatile.Write(ref this.queueState, 2);
 
+        // Unregister can leave a callback in flight after a slab return. Validate the original
+        // admission under the pool gate, which also quiesces fast admissions and worker windows.
         internal void Watch(CancellationToken cancellationToken)
         {
             if (this.CallerRelay is null && cancellationToken.CanBeCanceled)
             {
-                var reg = cancellationToken.UnsafeRegister(static state => ((QueuedAttempt)state!).CancelIfQueued(), this);
+                var reg = cancellationToken.UnsafeRegister(static state =>
+                {
+                    var (pool, attempt, workId) = ((LocalPool, QueuedAttempt, Guid))state!;
+                    using (pool.EnterPool())
+                    {
+                        if (attempt.WorkId == workId && Volatile.Read(ref attempt.queueState) != 2)
+                        {
+                            attempt.CancelIfQueued();
+                        }
+                    }
+                }, (this.ownerPool, this, this.WorkId));
                 this.cancellation = reg;
                 if (Interlocked.CompareExchange(ref this.queueState, 1, 0) != 0)
                 {

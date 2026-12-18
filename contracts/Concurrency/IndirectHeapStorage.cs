@@ -185,6 +185,11 @@ internal sealed class IndirectHeapStorage<TPriority>
             return false;
         }
 
+        if (count == 1)
+        {
+            EnsureHeapCapacity(checked(size + insertionCount));
+        }
+
         int last = count - 1;
         Span<(int Handle, TPriority Priority)> d = SubQueueBuffer<int, TPriority>.AsSpan(ref Deletion, count);
         (handle, priority) = d[last];
@@ -490,6 +495,15 @@ internal sealed class IndirectHeapStorage<TPriority>
         insertionCount++;
     }
 
+    private void EnsureHeapCapacity(int needed)
+    {
+        while (Nodes.Length < needed)
+        {
+            int newCap = SubQueue<int, TPriority>.ComputeGrownCapacityForTest(Nodes.Length);
+            Array.Resize(ref Nodes, newCap);
+        }
+    }
+
     private void FlushInsertion(
         ref int size,
         ref int insertionCount,
@@ -501,12 +515,7 @@ internal sealed class IndirectHeapStorage<TPriority>
         Span<(int Handle, TPriority Priority)> ins = SubQueueBuffer<int, TPriority>.AsSpan(ref Insertion, insCount);
         if (nonThrowing)
         {
-            int needed = size + insCount;
-            while (Nodes.Length < needed)
-            {
-                int newCap = SubQueue<int, TPriority>.ComputeGrownCapacityForTest(Nodes.Length);
-                Array.Resize(ref Nodes, newCap);
-            }
+            EnsureHeapCapacity(checked(size + insCount));
 
             int curSize = size;
             for (int k = 0; k < ins.Length; k++)
@@ -620,13 +629,9 @@ internal sealed class IndirectHeapStorage<TPriority>
         }
 
         ref (int Handle, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-        while (true)
+        while (index <= ((count - 2) >> 2))
         {
             int firstChild = (index << 2) + 1;
-            if (firstChild >= count)
-            {
-                break;
-            }
 
             int minChild;
             TPriority minPriority;
@@ -690,13 +695,9 @@ internal sealed class IndirectHeapStorage<TPriority>
         ref (int Handle, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
         int index = startIndex;
 
-        while (true)
+        while (index <= ((count - 2) >> 2))
         {
             int firstChild = (index << 2) + 1;
-            if (firstChild >= count)
-            {
-                break;
-            }
 
             int minChild;
             if (firstChild + 3 < count)

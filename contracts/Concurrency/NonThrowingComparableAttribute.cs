@@ -7,10 +7,9 @@
 namespace Bifrost.Concurrency;
 
 /// <summary>
-/// Marks a value-type priority struct whose <see cref="IComparable{T}.CompareTo"/> implementation is
-/// pure and guaranteed never to throw an exception, unlocking single-pass bounds-check-free heap sifts
-/// and non-journaled buffered operations in <see cref="ConcurrentPriorityQueue{TElement, TPriority}"/>.
-/// Verified at compile time by analyzer <c>BF130</c>.
+/// Requests BF130 analysis of a priority struct's <see cref="IComparable{T}.CompareTo"/> implementation.
+/// This diagnostic helps identify potentially throwing operations. The queue still protects against
+/// comparison failures because an annotation cannot guarantee runtime behavior.
 /// </summary>
 [AttributeUsage(AttributeTargets.Struct, Inherited = false, AllowMultiple = false)]
 public sealed class NonThrowingComparableAttribute : Attribute

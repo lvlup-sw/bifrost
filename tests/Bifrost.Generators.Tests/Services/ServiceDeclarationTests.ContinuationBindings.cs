@@ -267,7 +267,7 @@ public sealed partial class ServiceDeclarationTests
 
         var generated = assembly.GetType("PartialCatalogContinuationBindings", throwOnError: true)!;
         var bindings = (IContinuationBindings)Activator.CreateInstance(generated, partialOptions)!;
-        int lookupsAfterCtor = (int)lookupsProp.GetValue(null)!;
+        await Assert.That(lookupsProp.GetValue(null)).IsEqualTo(0);
 
         var heavyRef = new BindingReference("ship.heavy", ["parcel"], PlatformSchemas.Boolean);
         var heavyScalarRef = new BindingReference("ship.heavy.scalar", ["integer"], PlatformSchemas.Boolean);
@@ -288,6 +288,7 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(bindings.Invoke(heavyScalarRef, scalarTrueArgs).GetBoolean()).IsTrue();
         await Assert.That(bindings.Invoke(heavyScalarRef, scalarFalseArgs).GetBoolean()).IsFalse();
 
+        var warmLookups = lookupsProp.GetValue(null);
         long before = GC.GetAllocatedBytesForCurrentThread();
         var trueSecond = bindings.Invoke(heavyScalarRef, scalarTrueArgs);
         var falseSecond = bindings.Invoke(heavyScalarRef, scalarFalseArgs);
@@ -299,7 +300,7 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(bindings.Invoke(operationRef, heavyArgs).GetString()).IsEqualTo("ship:p1");
         await Assert.That(bindings.Invoke(bumpRef, scalarTrueArgs).GetInt64()).IsEqualTo(80L);
         await Assert.That(bindings.Invoke(deadlineRef, heavyArgs).GetDateTimeOffset()).IsEqualTo(DateTimeOffset.UnixEpoch);
-        await Assert.That((int)lookupsProp.GetValue(null)!).IsEqualTo(lookupsAfterCtor);
+        await Assert.That(lookupsProp.GetValue(null)).IsEqualTo(warmLookups);
 
         var failureJson = JsonSerializer.SerializeToElement(new { code = "boom" });
         await Assert.That(() => bindings.Invoke(failedRef, [parcelHeavy, failureJson])).Throws<NotSupportedException>();

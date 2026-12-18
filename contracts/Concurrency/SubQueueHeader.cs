@@ -16,15 +16,12 @@ namespace Bifrost.Concurrency;
 [StructLayout(LayoutKind.Explicit, Size = 384)]
 internal struct SubQueueHeader
 {
-    /// <summary>Non-reentrant TTAS writer lock state (0 = unlocked, 1 = locked), isolated at offset 128.</summary>
+    /// <summary>TTAS writer lock owner (0 = unlocked, otherwise managed thread ID), isolated at offset 128.</summary>
     [FieldOffset(128)]
     internal int LockState;
 
-#if DEBUG
-    /// <summary>DEBUG-only managed thread ID of the current lock holder for ownership assertions.</summary>
     [FieldOffset(132)]
-    internal int LockOwnerThreadId;
-#endif
+    internal int RecursionDepth;
 
     /// <summary>Striped element count for this sub-queue, isolated at offset 256.</summary>
     [FieldOffset(256)]

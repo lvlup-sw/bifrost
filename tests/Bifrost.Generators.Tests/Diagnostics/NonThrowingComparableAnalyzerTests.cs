@@ -131,10 +131,65 @@ public sealed class NonThrowingComparableAnalyzerTests
         await Assert.That(diagnostics[0].Id).IsEqualTo("BF130");
     }
 
+    [Test]
+    [Arguments("return Math.Sign(double.NaN);", true)]
+    [Arguments("return Math.Sign(float.NaN);", true)]
+    [Arguments("return Math.Sign(Value);", false)]
+    [Arguments("return (int)Box;", true)]
+    [Arguments("return (int)Maybe;", true)]
+    [Arguments("return unchecked((short)Value);", false)]
+    [Arguments("return Span.CompareTo(other.Span);", false)]
+    [Arguments("return unchecked(Span + other.Span).CompareTo(TimeSpan.Zero);", true)]
+    [Arguments("int n = Value; checked { n++; } return n;", true)]
+    [Arguments("int n = Value; n /= other.Value; return n;", true)]
+    [Arguments("var a = new int[Value]; return Value;", true)]
+    [Arguments("var k = new Key(Value); return Value;", true)]
+    [Arguments("return K.Score;", true)]
+    [Arguments("return K.Equals(other.K) ? 1 : 0;", true)]
+    [Arguments("return -K;", true)]
+    [Arguments("return K + other.K;", true)]
+    [Arguments("return (int)K;", true)]
+    public async Task VerifiesOperationsIndividually(string body, bool rejected)
+    {
+        string source = $$"""
+            using System;
+            using Bifrost.Concurrency;
+            [NonThrowingComparable]
+            public struct Key : IComparable<Key>
+            {
+                public Key(int v) => throw new Exception();
+                public int CompareTo(Key other) => 0;
+                public int Score => throw new Exception();
+                public bool Equals(Key other) => throw new Exception();
+                public static int operator -(Key k) => throw new Exception();
+                public static int operator +(Key a, Key b) => throw new Exception();
+                public static explicit operator int(Key k) => throw new Exception();
+            }
+            [NonThrowingComparable]
+            public struct Rank : IComparable<Rank>
+            {
+                public object Box;
+                public int? Maybe;
+                public int Value;
+                public TimeSpan Span;
+                public Key K;
+                public int CompareTo(Rank other) { {{body}} }
+            }
+            """;
+        var diagnostics = await RunAnalyzerAsync(source);
+        await Assert.That(diagnostics.Length).IsEqualTo(rejected ? 1 : 0);
+        if (rejected)
+        {
+            await Assert.That(diagnostics.Single().Id).IsEqualTo("BF130");
+        }
+    }
+
     private static async Task<ImmutableArray<Diagnostic>> RunAnalyzerAsync(string source)
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
-        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+        string assemblies = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string
+            ?? throw new InvalidOperationException("The analyzer test host requires trusted platform assemblies.");
+        var references = assemblies
             .Split(Path.PathSeparator)
             .Select(path => MetadataReference.CreateFromFile(path))
             .Cast<MetadataReference>()
@@ -147,6 +202,8 @@ public sealed class NonThrowingComparableAnalyzerTests
             references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
+        var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error);
+        await Assert.That(string.Join(Environment.NewLine, errors)).IsEmpty();
         var withAnalyzers = compilation.WithAnalyzers([new NonThrowingComparableAnalyzer()]);
         return await withAnalyzers.GetAnalyzerDiagnosticsAsync();
     }

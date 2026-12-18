@@ -363,7 +363,7 @@ public sealed partial class LocalFairnessTests
         int keysPerTenant)
     {
         const int stripes = 16;
-        const int preloadPerScope = 24;
+        const int preloadPerScope = stripes * 2;
         const int producers = 6;
         const int livePerProducer = 120;
         int scopeCount = tenantCount * keysPerTenant;
@@ -374,10 +374,20 @@ public sealed partial class LocalFairnessTests
         using var timer = new CancellationTokenSource(Timeout);
         var ct = timer.Token;
         var (compiled, job, fairness) = Compile(PoolOrdering.TenantRotationRelaxedPriority, totalCapacity, 4);
-        var executions = new int[preloadTotal + liveTotal];
+        int probeId = preloadTotal + liveTotal;
+        var executions = new int[probeId + 1];
+        int started = 0;
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "keyed.worker", async (_, turn, token) =>
         {
             token.ThrowIfCancellationRequested();
+            if (Interlocked.Increment(ref started) == 4)
+            {
+                ready.TrySetResult();
+            }
+
+            await release.Task.WaitAsync(ct);
             if ((turn.Number & 31) == 0)
             {
                 await Task.Yield();
@@ -424,6 +434,19 @@ public sealed partial class LocalFairnessTests
         using var sharedSurvivingCts = new CancellationTokenSource();
         using var midCancelCts = new CancellationTokenSource();
         dispatcher.SetPoolConcurrencyTarget("documents", 4);
+
+        LocalValueAdmission<int> probe;
+        try
+        {
+            await ready.Task.WaitAsync(ct);
+            probe = dispatcher.TryDispatchValue(job, new("tenant-0", Guid.NewGuid(), new("probe"), deadline, new Turn("key-0", probeId, false)));
+            await Assert.That(probe.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+            await Assert.That(dispatcher.ReadLiveGrants("documents")).IsGreaterThan(0);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
 
         var producerTasks = Enumerable.Range(0, producers).Select(p => Task.Run(async () =>
         {
@@ -476,6 +499,7 @@ public sealed partial class LocalFairnessTests
         }, ct)).ToArray();
 
         await Task.WhenAll(producerTasks).WaitAsync(ct);
+        await Assert.That(await probe.Ticket.Completion.AsTask().WaitAsync(ct)).IsEqualTo(probeId + 1000);
         for (int i = 0; i < preloadTotal; i++)
         {
             await Assert.That(await preloadTasks[i].WaitAsync(ct)).IsEqualTo(i + 1000);

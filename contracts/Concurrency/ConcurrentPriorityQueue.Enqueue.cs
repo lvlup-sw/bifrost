@@ -66,9 +66,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// </returns>
     /// <remarks>
     /// <para>
-    /// Bounded queues reserve a slot through the shared atomic capacity gate
-    /// <i>before</i> any sub-queue is touched: a failed reservation returns <see langword="false"/>
-    /// without mutating any stripe and never leaks capacity (the reservation is exactly undone).
+    /// Bounded queues reserve one slot before trying a stripe lock. Large queues can reuse a
+    /// locally returned slot. If the shared counter has no room, the queue collects all returns
+    /// before deciding whether to reject the entry.
     /// </para>
     /// <para>
     /// <b>Thread Safety:</b> This method is thread-safe and may be called concurrently from
@@ -93,12 +93,8 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// </returns>
     /// <remarks>
     /// <para>
-    /// Bounded-capacity gate: a single
-    /// <see cref="System.Threading.Interlocked"/>-based reservation is taken <i>before</i> the
-    /// resample loop: a successful reservation guarantees a slot and the loop proceeds unchanged; a
-    /// failed reservation is exactly undone (so nothing leaks) and "full" is reported without
-    /// touching any sub-queue. The gate is the only mutation entry point both public enqueue methods
-    /// funnel through.
+    /// A bounded enqueue reserves one slot before the resample loop. A failed push returns
+    /// that reservation to the shared counter, including when it came from a stripe cache.
     /// </para>
     /// <para>
     /// The unbounded path executes no atomic: the reservation is guarded by
@@ -121,7 +117,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// The <c>catch</c> block covers a reservation that was taken when the element never landed in a
     /// sub-queue, for example a comparer or heap-path throw inside <c>TryLockedPush</c>. It releases
     /// the reservation, so a transient failure cannot permanently shrink the usable capacity of a
-    /// bounded queue by leaking <c>_boundedCount</c>.
+    /// bounded queue.
     /// </para>
     /// </remarks>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -226,73 +222,16 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         TElement element,
         TPriority priority)
     {
-        while (true)
+        int index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
+        if ((_returnSweep is null || !queues[index].TryReuseReturnedSlot()) && ReserveBulkBoundedSlots(1, requireAll: true) == 0)
         {
-            int index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
-            SubQueue<TElement, TPriority> stripe = emptyStripe is null ? queues[index] : Volatile.Read(ref queues[index]);
-            if (stripe == emptyStripe)
-            {
-                stripe = MaterializeDeferredStripe(queues, index, emptyStripe!);
-            }
-
-            if (stripe.TryLockedPushBounded(element, priority, out bool observedFull))
-            {
-                return true;
-            }
-
-            if (observedFull)
-            {
-                return EnqueueBoundedSlow(handle, queues, mask, stickiness, emptyStripe, element, priority);
-            }
-
-            if (stickiness > 1)
-            {
-                handle.ResetStickyEnqueue();
-            }
-        }
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private bool EnqueueBoundedSlow(
-        ThreadHandle handle,
-        SubQueue<TElement, TPriority>[] queues,
-        int mask,
-        int stickiness,
-        SubQueue<TElement, TPriority>? emptyStripe,
-        TElement element,
-        TPriority priority)
-    {
-        int[] counter = _boundedCounter!;
-        int cap = _boundedCapacity;
-
-        while (true)
-        {
-            int current = Volatile.Read(ref counter[SubQueue<TElement, TPriority>.BoundedCounterSlot]);
-            if (current < cap)
-            {
-                if (Interlocked.CompareExchange(ref counter[SubQueue<TElement, TPriority>.BoundedCounterSlot], current + 1, current) == current)
-                {
-                    break;
-                }
-
-                continue;
-            }
-
-            if (_creditBatch == 0 || ReclaimAllStripeCredits(queues, emptyStripe) == 0)
-            {
-                int recheck = Volatile.Read(ref counter[SubQueue<TElement, TPriority>.BoundedCounterSlot]);
-                if (recheck >= cap)
-                {
-                    return false;
-                }
-            }
+            return false;
         }
 
         try
         {
             while (true)
             {
-                int index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
                 SubQueue<TElement, TPriority> stripe = emptyStripe is null ? queues[index] : Volatile.Read(ref queues[index]);
                 if (stripe == emptyStripe)
                 {
@@ -308,30 +247,15 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 {
                     handle.ResetStickyEnqueue();
                 }
+
+                index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
             }
         }
         catch
         {
-            Interlocked.Decrement(ref counter[SubQueue<TElement, TPriority>.BoundedCounterSlot]);
+            Interlocked.Decrement(ref _boundedCounter![SubQueue<TElement, TPriority>.BoundedCounterSlot]);
             throw;
         }
-    }
-
-    private static int ReclaimAllStripeCredits(
-        SubQueue<TElement, TPriority>[] queues,
-        SubQueue<TElement, TPriority>? emptyStripe)
-    {
-        int reclaimed = 0;
-        for (int i = 0; i < queues.Length; i++)
-        {
-            SubQueue<TElement, TPriority> stripe = emptyStripe is null ? queues[i] : Volatile.Read(ref queues[i]);
-            if (stripe != emptyStripe)
-            {
-                reclaimed += stripe.DrainBoundedCredits();
-            }
-        }
-
-        return reclaimed;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -346,8 +270,6 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             _occupancy,
             _bufferCapacity,
             _boundedCounter,
-            _boundedCapacity,
-            _creditBatch,
             occupancyStrideShift: OccupancyStrideShift);
         var previous = Interlocked.CompareExchange(ref queues[index], candidate, emptyStripe);
         return previous == emptyStripe ? candidate : previous;

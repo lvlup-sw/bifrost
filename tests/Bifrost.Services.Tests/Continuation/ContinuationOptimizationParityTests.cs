@@ -198,7 +198,8 @@ public sealed class ContinuationOptimizationParityTests
             new NodeDefinition("done", NodeKind.End, []));
 
         var wf = new WorkflowDefinition(wfKey, stateSchema, "outer-loop", nodes);
-        var compiled = ServiceCompiler.Compile(new ServiceDefinition("nested-svc", 1, [], [], [wf], [], [], [], [])).Service!;
+        var compiled = ServiceCompiler.Compile(new ServiceDefinition("nested-svc", 1, [], [], [wf], [], [], [], [])).Service
+            ?? throw new InvalidOperationException("The test workflow failed to compile.");
         await using var dispatcher = new LocalDispatcher(
             compiled.Dispatcher,
             new WorkerBindings(compiled.Worker, compiled.Digest).Build(),
@@ -261,7 +262,8 @@ public sealed class ContinuationOptimizationParityTests
             .Signal("wait", "ping", intSchema, "sig.add", AddSignalPayload, signaled: "done")
             .End("done");
 
-        var compiled = ServiceCompiler.Compile(svc.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(svc.Build()).Service
+            ?? throw new InvalidOperationException("The test workflow failed to compile.");
         var typedJob = new TypedJob<int, int>(unusedJob.Key, intSchema, intSchema);
         await using var dispatcher = new LocalDispatcher(
             compiled.Dispatcher,
@@ -291,11 +293,80 @@ public sealed class ContinuationOptimizationParityTests
         }
 
         await Assert.That(runner.RetainedSignalMailboxCount).IsLessThanOrEqualTo(8);
+        var first = new LocalWorkflowScope { Tenant = "tenant-a", Scope = "ephemeral-0" };
+        var retry = new WorkflowSignal { Name = "ping", DeliveryKey = "d-0", PayloadSchema = "ret.int.v1" };
+        var duplicate = await runner.DeliverSignalAsync(first, retry, 1, intTypeInfo);
+        await Assert.That(duplicate.Disposition).IsEqualTo(LocalSignalDeliveryDisposition.Duplicate);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await runner.DeliverSignalAsync(first, retry, 2, intTypeInfo));
+
+        for (int i = 0; i < 7; i++)
+        {
+            var scope = new LocalWorkflowScope { Tenant = "tenant-a", Scope = $"buffered-{i}" };
+            var delivery = await Task.Run(async () => await runner.DeliverSignalAsync(scope, retry, i, intTypeInfo))
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.That(delivery.Disposition).IsEqualTo(LocalSignalDeliveryDisposition.Buffered);
+        }
 
         var resA = await runner.RunAsync(flowKey, futureA, 5, intTypeInfo);
         var resB = await runner.RunAsync(flowKey, futureB, 7, intTypeInfo);
         await Assert.That(resA.State).IsEqualTo(105);
         await Assert.That(resB.State).IsEqualTo(207);
+    }
+
+    [Test]
+    public async Task CancelledWaitBuffersRacingSignalAndDetachesReducerState()
+    {
+        var svc = Service.Create("signal-cancellation");
+        var schema = new Schema<int>("ret.int.v1");
+        var flow = new VersionedKey("wait-flow", 1);
+        svc.Workflow(flow.Name, flow.Version, schema)
+            .Signal("wait", "ping", schema, "sig.add", AddSignalPayload, signaled: "done")
+            .End("done");
+        var compiled = ServiceCompiler.Compile(svc.Build()).Service
+            ?? throw new InvalidOperationException("The signal workflow failed to compile.");
+        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher,
+            new WorkerBindings(compiled.Worker, compiled.Digest).Build(), compiled.Digest, new Dictionary<string, LocalPoolLimits>());
+        using var cancel = new CancellationTokenSource();
+        using var resume = new ManualResetEventSlim();
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scope = new LocalWorkflowScope { Tenant = "tenant-a", Scope = "cancelled" };
+        var initial = JsonSerializer.SerializeToElement(1);
+        JsonElement retained;
+        using (var document = JsonDocument.Parse("42"))
+        {
+            var runner = new LocalWorkflowRunner(compiled, new BorrowedBindings(document), dispatcher, new LocalWorkflowJobs())
+            {
+                UntimedSignalWaiting = () =>
+                {
+                    waiting.TrySetResult();
+                    resume.Wait(TimeSpan.FromSeconds(10));
+                },
+            };
+            var run = Task.Run(() => runner.RunJsonAsync(flow, scope, initial, cancel.Token));
+            try
+            {
+                await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await cancel.CancelAsync();
+                var delivery = await runner.DeliverSignalAsync(scope,
+                    new WorkflowSignal { Name = "ping", DeliveryKey = "d", PayloadSchema = "ret.int.v1" },
+                    41, (JsonTypeInfo<int>)JsonSerializerOptions.Web.GetTypeInfo(typeof(int)));
+                await Assert.That(delivery.Disposition).IsEqualTo(LocalSignalDeliveryDisposition.Buffered);
+            }
+            finally
+            {
+                resume.Set();
+            }
+
+            await Assert.ThrowsAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(5)));
+            retained = (await runner.RunJsonAsync(flow, scope, initial).WaitAsync(TimeSpan.FromSeconds(5))).State;
+        }
+
+        await Assert.That(retained.GetInt32()).IsEqualTo(42);
+    }
+
+    private sealed class BorrowedBindings(JsonDocument document) : IContinuationBindings
+    {
+        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) => document.RootElement;
     }
 
     private static CompiledService CompileFixture()
@@ -328,13 +399,15 @@ public sealed class ContinuationOptimizationParityTests
             ],
             Dispatch: new DispatchDefinition(job.Key, req, null, dl));
         var wf = new WorkflowDefinition(WorkflowKey, stateSchema, "step-0", [node]);
-        return ServiceCompiler.Compile(new ServiceDefinition("parity-svc", 1, [pool], [job], [wf], [], [], [], [])).Service!;
+        return ServiceCompiler.Compile(new ServiceDefinition("parity-svc", 1, [pool], [job], [wf], [], [], [], [])).Service
+            ?? throw new InvalidOperationException("The test workflow failed to compile.");
     }
 
     private static CompiledService CompileOtherFixture()
     {
         var wf = new WorkflowDefinition(new VersionedKey("other-flow", 1), "parity.state.v1", "done", [new NodeDefinition("done", NodeKind.End, [])]);
-        return ServiceCompiler.Compile(new ServiceDefinition("other-svc", 1, [], [], [wf], [], [], [], [])).Service!;
+        return ServiceCompiler.Compile(new ServiceDefinition("other-svc", 1, [], [], [wf], [], [], [], [])).Service
+            ?? throw new InvalidOperationException("The test workflow failed to compile.");
     }
 
     private static WorkflowActivation CreateActivation(CompiledService compiled, EchoFactsBindings runtime)
@@ -439,7 +512,8 @@ public sealed class ContinuationOptimizationParityTests
             int mergedB = seedB;
             foreach (var arm in arms.EnumerateArray())
             {
-                string label = arm.GetProperty("arm").GetString()!;
+                string label = arm.GetProperty("arm").GetString()
+                    ?? throw new InvalidOperationException("Missing fork arm label.");
                 var armState = arm.GetProperty("state");
                 if (label == "arm-a")
                 {

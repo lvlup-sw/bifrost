@@ -16,6 +16,23 @@ namespace Bifrost.Tests.Concurrency;
 public sealed class BatchOperationsTests
 {
     [Test]
+    public async Task FailedDequeueReportsRemovedPrefix()
+    {
+        ConcurrentPriorityQueue<int, int>? queue = null;
+        bool draining = false;
+        var comparer = Comparer<int>.Create((a, b) =>
+            draining && queue?.Count == 7 ? throw new InvalidOperationException() : a.CompareTo(b));
+        queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 1, BufferCapacity = 0, Comparer = comparer });
+        queue.EnqueueRange(Enumerable.Range(1, 8).Select(i => (i, i)).ToArray());
+        draining = true;
+        var destination = new (int, int)[8];
+        var error = await Assert.That(() => queue.TryDequeueRange(destination)).Throws<InvalidOperationException>();
+        await Assert.That(error?.Data["Bifrost.DequeuedCount"]).IsEqualTo(1);
+        await Assert.That(destination[0]).IsEqualTo((1, 1));
+        await Assert.That(queue.Count).IsEqualTo(7);
+    }
+
+    [Test]
     public async Task BatchEnqueueAndDequeue_PreserveMultisetConservationAcrossModes()
     {
         foreach (int buffer in new[] { 0, 16 })

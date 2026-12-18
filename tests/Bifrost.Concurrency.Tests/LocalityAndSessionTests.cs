@@ -74,34 +74,58 @@ public sealed class LocalityAndSessionTests
     }
 
     [Test]
-    public async Task NonThrowingComparableAttribute_UnlocksZeroAllocationBufferedFastPath()
+    public async Task InternalTrustedRankKeepsZeroAllocationBufferedFastPath()
     {
-        var q = ConcurrentPriorityQueue<int, SampleTrustedRank>.Create(new()
-        {
-            SubQueueCount = 4,
-            BufferCapacity = 16,
-        });
-
+        var queue = ConcurrentPriorityQueue<int, TrustedRank>.Create(new() { SubQueueCount = 1, BufferCapacity = 16 });
         for (int i = 0; i < 256; i++)
         {
-            q.Enqueue(i, new SampleTrustedRank(i * 3L, i));
+            queue.Enqueue(i, new TrustedRank(i));
         }
 
-        for (int w = 0; w < 512; w++)
+        for (int i = 0; i < 512; i++)
         {
-            q.Enqueue(w, new SampleTrustedRank(w, w));
-            q.TryDequeue(out _, out _);
+            queue.Enqueue(i, new TrustedRank(i));
+            queue.TryDequeue(out _, out _);
         }
 
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 2048; i++)
         {
-            q.Enqueue(i, new SampleTrustedRank(i & 63, i));
-            q.TryDequeue(out _, out _);
+            queue.Enqueue(i, new TrustedRank(i & 63));
+            queue.TryDequeue(out _, out _);
         }
 
-        long after = GC.GetAllocatedBytesForCurrentThread();
-        await Assert.That(after - before).IsEqualTo(0L);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        await Assert.That(allocated).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task MarkedComparerFailureLeavesHeapIntact()
+    {
+        var q = ConcurrentPriorityQueue<int, MarkedRank>.Create(new() { SubQueueCount = 1, BufferCapacity = 0 });
+        for (int i = 0; i < 21; i++)
+        {
+            q.Enqueue(i, new MarkedRank(i, i));
+        }
+
+        await Assert.That(() => q.Enqueue(-1, new MarkedRank(-1, -1))).Throws<ArithmeticException>();
+        await Assert.That(q.ToArray().Select(pair => pair.Element).Order().SequenceEqual(Enumerable.Range(0, 21))).IsTrue();
+    }
+
+    [Test]
+    public async Task ComparerCanSnapshotItsOwnStripe()
+    {
+        int seen = 0;
+        ConcurrentPriorityQueue<int, int>? queue = null;
+        var comparer = Comparer<int>.Create((a, b) =>
+        {
+            seen = queue?.ToArray().Length ?? 0;
+            return a.CompareTo(b);
+        });
+        queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 1, Comparer = comparer });
+        queue.Enqueue(1, 1);
+        await Task.Run(() => queue.Enqueue(2, 2)).WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.That(seen).IsEqualTo(1);
     }
 
     [Test]
@@ -263,11 +287,21 @@ public sealed class LocalityAndSessionTests
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct FatPayload(long A, long B, long C, long D);
 
-    [NonThrowingComparable]
-    private readonly record struct SampleTrustedRank(long Deadline, int Sequence) : IComparable<SampleTrustedRank>
+    private readonly record struct TrustedRank(int Value) : IComparable<TrustedRank>, ITrustedNonThrowingComparable
     {
-        public int CompareTo(SampleTrustedRank other)
+        public int CompareTo(TrustedRank other) => this.Value.CompareTo(other.Value);
+    }
+
+    [NonThrowingComparable]
+    private readonly record struct MarkedRank(long Deadline, int Sequence) : IComparable<MarkedRank>
+    {
+        public int CompareTo(MarkedRank other)
         {
+            if (Deadline == -1 && other.Deadline == 1)
+            {
+                return Math.Sign(double.NaN);
+            }
+
             int c = Deadline.CompareTo(other.Deadline);
             return c != 0 ? c : Sequence.CompareTo(other.Sequence);
         }

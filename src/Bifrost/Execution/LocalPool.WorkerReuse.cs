@@ -334,6 +334,7 @@ internal sealed partial class LocalPool
 
     // All access to ordinary pool state goes through this scope. A caller that acquires
     // the pool gate closes the current grant window before observing any pending counts.
+    // A miss can close admission before earlier producers exit, so always drain the readers.
     // Rotate back to the tenant and key where the next ticket would have started.
     private PoolScope EnterPool()
     {
@@ -341,12 +342,9 @@ internal sealed partial class LocalPool
         this.GetFast()?.EnterGate();
         if (this.workerReuse is { } reuse && reuse.Depth++ == 0)
         {
-            if (Volatile.Read(ref reuse.LiveAdmissionOpen) != 0)
-            {
-                Volatile.Write(ref reuse.LiveAdmissionOpen, 0);
-                Interlocked.MemoryBarrier();
-                reuse.DrainLiveReaders();
-            }
+            Volatile.Write(ref reuse.LiveAdmissionOpen, 0);
+            Interlocked.MemoryBarrier();
+            reuse.DrainLiveReaders();
 
             Volatile.Write(ref reuse.Epoch, reuse.Epoch + 1);
             if (Interlocked.Exchange(ref reuse.Window, null) is { } window)
@@ -1087,6 +1085,12 @@ internal sealed partial class LocalPool
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void PublishLiveWindowGrant(WorkerWindow window, int tenantSliceIndex, int keyGrantIndex, bool isBlocked)
     {
+        ExecutionTelemetry.ChangePending(1);
+        if (isBlocked)
+        {
+            ExecutionTelemetry.ChangeBlocked(1);
+        }
+
         if (keyGrantIndex < 0)
         {
             Interlocked.Increment(ref window.AddedGrants);
@@ -1102,12 +1106,6 @@ internal sealed partial class LocalPool
             {
                 Interlocked.Increment(ref window.TenantSlices![tenantSliceIndex].Remaining);
             }
-        }
-
-        ExecutionTelemetry.ChangePending(1);
-        if (isBlocked)
-        {
-            ExecutionTelemetry.ChangeBlocked(1);
         }
     }
 
@@ -1134,6 +1132,10 @@ internal sealed partial class LocalPool
         var elapsed = ((Int128)timestamp - this.clockOrigin) * 1_000_000 / frequency;
         return (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
     }
+
+    internal int CurrentLiveGrants => this.workerReuse is { } reuse && Volatile.Read(ref reuse.Window) is { } window
+        ? Volatile.Read(ref window.AddedGrants)
+        : 0;
 
     private bool TryAdmitThroughLiveWindow<TRequest, TResult>(LocalDispatchRequest<TRequest> request, string fairnessKey,
         Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler,
@@ -1173,45 +1175,32 @@ internal sealed partial class LocalPool
             return false;
         }
 
+        bool transferred = false;
         var guard = new LiveWindowGuard(reuse, guardSlot);
         try
         {
             if (this.stopped || this.aborting || Volatile.Read(ref this.waitingProducers) != 0 ||
                 Volatile.Read(ref reuse.Window) is not { } window)
             {
-                guard.Dispose();
-                preRelay?.Release(preRelayShard);
                 admission = default;
                 return false;
             }
 
             if (cancellationToken.IsCancellationRequested || (preRelay is not null && preRelay.IsCallerCancelled))
             {
-                guard.Dispose();
-                preRelay?.Release(preRelayShard);
                 admission = new(LocalAdmissionOutcome.Cancelled);
                 return true;
             }
 
-            DateTimeOffset now;
-            try
-            {
-                now = clock.GetUtcNow();
-            }
-            catch
-            {
-                guard.Dispose();
-                preRelay?.Release(preRelayShard);
-                throw;
-            }
-
+            var now = clock.GetUtcNow();
             if (now >= request.Deadline)
             {
-                guard.Dispose();
-                preRelay?.Release(preRelayShard);
                 admission = new(LocalAdmissionOutcome.DeadlineElapsed);
                 return true;
             }
+
+            long timestamp = clock.GetTimestamp();
+            long admittedAt = this.ComputeAdmittedAtMicroseconds(timestamp);
 
             if (!this.TryReserveLiveWindowSlot(window, request, fairnessKey, out var tenant, out var key, out var lane,
                 out int tSliceIdx, out int kGrantIdx, out int upperKeyPending, out bool isBlocked))
@@ -1221,14 +1210,10 @@ internal sealed partial class LocalPool
                     Volatile.Write(ref reuse.LiveAdmissionOpen, 0);
                 }
 
-                guard.Dispose();
-                preRelay?.Release(preRelayShard);
                 admission = default;
                 return false;
             }
 
-            long timestamp = clock.GetTimestamp();
-            long admittedAt = this.ComputeAdmittedAtMicroseconds(timestamp);
             long sequence = Interlocked.Increment(ref this.admissionSequence);
             var rank = ordering == PoolOrdering.FirstInFirstOut
                 ? new DispatchRank(0, sequence)
@@ -1240,6 +1225,7 @@ internal sealed partial class LocalPool
             };
             var ticket = attempt.Ticket;
             lane.AddConcurrent(attempt, upperKeyPending);
+            transferred = true;
             PublishLiveWindowGrant(window, tSliceIdx, kGrantIdx, isBlocked);
             guard.Dispose();
             attempt.Watch(cancellationToken);
@@ -1254,6 +1240,10 @@ internal sealed partial class LocalPool
         finally
         {
             guard.Dispose();
+            if (!transferred)
+            {
+                preRelay?.Release(preRelayShard);
+            }
         }
     }
 
@@ -1296,45 +1286,34 @@ internal sealed partial class LocalPool
             return false;
         }
 
+        bool transferred = false;
         var guard = new LiveWindowGuard(reuse, guardSlot);
         try
         {
             if (this.stopped || this.aborting || Volatile.Read(ref this.waitingProducers) != 0 ||
                 Volatile.Read(ref reuse.Window) is not { } window)
             {
-                guard.Dispose();
-                preRelay?.Release(preRelayShard);
                 admission = default;
                 return false;
             }
 
             if (cancellationToken.IsCancellationRequested || (preRelay is not null && preRelay.IsCallerCancelled))
             {
-                guard.Dispose();
-                preRelay?.Release(preRelayShard);
                 admission = new(LocalAdmissionOutcome.Cancelled);
                 return true;
             }
 
-            DateTimeOffset now;
-            try
-            {
-                now = clock.GetUtcNow();
-            }
-            catch
-            {
-                guard.Dispose();
-                preRelay?.Release(preRelayShard);
-                throw;
-            }
-
+            var now = clock.GetUtcNow();
             if (now >= request.Deadline)
             {
-                guard.Dispose();
-                preRelay?.Release(preRelayShard);
                 admission = new(LocalAdmissionOutcome.DeadlineElapsed);
                 return true;
             }
+
+            long timestamp = ordering != PoolOrdering.FirstInFirstOut || ExecutionTelemetry.QueueWaitEnabled || ExecutionTelemetry.HandlerDurationEnabled
+                ? clock.GetTimestamp()
+                : 0;
+            long admittedAt = this.ComputeAdmittedAtMicroseconds(timestamp);
 
             if (!this.TryReserveLiveWindowSlot(window, request, fairnessKey, out var tenant, out var key, out var lane,
                 out int tSliceIdx, out int kGrantIdx, out int upperKeyPending, out bool isBlocked))
@@ -1344,16 +1323,10 @@ internal sealed partial class LocalPool
                     Volatile.Write(ref reuse.LiveAdmissionOpen, 0);
                 }
 
-                guard.Dispose();
-                preRelay?.Release(preRelayShard);
                 admission = default;
                 return false;
             }
 
-            long timestamp = ordering != PoolOrdering.FirstInFirstOut || ExecutionTelemetry.QueueWaitEnabled || ExecutionTelemetry.HandlerDurationEnabled
-                ? clock.GetTimestamp()
-                : 0;
-            long admittedAt = this.ComputeAdmittedAtMicroseconds(timestamp);
             long sequence = Interlocked.Increment(ref this.admissionSequence);
             var rank = ordering == PoolOrdering.FirstInFirstOut
                 ? new DispatchRank(0, sequence)
@@ -1363,6 +1336,7 @@ internal sealed partial class LocalPool
             attempt.RelayShard = preRelayShard;
             var ticket = attempt.ValueTicket;
             lane.AddConcurrent(attempt, upperKeyPending);
+            transferred = true;
             PublishLiveWindowGrant(window, tSliceIdx, kGrantIdx, isBlocked);
             guard.Dispose();
             if (cancellationToken.CanBeCanceled)
@@ -1380,6 +1354,10 @@ internal sealed partial class LocalPool
         finally
         {
             guard.Dispose();
+            if (!transferred)
+            {
+                preRelay?.Release(preRelayShard);
+            }
         }
     }
 

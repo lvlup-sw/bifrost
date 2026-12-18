@@ -462,7 +462,7 @@ public class SubQueueEdgeTests
 
         var weakRefs = PopulateIndirectQueue(q, 24);
         await Assert.That(q.Count).IsEqualTo(24);
-        await Assert.That(SnapshotIndirectCount(q)).IsEqualTo(24);
+        await Assert.That(SnapshotMatches(q, 24)).IsTrue();
 
         calls = 0;
         throwAt = 2;
@@ -481,8 +481,9 @@ public class SubQueueEdgeTests
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static int SnapshotIndirectCount(ConcurrentPriorityQueue<FatRefPayload, int> q)
-        => q.ToArray().Length;
+    private static bool SnapshotMatches(ConcurrentPriorityQueue<FatRefPayload, int> q, int count)
+        => q.ToArray().OrderBy(pair => pair.Priority).SequenceEqual(
+            Enumerable.Range(0, count).Select(i => (new FatRefPayload($"fat-{i * 17}", i, i * 2L, i * 3L), i)));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static int DrainIndirectQueue(ConcurrentPriorityQueue<FatRefPayload, int> q)
