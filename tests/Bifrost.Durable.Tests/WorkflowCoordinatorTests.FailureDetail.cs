@@ -123,7 +123,9 @@ public sealed partial class WorkflowCoordinatorTests
         const string variable = "BIFROST_TEST_FAILURE_LAUNCH";
         if (Environment.GetEnvironmentVariable(variable) is { } child)
         {
-            Console.WriteLine("DIAGNOSTIC=" + JsonSerializer.Serialize(RunCustomAction(Guid.Parse(child))));
+            var launchId = Guid.Parse(child);
+            await using var output = new StreamWriter(Console.OpenStandardOutput());
+            await output.WriteLineAsync($"\nDIAGNOSTIC={launchId:D}:" + JsonSerializer.Serialize(RunCustomAction(launchId)));
             return;
         }
 
@@ -148,8 +150,9 @@ public sealed partial class WorkflowCoordinatorTests
         var text = await childProcess.StandardOutput.ReadToEndAsync(timeout.Token);
         await childProcess.WaitForExitAsync(timeout.Token);
         await Assert.That(childProcess.ExitCode).IsZero();
-        var line = text.Split('\n').Single(x => x.Contains("DIAGNOSTIC=", StringComparison.Ordinal));
-        runner.FailWith(id, JsonSerializer.Deserialize<WorkerFailure>(line.Split("DIAGNOSTIC=")[1])!, true);
+        var prefix = $"DIAGNOSTIC={id:D}:";
+        var line = text.Split('\n').Single(x => x.StartsWith(prefix, StringComparison.Ordinal));
+        runner.FailWith(id, JsonSerializer.Deserialize<WorkerFailure>(line[prefix.Length..])!, true);
         await host.Supervisor.AdvanceAsync(claim);
         var detail = await ReadFailureDetailAsync(host, id);
         await Assert.That(detail.Truncated).IsTrue();
