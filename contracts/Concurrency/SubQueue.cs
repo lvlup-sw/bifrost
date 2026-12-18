@@ -154,7 +154,7 @@ internal sealed class SubQueue<TElement, TPriority>
     /// <summary>Fallback padded cached top priority for reference-containing or &gt;32-byte priority types.</summary>
     private readonly PaddedTopSlot<TPriority> _cachedTop;
 
-    /// <summary>The padded hot fields: stripe TTAS lock and striped count.</summary>
+    /// <summary>The padded hot fields: stripe TTAS lock, published count and heap size.</summary>
     private SubQueueHeader _header;
 
     /// <summary>
@@ -164,9 +164,6 @@ internal sealed class SubQueue<TElement, TPriority>
     /// child's element with its priority) and its parent at <c>(i-1) &gt;&gt; 2</c>.
     /// </summary>
     private (TElement Element, TPriority Priority)[] _nodes;
-
-    /// <summary>The number of live entries in <see cref="_nodes"/> (the heap occupies <c>[0, _size)</c>).</summary>
-    private int _size;
 
     /// <summary>
     /// The logical buffer capacity <c>C ∈ [0, BufferCapacityMax]</c>: <c>0</c> disables buffering (the
@@ -374,7 +371,7 @@ internal sealed class SubQueue<TElement, TPriority>
     internal int VolatileCount => Volatile.Read(ref _header.Count);
 
     /// <summary>Gets the number of entries currently in the heap.</summary>
-    internal int HeapSize => _size;
+    internal int HeapSize => _header.HeapSize;
 
     /// <summary>
     /// Gets the logical buffer capacity <c>C</c> this sub-queue was constructed with (<c>0</c> when
@@ -558,7 +555,7 @@ internal sealed class SubQueue<TElement, TPriority>
         => Volatile.Write(ref _topArena[_topSlotOffset], Volatile.Read(ref _topArena[_topSlotOffset]) | TopWriterBit);
 
     /// <summary>TEST-ONLY: verifies 128-byte zone separation and inline cached-top co-location.</summary>
-    internal (nint LockOffset, nint CountOffset, nint TopSlotByteOffset, nint InlineTopOffsetDelta, bool UsesInlineTop) GetLayoutOffsetsForTest()
+    internal (nint LockOffset, nint CountOffset, nint HeapSizeOffset, nint TopSlotByteOffset, nint InlineTopOffsetDelta, bool UsesInlineTop) GetLayoutOffsetsForTest()
     {
         ref byte baseRef = ref Unsafe.As<SubQueueHeader, byte>(ref _header);
         ref byte arenaStart = ref Unsafe.As<ulong, byte>(ref MemoryMarshal.GetArrayDataReference(_topArena));
@@ -567,6 +564,7 @@ internal sealed class SubQueue<TElement, TPriority>
         return (
             Unsafe.ByteOffset(ref baseRef, ref Unsafe.As<int, byte>(ref _header.LockState)),
             Unsafe.ByteOffset(ref baseRef, ref Unsafe.As<int, byte>(ref _header.Count)),
+            Unsafe.ByteOffset(ref baseRef, ref Unsafe.As<int, byte>(ref _header.HeapSize)),
             Unsafe.ByteOffset(ref arenaStart, ref slotRef),
             Unsafe.ByteOffset(ref slotRef, ref inlineRef),
             UsesInlineCachedTop);
@@ -581,12 +579,12 @@ internal sealed class SubQueue<TElement, TPriority>
     /// <returns>Whether this entry became the root (strictly smaller than the old root, or first entry).</returns>
     internal bool HeapPush(TElement element, TPriority priority)
     {
-        if (_size == _nodes.Length)
+        if (_header.HeapSize == _nodes.Length)
         {
             Grow();
         }
 
-        int index = _size;
+        int index = _header.HeapSize;
         bool becameRoot;
         if (HasNonThrowingComparer)
         {
@@ -601,13 +599,13 @@ internal sealed class SubQueue<TElement, TPriority>
             becameRoot = MoveUpCustomComparer(index, element, priority);
         }
 
-        _size = index + 1;
+        _header.HeapSize = index + 1;
         return becameRoot;
     }
 
     internal bool TryHeapPop(out TElement element, out TPriority priority, bool trackRoot = false)
     {
-        if (_size == 0)
+        if (_header.HeapSize == 0)
         {
             element = default!;
             priority = default!;
@@ -618,7 +616,7 @@ internal sealed class SubQueue<TElement, TPriority>
         ref (TElement Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(nodes);
         (element, priority) = baseRef;
 
-        int last = _size - 1;
+        int last = _header.HeapSize - 1;
 
         if (last > 0)
         {
@@ -651,13 +649,13 @@ internal sealed class SubQueue<TElement, TPriority>
             }
         }
 
-        _size = last;
+        _header.HeapSize = last;
         return true;
     }
 
     internal bool TryHeapPeekRoot(out TElement element, out TPriority priority)
     {
-        if (_size == 0)
+        if (_header.HeapSize == 0)
         {
             element = default!;
             priority = default!;
@@ -1131,7 +1129,7 @@ internal sealed class SubQueue<TElement, TPriority>
                     priority,
                     pop: false,
                     _bufferCapacity,
-                    ref _size,
+                    ref _header.HeapSize,
                     ref _insertionCount,
                     ref _deletionCount,
                     _comparer,
@@ -1150,7 +1148,7 @@ internal sealed class SubQueue<TElement, TPriority>
                     handle,
                     priority,
                     _bufferCapacity,
-                    ref _size,
+                    ref _header.HeapSize,
                     ref _insertionCount,
                     ref _deletionCount,
                     _comparer,
@@ -1174,8 +1172,8 @@ internal sealed class SubQueue<TElement, TPriority>
             return;
         }
 
-        bool unbufferedWasEmpty = _size == 0;
-        bool publishRoot = indirect.HeapPush(handle, priority, ref _size, _comparer, nonThrowing);
+        bool unbufferedWasEmpty = _header.HeapSize == 0;
+        bool publishRoot = indirect.HeapPush(handle, priority, ref _header.HeapSize, _comparer, nonThrowing);
         if (publishRoot)
         {
             PublishTop(priority, empty: false);
@@ -1186,7 +1184,7 @@ internal sealed class SubQueue<TElement, TPriority>
             SetOccupancyBit();
         }
 
-        Volatile.Write(ref _header.Count, _size);
+        Volatile.Write(ref _header.Count, _header.HeapSize);
     }
 
     /// <summary>
@@ -1243,7 +1241,7 @@ internal sealed class SubQueue<TElement, TPriority>
                 {
                     if (_insertionCount + batch.Length > _bufferCapacity)
                     {
-                        EnsureHeapCapacity(checked(_size + _insertionCount + batch.Length));
+                        EnsureHeapCapacity(checked(_header.HeapSize + _insertionCount + batch.Length));
                     }
 
                     bool wasEmpty = _deletionCount == 0;
@@ -1287,11 +1285,11 @@ internal sealed class SubQueue<TElement, TPriority>
                 }
                 else
                 {
-                    bool wasEmpty = _size == 0;
+                    bool wasEmpty = _header.HeapSize == 0;
                     bool minChanged = wasEmpty;
-                    EnsureHeapCapacity(checked(_size + batch.Length));
+                    EnsureHeapCapacity(checked(_header.HeapSize + batch.Length));
 
-                    int curSize = _size;
+                    int curSize = _header.HeapSize;
                     for (int k = 0; k < batch.Length; k++)
                     {
                         if (FastMoveUpDefaultComparer(curSize++, batch[k].Element, batch[k].Priority))
@@ -1300,7 +1298,7 @@ internal sealed class SubQueue<TElement, TPriority>
                         }
                     }
 
-                    _size = curSize;
+                    _header.HeapSize = curSize;
                     if (minChanged)
                     {
                         PublishTop(MemoryMarshal.GetArrayDataReference(_nodes).Priority, empty: false);
@@ -1355,7 +1353,7 @@ internal sealed class SubQueue<TElement, TPriority>
 
                 if (destination.Length >= initialCount)
                 {
-                    EnsureHeapCapacity(checked(_size + _insertionCount));
+                    EnsureHeapCapacity(checked(_header.HeapSize + _insertionCount));
                 }
 
                 TPriority initialMin = DeletionSpan(initialCount)[initialCount - 1].Priority;
@@ -1381,7 +1379,7 @@ internal sealed class SubQueue<TElement, TPriority>
                     ClearDeletionSlot(last);
                     _deletionCount = last;
 
-                    if (last == 0 && (_insertionCount > 0 || _size > 0))
+                    if (last == 0 && (_insertionCount > 0 || _header.HeapSize > 0))
                     {
                         RefillDeletion();
                     }
@@ -1466,7 +1464,7 @@ internal sealed class SubQueue<TElement, TPriority>
     /// </remarks>
     private void UnbufferedPush(TElement element, TPriority priority)
     {
-        bool wasEmpty = _size == 0;
+        bool wasEmpty = _header.HeapSize == 0;
         bool publish = HeapPush(element, priority);
 
         if (publish)
@@ -1479,7 +1477,7 @@ internal sealed class SubQueue<TElement, TPriority>
             SetOccupancyBit();
         }
 
-        Volatile.Write(ref _header.Count, _size);
+        Volatile.Write(ref _header.Count, _header.HeapSize);
     }
 
     /// <summary>
@@ -1589,14 +1587,14 @@ internal sealed class SubQueue<TElement, TPriority>
         bool nonThrowing = HasNonThrowingComparer;
         if (_bufferCapacity == 0)
         {
-            if (!indirect.TryHeapPop(out int handle, out priority, ref _size, _comparer, nonThrowing, trackRoot: !nonThrowing))
+            if (!indirect.TryHeapPop(out int handle, out priority, ref _header.HeapSize, _comparer, nonThrowing, trackRoot: !nonThrowing))
             {
                 element = default!;
                 return SubQueuePopStatus.Empty;
             }
 
             element = ConsumePayloadSlot(handle);
-            if (_size == 0)
+            if (_header.HeapSize == 0)
             {
                 PublishTop(priority, empty: true);
                 Volatile.Write(ref _header.Count, 0);
@@ -1610,7 +1608,7 @@ internal sealed class SubQueue<TElement, TPriority>
                     PublishTop(newRoot, empty: false);
                 }
 
-                Volatile.Write(ref _header.Count, _size);
+                Volatile.Write(ref _header.Count, _header.HeapSize);
             }
 
             ReleaseBoundedSlotsUnderLock(1);
@@ -1626,7 +1624,7 @@ internal sealed class SubQueue<TElement, TPriority>
                 default!,
                 pop: true,
                 _bufferCapacity,
-                ref _size,
+                ref _header.HeapSize,
                 ref _insertionCount,
                 ref _deletionCount,
                 _comparer,
@@ -1645,7 +1643,7 @@ internal sealed class SubQueue<TElement, TPriority>
                 out poppedHandle,
                 out priority,
                 _bufferCapacity,
-                ref _size,
+                ref _header.HeapSize,
                 ref _insertionCount,
                 ref _deletionCount,
                 _comparer,
@@ -1695,7 +1693,7 @@ internal sealed class SubQueue<TElement, TPriority>
     /// <remarks>
     /// <para>
     /// The occupancy transition is boundary-only. The non-empty→empty crossing is exactly
-    /// <c>_size == 0</c> after the pop, so the method clears this sub-queue's bit together with the
+    /// <c>_header.HeapSize == 0</c> after the pop, so the method clears this sub-queue's bit together with the
     /// empty publish, under the held lock. A pop that leaves entries behind takes the else-branch and
     /// never touches the bitmask. <see cref="PopHeldRoot"/> is the single drain funnel, so
     /// <see cref="TryLockedPop"/> inherits this clear.
@@ -1712,7 +1710,7 @@ internal sealed class SubQueue<TElement, TPriority>
             return SubQueuePopStatus.Empty;
         }
 
-        if (_size == 0)
+        if (_header.HeapSize == 0)
         {
             PublishTop(priority, empty: true);
             Volatile.Write(ref _header.Count, 0);
@@ -1726,7 +1724,7 @@ internal sealed class SubQueue<TElement, TPriority>
                 PublishTop(newRoot, empty: false);
             }
 
-            Volatile.Write(ref _header.Count, _size);
+            Volatile.Write(ref _header.Count, _header.HeapSize);
         }
 
         ReleaseBoundedSlotsUnderLock(1);
@@ -1794,7 +1792,7 @@ internal sealed class SubQueue<TElement, TPriority>
         else
         {
             Debug.Assert(
-                _insertionCount == 0 && _size == 0,
+                _insertionCount == 0 && _header.HeapSize == 0,
                 "Buffered invariant violated: D is empty on a push but I or the heap still hold entries.");
             DirectInsertIntoDeletion(element, priority);
             publishTop = true;
@@ -1830,7 +1828,7 @@ internal sealed class SubQueue<TElement, TPriority>
         if (count == 0)
         {
             Debug.Assert(
-                _insertionCount == 0 && _size == 0,
+                _insertionCount == 0 && _header.HeapSize == 0,
                 "Buffered invariant violated: D is empty but I or the heap still hold entries.");
             element = default!;
             priority = default!;
@@ -1839,7 +1837,7 @@ internal sealed class SubQueue<TElement, TPriority>
 
         if (count == 1)
         {
-            EnsureHeapCapacity(checked(_size + _insertionCount));
+            EnsureHeapCapacity(checked(_header.HeapSize + _insertionCount));
         }
 
         int last = count - 1;
@@ -1850,7 +1848,7 @@ internal sealed class SubQueue<TElement, TPriority>
         ClearDeletionSlot(last);
         _deletionCount = last;
 
-        if (last == 0 && (_insertionCount > 0 || _size > 0))
+        if (last == 0 && (_insertionCount > 0 || _header.HeapSize > 0))
         {
             RefillDeletion();
         }
@@ -1859,7 +1857,7 @@ internal sealed class SubQueue<TElement, TPriority>
         if (remaining == 0)
         {
             Debug.Assert(
-                _insertionCount == 0 && _size == 0,
+                _insertionCount == 0 && _header.HeapSize == 0,
                 "Buffered invariant violated: D drained to empty but I or the heap still hold entries.");
             PublishTop(priority, empty: true);
             Volatile.Write(ref _header.Count, 0);
@@ -2099,7 +2097,7 @@ internal sealed class SubQueue<TElement, TPriority>
     {
         var insertion = _insertion;
         var deletion = _deletion;
-        int insertionCount = _insertionCount, deletionCount = _deletionCount, size = _size;
+        int insertionCount = _insertionCount, deletionCount = _deletionCount, size = _header.HeapSize;
         _journalActive = true;
         try
         {
@@ -2117,7 +2115,7 @@ internal sealed class SubQueue<TElement, TPriority>
             _deletion = deletion;
             _insertionCount = insertionCount;
             _deletionCount = deletionCount;
-            _size = size;
+            _header.HeapSize = size;
             throw;
         }
         finally
@@ -2338,15 +2336,15 @@ internal sealed class SubQueue<TElement, TPriority>
         Span<(TElement Element, TPriority Priority)> i = InsertionSpan(insCount);
         if (HasNonThrowingComparer)
         {
-            EnsureHeapCapacity(checked(_size + insCount));
+            EnsureHeapCapacity(checked(_header.HeapSize + insCount));
 
-            int curSize = _size;
+            int curSize = _header.HeapSize;
             for (int k = 0; k < i.Length; k++)
             {
                 FastMoveUpDefaultComparer(curSize++, i[k].Element, i[k].Priority);
             }
 
-            _size = curSize;
+            _header.HeapSize = curSize;
         }
         else
         {
@@ -2378,11 +2376,11 @@ internal sealed class SubQueue<TElement, TPriority>
             FlushInsertion();
         }
 
-        int take = Math.Min(_bufferCapacity, _size);
+        int take = Math.Min(_bufferCapacity, _header.HeapSize);
         Span<(TElement Element, TPriority Priority)> d = DeletionSpan(take);
         if (HasNonThrowingComparer)
         {
-            int curSize = _size;
+            int curSize = _header.HeapSize;
             (TElement Element, TPriority Priority)[] nodes = _nodes;
             ref (TElement Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(nodes);
             for (int k = take - 1; k >= 0; k--)
@@ -2401,7 +2399,7 @@ internal sealed class SubQueue<TElement, TPriority>
                 Array.Clear(nodes, curSize, take);
             }
 
-            _size = curSize;
+            _header.HeapSize = curSize;
         }
         else
         {
@@ -2423,7 +2421,7 @@ internal sealed class SubQueue<TElement, TPriority>
     /// cross-queue <c>Count</c>/<c>IsEmpty</c> sum observes. Assumes <see cref="TryEnterLock"/> held.
     /// </summary>
     private void WriteBufferedCount()
-        => Volatile.Write(ref _header.Count, _insertionCount + _deletionCount + _size);
+        => Volatile.Write(ref _header.Count, _insertionCount + _deletionCount + _header.HeapSize);
 
     /// <summary>
     /// Clears a single vacated deletion-buffer slot, but only for reference-containing tuples (to drop a
@@ -2496,13 +2494,13 @@ internal sealed class SubQueue<TElement, TPriority>
     {
         using (EnterLockScope())
         {
-            int removed = _insertionCount + _deletionCount + _size;
+            int removed = _insertionCount + _deletionCount + _header.HeapSize;
 
             if (removed > 0)
             {
                 if (UseIndirectPayload)
                 {
-                    _indirect!.Clear(ref _size, ref _insertionCount, ref _deletionCount);
+                    _indirect!.Clear(ref _header.HeapSize, ref _insertionCount, ref _deletionCount);
                     if (RuntimeHelpers.IsReferenceOrContainsReferences<TElement>() && _slabHighWater > 0)
                     {
                         Array.Clear(_payloadSlab, 0, _slabHighWater);
@@ -2515,7 +2513,7 @@ internal sealed class SubQueue<TElement, TPriority>
                 {
                     if (RuntimeHelpers.IsReferenceOrContainsReferences<(TElement, TPriority)>())
                     {
-                        Array.Clear(_nodes, 0, _size);
+                        Array.Clear(_nodes, 0, _header.HeapSize);
                     }
 
                     ClearInsertion(_insertionCount);
@@ -2524,7 +2522,7 @@ internal sealed class SubQueue<TElement, TPriority>
                         ClearDeletionRange(_deletionCount);
                     }
 
-                    _size = 0;
+                    _header.HeapSize = 0;
                     _insertionCount = 0;
                     _deletionCount = 0;
                 }
@@ -2702,7 +2700,7 @@ internal sealed class SubQueue<TElement, TPriority>
                 }
 
                 var indNodes = indirect.Nodes;
-                for (int i = 0; i < _size; i++)
+                for (int i = 0; i < _header.HeapSize; i++)
                 {
                     buffer.Add((slab[indNodes[i].Handle], indNodes[i].Priority));
                 }
@@ -2722,7 +2720,7 @@ internal sealed class SubQueue<TElement, TPriority>
                 buffer.Add(del[i]);
             }
 
-            for (int i = 0; i < _size; i++)
+            for (int i = 0; i < _header.HeapSize; i++)
             {
                 buffer.Add(_nodes[i]);
             }

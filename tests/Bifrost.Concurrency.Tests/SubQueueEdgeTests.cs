@@ -436,22 +436,22 @@ public class SubQueueEdgeTests
     }
 
     /// <summary>
-    /// Verifies that the hot sub-queue header zones (TTAS lock, striped count, and co-located seqlock
-    /// version + inline cached top) remain isolated by at least 128 bytes while co-locating unmanaged
-    /// priorities up to 32 bytes directly alongside <c>TopVersion</c> on the same 64-byte cache line.
+    /// Heap size stays beside the writer lock, while the published count stays 128 bytes away.
+    /// Each arena slot stores unmanaged priorities up to 32 bytes alongside its version.
     /// </summary>
     [Test]
     public async Task HeaderLayout_IsolatesHotZonesBy128Bytes_AndCoLocatesInlineTop()
     {
         var q = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 4 });
-        var (_, _, slot0Off, _, _) = q.SubQueuesForTest[0].GetLayoutOffsetsForTest();
-        var (lockOff, countOff, slot1Off, inlineDelta, intInline) = q.SubQueuesForTest[1].GetLayoutOffsetsForTest();
+        var first = q.SubQueuesForTest[0].GetLayoutOffsetsForTest();
+        var second = q.SubQueuesForTest[1].GetLayoutOffsetsForTest();
 
-        await Assert.That((long)lockOff).IsGreaterThanOrEqualTo(128L);
-        await Assert.That((long)(countOff - lockOff)).IsGreaterThanOrEqualTo(128L);
-        await Assert.That((long)(slot1Off - slot0Off)).IsEqualTo(128L);
-        await Assert.That((long)inlineDelta).IsEqualTo(8L);
-        await Assert.That(intInline).IsTrue();
+        await Assert.That((long)second.LockOffset).IsGreaterThanOrEqualTo(128L);
+        await Assert.That((long)(second.CountOffset - second.LockOffset)).IsGreaterThanOrEqualTo(128L);
+        await Assert.That((long)(second.HeapSizeOffset - second.LockOffset)).IsEqualTo(8L);
+        await Assert.That((long)(second.TopSlotByteOffset - first.TopSlotByteOffset)).IsEqualTo(128L);
+        await Assert.That((long)second.InlineTopOffsetDelta).IsEqualTo(8L);
+        await Assert.That(second.UsesInlineTop).IsTrue();
 
         var guidSq = new SubQueue<string, Guid>(comparer: null, index: 0, occupancy: new ulong[1]);
         await Assert.That(guidSq.GetLayoutOffsetsForTest().UsesInlineTop).IsTrue();
