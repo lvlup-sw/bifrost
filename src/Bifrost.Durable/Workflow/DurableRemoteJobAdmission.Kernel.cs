@@ -21,7 +21,8 @@ internal sealed partial class DurableRemoteJobAdmission
         JobKeyV1 job,
         Guid workId,
         CancellationToken cancellationToken,
-        bool anyVersion = false)
+        bool anyVersion = false,
+        bool includeRetriedHistory = false)
     {
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentNullException.ThrowIfNull(job);
@@ -35,7 +36,8 @@ internal sealed partial class DurableRemoteJobAdmission
             documents.Options.DatabaseSchemaName,
             principal.TenantId,
             workId,
-            cancellationToken);
+            cancellationToken,
+            includeRetriedHistory);
         if (kernelWork is null)
         {
             return null;
@@ -166,7 +168,7 @@ internal sealed partial class DurableRemoteJobAdmission
         bool includeFinished,
         CancellationToken cancellationToken)
     {
-        var resolved = await this.TryResolveAuthorizedKernelWorkAsync(principal, job, workId, cancellationToken);
+        var resolved = await this.TryResolveAuthorizedKernelWorkAsync(principal, job, workId, cancellationToken, includeRetriedHistory: true);
         if (resolved is not { } found)
         {
             return null;
@@ -190,9 +192,9 @@ internal sealed partial class DurableRemoteJobAdmission
             allEntries.Add(new AttemptHistoryEntry(attemptNumber, attemptNumber, Kind: 1, recordedAt, OutcomeRevision: null));
         }
 
-        if (includeFinished && found.Work.TerminalOutcome is not null)
+        if (includeFinished && (found.Work.TerminalOutcome is not null || found.Work.HandoffAt.HasValue))
         {
-            DateTimeOffset finishedAt = found.Work.StopRecordedAt ?? found.Work.RunRow.UpdatedAt;
+            DateTimeOffset finishedAt = found.Work.HandoffAt ?? found.Work.StopRecordedAt ?? found.Work.RunRow.UpdatedAt;
             allEntries.Add(new AttemptHistoryEntry(totalAttempts + 1, totalAttempts, Kind: 3, finishedAt, found.Work.StepRevision));
         }
 

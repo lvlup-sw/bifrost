@@ -45,36 +45,36 @@ internal sealed partial class DirectStepExecutionService(
     private readonly ConcurrentDictionary<Guid, ActiveLease> activeLeases = new();
     private readonly ConcurrentDictionary<string, Guid> reclaimCursors = new(StringComparer.Ordinal);
 
-    public Task StartingAsync(CancellationToken cancellationToken)
+    public async Task StartingAsync(CancellationToken cancellationToken)
     {
         if (this.roles.Length == 0 || rootServices.GetService<IStepExecutor>() is null)
         {
-            return Task.CompletedTask;
+            return;
         }
 
         var explicitOptions = rootServices.GetService<StepExecutionOptions>();
         var pollingPolicy = rootServices.GetService<SupervisorPollingPolicy>();
         if (explicitOptions is null && pollingPolicy is null && rootServices.GetService<ManualSupervisionMarker>() is not null)
         {
-            return Task.CompletedTask;
+            return;
         }
 
         if (rootServices.GetService<DurableDispatchRoutes>() is not { } routes ||
             rootServices.GetService<DirectStepExecutionHub>() is not { } directHub)
         {
-            return Task.CompletedTask;
+            return;
         }
 
         var graphs = this.roles.Select(role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
         var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();
         bool recoveryEnabled = rootServices.GetService<RecoveryRuntimeSession>() is not null;
         var activations = rootServices.GetService<WorkflowActivationCatalog>();
-        bool customEffectReconciler = DurableDispatchRoutes.HasCustomWorkerEffectReconciler(rootServices);
+        bool customEffectReconciler = await DurableDispatchRoutes.HasCustomWorkerEffectReconcilerAsync(rootServices);
         bool kernelTimedRetries = DurableDispatchRoutes.IsKernelTimedRetriesEnabled(rootServices);
         string[] pools = routes.DirectPoolsFor(graphs, customLaunchers, recoveryEnabled, activations, customEffectReconciler, kernelTimedRetries);
         if (pools.Length == 0)
         {
-            return Task.CompletedTask;
+            return;
         }
 
         TimeSpan leaseDuration = explicitOptions?.LeaseDuration
@@ -84,8 +84,6 @@ internal sealed partial class DirectStepExecutionService(
         {
             directHub.RegisterPool(pool, leaseDuration);
         }
-
-        return Task.CompletedTask;
     }
 
     public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -118,7 +116,7 @@ internal sealed partial class DirectStepExecutionService(
         var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();
         bool recoveryEnabled = rootServices.GetService<RecoveryRuntimeSession>() is not null;
         var activations = rootServices.GetService<WorkflowActivationCatalog>();
-        bool customEffectReconciler = DurableDispatchRoutes.HasCustomWorkerEffectReconciler(rootServices);
+        bool customEffectReconciler = await DurableDispatchRoutes.HasCustomWorkerEffectReconcilerAsync(rootServices);
         bool kernelTimedRetries = DurableDispatchRoutes.IsKernelTimedRetriesEnabled(rootServices);
         string[] pools = routes.DirectPoolsFor(graphs, customLaunchers, recoveryEnabled, activations, customEffectReconciler, kernelTimedRetries);
         if (pools.Length == 0)
@@ -919,7 +917,7 @@ internal sealed partial class DirectStepExecutionService(
             }
 
             var effectPlan = rootServices.GetService<IWorkerEffectPlan>();
-            bool enforceEffectPlan = effectPlan is not null && !DurableDispatchRoutes.HasCustomWorkerEffectReconciler(rootServices);
+            bool enforceEffectPlan = effectPlan is not null && !await DurableDispatchRoutes.HasCustomWorkerEffectReconcilerAsync(rootServices);
             var documentStore = rootServices.GetService<DurableRecordStore>();
             int maxAttempts = Math.Max(1, intent.AuthoredRetry?.MaxAttempts ?? 1);
             int currentAttempt = Math.Max(1, item.Attempt);
@@ -985,6 +983,11 @@ internal sealed partial class DirectStepExecutionService(
                     SubmittedWork = submitted,
                 };
 
+                if (leaseCts.IsCancellationRequested || clock.GetUtcNow().UtcTicks >= active.ConfirmedExpiresUtcTicks)
+                {
+                    return;
+                }
+
                 stepOutcome = await stepExecutor.ExecuteAsync(request, leaseCts.Token);
                 if (stepOutcome.YieldRecheckAt is not null)
                 {
@@ -1042,7 +1045,11 @@ internal sealed partial class DirectStepExecutionService(
                     return;
                 }
 
-                active.BeginRotation();
+                if (!active.TryBeginRotation())
+                {
+                    return;
+                }
+
                 (Guid LeaseId, DateTimeOffset ExpiresAt)? rotated;
                 try
                 {
@@ -1121,17 +1128,18 @@ internal sealed partial class DirectStepExecutionService(
     }
 
     private const string RotateDirectIntentLeaseWithAttemptSql = """
-        WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
-        eligible AS MATERIALIZED (
-            SELECT i.fast_lease_id, i.admitted_at AS granted_at, timing.now
+        WITH locked AS MATERIALIZED (
+            SELECT i.fast_lease_id, i.admitted_at AS granted_at
             FROM bifrost_allocation.intent AS i
-            CROSS JOIN timing
             WHERE i.tenant = $1
               AND i.work_id = $2
               AND i.generation = $5
               AND i.outcome_kind IS NULL
               AND i.lease_id = $6
-              AND i.lease_expires_at > timing.now
+            FOR UPDATE
+        ),
+        eligible AS MATERIALIZED (
+            SELECT locked.*, clock_timestamp() AS now FROM locked
         ),
         rotated AS MATERIALIZED (
             UPDATE bifrost_allocation.intent AS i
@@ -1328,17 +1336,18 @@ internal sealed partial class DirectStepExecutionService(
     }
 
     private const string ParkDirectIntentForTimedRetrySql = """
-        WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
-        eligible AS MATERIALIZED (
-            SELECT i.fast_lease_id, i.admitted_at AS granted_at, timing.now
+        WITH locked AS MATERIALIZED (
+            SELECT i.fast_lease_id, i.admitted_at AS granted_at
             FROM bifrost_allocation.intent AS i
-            CROSS JOIN timing
             WHERE i.tenant = $1
               AND i.work_id = $2
               AND i.generation = $4
               AND i.outcome_kind IS NULL
               AND i.lease_id = $5
-              AND i.lease_expires_at > timing.now
+            FOR UPDATE
+        ),
+        eligible AS MATERIALIZED (
+            SELECT locked.*, clock_timestamp() AS now FROM locked
         ),
         parked AS MATERIALIZED (
             UPDATE bifrost_allocation.intent AS i
@@ -1481,15 +1490,11 @@ internal sealed partial class DirectStepExecutionService(
                     for (int i = 0; i < snapshot.Length; i++)
                     {
                         var candidate = snapshot[i];
-                        if (!candidate.Token.IsCancellationRequested && !candidate.IsRotating)
+                        if (candidate.TrySnapshot(out var current, out int epoch))
                         {
-                            int epoch = candidate.RotationEpoch;
-                            if (!candidate.IsRotating)
-                            {
-                                liveSnapshot.Add(candidate);
-                                claims.Add(candidate.Claim);
-                                epochs.Add(epoch);
-                            }
+                            liveSnapshot.Add(candidate);
+                            claims.Add(current);
+                            epochs.Add(epoch);
                         }
                     }
 
@@ -1500,14 +1505,7 @@ internal sealed partial class DirectStepExecutionService(
                         for (int i = 0; i < liveSnapshot.Count; i++)
                         {
                             var active = liveSnapshot[i];
-                            if (renewed.Contains(active.Claim.WorkId))
-                            {
-                                active.AdvanceConfirmedExpiry(nextConfirmedTicks);
-                            }
-                            else if (!active.IsRotating && active.RotationEpoch == epochs[i] && active.Claim.LeaseId == claims[i].LeaseId)
-                            {
-                                active.Cancel();
-                            }
+                            active.ApplyRenewal(epochs[i], renewed.Contains(claims[i].WorkId) ? nextConfirmedTicks : null);
                         }
                     }
                 }
@@ -1524,10 +1522,7 @@ internal sealed partial class DirectStepExecutionService(
                 for (int i = 0; i < snapshot.Length; i++)
                 {
                     var active = snapshot[i];
-                    if (active.ConfirmedExpiresUtcTicks <= nowTicks)
-                    {
-                        active.Cancel();
-                    }
+                    active.CancelIfExpired(nowTicks);
                 }
             }
         }
@@ -1547,35 +1542,80 @@ internal sealed partial class DirectStepExecutionService(
     {
         private SupervisedClaim claim = claim;
         private long confirmedExpiresUtcTicks = confirmedExpiresUtcTicks;
-        private int rotating;
+        private readonly object gate = new();
+        private bool rotating;
         private int rotationEpoch;
 
         public SupervisedClaim Claim => Volatile.Read(ref this.claim);
 
-        public CancellationToken Token => cts.Token;
-
         public long ConfirmedExpiresUtcTicks => Volatile.Read(ref this.confirmedExpiresUtcTicks);
 
-        public bool IsRotating => Volatile.Read(ref this.rotating) != 0;
-
-        public int RotationEpoch => Volatile.Read(ref this.rotationEpoch);
-
-        public void BeginRotation()
+        public bool TrySnapshot(out SupervisedClaim current, out int epoch)
         {
-            Interlocked.Increment(ref this.rotationEpoch);
-            Volatile.Write(ref this.rotating, 1);
+            lock (this.gate)
+            {
+                current = this.claim;
+                epoch = this.rotationEpoch;
+                return !this.rotating && !cts.IsCancellationRequested;
+            }
+        }
+
+        public bool TryBeginRotation()
+        {
+            lock (this.gate)
+            {
+                if (cts.IsCancellationRequested)
+                {
+                    return false;
+                }
+
+                this.rotationEpoch++;
+                this.rotating = true;
+                return true;
+            }
         }
 
         public void EndRotation(SupervisedClaim? rotatedClaim, long? expiresUtcTicks)
         {
-            if (rotatedClaim is not null && expiresUtcTicks is { } ticks)
+            lock (this.gate)
             {
-                Volatile.Write(ref this.claim, rotatedClaim);
-                this.AdvanceConfirmedExpiry(ticks);
-            }
+                if (rotatedClaim is not null && expiresUtcTicks is { } ticks)
+                {
+                    Volatile.Write(ref this.claim, rotatedClaim);
+                    Volatile.Write(ref this.confirmedExpiresUtcTicks, ticks);
+                }
 
-            Interlocked.Increment(ref this.rotationEpoch);
-            Volatile.Write(ref this.rotating, 0);
+                this.rotating = false;
+            }
+        }
+
+        public void ApplyRenewal(int epoch, long? expiresUtcTicks)
+        {
+            lock (this.gate)
+            {
+                if (!this.rotating && this.rotationEpoch == epoch)
+                {
+                    if (expiresUtcTicks is { } ticks)
+                    {
+                        this.AdvanceConfirmedExpiry(ticks);
+                    }
+                    else
+                    {
+                        this.Cancel();
+                    }
+                }
+            }
+        }
+
+        public void CancelIfExpired(long nowTicks)
+        {
+            lock (this.gate)
+            {
+                if (!this.rotating && this.ConfirmedExpiresUtcTicks <= nowTicks)
+                {
+                    this.Cancel();
+                }
+            }
         }
 
         public void AdvanceConfirmedExpiry(long expiresUtcTicks)

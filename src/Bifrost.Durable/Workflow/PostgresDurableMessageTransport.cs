@@ -421,7 +421,12 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         }
 
         await using var delCmd = new NpgsqlCommand(
-            "DELETE FROM bifrost_allocation.handled_message WHERE service_schema = $1 AND keep_until < clock_timestamp()",
+            """
+            DELETE FROM bifrost_allocation.handled_message AS h
+            WHERE h.service_schema = $1 AND h.keep_until < clock_timestamp()
+              AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.internal_message AS m
+                              WHERE m.service_schema = h.service_schema AND m.message_id = h.message_id)
+            """,
             conn);
         delCmd.Parameters.AddWithValue(this.serviceSchema);
         await delCmd.ExecuteNonQueryAsync(cancellationToken);

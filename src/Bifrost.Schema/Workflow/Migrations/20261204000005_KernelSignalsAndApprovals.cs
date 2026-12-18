@@ -83,6 +83,24 @@ internal sealed class KernelSignalsAndApprovals : Microsoft.EntityFrameworkCore.
             UNIQUE (tenant, workflow_name, workflow_version, scope, generation, revision)
         );
 
+        -- Index only the recovery marker. Indexing status, updated_at or revision would
+        -- prevent PostgreSQL from using HOT updates for ordinary dispatch handoffs.
+        ALTER TABLE bifrost_server.workflow_run ADD COLUMN wait_recovery_due timestamptz;
+        CREATE INDEX workflow_wait_registration_idx ON bifrost_server.workflow_run (wait_recovery_due)
+            WHERE wait_recovery_due IS NOT NULL;
+
+        CREATE FUNCTION bifrost_server.schedule_wait_registration() RETURNS trigger
+        LANGUAGE plpgsql AS $registration$
+        BEGIN
+            NEW.wait_recovery_due := CASE WHEN NEW.status = 'Waiting' THEN clock_timestamp() END;
+            RETURN NEW;
+        END
+        $registration$;
+        CREATE TRIGGER schedule_wait_registration
+            BEFORE INSERT OR UPDATE OF revision, generation, status ON bifrost_server.workflow_run
+            FOR EACH ROW WHEN (NEW.service_schema = '' AND (NEW.status = 'Waiting' OR NEW.wait_recovery_due IS NOT NULL))
+            EXECUTE FUNCTION bifrost_server.schedule_wait_registration();
+
         CREATE INDEX workflow_approval_pending_idx
             ON bifrost_server.workflow_approval (service_schema, tenant, opened_at DESC)
             WHERE status = 'Pending';
@@ -322,15 +340,16 @@ internal sealed class KernelSignalsAndApprovals : Microsoft.EntityFrameworkCore.
         DECLARE
             v_tid tid;
             v_run_id uuid;
-            v_now timestamptz := clock_timestamp();
+            v_now timestamptz;
+            v_expiry timestamptz;
             v_sig_dedup text;
             v_sig_delivery text;
             v_sig_payload text;
             v_sig_actor text;
             v_slot_pool text;
         BEGIN
-            SELECT wr0.ctid, wr0.run_id
-            INTO v_tid, v_run_id
+            SELECT wr0.ctid, wr0.run_id, wr0.lease_expires_at
+            INTO v_tid, v_run_id, v_expiry
             FROM bifrost_server.workflow_run AS wr0
             WHERE wr0.tenant = $2
               AND wr0.workflow_name = $3
@@ -344,7 +363,7 @@ internal sealed class KernelSignalsAndApprovals : Microsoft.EntityFrameworkCore.
                    AND wr0.status = 'Running'
                    AND wr0.active_work_id = $8
                    AND wr0.lease_id = $9
-                   AND wr0.lease_expires_at > v_now)
+                   AND wr0.lease_expires_at IS NOT NULL)
                   OR
                   ($8 = '00000000-0000-0000-0000-000000000000'::uuid
                    AND wr0.lease_id IS NULL
@@ -360,7 +379,8 @@ internal sealed class KernelSignalsAndApprovals : Microsoft.EntityFrameworkCore.
             LIMIT 1
             FOR NO KEY UPDATE;
 
-            IF v_tid IS NULL THEN
+            v_now := clock_timestamp();
+            IF v_tid IS NULL OR ($8 <> '00000000-0000-0000-0000-000000000000'::uuid AND v_expiry <= v_now) THEN
                 RETURN QUERY SELECT 0::smallint, NULL::text, NULL::text, NULL::text, NULL::text, NULL::timestamptz;
                 RETURN;
             END IF;
@@ -647,11 +667,12 @@ internal sealed class KernelSignalsAndApprovals : Microsoft.EntityFrameworkCore.
         DECLARE
             v_tid tid;
             v_run_id uuid;
-            v_now timestamptz := clock_timestamp();
+            v_now timestamptz;
+            v_expiry timestamptz;
             v_slot_pool text;
         BEGIN
-            SELECT wr0.ctid, wr0.run_id
-            INTO v_tid, v_run_id
+            SELECT wr0.ctid, wr0.run_id, wr0.lease_expires_at
+            INTO v_tid, v_run_id, v_expiry
             FROM bifrost_server.workflow_run AS wr0
             WHERE wr0.tenant = $2
               AND wr0.workflow_name = $3
@@ -665,7 +686,7 @@ internal sealed class KernelSignalsAndApprovals : Microsoft.EntityFrameworkCore.
                    AND wr0.status = 'Running'
                    AND wr0.active_work_id = $8
                    AND wr0.lease_id = $9
-                   AND wr0.lease_expires_at > v_now)
+                   AND wr0.lease_expires_at IS NOT NULL)
                   OR
                   ($8 = '00000000-0000-0000-0000-000000000000'::uuid
                    AND wr0.lease_id IS NULL
@@ -681,7 +702,8 @@ internal sealed class KernelSignalsAndApprovals : Microsoft.EntityFrameworkCore.
             LIMIT 1
             FOR NO KEY UPDATE;
 
-            IF v_tid IS NULL THEN
+            v_now := clock_timestamp();
+            IF v_tid IS NULL OR ($8 <> '00000000-0000-0000-0000-000000000000'::uuid AND v_expiry <= v_now) THEN
                 RETURN false;
             END IF;
 
@@ -970,13 +992,13 @@ internal sealed class KernelSignalsAndApprovals : Microsoft.EntityFrameworkCore.
 
             UPDATE bifrost_server.workflow_approval AS wa
             SET status = $7,
-                decision_id = COALESCE($8, $11),
+                decision_id = COALESCE($8, $11, v_wa_wake),
                 actor = $9,
                 decided_at = v_now
             WHERE wa.approval_id = $1;
 
             RETURN QUERY SELECT 1::smallint, v_run_rev, v_run_node, v_state, v_loops, v_run_origin, v_dep_id, v_graph,
-                $7, COALESCE($8, $11), $9, v_wa_opened, v_wa_timeout, v_wa_wake, v_now, NULL::uuid;
+                $7, COALESCE($8, $11, v_wa_wake), $9, v_wa_opened, v_wa_timeout, v_wa_wake, v_now, NULL::uuid;
         END
         $kernel$;
         """;

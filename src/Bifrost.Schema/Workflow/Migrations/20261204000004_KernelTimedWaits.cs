@@ -20,6 +20,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
 {
     private const string TimedQueueTables = """
         ALTER TABLE bifrost_server.workflow_queue
+            ADD COLUMN reserved_work_id uuid NULL,
             ADD COLUMN not_before timestamptz NULL,
             ADD COLUMN queue_kind smallint NOT NULL DEFAULT 0;
 
@@ -36,6 +37,8 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
             work_id     uuid        NOT NULL,
             attempt     integer     NOT NULL,
             recorded_at timestamptz NOT NULL,
+            run_id      uuid        NOT NULL,
+            revision    integer     NOT NULL,
             PRIMARY KEY (tenant, work_id, attempt)
         );
         """;
@@ -1127,6 +1130,13 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                           AND q1.not_before IS NOT NULL
                           AND q1.not_before <= t.now
                           AND q1.queue_kind IN (0, 1, 3)
+                          AND ($5::integer >= $4::integer OR
+                              coalesce((SELECT pta.active_count FROM bifrost_allocation.pool_tenant_active AS pta
+                                        WHERE pta.pool = $1 AND pta.tenant = q1.tenant), 0)
+                              + (SELECT count(*) FROM (SELECT 1 FROM bifrost_allocation.open_work AS ow
+                                  WHERE ow.pool = $1 AND ow.tenant = q1.tenant
+                                    AND (ow.supervisor_retry_at IS NULL OR ow.supervisor_retry_at <= clock_timestamp())
+                                  LIMIT $5) AS active) < $5)
                           AND ($10 IS NULL OR EXISTS (
                               SELECT 1
                               FROM (
@@ -1151,6 +1161,13 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                         WHERE q2.pool = $1::text
                           AND q2.not_before IS NULL
                           AND q2.queue_kind IN (0, 1, 3)
+                          AND ($5::integer >= $4::integer OR
+                              coalesce((SELECT pta.active_count FROM bifrost_allocation.pool_tenant_active AS pta
+                                        WHERE pta.pool = $1 AND pta.tenant = q2.tenant), 0)
+                              + (SELECT count(*) FROM (SELECT 1 FROM bifrost_allocation.open_work AS ow
+                                  WHERE ow.pool = $1 AND ow.tenant = q2.tenant
+                                    AND (ow.supervisor_retry_at IS NULL OR ow.supervisor_retry_at <= clock_timestamp())
+                                  LIMIT $5) AS active) < $5)
                           AND ($10 IS NULL OR EXISTS (
                               SELECT 1
                               FROM (
@@ -1317,9 +1334,12 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
             updated_runs AS MATERIALIZED (
                 UPDATE bifrost_server.workflow_run AS wr
                 SET status = 'Running',
-                    active_work_id = COALESCE(wr.active_work_id, lr.work_id),
+                    active_work_id = COALESCE(wr.active_work_id,
+                        (SELECT q.reserved_work_id FROM bifrost_server.workflow_queue AS q
+                         WHERE q.queued_seq = lr.queued_seq AND q.invocation_id = lr.invocation_id),
+                        lr.work_id),
                     lease_id = lr.lease_id,
-                    lease_expires_at = t.now + $6::interval,
+                    lease_expires_at = clock_timestamp() + $6::interval,
                     attempt = CASE WHEN lr.queue_kind = 1 THEN wr.attempt ELSE 0 END,
                     updated_at = t.now
                 FROM locked_runs AS lr
@@ -1336,12 +1356,12 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                           wr.run_origin::text AS origin_text
             ),
             retry_events AS (
-                INSERT INTO bifrost_server.workflow_attempt_event (tenant, work_id, attempt, recorded_at)
-                SELECT ur.tenant, ur.work_id, 1, ur.taken_at
+                INSERT INTO bifrost_server.workflow_attempt_event (tenant, work_id, attempt, recorded_at, run_id, revision)
+                SELECT ur.tenant, ur.work_id, 1, ur.taken_at, ur.run_id, ur.revision
                 FROM updated_runs AS ur
                 WHERE ur.queue_kind = 1
                 UNION ALL
-                SELECT ur.tenant, ur.work_id, ur.attempt + 1, ur.claimed_at
+                SELECT ur.tenant, ur.work_id, ur.attempt + 1, ur.claimed_at, ur.run_id, ur.revision
                 FROM updated_runs AS ur
                 WHERE ur.queue_kind = 1 AND ur.attempt >= 1
                 ON CONFLICT (tenant, work_id, attempt) DO NOTHING

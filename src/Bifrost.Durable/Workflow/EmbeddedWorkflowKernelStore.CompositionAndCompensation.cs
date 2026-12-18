@@ -2442,8 +2442,9 @@ internal static partial class EmbeddedWorkflowKernelStore
         return new WorkflowChildSelection(targetWaitId, nodeKey, rev, children.MoveToImmutable(), winner, successor);
     }
 
-    internal static async Task RecordKernelCompensableVisitSuccessAsync(
-        NpgsqlDataSource dataSource,
+    internal static async Task RecordKernelCompensableVisitSuccessInTxAsync(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
         string serviceSchema,
         IDurableCompensationEvidence? compensationEvidence,
         WorkflowRunIdentity stepRunIdentity,
@@ -2453,9 +2454,6 @@ internal static partial class EmbeddedWorkflowKernelStore
         Guid effectGuid,
         CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-
         string effectId = effectGuid.ToString("N");
         var notice = new OutcomeNotification(new DispatchAddress(stepRunIdentity.Tenant, stepRunIdentity.Scope, stepRunIdentity.Generation, invocationId), workId, 1);
         if (compensationEvidence is ScopedCompensationEvidenceProvider scopedEvidence)
@@ -2465,7 +2463,6 @@ internal static partial class EmbeddedWorkflowKernelStore
             {
                 if (string.IsNullOrWhiteSpace(verified))
                 {
-                    await tx.RollbackAsync(cancellationToken);
                     return;
                 }
 
@@ -2477,7 +2474,6 @@ internal static partial class EmbeddedWorkflowKernelStore
             string? verified = await compensationEvidence.FindAppliedEffectAsync(tx, notice, cancellationToken);
             if (string.IsNullOrWhiteSpace(verified))
             {
-                await tx.RollbackAsync(cancellationToken);
                 return;
             }
 
@@ -2519,7 +2515,6 @@ internal static partial class EmbeddedWorkflowKernelStore
             await using var reader = await ownerCmd.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
             {
-                await tx.RollbackAsync(cancellationToken);
                 return;
             }
 
@@ -2554,8 +2549,6 @@ internal static partial class EmbeddedWorkflowKernelStore
         insCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = forkId is { } f ? f : DBNull.Value });
         insCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = armIdx is { } ai ? ai : DBNull.Value });
         await insCmd.ExecuteNonQueryAsync(cancellationToken);
-
-        await tx.CommitAsync(cancellationToken);
     }
 
     internal static async Task<bool> TryStartUnhandledKernelFailureRollbackAsync(
@@ -3540,7 +3533,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                             await using var setNotBefore = new NpgsqlCommand(
                                 """
                                 UPDATE bifrost_server.workflow_queue
-                                SET not_before = $5, queue_kind = 1
+                                SET not_before = $5
                                 WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
                                 """,
                                 conn,
@@ -3924,7 +3917,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         Guid childInvocationId = Guid.CreateVersion7();
-        Guid childWorkId = childInvocationId;
+        Guid childWorkId = Guid.CreateVersion7();
         Guid childCursorId = Guid.CreateVersion7();
         bool forkNewRun = isCancelled;
         string targetScope = forkNewRun ? $"{RerunChildScopePrefix}{childInvocationId:N}" : row.Scope;
@@ -4056,14 +4049,15 @@ internal static partial class EmbeddedWorkflowKernelStore
         await using (var enqueueCmd = new NpgsqlCommand(
             """
             INSERT INTO bifrost_server.workflow_queue
-                (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 3)
+                (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind, reserved_work_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 3, $8)
             ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
             SET pool = EXCLUDED.pool,
                 invocation_id = EXCLUDED.invocation_id,
                 queued_at = EXCLUDED.queued_at,
                 not_before = NULL,
-                queue_kind = 3
+                queue_kind = 3,
+                reserved_work_id = EXCLUDED.reserved_work_id
             """,
             conn,
             tx))
@@ -4075,6 +4069,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             enqueueCmd.Parameters.AddWithValue(targetScope);
             enqueueCmd.Parameters.AddWithValue(childInvocationId);
             enqueueCmd.Parameters.AddWithValue(nowUtc);
+            enqueueCmd.Parameters.AddWithValue(childWorkId);
             await enqueueCmd.ExecuteNonQueryAsync(cancellationToken);
         }
 

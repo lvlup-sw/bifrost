@@ -92,6 +92,33 @@ public sealed partial class ServerWorkflowRuntime
                 await updateRun.ExecuteNonQueryAsync(cancellationToken);
             }
 
+            await using (var pauseWait = new NpgsqlCommand(
+                """
+                WITH approvals AS (
+                    UPDATE bifrost_server.workflow_approval SET generation = $5
+                WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+                  AND generation = $6 AND revision = $7 AND status = 'Pending'
+                ), signals AS (
+                    UPDATE bifrost_server.workflow_signal_cursor SET generation = $5
+                WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+                  AND generation = $6 AND revision = $7 AND status = 'Pending'
+                )
+                DELETE FROM bifrost_server.workflow_queue
+                WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+                """,
+                conn,
+                tx))
+            {
+                pauseWait.Parameters.AddWithValue(tenant);
+                pauseWait.Parameters.AddWithValue(workflowName);
+                pauseWait.Parameters.AddWithValue(workflowVersion);
+                pauseWait.Parameters.AddWithValue(scope);
+                pauseWait.Parameters.AddWithValue(newGeneration);
+                pauseWait.Parameters.AddWithValue(priorGeneration);
+                pauseWait.Parameters.AddWithValue(locked.Revision);
+                await pauseWait.ExecuteNonQueryAsync(cancellationToken);
+            }
+
             await RecordOperatorEventAsync(
                 tx,
                 tenant,
@@ -355,7 +382,7 @@ public sealed partial class ServerWorkflowRuntime
                     requeued AS (
                         INSERT INTO bifrost_server.workflow_queue
                             (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
-                        SELECT $9, $1, $2, $3, $4, r.approval_id, clock_timestamp(), r.timeout_at, 4
+                        SELECT $9, $1, $2, $3, $4, r.approval_id, clock_timestamp(), r.timeout_at, $10
                         FROM rebound AS r
                         WHERE r.timeout_at IS NOT NULL
                         ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
@@ -363,7 +390,7 @@ public sealed partial class ServerWorkflowRuntime
                             invocation_id = EXCLUDED.invocation_id,
                             queued_at = EXCLUDED.queued_at,
                             not_before = EXCLUDED.not_before,
-                            queue_kind = 4
+                            queue_kind = EXCLUDED.queue_kind
                     )
                     SELECT timeout_at FROM rebound LIMIT 1
                     """,
@@ -378,9 +405,13 @@ public sealed partial class ServerWorkflowRuntime
                 rebindApprovalCmd.Parameters.AddWithValue(newGeneration);
                 rebindApprovalCmd.Parameters.AddWithValue(newRevision);
                 rebindApprovalCmd.Parameters.AddWithValue(this.options.DefaultPool);
-                if (await rebindApprovalCmd.ExecuteScalarAsync(cancellationToken) is DateTimeOffset appDue)
+                rebindApprovalCmd.Parameters.AddWithValue(WorkflowKernel.QueueKindApprovalTimeout);
+                await using (var reader = await rebindApprovalCmd.ExecuteReaderAsync(cancellationToken))
                 {
-                    resumedWaitTimeoutAt = appDue;
+                    if (await reader.ReadAsync(cancellationToken) && !await reader.IsDBNullAsync(0, cancellationToken))
+                    {
+                        resumedWaitTimeoutAt = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+                    }
                 }
 
                 await using var rebindSignalCmd = new NpgsqlCommand(
@@ -401,7 +432,7 @@ public sealed partial class ServerWorkflowRuntime
                     requeued AS (
                         INSERT INTO bifrost_server.workflow_queue
                             (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
-                        SELECT $9, $1, $2, $3, $4, r.cursor_id, clock_timestamp(), r.timeout_at, 5
+                        SELECT $9, $1, $2, $3, $4, r.cursor_id, clock_timestamp(), r.timeout_at, $10
                         FROM rebound AS r
                         WHERE r.timeout_at IS NOT NULL
                         ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
@@ -409,7 +440,7 @@ public sealed partial class ServerWorkflowRuntime
                             invocation_id = EXCLUDED.invocation_id,
                             queued_at = EXCLUDED.queued_at,
                             not_before = EXCLUDED.not_before,
-                            queue_kind = 5
+                            queue_kind = EXCLUDED.queue_kind
                     )
                     SELECT timeout_at FROM rebound LIMIT 1
                     """,
@@ -424,9 +455,13 @@ public sealed partial class ServerWorkflowRuntime
                 rebindSignalCmd.Parameters.AddWithValue(newGeneration);
                 rebindSignalCmd.Parameters.AddWithValue(newRevision);
                 rebindSignalCmd.Parameters.AddWithValue(this.options.DefaultPool);
-                if (await rebindSignalCmd.ExecuteScalarAsync(cancellationToken) is DateTimeOffset sigDue)
+                rebindSignalCmd.Parameters.AddWithValue(WorkflowKernel.QueueKindSignalTimeout);
+                await using (var reader = await rebindSignalCmd.ExecuteReaderAsync(cancellationToken))
                 {
-                    resumedWaitTimeoutAt = sigDue;
+                    if (await reader.ReadAsync(cancellationToken) && !await reader.IsDBNullAsync(0, cancellationToken))
+                    {
+                        resumedWaitTimeoutAt = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+                    }
                 }
             }
 

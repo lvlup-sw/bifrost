@@ -34,7 +34,6 @@ Bifrost.Durable.Workflow.DurableRecordSession.LoadAsync<T>(string! id, System.Th
 Bifrost.Durable.Workflow.DurableRecordSession.LoadAsync<T>(System.Guid id, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<T?>!
 Bifrost.Durable.Workflow.DurableRecordSession.LoadManyAsync<T>(System.Collections.Generic.IEnumerable<string!>! ids, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<T!>!>!
 Bifrost.Durable.Workflow.DurableRecordSession.LoadManyAsync<T>(System.Collections.Generic.IEnumerable<System.Guid>! ids, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<T!>!>!
-Bifrost.Durable.Workflow.DurableRecordSession.LoadManyAsync<T>(System.Threading.CancellationToken cancellationToken, params System.Guid[]! ids) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<T!>!>!
 Bifrost.Durable.Workflow.DurableRecordSession.SaveChangesAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Bifrost.Durable.Workflow.DurableRecordSession.Store<T>(params T![]! entities) -> void
 Bifrost.Durable.Workflow.DurableRecordStore
@@ -116,3 +115,6 @@ static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostWorkflowPo
 *REMOVED*Bifrost.Durable.Hosting.DocumentMapping
 *REMOVED*Bifrost.Durable.Hosting.DocumentMapping.DocumentMapping() -> void
 *REMOVED*Bifrost.Durable.Workflow.DurableWorkflowDocuments
+Bifrost.Durable.Workflow.StepExecutionOutcome.IsFinalFailure.get -> bool
+Bifrost.Durable.Workflow.StepExecutionOutcome.IsFinalFailure.init -> void
+Bifrost.Durable.Workflow.DurableRecordStoreOptions.DurableRecordStoreOptions() -> void
