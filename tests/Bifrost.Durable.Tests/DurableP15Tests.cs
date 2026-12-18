@@ -60,7 +60,10 @@ public sealed class DurableP15Tests
                 new DispatchAddress("t1", "s1", 1, Guid.NewGuid()),
                 (_, _) => Task.FromResult(new OutcomeResult(OutcomeStatus.Applied)),
                 CancellationToken.None)));
-        await Assert.That(batchError!.Message).Contains("PostgreSQL message store");
+        await Assert.That(batchError!.Message).Contains(nameof(IDurableTransactionOutbox));
+        await Assert.That(batchError.Message).Contains(nameof(DurableWorkflowRegistration.AddBifrostDurableWorkflow));
+        var missingInbox = Assert.Throws<InvalidOperationException>(() => _ = tx.InboxTransaction);
+        await Assert.That(missingInbox!.Message).Contains(nameof(IDurableInboxTransaction));
 
         var singleBatch = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 1 });
         await Assert.ThrowsAsync<InvalidOperationException>(() => singleBatch.SubmitAsync(
