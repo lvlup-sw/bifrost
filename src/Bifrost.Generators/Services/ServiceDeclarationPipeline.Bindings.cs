@@ -68,6 +68,21 @@ internal static partial class ServiceDeclarationPipeline
         var hooks = new StringBuilder();
         var refusals = new List<string>();
         var hookNames = new HashSet<string>(StringComparer.Ordinal);
+        var typeSlots = new List<(string TypeDisplay, string FieldName)>();
+        var typeSlotsByDisplay = new Dictionary<string, string>(StringComparer.Ordinal);
+        string RegisterTypeSlot(ITypeSymbol type)
+        {
+            var display = type.ToDisplayString(BindingTypeFormat);
+            if (!typeSlotsByDisplay.TryGetValue(display, out var fieldName))
+            {
+                fieldName = "typeInfo" + typeSlots.Count.ToString(CultureInfo.InvariantCulture);
+                typeSlots.Add((display, fieldName));
+                typeSlotsByDisplay.Add(display, fieldName);
+            }
+
+            return "ref this." + fieldName;
+        }
+
         for (var index = 0; index < ids.Count; index++)
         {
             var id = ids[index];
@@ -88,11 +103,11 @@ internal static partial class ServiceDeclarationPipeline
                 {
                     if (position != 1 || !outcomeCases.TryGetValue(id, out var outcome))
                     {
-                        return ReadArgument(parameterType, position, id);
+                        return ReadArgument(parameterType, position, id, RegisterTypeSlot);
                     }
 
                     var payload = outcome.InstanceConstructors.Single(c => c.DeclaredAccessibility == Accessibility.Public).Parameters[0].Type;
-                    return "new " + outcome.ToDisplayString(BindingTypeFormat) + "(" + ReadArgument(payload, position, id) + ")";
+                    return "new " + outcome.ToDisplayString(BindingTypeFormat) + "(" + ReadArgument(payload, position, id, RegisterTypeSlot) + ")";
                 });
                 if (target.Accessor)
                 {
@@ -102,7 +117,7 @@ internal static partial class ServiceDeclarationPipeline
                 var invocation = callee + "(" + string.Join(", ", arguments) + ")";
                 var result = routeGuards.TryGetValue(id, out var route)
                     ? "Flag(MatchesRoute(" + invocation + ", " + route.ContainingType.ToDisplayString(BindingTypeFormat) + ".@" + route.Name + "))"
-                    : WriteResult(method.ReturnType, invocation);
+                    : WriteResult(method.ReturnType, invocation, RegisterTypeSlot);
                 cases.Append("                    return ").Append(result)
                     .Append(";\n");
                 continue;
@@ -155,7 +170,14 @@ internal static partial class ServiceDeclarationPipeline
                 .Append(visibility).Append(" sealed class @").Append(bindingsClass).Append(" : ").Append(Continuation).Append("IContinuationBindings").Append(signalInterface).Append("\n{\n");
         }
 
-        source.Append("        private readonly ").Append(Json).Append("JsonSerializerOptions json;\n\n")
+        source.Append("        private readonly ").Append(Json).Append("JsonSerializerOptions json;\n");
+        foreach (var (typeDisplay, fieldName) in typeSlots)
+        {
+            source.Append("        private ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<")
+                .Append(typeDisplay).Append(">? ").Append(fieldName).Append(";\n");
+        }
+
+        source.Append('\n')
             .Append("        /// <summary>Creates the bindings over the application's JSON metadata.</summary>\n")
             .Append("        /// <param name=\"json\">Options that read and write every application type the bindings exchange.</param>\n")
             .Append("        public @").Append(bindingsClass).Append('(').Append(Json).Append("JsonSerializerOptions json)\n        {\n")
@@ -377,7 +399,7 @@ internal static partial class ServiceDeclarationPipeline
         return type.ContainingNamespace.IsGlobalNamespace ? name : type.ContainingNamespace.ToDisplayString() + "." + name;
     }
 
-    private static string ReadArgument(ITypeSymbol type, int position, string id)
+    private static string ReadArgument(ITypeSymbol type, int position, string id, Func<ITypeSymbol, string> registerTypeSlot)
     {
         var argument = "arguments[" + position.ToString(CultureInfo.InvariantCulture) + "]";
         return ScalarKind(type) switch
@@ -391,12 +413,12 @@ internal static partial class ServiceDeclarationPipeline
             "int" => argument + ".GetInt32()",
             "long" => argument + ".GetInt64()",
             _ when type.IsReferenceType && type.NullableAnnotation != NullableAnnotation.Annotated =>
-                "this.Required<" + type.ToDisplayString(BindingTypeFormat) + ">(" + argument + ", " + Quoted(id) + ")",
-            _ => "this.Read<" + type.ToDisplayString(BindingTypeFormat) + ">(" + argument + ")",
+                "this.Required<" + type.ToDisplayString(BindingTypeFormat) + ">(" + argument + ", " + registerTypeSlot(type) + ", " + Quoted(id) + ")",
+            _ => "this.Read<" + type.ToDisplayString(BindingTypeFormat) + ">(" + argument + ", " + registerTypeSlot(type) + ")",
         };
     }
 
-    private static string WriteResult(ITypeSymbol type, string call) => ScalarKind(type) switch
+    private static string WriteResult(ITypeSymbol type, string call, Func<ITypeSymbol, string> registerTypeSlot) => ScalarKind(type) switch
     {
         "element" => call,
         "operation" => "Text(" + call + ".Value)",
@@ -405,7 +427,7 @@ internal static partial class ServiceDeclarationPipeline
         "instant" => "Instant(" + call + ")",
         "duration" => "Text(" + call + ".ToString(\"c\", " + Invariant + "))",
         "int" or "long" => "Integer(" + call + ")",
-        _ => "this.Write<" + type.ToDisplayString(BindingTypeFormat) + ">(" + call + ")",
+        _ => "this.Write<" + type.ToDisplayString(BindingTypeFormat) + ">(" + call + ", " + registerTypeSlot(type) + ")",
     };
 
     private static string? ScalarKind(ITypeSymbol type)
@@ -487,33 +509,55 @@ internal static partial class ServiceDeclarationPipeline
 
     private static void AppendConversions(StringBuilder source)
     {
-        source.Append("        private static void Expect(global::Bifrost.Services.BindingReference binding, ")
+        source.Append("        private static readonly ").Append(Json).Append("JsonSerializerOptions ScalarJsonOptions =\n")
+            .Append("            new() { TypeInfoResolver = new ScalarJsonResolver() };\n")
+            .Append("        private static readonly ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<string?> ScalarTextTypeInfo =\n")
+            .Append("            ").Append(Json).Append("Serialization.Metadata.JsonMetadataServices.CreateValueInfo<string?>(\n")
+            .Append("                ScalarJsonOptions, ").Append(Json).Append("Serialization.Metadata.JsonMetadataServices.StringConverter);\n")
+            .Append("        private static readonly ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<global::System.DateTimeOffset> ScalarInstantTypeInfo =\n")
+            .Append("            ").Append(Json).Append("Serialization.Metadata.JsonMetadataServices.CreateValueInfo<global::System.DateTimeOffset>(\n")
+            .Append("                ScalarJsonOptions, ").Append(Json).Append("Serialization.Metadata.JsonMetadataServices.DateTimeOffsetConverter);\n")
+            .Append("        private static readonly ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<long> ScalarIntegerTypeInfo =\n")
+            .Append("            ").Append(Json).Append("Serialization.Metadata.JsonMetadataServices.CreateValueInfo<long>(\n")
+            .Append("                ScalarJsonOptions, ").Append(Json).Append("Serialization.Metadata.JsonMetadataServices.Int64Converter);\n")
+            .Append("        private static readonly ").Append(Json).Append("JsonElement TrueFlag = ParseConstant(\"true\"u8);\n")
+            .Append("        private static readonly ").Append(Json).Append("JsonElement FalseFlag = ParseConstant(\"false\"u8);\n\n")
+            .Append("        private ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T> ResolveTypeInfo<T>(\n")
+            .Append("            ref ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>? slot)\n        {\n")
+            .Append("            var resolved = (").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>)this.json.GetTypeInfo(typeof(T));\n")
+            .Append("            if (this.json.IsReadOnly) global::System.Threading.Volatile.Write(ref slot, resolved);\n")
+            .Append("            return resolved;\n        }\n\n")
+            .Append("        private static void Expect(global::Bifrost.Services.BindingReference binding, ")
             .Append(Immutable).Append("ImmutableArray<").Append(Json).Append("JsonElement> arguments, int count)\n        {\n")
             .Append("            if (arguments.IsDefault || arguments.Length != count || binding.InputSchemas.Length != count)\n            {\n")
             .Append("                throw new global::System.ArgumentException(\"Binding '\" + binding.Id + \"' takes \" + count + \" arguments.\", nameof(arguments));\n")
             .Append("            }\n        }\n\n")
-            .Append("        private T Read<T>(").Append(Json).Append("JsonElement value) =>\n")
-            .Append("            ").Append(Json).Append("JsonSerializer.Deserialize(value, (").Append(Json)
-            .Append("Serialization.Metadata.JsonTypeInfo<T>)this.json.GetTypeInfo(typeof(T)))!;\n\n")
-            .Append("        private T Required<T>(").Append(Json).Append("JsonElement value, string binding) where T : class =>\n")
-            .Append("            ").Append(Json).Append("JsonSerializer.Deserialize(value, (").Append(Json)
-            .Append("Serialization.Metadata.JsonTypeInfo<T>)this.json.GetTypeInfo(typeof(T)))\n")
+            .Append("        private T Read<T>(").Append(Json).Append("JsonElement value,\n")
+            .Append("            ref ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>? slot) =>\n")
+            .Append("            ").Append(Json).Append("JsonSerializer.Deserialize(value,\n")
+            .Append("                global::System.Threading.Volatile.Read(ref slot) ?? this.ResolveTypeInfo(ref slot))!;\n\n")
+            .Append("        private T Required<T>(").Append(Json).Append("JsonElement value,\n")
+            .Append("            ref ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>? slot, string binding) where T : class =>\n")
+            .Append("            ").Append(Json).Append("JsonSerializer.Deserialize(value,\n")
+            .Append("                global::System.Threading.Volatile.Read(ref slot) ?? this.ResolveTypeInfo(ref slot))\n")
             .Append("                ?? throw new ").Append(Json).Append("JsonException(\"Binding '\" + binding + \"' requires a \" + typeof(T).Name + \" value.\");\n\n")
-            .Append("        private ").Append(Json).Append("JsonElement Write<T>(T value) =>\n")
-            .Append("            ").Append(Json).Append("JsonSerializer.SerializeToElement(value, (").Append(Json)
-            .Append("Serialization.Metadata.JsonTypeInfo<T>)this.json.GetTypeInfo(typeof(T)));\n\n")
-            .Append("        private static ").Append(Json).Append("JsonElement Text(string? value) => Scalar(value, static (writer, text) =>\n")
-            .Append("        {\n            if (text is null)\n            {\n                writer.WriteNullValue();\n            }\n            else\n            {\n")
-            .Append("                writer.WriteStringValue(text);\n            }\n        });\n\n")
-            .Append("        private static ").Append(Json).Append("JsonElement Flag(bool value) => Scalar(value, static (writer, flag) => writer.WriteBooleanValue(flag));\n\n")
-            .Append("        private static ").Append(Json).Append("JsonElement Instant(global::System.DateTimeOffset value) => Scalar(value, static (writer, instant) => writer.WriteStringValue(instant));\n\n")
-            .Append("        private static ").Append(Json).Append("JsonElement Integer(long value) => Scalar(value, static (writer, number) => writer.WriteNumberValue(number));\n\n")
-            .Append("        private static ").Append(Json).Append("JsonElement Scalar<T>(T value, global::System.Action<").Append(Json).Append("Utf8JsonWriter, T> write)\n        {\n")
-            .Append("            var buffer = new global::System.Buffers.ArrayBufferWriter<byte>();\n")
-            .Append("            using (var writer = new ").Append(Json).Append("Utf8JsonWriter(buffer))\n            {\n")
-            .Append("                write(writer, value);\n            }\n\n")
-            .Append("            using var document = ").Append(Json).Append("JsonDocument.Parse(buffer.WrittenMemory);\n")
-            .Append("            return document.RootElement.Clone();\n        }\n");
+            .Append("        private ").Append(Json).Append("JsonElement Write<T>(T value,\n")
+            .Append("            ref ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo<T>? slot) =>\n")
+            .Append("            ").Append(Json).Append("JsonSerializer.SerializeToElement(value,\n")
+            .Append("                global::System.Threading.Volatile.Read(ref slot) ?? this.ResolveTypeInfo(ref slot));\n\n")
+            .Append("        private static ").Append(Json).Append("JsonElement Text(string? value) =>\n")
+            .Append("            ").Append(Json).Append("JsonSerializer.SerializeToElement(value, ScalarTextTypeInfo);\n\n")
+            .Append("        private static ").Append(Json).Append("JsonElement Flag(bool value) => value ? TrueFlag : FalseFlag;\n\n")
+            .Append("        private static ").Append(Json).Append("JsonElement Instant(global::System.DateTimeOffset value) =>\n")
+            .Append("            ").Append(Json).Append("JsonSerializer.SerializeToElement(value, ScalarInstantTypeInfo);\n\n")
+            .Append("        private static ").Append(Json).Append("JsonElement Integer(long value) =>\n")
+            .Append("            ").Append(Json).Append("JsonSerializer.SerializeToElement(value, ScalarIntegerTypeInfo);\n\n")
+            .Append("        private static ").Append(Json).Append("JsonElement ParseConstant(global::System.ReadOnlySpan<byte> utf8)\n        {\n")
+            .Append("            var reader = new ").Append(Json).Append("Utf8JsonReader(utf8);\n")
+            .Append("            return ").Append(Json).Append("JsonElement.ParseValue(ref reader);\n        }\n\n")
+            .Append("        private sealed class ScalarJsonResolver : ").Append(Json).Append("Serialization.Metadata.IJsonTypeInfoResolver\n        {\n")
+            .Append("            public ").Append(Json).Append("Serialization.Metadata.JsonTypeInfo? GetTypeInfo(\n")
+            .Append("                global::System.Type type, ").Append(Json).Append("JsonSerializerOptions options) => null;\n        }\n");
     }
 
     private readonly record struct BindingCall(string? Callee, bool Accessor, string? Refusal);

@@ -10,6 +10,8 @@ using System.Threading;
 #if BIFROST_ANALYZER
 using Bifrost.Generators.ServiceModel;
 #else
+using System.Collections.Frozen;
+using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 #endif
 
@@ -22,7 +24,15 @@ namespace Bifrost.Services.Compilation;
 /// <summary>The normalized transitions used by coordinator and local runtimes.</summary>
 public sealed class WorkflowTransitionTable
 {
+    private const int EdgeKindSlotCount = 14;
+
     private readonly Dictionary<string, NodeDefinition> _nodeMap;
+    private readonly NodeSlot[] _slots;
+#if BIFROST_ANALYZER
+    private readonly Dictionary<string, int> _indexByKey;
+#else
+    private readonly FrozenDictionary<string, int> _indexByKey;
+#endif
     private ImmutableDictionary<string, NodeDefinition>? _lazyNodes;
 
     internal WorkflowTransitionTable(WorkflowDefinition workflow)
@@ -39,18 +49,57 @@ public sealed class WorkflowTransitionTable
         this.Key = workflow.Key;
         this.StateSchema = workflow.StateSchema;
         this.Entry = workflow.Entry;
-        var map = new Dictionary<string, NodeDefinition>(workflow.Nodes.Length, StringComparer.Ordinal);
-        foreach (var node in workflow.Nodes)
+        int count = workflow.Nodes.Length;
+        var map = new Dictionary<string, NodeDefinition>(count, StringComparer.Ordinal);
+        var indexMap = new Dictionary<string, int>(count, StringComparer.Ordinal);
+        bool allArraysInitialized = true;
+        for (int i = 0; i < count; i++)
         {
+            var node = workflow.Nodes[i];
             if (node is null || node.Key is null)
             {
                 throw new InvalidOperationException("The workflow contains an incomplete node definition.");
             }
 
             map.Add(node.Key, node);
+            indexMap.Add(node.Key, i);
+            if (node.Edges.IsDefault || (node.Kind == NodeKind.Join && node.JoinSources.IsDefault))
+            {
+                allArraysInitialized = false;
+            }
         }
 
         this._nodeMap = map;
+#if BIFROST_ANALYZER
+        this._indexByKey = indexMap;
+#else
+        this._indexByKey = indexMap.ToFrozenDictionary(StringComparer.Ordinal);
+#endif
+        this.EntryIndex = indexMap.TryGetValue(this.Entry, out var entryIdx) ? entryIdx : -1;
+
+        var slots = new NodeSlot[count];
+        int loopCount = 0;
+        for (int i = 0; i < count; i++)
+        {
+            var node = workflow.Nodes[i];
+            int loopSlotIndex = node.Kind == NodeKind.Loop ? loopCount++ : -1;
+            CompiledForkPlan? compiledFork = null;
+            if (allArraysInitialized && node.Kind == NodeKind.Fork && StructuredWorkflowFork.Resolve(map, node) is { } forkPlan)
+            {
+                var armIndices = new int[forkPlan.Arms.Length];
+                for (int a = 0; a < armIndices.Length; a++)
+                {
+                    armIndices[a] = ResolveIndex(indexMap, forkPlan.Arms[a].Entry);
+                }
+
+                compiledFork = new CompiledForkPlan(forkPlan, ResolveIndex(indexMap, forkPlan.Join), armIndices);
+            }
+
+            slots[i] = BuildNodeSlot(node, indexMap, loopSlotIndex, allArraysInitialized, compiledFork);
+        }
+
+        this._slots = slots;
+        this.LoopCount = loopCount;
     }
 
     /// <summary>The versioned workflow key.</summary>
@@ -67,6 +116,30 @@ public sealed class WorkflowTransitionTable
         LazyInitializer.EnsureInitialized(
             ref this._lazyNodes,
             () => this._nodeMap.ToImmutableDictionary(StringComparer.Ordinal))!;
+
+    internal int EntryIndex { get; }
+
+    internal int LoopCount { get; }
+
+    internal int NodeCount => this._slots.Length;
+
+    internal ref readonly NodeSlot SlotAt(int index) => ref this._slots[index];
+
+    internal bool TryGetNodeIndex(string key, out int index) => this._indexByKey.TryGetValue(key, out index);
+
+    internal bool TryGetNode(string key, out NodeSlot slot)
+    {
+        if (this._indexByKey.TryGetValue(key, out var index))
+        {
+            slot = this._slots[index];
+            return true;
+        }
+
+        slot = default;
+        return false;
+    }
+
+    internal int ResolveTargetIndex(string? target) => ResolveIndex(this._indexByKey, target);
 
     // Independently deserialized immutable arrays have different backing storage.
     // The role artifact includes ordered edges, named bindings, and every node policy.
@@ -100,42 +173,203 @@ public sealed class WorkflowTransitionTable
     public EdgeDefinition? FindEdge(string node, EdgeKind disposition)
     {
         PortablePlatform.ThrowIfNull(node, nameof(node));
-        if (!this._nodeMap.TryGetValue(node, out var definition))
+        if (!this._indexByKey.TryGetValue(node, out var index))
         {
             return null;
         }
 
-        if (definition.Edges.IsDefault)
+        ref readonly var slot = ref this._slots[index];
+        if (!slot.EdgesInitialized)
         {
             throw new InvalidOperationException($"Node '{node}' has uninitialized edges.");
         }
 
-        foreach (var edge in definition.Edges)
-        {
-            if (edge is not null && edge.Kind == disposition)
-            {
-                return edge;
-            }
-        }
-
-        return null;
+        return slot.FindEdge(disposition);
     }
 
     /// <summary>Selects the first matching branch guard, or the declared fallback.</summary>
     public EdgeDefinition SelectBranch(string node, Func<BindingReference, bool> evaluate)
     {
         PortablePlatform.ThrowIfNull(evaluate, nameof(evaluate));
-        var branch = this.RequireKind(node, NodeKind.Branch);
+        PortablePlatform.ThrowIfNull(node, nameof(node));
+        if (!this._indexByKey.TryGetValue(node, out var index) || this._slots[index].Definition.Kind != NodeKind.Branch)
+        {
+            throw new ArgumentException($"Node '{node}' is not a {NodeKind.Branch} in this transition table.", nameof(node));
+        }
+
+        ref readonly var slot = ref this._slots[index];
+        if (slot.IsBranchPrevalidated)
+        {
+            var cases = slot.BranchCaseEdges;
+            for (int i = 0; i < cases.Length; i++)
+            {
+                var candidate = cases[i];
+                if (evaluate(candidate.Function!))
+                {
+                    return candidate;
+                }
+            }
+
+            return slot.OtherwiseEdge!;
+        }
+
+        return SelectBranchSlow(slot.Definition, evaluate);
+    }
+
+    /// <summary>Selects a bounded iteration or exits without evaluating the guard when the budget is exhausted.</summary>
+    public EdgeDefinition SelectLoop(string node, int completedIterations, Func<BindingReference, bool> evaluate)
+    {
+        PortablePlatform.ThrowIfNegative(completedIterations, nameof(completedIterations));
+        PortablePlatform.ThrowIfNull(evaluate, nameof(evaluate));
+        PortablePlatform.ThrowIfNull(node, nameof(node));
+        if (!this._indexByKey.TryGetValue(node, out var index) || this._slots[index].Definition.Kind != NodeKind.Loop)
+        {
+            throw new ArgumentException($"Node '{node}' is not a {NodeKind.Loop} in this transition table.", nameof(node));
+        }
+
+        ref readonly var slot = ref this._slots[index];
+        if (slot.IsLoopPrevalidated)
+        {
+            return completedIterations < slot.LoopMaxIterations && evaluate(slot.IterateEdge!.Function!)
+                ? slot.IterateEdge!
+                : slot.ExitEdge!;
+        }
+
+        return SelectLoopSlow(slot.Definition, completedIterations, evaluate);
+    }
+
+#if !BIFROST_ANALYZER
+    internal EdgeDefinition SelectBranchSlot(
+        in NodeSlot slot,
+        IContinuationBindings bindings,
+        in JsonElement state,
+        out int targetIndex)
+    {
+        if (slot.IsBranchPrevalidated)
+        {
+            var cases = slot.BranchCaseEdges;
+            if (cases.Length > 0)
+            {
+                ImmutableArray<JsonElement> arguments = [state];
+                var targets = slot.BranchCaseTargets;
+                for (int i = 0; i < cases.Length; i++)
+                {
+                    var candidate = cases[i];
+                    if (bindings.Invoke(candidate.Function!, arguments).GetBoolean())
+                    {
+                        targetIndex = targets[i];
+                        return candidate;
+                    }
+                }
+            }
+
+            targetIndex = slot.OtherwiseTarget;
+            return slot.OtherwiseEdge!;
+        }
+
+        ImmutableArray<JsonElement> fallbackArguments = [state];
+        var selected = SelectBranchSlow(slot.Definition, fn => bindings.Invoke(fn, fallbackArguments).GetBoolean());
+        targetIndex = this.ResolveTargetIndex(selected.Target);
+        return selected;
+    }
+
+    internal EdgeDefinition SelectLoopSlot(
+        in NodeSlot slot,
+        int completedIterations,
+        IContinuationBindings bindings,
+        in JsonElement state,
+        out int targetIndex)
+    {
+        if (slot.IsLoopPrevalidated)
+        {
+            if (completedIterations < slot.LoopMaxIterations
+                && bindings.Invoke(slot.IterateEdge!.Function!, [state]).GetBoolean())
+            {
+                targetIndex = slot.IterateTarget;
+                return slot.IterateEdge!;
+            }
+
+            targetIndex = slot.ExitTarget;
+            return slot.ExitEdge!;
+        }
+
+        ImmutableArray<JsonElement> fallbackArguments = [state];
+        var selected = SelectLoopSlow(slot.Definition, completedIterations, fn => bindings.Invoke(fn, fallbackArguments).GetBoolean());
+        targetIndex = this.ResolveTargetIndex(selected.Target);
+        return selected;
+    }
+#endif
+
+    /// <summary>Gets the all-terminal join for this structured fork in declared arm order.</summary>
+    public WorkflowForkPlan? FindFork(string node)
+    {
+        PortablePlatform.ThrowIfNull(node, nameof(node));
+        if (!this._indexByKey.TryGetValue(node, out var index) || this._slots[index].Definition.Kind != NodeKind.Fork)
+        {
+            throw new ArgumentException($"Node '{node}' is not a {NodeKind.Fork} in this transition table.", nameof(node));
+        }
+
+        ref readonly var slot = ref this._slots[index];
+        return slot.HasPrecomputedFork
+            ? slot.CompiledFork?.Plan
+            : StructuredWorkflowFork.Resolve(this._nodeMap, slot.Definition);
+    }
+
+    /// <summary>Checks that every named branch has arrived under the runtime's current fork visit.</summary>
+#if BIFROST_ANALYZER
+    public bool IsJoinReady(string node, ISet<string> arrivedFrom)
+#else
+    public bool IsJoinReady(string node, IReadOnlySet<string> arrivedFrom)
+#endif
+    {
+        PortablePlatform.ThrowIfNull(arrivedFrom, nameof(arrivedFrom));
+        var join = this.RequireKind(node, NodeKind.Join);
+        if (join.JoinSources.IsDefault)
+        {
+            throw new InvalidOperationException($"Join node '{node}' has uninitialized JoinSources.");
+        }
+
+        foreach (var source in join.JoinSources)
+        {
+            if (!arrivedFrom.Contains(source))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>Identifies the compiled compensation for a specific completed visit.</summary>
+    public CompensationTransition? FindCompensation(string node, CompensationContext visit)
+    {
+        PortablePlatform.ThrowIfNull(node, nameof(node));
+        PortablePlatform.ThrowIfNull(visit, nameof(visit));
+        if (!this._indexByKey.TryGetValue(node, out var index) || this._slots[index].Definition.Compensation is not { } compensation)
+        {
+            return null;
+        }
+
+        if (compensation.Key is null || (compensation.Function is null && compensation.Dispatch is null))
+        {
+            throw new InvalidOperationException($"Node '{node}' contains an incomplete compensation definition.");
+        }
+
+        return new(this.Key, node, compensation.Key, visit.InvocationId, visit.EffectId, compensation.Function, compensation.Dispatch);
+    }
+
+    private static EdgeDefinition SelectBranchSlow(NodeDefinition branch, Func<BindingReference, bool> evaluate)
+    {
         if (branch.Edges.IsDefault)
         {
-            throw new InvalidOperationException($"Branch node '{node}' has uninitialized edges.");
+            throw new InvalidOperationException($"Branch node '{branch.Key}' has uninitialized edges.");
         }
 
         foreach (var edge in branch.Edges)
         {
             if (edge is null)
             {
-                throw new InvalidOperationException($"Branch node '{node}' contains a null edge.");
+                throw new InvalidOperationException($"Branch node '{branch.Key}' contains a null edge.");
             }
 
             if (edge.Kind == EdgeKind.Otherwise)
@@ -145,7 +379,7 @@ public sealed class WorkflowTransitionTable
 
             if (edge.Kind != EdgeKind.Case)
             {
-                throw new InvalidOperationException($"Branch node '{node}' contains unsupported edge kind '{edge.Kind}'.");
+                throw new InvalidOperationException($"Branch node '{branch.Key}' contains unsupported edge kind '{edge.Kind}'.");
             }
 
             if (edge.Function is null)
@@ -162,20 +396,16 @@ public sealed class WorkflowTransitionTable
         throw new InvalidOperationException("Branch node is missing a fallback edge.");
     }
 
-    /// <summary>Selects a bounded iteration or exits without evaluating the guard when the budget is exhausted.</summary>
-    public EdgeDefinition SelectLoop(string node, int completedIterations, Func<BindingReference, bool> evaluate)
+    private static EdgeDefinition SelectLoopSlow(NodeDefinition loop, int completedIterations, Func<BindingReference, bool> evaluate)
     {
-        PortablePlatform.ThrowIfNegative(completedIterations, nameof(completedIterations));
-        PortablePlatform.ThrowIfNull(evaluate, nameof(evaluate));
-        var loop = this.RequireKind(node, NodeKind.Loop);
         if (loop.MaxIterations is not > 0)
         {
-            throw new InvalidOperationException($"Loop node '{node}' requires a positive MaxIterations bound.");
+            throw new InvalidOperationException($"Loop node '{loop.Key}' requires a positive MaxIterations bound.");
         }
 
         if (loop.Edges.IsDefault)
         {
-            throw new InvalidOperationException($"Loop node '{node}' has uninitialized edges.");
+            throw new InvalidOperationException($"Loop node '{loop.Key}' has uninitialized edges.");
         }
 
         EdgeDefinition? iterate = null;
@@ -184,7 +414,7 @@ public sealed class WorkflowTransitionTable
         {
             if (edge is null)
             {
-                throw new InvalidOperationException($"Loop node '{node}' contains a null edge.");
+                throw new InvalidOperationException($"Loop node '{loop.Key}' contains a null edge.");
             }
 
             if (edge.Kind == EdgeKind.Iterate)
@@ -222,58 +452,306 @@ public sealed class WorkflowTransitionTable
             : exit;
     }
 
-    /// <summary>Gets the all-terminal join for this structured fork in declared arm order.</summary>
-    public WorkflowForkPlan? FindFork(string node) => StructuredWorkflowFork.Resolve(this._nodeMap, this.RequireKind(node, NodeKind.Fork));
-
-    /// <summary>Checks that every named branch has arrived under the runtime's current fork visit.</summary>
-#if BIFROST_ANALYZER
-    public bool IsJoinReady(string node, ISet<string> arrivedFrom)
-#else
-    public bool IsJoinReady(string node, IReadOnlySet<string> arrivedFrom)
-#endif
+    private static int ResolveIndex(IReadOnlyDictionary<string, int> indexMap, string? target)
     {
-        PortablePlatform.ThrowIfNull(arrivedFrom, nameof(arrivedFrom));
-        var join = this.RequireKind(node, NodeKind.Join);
-        if (join.JoinSources.IsDefault)
+        if (target is null)
         {
-            throw new InvalidOperationException($"Join node '{node}' has uninitialized JoinSources.");
+            return -1;
         }
 
-        foreach (var source in join.JoinSources)
+        return indexMap.TryGetValue(target, out var index) ? index : -2;
+    }
+
+    private static NodeSlot BuildNodeSlot(
+        NodeDefinition node,
+        Dictionary<string, int> indexMap,
+        int loopSlotIndex,
+        bool hasPrecomputedFork,
+        CompiledForkPlan? compiledFork)
+    {
+        if (node.Edges.IsDefault)
         {
-            if (!arrivedFrom.Contains(source))
+            return new NodeSlot(
+                node.Key,
+                node,
+                edgesInitialized: false,
+                edgesByKind: null,
+                targetsByKind: null,
+                isBranchPrevalidated: false,
+                branchCaseEdges: Array.Empty<EdgeDefinition>(),
+                branchCaseTargets: Array.Empty<int>(),
+                otherwiseEdge: null,
+                otherwiseTarget: -1,
+                isLoopPrevalidated: false,
+                loopSlotIndex: loopSlotIndex,
+                loopMaxIterations: 0,
+                iterateEdge: null,
+                iterateTarget: -1,
+                exitEdge: null,
+                exitTarget: -1,
+                hasPrecomputedFork: false,
+                compiledFork: null);
+        }
+
+        EdgeDefinition?[]? edgesByKind = null;
+        int[]? targetsByKind = null;
+        if (node.Edges.Length > 0)
+        {
+            edgesByKind = new EdgeDefinition?[EdgeKindSlotCount];
+            targetsByKind = new int[EdgeKindSlotCount];
+            for (int k = 0; k < EdgeKindSlotCount; k++)
             {
-                return false;
+                targetsByKind[k] = -1;
+            }
+
+            foreach (var edge in node.Edges)
+            {
+                if (edge is not null && (uint)edge.Kind < EdgeKindSlotCount && edgesByKind[(int)edge.Kind] is null)
+                {
+                    int slot = (int)edge.Kind;
+                    edgesByKind[slot] = edge;
+                    targetsByKind[slot] = ResolveIndex(indexMap, edge.Target);
+                }
             }
         }
 
-        return true;
-    }
-
-    /// <summary>Identifies the compiled compensation for a specific completed visit.</summary>
-    public CompensationTransition? FindCompensation(string node, CompensationContext visit)
-    {
-        PortablePlatform.ThrowIfNull(node, nameof(node));
-        PortablePlatform.ThrowIfNull(visit, nameof(visit));
-        if (!this._nodeMap.TryGetValue(node, out var definition) || definition.Compensation is not { } compensation)
+        bool isBranchPrevalidated = false;
+        EdgeDefinition[] branchCaseEdges = Array.Empty<EdgeDefinition>();
+        int[] branchCaseTargets = Array.Empty<int>();
+        EdgeDefinition? otherwiseEdge = null;
+        int otherwiseTarget = -1;
+        if (node.Kind == NodeKind.Branch)
         {
-            return null;
+            var cases = new List<EdgeDefinition>(node.Edges.Length);
+            bool valid = true;
+            foreach (var edge in node.Edges)
+            {
+                if (edge is null)
+                {
+                    valid = false;
+                    break;
+                }
+
+                if (edge.Kind == EdgeKind.Otherwise)
+                {
+                    otherwiseEdge = edge;
+                    otherwiseTarget = ResolveIndex(indexMap, edge.Target);
+                    break;
+                }
+
+                if (edge.Kind != EdgeKind.Case || edge.Function is null)
+                {
+                    valid = false;
+                    break;
+                }
+
+                cases.Add(edge);
+            }
+
+            if (valid && otherwiseEdge is not null)
+            {
+                isBranchPrevalidated = true;
+                if (cases.Count > 0)
+                {
+                    branchCaseEdges = cases.ToArray();
+                    branchCaseTargets = new int[branchCaseEdges.Length];
+                    for (int c = 0; c < branchCaseEdges.Length; c++)
+                    {
+                        branchCaseTargets[c] = ResolveIndex(indexMap, branchCaseEdges[c].Target);
+                    }
+                }
+            }
         }
 
-        if (compensation.Key is null || (compensation.Function is null && compensation.Dispatch is null))
+        bool isLoopPrevalidated = false;
+        int loopMaxIterations = 0;
+        EdgeDefinition? iterateEdge = null;
+        int iterateTarget = -1;
+        EdgeDefinition? exitEdge = null;
+        int exitTarget = -1;
+        if (node.Kind == NodeKind.Loop && node.MaxIterations is > 0)
         {
-            throw new InvalidOperationException($"Node '{node}' contains an incomplete compensation definition.");
+            bool valid = true;
+            foreach (var edge in node.Edges)
+            {
+                if (edge is null)
+                {
+                    valid = false;
+                    break;
+                }
+
+                if (edge.Kind == EdgeKind.Iterate)
+                {
+                    if (iterateEdge is not null)
+                    {
+                        valid = false;
+                        break;
+                    }
+
+                    iterateEdge = edge;
+                }
+                else if (edge.Kind == EdgeKind.Exit)
+                {
+                    if (exitEdge is not null)
+                    {
+                        valid = false;
+                        break;
+                    }
+
+                    exitEdge = edge;
+                }
+            }
+
+            if (valid && iterateEdge is { Function: not null } && exitEdge is not null)
+            {
+                isLoopPrevalidated = true;
+                loopMaxIterations = node.MaxIterations.Value;
+                iterateTarget = ResolveIndex(indexMap, iterateEdge.Target);
+                exitTarget = ResolveIndex(indexMap, exitEdge.Target);
+            }
         }
 
-        return new(this.Key, node, compensation.Key, visit.InvocationId, visit.EffectId, compensation.Function, compensation.Dispatch);
+        return new NodeSlot(
+            node.Key,
+            node,
+            edgesInitialized: true,
+            edgesByKind,
+            targetsByKind,
+            isBranchPrevalidated,
+            branchCaseEdges,
+            branchCaseTargets,
+            otherwiseEdge,
+            otherwiseTarget,
+            isLoopPrevalidated,
+            loopSlotIndex,
+            loopMaxIterations,
+            iterateEdge,
+            iterateTarget,
+            exitEdge,
+            exitTarget,
+            hasPrecomputedFork,
+            compiledFork);
     }
 
     private NodeDefinition RequireKind(string node, NodeKind kind)
     {
         PortablePlatform.ThrowIfNull(node, nameof(node));
-        return this._nodeMap.TryGetValue(node, out var definition) && definition.Kind == kind
-            ? definition
+        return this._indexByKey.TryGetValue(node, out var index) && this._slots[index].Definition.Kind == kind
+            ? this._slots[index].Definition
             : throw new ArgumentException($"Node '{node}' is not a {kind} in this transition table.", nameof(node));
+    }
+
+    internal sealed class CompiledForkPlan
+    {
+        public CompiledForkPlan(WorkflowForkPlan plan, int joinIndex, int[] armEntryIndices)
+        {
+            this.Plan = plan;
+            this.JoinIndex = joinIndex;
+            this.ArmEntryIndices = armEntryIndices;
+        }
+
+        public WorkflowForkPlan Plan { get; }
+
+        public int JoinIndex { get; }
+
+        public int[] ArmEntryIndices { get; }
+    }
+
+    internal readonly struct NodeSlot
+    {
+        private readonly EdgeDefinition?[]? _edgesByKind;
+        private readonly int[]? _targetsByKind;
+
+        public NodeSlot(
+            string key,
+            NodeDefinition definition,
+            bool edgesInitialized,
+            EdgeDefinition?[]? edgesByKind,
+            int[]? targetsByKind,
+            bool isBranchPrevalidated,
+            EdgeDefinition[] branchCaseEdges,
+            int[] branchCaseTargets,
+            EdgeDefinition? otherwiseEdge,
+            int otherwiseTarget,
+            bool isLoopPrevalidated,
+            int loopSlotIndex,
+            int loopMaxIterations,
+            EdgeDefinition? iterateEdge,
+            int iterateTarget,
+            EdgeDefinition? exitEdge,
+            int exitTarget,
+            bool hasPrecomputedFork,
+            CompiledForkPlan? compiledFork)
+        {
+            this.Key = key;
+            this.Definition = definition;
+            this.EdgesInitialized = edgesInitialized;
+            this._edgesByKind = edgesByKind;
+            this._targetsByKind = targetsByKind;
+            this.IsBranchPrevalidated = isBranchPrevalidated;
+            this.BranchCaseEdges = branchCaseEdges;
+            this.BranchCaseTargets = branchCaseTargets;
+            this.OtherwiseEdge = otherwiseEdge;
+            this.OtherwiseTarget = otherwiseTarget;
+            this.IsLoopPrevalidated = isLoopPrevalidated;
+            this.LoopSlotIndex = loopSlotIndex;
+            this.LoopMaxIterations = loopMaxIterations;
+            this.IterateEdge = iterateEdge;
+            this.IterateTarget = iterateTarget;
+            this.ExitEdge = exitEdge;
+            this.ExitTarget = exitTarget;
+            this.HasPrecomputedFork = hasPrecomputedFork;
+            this.CompiledFork = compiledFork;
+        }
+
+        public string Key { get; }
+
+        public NodeDefinition Definition { get; }
+
+        public bool EdgesInitialized { get; }
+
+        public bool IsBranchPrevalidated { get; }
+
+        public EdgeDefinition[] BranchCaseEdges { get; }
+
+        public int[] BranchCaseTargets { get; }
+
+        public EdgeDefinition? OtherwiseEdge { get; }
+
+        public int OtherwiseTarget { get; }
+
+        public bool IsLoopPrevalidated { get; }
+
+        public int LoopSlotIndex { get; }
+
+        public int LoopMaxIterations { get; }
+
+        public EdgeDefinition? IterateEdge { get; }
+
+        public int IterateTarget { get; }
+
+        public EdgeDefinition? ExitEdge { get; }
+
+        public int ExitTarget { get; }
+
+        public bool HasPrecomputedFork { get; }
+
+        public CompiledForkPlan? CompiledFork { get; }
+
+        public EdgeDefinition? FindEdge(EdgeKind disposition) =>
+            (uint)disposition < EdgeKindSlotCount && this._edgesByKind is { } edges ? edges[(int)disposition] : null;
+
+        public EdgeDefinition? FindEdge(EdgeKind disposition, out int targetIndex)
+        {
+            if ((uint)disposition < EdgeKindSlotCount && this._edgesByKind is { } edges && edges[(int)disposition] is { } edge)
+            {
+                targetIndex = this._targetsByKind![(int)disposition];
+                return edge;
+            }
+
+            targetIndex = -1;
+            return null;
+        }
     }
 }
 

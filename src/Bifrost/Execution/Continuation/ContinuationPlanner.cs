@@ -87,6 +87,18 @@ public sealed class ContinuationPlanner
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentException.ThrowIfNullOrWhiteSpace(node);
+        this.ValidateVisit(run, cursorId, state);
+
+        if (!this.transitions.TryGetNode(node, out var slot))
+        {
+            throw new ArgumentException("The node must be a compiled dispatch with a registered job contract.", nameof(node));
+        }
+
+        return this.PrepareSlot(run, in slot, cursorId, state, nameof(node));
+    }
+
+    private void ValidateVisit(WorkflowRunIdentity run, Guid cursorId, JsonElement state)
+    {
         _ = new OperationKey(run.Tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(run.Scope);
         if (!this.Matches(run) || run.Generation is < 1 or > MaxWireInteger
@@ -95,11 +107,20 @@ public sealed class ContinuationPlanner
         {
             throw new ArgumentException("The visit must match the pinned workflow, generation and cursor.", nameof(run));
         }
+    }
 
-        if (!this.transitions.Nodes.TryGetValue(node, out var definition) || definition.Dispatch is not { } dispatch
+    private DispatchIntent PrepareSlot(
+        WorkflowRunIdentity run,
+        in WorkflowTransitionTable.NodeSlot slot,
+        Guid cursorId,
+        JsonElement state,
+        string nodeParamName = "node")
+    {
+        var definition = slot.Definition;
+        if (definition.Dispatch is not { } dispatch
             || definition.Kind != NodeKind.Dispatch || !this.jobs.TryGetValue(dispatch.Job, out var job))
         {
-            throw new ArgumentException("The node must be a compiled dispatch with a registered job contract.", nameof(node));
+            throw new ArgumentException("The node must be a compiled dispatch with a registered job contract.", nodeParamName);
         }
 
         ImmutableArray<JsonElement> stateArgument = [state];
@@ -115,7 +136,7 @@ public sealed class ContinuationPlanner
         }
 
         byte[] rawBytes = JsonMarshal.GetRawUtf8Value(request).ToArray();
-        return new DispatchIntent(run, node, cursorId, invocationId, job.Key, job.InputSchema, job.ResultSchema,
+        return new DispatchIntent(run, slot.Key, cursorId, invocationId, job.Key, job.InputSchema, job.ResultSchema,
             operationKey, deadline, ImmutableCollectionsMarshal.AsImmutableArray(rawBytes))
         {
             Executable = this.activation?.GetExecutable(job.Key),
@@ -146,17 +167,10 @@ public sealed class ContinuationPlanner
         ArgumentException.ThrowIfNullOrWhiteSpace(node);
         ArgumentNullException.ThrowIfNull(context);
         ArgumentOutOfRangeException.ThrowIfLessThan(attempt, 1);
-        _ = new OperationKey(run.Tenant);
-        ArgumentException.ThrowIfNullOrWhiteSpace(run.Scope);
-        if (!this.Matches(run) || run.Generation is < 1 or > MaxWireInteger
-            || (run.Scope.Length > 128 && Encoding.UTF8.GetByteCount(run.Scope) > 512)
-            || cursorId == Guid.Empty || state.ValueKind == JsonValueKind.Undefined)
-        {
-            throw new ArgumentException("The visit must match the pinned workflow, generation and cursor.", nameof(run));
-        }
+        this.ValidateVisit(run, cursorId, state);
 
-        if (!this.transitions.Nodes.TryGetValue(node, out var definition)
-            || definition.Compensation?.Dispatch is not { } compDispatch
+        if (!this.transitions.TryGetNode(node, out var compSlot)
+            || compSlot.Definition.Compensation?.Dispatch is not { } compDispatch
             || !this.jobs.TryGetValue(compDispatch.Job, out var job))
         {
             throw new ArgumentException("The node must declare a compiled compensating job contract.", nameof(node));
@@ -286,13 +300,24 @@ public sealed class ContinuationPlanner
     {
         var visit = observation.Visit;
         var kind = outcome.Kind;
-        if (!this.transitions.Nodes.TryGetValue(visit.Intent.Node, out var source)
-            || source.Dispatch?.Job != visit.Intent.Job
+        if (!this.transitions.TryGetNode(visit.Intent.Node, out var sourceSlot)
+            || !sourceSlot.EdgesInitialized
+            || sourceSlot.Definition.Dispatch?.Job != visit.Intent.Job
             || !this.jobs.TryGetValue(visit.Intent.Job, out var job)
             || visit.Intent.InputSchema != job.InputSchema || visit.Intent.ResultSchema != job.ResultSchema
             || !IsOutcome(kind)
-            || this.transitions.FindEdge(visit.Intent.Node, kind) is not { } edge)
+            || sourceSlot.FindEdge(kind, out var targetIndex) is not { } edge)
         {
+            if (sourceSlot.Key is not null && !sourceSlot.EdgesInitialized
+                && sourceSlot.Definition.Dispatch?.Job == visit.Intent.Job
+                && this.jobs.TryGetValue(visit.Intent.Job, out var fallbackJob)
+                && visit.Intent.InputSchema == fallbackJob.InputSchema
+                && visit.Intent.ResultSchema == fallbackJob.ResultSchema
+                && IsOutcome(kind))
+            {
+                _ = this.transitions.FindEdge(visit.Intent.Node, kind);
+            }
+
             return Reconcile("The persisted dispatch or outcome edge does not match the compiled job.");
         }
 
@@ -318,9 +343,24 @@ public sealed class ContinuationPlanner
         };
         var after = visit with { Phase = phase, LastOutcomeRevision = outcome.Notification.Revision };
         Guid? nextCursor = nextNode is not null ? this.CreateId() : null;
-        var nextIntent = nextNode is not null && this.transitions.Nodes[nextNode].Kind == NodeKind.Dispatch
-            ? this.Prepare(visit.Intent.Run, nextNode, nextCursor!.Value, state)
-            : null;
+        DispatchIntent? nextIntent = null;
+        if (nextNode is not null)
+        {
+            if (targetIndex >= 0)
+            {
+                ref readonly var nextSlot = ref this.transitions.SlotAt(targetIndex);
+                if (nextSlot.Definition.Kind == NodeKind.Dispatch)
+                {
+                    this.ValidateVisit(visit.Intent.Run, nextCursor!.Value, state);
+                    nextIntent = this.PrepareSlot(visit.Intent.Run, in nextSlot, nextCursor!.Value, state);
+                }
+            }
+            else if (this.transitions.Nodes[nextNode].Kind == NodeKind.Dispatch)
+            {
+                nextIntent = this.Prepare(visit.Intent.Run, nextNode, nextCursor!.Value, state);
+            }
+        }
+
         if (nextCursor == visit.Intent.CursorId || nextIntent?.InvocationId == visit.Intent.InvocationId)
         {
             throw new InvalidOperationException("The successor must have a fresh visit identity.");

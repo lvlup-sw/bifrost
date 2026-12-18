@@ -55,7 +55,7 @@ public sealed class MovingItemEmptyScanTests
         var holder = Task.Factory.StartNew(
             () =>
             {
-                lock (queue.SubQueuesForTest[1].SyncLock)
+                using (queue.SubQueuesForTest[1].EnterLockScope())
                 {
                     held.Set();
                     if (!atLaterStripe.Wait(TimeSpan.FromSeconds(5)))

@@ -25,6 +25,37 @@ namespace Bifrost.Tests.Concurrency;
 /// </remarks>
 public class SubQueueEdgeTests
 {
+    /// <summary>With two stripes the ordinary dequeue samples both published priorities.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PackedSamplesRespectSignedExtremesAndCustomComparison(bool reverse)
+    {
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new()
+        {
+            SubQueueCount = 2,
+            Comparer = reverse ? Comparer<int>.Create((x, y) => y.CompareTo(x)) : null,
+        });
+        queue.SubQueuesForTest[0].TryLockedPush(1, int.MinValue);
+        queue.SubQueuesForTest[1].TryLockedPush(2, int.MaxValue);
+        await Assert.That(queue.TryDequeue(out _, out int first)).IsTrue();
+        await Assert.That(first).IsEqualTo(reverse ? int.MaxValue : int.MinValue);
+        await Assert.That(queue.TryDequeue(out _, out int second)).IsTrue();
+        await Assert.That(second).IsEqualTo(reverse ? int.MinValue : int.MaxValue);
+        await Assert.That(queue.TryDequeue(out _, out _)).IsFalse();
+    }
+
+    /// <summary>A packed priority with its high bit set still follows its own comparer.</summary>
+    [Test]
+    public async Task UnsignedSamplesUseUnsignedOrdering()
+    {
+        var queue = ConcurrentPriorityQueue<int, uint>.Create(new() { SubQueueCount = 2 });
+        queue.SubQueuesForTest[0].TryLockedPush(1, uint.MaxValue);
+        queue.SubQueuesForTest[1].TryLockedPush(2, 0);
+        await Assert.That(queue.TryDequeue(out _, out uint priority)).IsTrue();
+        await Assert.That(priority).IsEqualTo(0u);
+    }
+
     /// <summary>
     /// The normal growth ladder: doubling from the empty store. The first growth jumps to the initial
     /// capacity (16); subsequent growths double (32, 64, ...). Asserted directly through the pure
@@ -121,7 +152,7 @@ public class SubQueueEdgeTests
 
         await Assert.That(subQueue.HeapSize).IsEqualTo(n).Because("every push landed after the grows");
         var drained = new List<int>(n);
-        lock (subQueue.SyncLock)
+        using (subQueue.EnterLockScope())
         {
             while (subQueue.PopHeldRoot(out _, out int priority) == SubQueuePopStatus.Success)
             {
@@ -325,7 +356,7 @@ public class SubQueueEdgeTests
         }
 
         var drained = new List<string>();
-        lock (subQueue.SyncLock)
+        using (subQueue.EnterLockScope())
         {
             for (int i = 0; i < n / 2; i++)
             {
@@ -403,4 +434,186 @@ public class SubQueueEdgeTests
                 "an explicit bufferCapacity is threaded into every sub-queue");
         }
     }
+
+    /// <summary>
+    /// Heap size stays beside the writer lock, while the published count stays 128 bytes away.
+    /// Each arena slot stores unmanaged priorities up to 32 bytes alongside its version.
+    /// </summary>
+    [Test]
+    public async Task HeaderLayout_IsolatesHotZonesBy128Bytes_AndCoLocatesInlineTop()
+    {
+        var q = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 4 });
+        var first = q.SubQueuesForTest[0].GetLayoutOffsetsForTest();
+        var second = q.SubQueuesForTest[1].GetLayoutOffsetsForTest();
+
+        await Assert.That((long)second.LockOffset).IsGreaterThanOrEqualTo(128L);
+        await Assert.That((long)(second.CountOffset - second.LockOffset)).IsGreaterThanOrEqualTo(128L);
+        await Assert.That((long)(second.HeapSizeOffset - second.LockOffset)).IsEqualTo(8L);
+        await Assert.That((long)(second.TopSlotByteOffset - first.TopSlotByteOffset)).IsEqualTo(128L);
+        await Assert.That((long)second.InlineTopOffsetDelta).IsEqualTo(8L);
+        await Assert.That(second.UsesInlineTop).IsTrue();
+
+        var guidSq = new SubQueue<string, Guid>(comparer: null, index: 0, occupancy: new ulong[1]);
+        await Assert.That(guidSq.GetLayoutOffsetsForTest().UsesInlineTop).IsTrue();
+
+        var refPrioritySq = new SubQueue<int, string>(comparer: null, index: 0, occupancy: new ulong[1]);
+        await Assert.That(refPrioritySq.GetLayoutOffsetsForTest().UsesInlineTop).IsFalse();
+    }
+
+    /// <summary>Drain wide keys through every final child count, including ties on the first word.</summary>
+    [Test]
+    public async Task WidePriorityDrain_PreservesOrderAcrossPartialChildGroups()
+    {
+        var random = new Random(9207);
+        var queue = new SubQueue<int, WideRank>(null, 0, new ulong[1]);
+        for (int size = 1; size <= 96; size++)
+        {
+            int[] ids = Enumerable.Range(0, size).ToArray();
+            random.Shuffle(ids);
+            foreach (int id in ids)
+            {
+                queue.TryLockedPush(id, new WideRank(id / 5, id));
+            }
+
+            var observed = new List<(int, WideRank)>();
+            while (queue.TryLockedPop(out int value, out WideRank rank) == SubQueuePopStatus.Success)
+            {
+                observed.Add((value, rank));
+            }
+
+            await Assert.That(observed.SequenceEqual(Enumerable.Range(0, size)
+                .Select(id => (id, new WideRank(id / 5, id))))).IsTrue();
+            await Assert.That(queue.VolatileCount).IsEqualTo(0);
+        }
+    }
+
+    /// <summary>Only strict minima can append. Full buffers still evict, and each handle must remain usable.</summary>
+    [Test]
+    public async Task IndirectBufferedMinimum_PreservesTiesAndReusesHandles()
+    {
+        var queue = new SubQueue<FatRefPayload, long>(null, 0, new ulong[1], bufferCapacity: 4);
+        for (int round = 0; round < 32; round++)
+        {
+            long[] priorities = [20, 10, 10, 5, long.MinValue];
+            for (int i = 0; i < priorities.Length; i++)
+            {
+                queue.TryLockedPush(new FatRefPayload("item", i, round, priorities[i]), priorities[i]);
+                await Assert.That(queue.TryReadTop(out long top, out bool empty)).IsTrue();
+                await Assert.That(empty).IsFalse();
+                await Assert.That(top).IsEqualTo(priorities[i]);
+            }
+
+            foreach (int i in new[] { 4, 3, 1, 2, 0 })
+            {
+                await Assert.That(queue.TryLockedPop(out var item, out long priority)).IsEqualTo(SubQueuePopStatus.Success);
+                await Assert.That(item).IsEqualTo(new FatRefPayload("item", i, round, priorities[i]));
+                await Assert.That(priority).IsEqualTo(priorities[i]);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Verifies that fat (&gt;16-byte) reference-containing payloads route through <c>IndirectHeapStorage</c>,
+    /// preserve exact rollback under a throwing comparer, snapshot accurately, and release all managed
+    /// payload references upon drain and <c>Clear</c>.
+    /// </summary>
+    [Test]
+    [Arguments(0)]
+    [Arguments(4)]
+    public async Task IndirectPayloadSlab_PreservesRollbackConservationAndGcHygiene(int bufferCapacity)
+    {
+        await Assert.That(SubQueue<FatRefPayload, int>.UseIndirectPayload).IsTrue();
+        await Assert.That(SubQueue<string, int>.UseIndirectPayload).IsFalse();
+
+        int throwAt = -1;
+        int calls = 0;
+        var faultComparer = Comparer<int>.Create((a, b) =>
+        {
+            if (++calls == throwAt)
+            {
+                throw new InvalidOperationException("comparer fault");
+            }
+
+            return a.CompareTo(b);
+        });
+
+        var q = ConcurrentPriorityQueue<FatRefPayload, int>.Create(new()
+        {
+            SubQueueCount = 1,
+            BufferCapacity = bufferCapacity,
+            Capacity = 64,
+            Comparer = faultComparer,
+        });
+
+        var weakRefs = PopulateIndirectQueue(q, 24);
+        await Assert.That(q.Count).IsEqualTo(24);
+        await Assert.That(SnapshotMatches(q, 24)).IsTrue();
+
+        calls = 0;
+        throwAt = 2;
+        await Assert.That(() => q.Enqueue(new FatRefPayload("boom", 1, 2, 3), -5))
+            .Throws<InvalidOperationException>();
+        throwAt = -1;
+        await Assert.That(q.Count).IsEqualTo(24);
+        await Assert.That(SnapshotMatches(q, 24)).IsTrue();
+
+        int popped = DrainIndirectQueue(q);
+        await Assert.That(popped).IsEqualTo(24);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        await Assert.That(weakRefs.Count(w => w.IsAlive)).IsEqualTo(0);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static bool SnapshotMatches(ConcurrentPriorityQueue<FatRefPayload, int> q, int count)
+        => q.ToArray().OrderBy(pair => pair.Priority).SequenceEqual(
+            Enumerable.Range(0, count).Select(i => (new FatRefPayload($"fat-{i * 17}", i, i * 2L, i * 3L), i)));
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static int DrainIndirectQueue(ConcurrentPriorityQueue<FatRefPayload, int> q)
+    {
+        int popped = 0;
+        int prev = int.MinValue;
+        while (q.TryDequeue(out FatRefPayload item, out int prio))
+        {
+            if (prio < prev || item.Tag is null)
+            {
+                throw new InvalidOperationException("Indirect queue ordering or payload corrupted.");
+            }
+
+            prev = prio;
+            popped++;
+        }
+
+        return popped;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static List<WeakReference> PopulateIndirectQueue(
+        ConcurrentPriorityQueue<FatRefPayload, int> q,
+        int count)
+    {
+        var list = new List<WeakReference>(count);
+        for (int i = count - 1; i >= 0; i--)
+        {
+            string tag = "fat-" + (i * 17).ToString();
+            list.Add(new WeakReference(tag));
+            q.Enqueue(new FatRefPayload(tag, i, i * 2L, i * 3L), i);
+        }
+
+        return list;
+    }
+
+    private readonly record struct WideRank(long Group, long Sequence) : IComparable<WideRank>, ITrustedNonThrowingComparable
+    {
+        public int CompareTo(WideRank other)
+        {
+            int group = Group.CompareTo(other.Group);
+            return group != 0 ? group : Sequence.CompareTo(other.Sequence);
+        }
+    }
+
+    private readonly record struct FatRefPayload(string Tag, long A, long B, long C);
 }

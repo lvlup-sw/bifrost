@@ -50,6 +50,8 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
     private readonly Dictionary<EffectScope, LinkedListNode<EffectScope>> retained = [];
     private readonly Dictionary<EffectScope, (int Count, bool Release)> active = [];
     private readonly int maxEffects;
+    private int effectsCount;
+    private int trackedScopes;
 
     /// <summary>Creates a memoizer that retains at most 65,536 inactive effects.</summary>
     public InMemoryAttemptStepMemoizer()
@@ -105,7 +107,14 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
         cancellationToken.ThrowIfCancellationRequested();
         var scope = (key.Tenant, key.EffectScope);
         var steps = this.GetSteps(scope);
-        var winner = steps.GetOrAdd(key.StepKey, new Entry(value.Clone(), schemaId));
+        if (!steps.TryGetValue(key.StepKey, out var winner))
+        {
+            winner = steps.GetOrAdd(
+                key.StepKey,
+                static (_, arg) => new Entry(arg.Value.Clone(), arg.SchemaId),
+                (Value: value, SchemaId: schemaId));
+        }
+
         RequireOrdinaryStep(winner);
         ValidateSchema(key, winner.SchemaId, schemaId);
         return ValueTask.FromResult(winner.Value);
@@ -118,6 +127,27 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(effectScope);
+        if (Volatile.Read(ref this.trackedScopes) == 0)
+        {
+            return;
+        }
+
+        this.ReleaseEffectCore(tenant, effectScope);
+    }
+
+    internal void ReleaseEffect(string tenant, Guid effectId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        if (Volatile.Read(ref this.trackedScopes) == 0)
+        {
+            return;
+        }
+
+        this.ReleaseEffectCore(tenant, effectId.ToString("N"));
+    }
+
+    private void ReleaseEffectCore(string tenant, string effectScope)
+    {
         lock (this.retention)
         {
             var key = (tenant, effectScope);
@@ -129,6 +159,7 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
 
             if (this.retained.Remove(key, out var node)) this.inactive.Remove(node);
             this.RemoveEffect(key);
+            this.PublishTrackedScopes();
         }
     }
 
@@ -140,6 +171,7 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
             if (this.retained.Remove(key, out var node)) this.inactive.Remove(node);
             var pins = this.active.GetValueOrDefault(key);
             this.active[key] = (pins.Count + 1, pins.Release);
+            this.PublishTrackedScopes();
         }
     }
 
@@ -157,6 +189,7 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
             this.active.Remove(key);
             if (pins.Release) this.RemoveEffect(key);
             else if (this.effects.ContainsKey(key)) this.Retain(key);
+            this.PublishTrackedScopes();
         }
     }
 
@@ -168,7 +201,9 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
             if (this.effects.TryGetValue(scope, out existing)) return existing;
             var steps = new ConcurrentDictionary<string, Entry>(StringComparer.Ordinal);
             this.effects[scope] = steps;
+            this.effectsCount++;
             if (!this.active.ContainsKey(scope)) this.Retain(scope);
+            this.PublishTrackedScopes();
             return steps;
         }
     }
@@ -178,9 +213,13 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
     {
         if (this.effects.TryRemove(key, out var entries))
         {
+            this.effectsCount--;
             foreach (var pair in entries) pair.Value.Operation?.Gate.Dispose();
         }
     }
+
+    private void PublishTrackedScopes() =>
+        Volatile.Write(ref this.trackedScopes, this.effectsCount + this.active.Count);
 
     private void Retain(EffectScope scope)
     {

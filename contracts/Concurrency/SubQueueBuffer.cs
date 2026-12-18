@@ -33,7 +33,7 @@ namespace Bifrost.Concurrency;
 /// </para>
 /// <para>
 /// Because the buffers are mutated and read only by the holder of the sub-queue's
-/// <see cref="SubQueue{TElement, TPriority}.SyncLock"/>, they add no new cross-thread sharing; the
+/// <see cref="SubQueue{TElement, TPriority}.TryEnterLock"/>, they add no new cross-thread sharing; the
 /// lock-free published top stays the only lock-free reader surface, so the false-sharing / padding
 /// story of the sub-queue is unchanged.
 /// </para>

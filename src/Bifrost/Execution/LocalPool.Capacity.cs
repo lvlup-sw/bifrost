@@ -7,10 +7,12 @@ internal sealed partial class LocalPool
     private readonly CapacityPlan? guarantees = limits.Capacity is { } policy
         ? new CapacityPlan(policy, limits.Concurrency, perTenantConcurrency, limits.FairnessKey?.Concurrency) : null;
 
+    private Func<string, string?, int>? countActiveDelegate;
+
     private int CountActive(string owner, string? name)
     {
-        if (!this.tenants.TryGetValue(owner, out var queue)) return 0;
-        return name is null ? queue.Active : queue.Keys.GetValueOrDefault(name)?.Active ?? 0;
+        if (!this.TryResolveTenantLocked(owner, out var queue)) return 0;
+        return name is null ? queue.Active : (queue.TryResolveKeyLocked(name, out var k) ? k.Active : 0);
     }
 
     // The caller owns the pool gate. Dependency eligibility and capacity are rechecked
@@ -19,9 +21,10 @@ internal sealed partial class LocalPool
     {
         tenant = null;
         key = null;
+        var countFn = this.countActiveDelegate ??= this.CountActive;
         while (this.active < available)
         {
-            var snapshot = this.guarantees!.Measure(available, this.active, this.CountActive, this.stopped);
+            var snapshot = this.guarantees!.Measure(available, this.active, countFn, this.stopped);
             int best = -1;
             LinkedListNode<ParkedOperation>? resume = null;
             if (this.parkedOperations is { } waits)

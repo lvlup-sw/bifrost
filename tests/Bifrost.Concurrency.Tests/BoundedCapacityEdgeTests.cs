@@ -282,6 +282,181 @@ public class BoundedCapacityEdgeTests
             "the reservation gate ends at the same value in both regimes — buffering takes no extra (or fewer) reservations");
     }
 
+    [Test]
+    [Arguments(3)]
+    [Arguments(32)]
+    public async Task FullQueueRejectsWhileStripeIsBusy(int capacity)
+    {
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 1, Capacity = capacity });
+        queue.EnqueueRange(Enumerable.Range(0, capacity).Select(i => (i, i)).ToArray());
+        using var release = new ManualResetEventSlim();
+        var locked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = Task.Run(() =>
+        {
+            using var stripe = queue.SubQueuesForTest[0].EnterLockScope();
+            locked.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(10));
+        });
+
+        try
+        {
+            await locked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.That(await Task.Run(() => queue.TryEnqueue(1, 1)).WaitAsync(TimeSpan.FromSeconds(5))).IsFalse();
+        }
+        finally
+        {
+            release.Set();
+            await holder;
+        }
+    }
+
+    [Test]
+    public async Task SweepFreezesReturnsAndRedistributesOnlyWholeShares()
+    {
+        var cache = new BoundedSlotCache(2);
+        bool filled = cache.TryReturn(35);
+        int reclaimed;
+        bool spent;
+        bool returned;
+        int remainder;
+        lock (cache.SweepLock)
+        {
+            reclaimed = cache.Freeze();
+            spent = cache.TryTake(1);
+            returned = cache.TryReturn(1);
+            remainder = cache.Resume(reclaimed);
+        }
+
+        bool oversized = cache.TryTake(18);
+        bool reused = cache.TryTake(17);
+        await Assert.That(filled).IsTrue();
+        await Assert.That(reclaimed).IsEqualTo(35);
+        await Assert.That(spent || returned).IsFalse();
+        await Assert.That(remainder).IsEqualTo(1);
+        await Assert.That(oversized).IsFalse();
+        await Assert.That(reused).IsTrue();
+        await Assert.That(cache.Count).IsEqualTo(17);
+    }
+
+    [Test]
+    public async Task ConcurrentSweepsPreserveRoomForEveryWorkerToRefill()
+    {
+        const int capacity = 128;
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 4, Capacity = capacity });
+        queue.EnqueueRange(Enumerable.Range(0, capacity).Select(i => (i, i)).ToArray());
+
+        var workers = Enumerable.Range(0, 8).Select(worker => Task.Run(() =>
+        {
+            var batch = new (int Element, int Priority)[3];
+            for (int round = 0; round < 512; round++)
+            {
+                for (int i = 0; i < batch.Length; i++)
+                {
+                    if (!queue.TryDequeue(out batch[i].Element, out batch[i].Priority))
+                    {
+                        throw new InvalidOperationException("Workers can hold at most 24 of the 128 entries.");
+                    }
+                }
+
+                if (worker % 2 == 0)
+                {
+                    queue.EnqueueRange(batch);
+                }
+                else if (queue.TryEnqueueRange(batch) != batch.Length)
+                {
+                    throw new InvalidOperationException("Each worker removes its entire batch before readmission.");
+                }
+            }
+        }));
+
+        await Task.WhenAll(workers).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(capacity);
+        await Assert.That(queue.TryEnqueue(-1, -1)).IsFalse();
+        await Assert.That(queue.ToArray().Select(entry => entry.Element).Order().SequenceEqual(Enumerable.Range(0, capacity))).IsTrue();
+    }
+
+    [Test]
+    public async Task BatchCanReclaimCapacityAfterConsumersExit()
+    {
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 4, Capacity = 64 });
+        var entries = Enumerable.Range(0, 64).Select(i => (i, i)).ToArray();
+        queue.EnqueueRange(entries);
+
+        var consumers = Enumerable.Range(0, 8).Select(worker => Task.Factory.StartNew(() =>
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                if (!queue.TryDequeue(out _, out _))
+                {
+                    throw new InvalidOperationException($"Worker {worker} failed to remove item {i}.");
+                }
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+        await Task.WhenAll(consumers).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
+
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(32);
+        await Assert.That(() => queue.EnqueueRange(entries.AsSpan(0, 33))).Throws<InvalidOperationException>();
+        await Assert.That(queue.Count).IsEqualTo(32);
+        await Assert.That(queue.TryEnqueueRange(entries)).IsEqualTo(32);
+        await Assert.That(queue.TryEnqueue(100, 100)).IsFalse();
+        await Assert.That(queue.Count).IsEqualTo(64);
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(64);
+    }
+
+    [Test]
+    public async Task MultiStripeBoundedQueue_PreservesExactCapacityRollbackAndClearConservation()
+    {
+        const int stripes = 4;
+        const int bound = 64;
+
+        var comparer = new ThrowOnDemandComparer();
+        var queue = new ConcurrentPriorityQueue<int, int>(
+            subQueueCount: stripes,
+            boundedCapacity: bound,
+            comparer: comparer);
+
+        for (int i = 0; i < bound; i++)
+        {
+            await Assert.That(queue.TryEnqueue(i, i)).IsTrue().Because($"slot {i} is within the 64-item bound");
+        }
+
+        await Assert.That(queue.Count).IsEqualTo(bound);
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(bound).Because(
+            "the shared counter equals exact occupancy");
+
+        await Assert.That(queue.TryEnqueue(999, 999)).IsFalse();
+        await Assert.That(() => queue.Enqueue(1000, 1000)).Throws<InvalidOperationException>();
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(bound);
+
+        for (int i = 0; i < 40; i++)
+        {
+            await Assert.That(queue.TryDequeue(out _, out _)).IsTrue();
+        }
+
+        await Assert.That(queue.Count).IsEqualTo(bound - 40);
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(bound - 40);
+
+        var probe = new ConcurrentPriorityQueue<int, int>(subQueueCount: 1, boundedCapacity: bound, comparer: comparer);
+        probe.Enqueue(1, 1);
+        comparer.Throw = true;
+        await Assert.That(() => probe.Enqueue(500, 500)).Throws<InvalidOperationException>();
+        comparer.Throw = false;
+        await Assert.That(probe.DebugBoundedCountForTest).IsEqualTo(1);
+
+        queue.Clear();
+        await Assert.That(queue.Count).IsEqualTo(0);
+        await Assert.That(queue.IsEmpty).IsTrue();
+        await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(0);
+
+        for (int i = 0; i < bound; i++)
+        {
+            await Assert.That(queue.TryEnqueue(i, i)).IsTrue();
+        }
+
+        await Assert.That(queue.Count).IsEqualTo(bound);
+        await Assert.That(queue.TryEnqueue(2000, 2000)).IsFalse();
+    }
+
     /// <summary>
     /// A comparer that orders by the integer's natural order but throws an
     /// <see cref="InvalidOperationException"/> from <see cref="Compare"/> while <see cref="Throw"/> is
