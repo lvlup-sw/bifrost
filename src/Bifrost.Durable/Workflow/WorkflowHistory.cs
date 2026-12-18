@@ -68,6 +68,27 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
             return null;
         }
 
+        var runIdentity = new WorkflowRunIdentity(
+            kernelRun.Tenant,
+            kernelRun.Scope,
+            kernelRun.Generation,
+            new Services.VersionedKey(kernelRun.WorkflowName, kernelRun.WorkflowVersion),
+            kernelRun.GraphDigest)
+        {
+            ActivationId = kernelRun.ActivationId,
+        };
+        if (await EmbeddedWorkflowKernelStore.HasKernelHistoryEntriesAsync(conn, tx, runId, cancellationToken))
+        {
+            var explicitHistory = await EmbeddedWorkflowKernelStore.ReadKernelHistoryEntriesAsync(
+                conn,
+                tx,
+                runId,
+                after,
+                limit + 1,
+                cancellationToken);
+            return new(runIdentity, kernelRun.CurrentNode, explicitHistory.Take(limit).ToArray(), explicitHistory.Count > limit);
+        }
+
         var checkpoints = await EmbeddedWorkflowKernelStore.ReadKernelCheckpointsAsync(
             conn,
             tx,
@@ -78,15 +99,6 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
             after,
             limit + 1,
             cancellationToken);
-        var runIdentity = new WorkflowRunIdentity(
-            kernelRun.Tenant,
-            kernelRun.Scope,
-            kernelRun.Generation,
-            new Services.VersionedKey(kernelRun.WorkflowName, kernelRun.WorkflowVersion),
-            kernelRun.GraphDigest)
-        {
-            ActivationId = kernelRun.ActivationId,
-        };
         var entries = checkpoints
             .Take(limit)
             .Select(cp => new WorkflowHistoryEntry(
@@ -272,7 +284,11 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
 
             string kind = row.NodeKey is not null
                 ? "StepDispatched"
-                : KernelTerminalUpdateKind(classified, kernelRow.Status);
+                : row.TerminalStatus is { Length: > 0 } recordedTerminal
+                    ? KernelTerminalUpdateKind(null, recordedTerminal)
+                    : row.Revision < kernelRow.Revision
+                        ? "WorkflowSucceeded"
+                        : KernelTerminalUpdateKind(classified, kernelRow.Status);
             string node = row.NodeKey ?? kernelRow.WorkflowName;
             updates[i] = new(new(id, row.Revision), kind, node, row.RecordedAt);
         }
@@ -280,7 +296,7 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
         return (updates, terminal, rows.Count > anchor + limit);
     }
 
-    private static string KernelTerminalUpdateKind(WorkflowRunStatus classified, string rawStatus)
+    private static string KernelTerminalUpdateKind(WorkflowRunStatus? classified, string rawStatus)
     {
         if (classified is WorkflowRunStatus.Terminal terminal)
         {
@@ -293,11 +309,17 @@ public sealed partial class WorkflowHistoryReader(IDocumentStore documents)
             };
         }
 
+        if (classified is WorkflowRunStatus.Review)
+        {
+            return "WorkflowReviewRequired";
+        }
+
         return rawStatus switch
         {
             "Succeeded" => "WorkflowSucceeded",
             "Cancelled" or "Stopped" => "WorkflowCancelled",
             "Superseded" => "WorkflowSuperseded",
+            "ReviewRequired" => "WorkflowReviewRequired",
             _ => "WorkflowFailed",
         };
     }

@@ -135,8 +135,7 @@ public sealed partial class WorkflowCoordinatorTests
         while (true)
         {
             await fixture.Supervisor.AdvanceAsync(claim, ct);
-            await using var session = fixture.Documents.QuerySession();
-            var launch = (await session.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct))!;
+            var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId, ct))!;
             if (launch.Phase == SupervisorLaunchPhase.Closed)
             {
                 return launch;

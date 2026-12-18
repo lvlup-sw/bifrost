@@ -61,6 +61,13 @@ public sealed partial class WorkflowTransactions
         this.scopedCompensationEvidence ??= new ScopedCompensationEvidenceProvider(this.runtime.Services);
 
     private ScopedCompensationEvidenceProvider? scopedCompensationEvidence;
+    private IDurableInboxTransaction? inboxTransaction;
+
+    internal IDurableInboxTransaction InboxTransaction =>
+        this.inboxTransaction ??= this.runtime.Services.GetService<IDurableInboxTransaction>()
+            ?? new LegacyWolverineDurableInboxTransaction(this.runtime);
+
+    internal ITransactionObserver? Observer => this.observer;
 
     internal bool CanFuseWithObserver =>
         this.recovery is null && (this.observer is null || this.EagerBridge?.Options.AllowObserverOnFusedContinuation == true);
@@ -70,6 +77,14 @@ public sealed partial class WorkflowTransactions
         ?? this.runtime.Services.GetService<PostgresWakeNotifier>();
 
     internal bool FastPathEnabled => this.observer is null && this.recovery is null;
+
+    internal bool ExplicitKernelEnabled =>
+        this.runtime.Services.GetService<DurableWorkflowOptions>()?.ExplicitUseWorkflowKernel == true;
+
+    internal bool KernelPathEnabled =>
+        this.recovery is null &&
+        this.EmbeddedKernel is { IsReady: true } &&
+        (this.observer is null || this.ExplicitKernelEnabled);
 
     // Batched grants enlist no per-scope recovery permit, so a host with a recovery session keeps the per-visit path. Unset,
     // the option follows supervisor polling: outcomes on a batch pool no longer refill, so only a polling host may batch.
@@ -204,7 +219,17 @@ public sealed partial class WorkflowTransactions
             throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
         }
 
-        if (incoming is not null && (!incoming.WasPersistedInInbox || incoming.Destination is null))
+        var inbox = this.InboxTransaction;
+        var incomingEnvelope = incoming is null
+            ? null
+            : new DurableMessageEnvelope(
+                incoming.Id,
+                incoming.Destination,
+                incoming.Body,
+                incoming.WasPersistedInInbox,
+                incoming.Headers,
+                incoming);
+        if (incomingEnvelope is not null && !inbox.IsValidIncoming(incomingEnvelope))
         {
             throw new InvalidOperationException("An inbound workflow envelope must already belong to this durable inbox.");
         }
@@ -231,6 +256,7 @@ public sealed partial class WorkflowTransactions
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
         List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
         List<CarrierRelease>? stagedCarrierReleases;
+        List<IOutboxFlushHandle>? stagedFlushHandles;
         await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         await using (var session = this.documents.LightweightSession(
@@ -254,11 +280,10 @@ public sealed partial class WorkflowTransactions
 
             await session.SaveChangesAsync(cancellationToken);
             await context.ObserveWriteAsync("documents", cancellationToken);
-            if (incoming is not null)
+            if (incomingEnvelope is not null)
             {
-                var keepUntil = this.clock.GetUtcNow().Add(this.runtime.Options.Durability.KeepAfterMessageHandling);
-                await database.MarkIncomingEnvelopeAsHandledInTransactionAsync(
-                    connection, transaction, incoming, keepUntil, cancellationToken);
+                var keepUntil = this.clock.GetUtcNow().Add(inbox.KeepAfterHandling);
+                await inbox.MarkHandledAsync(connection, transaction, incomingEnvelope, keepUntil, cancellationToken);
                 await context.ObserveWriteAsync("inbox", cancellationToken);
             }
 
@@ -283,9 +308,9 @@ public sealed partial class WorkflowTransactions
             }
 
             await context.RecordChildScopesCommittedAsync();
-            if (incoming is not null)
+            if (incomingEnvelope is not null)
             {
-                incoming.Status = EnvelopeStatus.Handled;
+                inbox.ConfirmCommitted(incomingEnvelope);
             }
 
             await context.ObserveAsync(TransactionMoment.AfterCommit, cancellationToken);
@@ -296,6 +321,7 @@ public sealed partial class WorkflowTransactions
             stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
             stagedActivations = context.TakeStagedActivations();
             stagedCarrierReleases = context.TakeStagedCarrierReleases();
+            stagedFlushHandles = TakePostCommitFlushHandles(context);
         }
 
         if (stagedCarrierReleases is { Count: > 0 } && this.StartBatch is { } startBatch)
@@ -303,14 +329,40 @@ public sealed partial class WorkflowTransactions
             startBatch.SubmitCarrierReleases(this, stagedCarrierReleases);
         }
 
-        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations);
+        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations, stagedFlushHandles);
         return result;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorkflowTransactionContext, List<IOutboxFlushHandle>> PostCommitFlushHandles = new();
+
+    internal static void RegisterPostCommitFlushHandle(WorkflowTransactionContext context, IOutboxFlushHandle handle)
+    {
+        var list = PostCommitFlushHandles.GetOrCreateValue(context);
+        lock (list)
+        {
+            list.Add(handle);
+        }
+    }
+
+    internal static List<IOutboxFlushHandle>? TakePostCommitFlushHandles(WorkflowTransactionContext context)
+    {
+        if (!PostCommitFlushHandles.TryGetValue(context, out var list))
+        {
+            return null;
+        }
+
+        PostCommitFlushHandles.Remove(context);
+        lock (list)
+        {
+            return list.Count == 0 ? null : [.. list];
+        }
     }
 
     private async Task CompleteCommittedAsync(ExecutionTransaction step, Guid invocationId, MessageContext outbox,
         List<AdmissionResult>? stagedAdmissions, HashSet<string>? stagedPoolWakes, List<OutcomeNotification>? stagedOutcomeResumes,
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims,
-        List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations = null)
+        List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations = null,
+        List<IOutboxFlushHandle>? stagedFlushHandles = null)
     {
         if (stagedActivations is not null)
         {
@@ -328,6 +380,21 @@ public sealed partial class WorkflowTransactions
         catch (Exception exception)
         {
             LogFlushFailure(this.logger, step, invocationId, exception);
+        }
+
+        if (stagedFlushHandles is not null)
+        {
+            for (int i = 0; i < stagedFlushHandles.Count; i++)
+            {
+                try
+                {
+                    await stagedFlushHandles[i].FlushAsync();
+                }
+                catch (Exception exception)
+                {
+                    LogFlushFailure(this.logger, step, invocationId, exception);
+                }
+            }
         }
 
         if (stagedAdmissions is not null)
@@ -368,6 +435,9 @@ public sealed partial class WorkflowTransactions
             await eagerBridge.ResumeOutcomesAsync(stagedOutcomeResumes);
         }
     }
+
+    internal void ReportOutboxFlushFailure(ExecutionTransaction step, Guid invocationId, Exception exception) =>
+        LogFlushFailure(this.logger, step, invocationId, exception);
 
     [LoggerMessage(EventId = 1201, Level = LogLevel.Warning,
         Message = "Delivery flush failed after {Step} committed for workflow invocation {InvocationId}")]

@@ -30,10 +30,9 @@ internal sealed partial class DurableRemoteJobAdmission : IRemoteJobWorkerLaunch
         var intent = visit.Visit.Intent;
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
         int afterLaunch = (int)Math.Min(int.MaxValue, after);
-        var launches = await session.Query<WorkflowSupervisorLaunch>().Where(launch => launch.WorkId == workId && launch.Number > afterLaunch)
-            .OrderBy(launch => launch.Number).Take(limit + 1).ToListAsync(cancellationToken);
+        var launches = await SqlSupervisorAndBatchStore.ListLaunchesByWorkAsync(
+            connection, transaction, documents.Options.DatabaseSchemaName, workId, afterLaunch, limit + 1, requireWaitUntil: false, cancellationToken);
         var status = await allocator.FindStatusAsync(transaction, intent, visit.Route.Pool, cancellationToken);
         if (status?.Receipt.WorkId != workId)
         {

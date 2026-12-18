@@ -190,10 +190,9 @@ public sealed partial class WorkflowCoordinatorTests
             });
         var claim = await StartSupervisedAsync(fixture);
         var launch = (await fixture.Supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
-        await using var session = fixture.Documents.QuerySession();
-        var request = (await session.LoadAsync<WorkflowSupervisorLaunch>(launch, ct))!.Request;
+        var request = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launch, ct))!.Request;
         await fixture.WaitForAsync("stored in-process output", async () =>
-            (await session.LoadAsync<InProcessLaunchOutputDocument>(launch, ct))?.Id);
+            (await SqlSupervisorAndBatchStore.LoadLaunchOutputAsync(fixture.Documents, launch, ct))?.Id);
 
         await using var scope = fixture.OpenEffectScope();
         using var restarted = new InProcessWorkerLauncher(scope.ServiceProvider.GetRequiredService<DurableWorkerHandlers>(),
@@ -214,11 +213,8 @@ public sealed partial class WorkflowCoordinatorTests
             ExecutionTimeout = TimeSpan.FromMinutes(1),
         };
 
-    private static async Task<WorkflowSupervisorBudget> ReadBudgetAsync(Fixture fixture, SupervisorLimits limits)
-    {
-        await using var read = fixture.Documents.QuerySession();
-        return (await read.LoadAsync<WorkflowSupervisorBudget>(limits.Budget))!;
-    }
+    private static async Task<WorkflowSupervisorBudget> ReadBudgetAsync(Fixture fixture, SupervisorLimits limits) =>
+        (await SqlSupervisorAndBatchStore.LoadBudgetAsync(fixture.Documents, limits.Budget))!;
 
     private sealed class TransactionCounter : ITransactionObserver
     {

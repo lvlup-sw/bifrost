@@ -54,9 +54,8 @@ internal sealed partial class DurableRemoteJobAdmission : IDurableExternalWaitHi
         }
 
         int after = (int)Math.Min(int.MaxValue, afterLaunch);
-        var launches = await session.Query<WorkflowSupervisorLaunch>().Where(entry => entry.WorkId == workId &&
-                entry.Number > after && entry.WaitUntil != null).OrderBy(entry => entry.Number)
-            .Take(limit + 1).ToListAsync(cancellationToken);
+        var launches = await SqlSupervisorAndBatchStore.ListLaunchesByWorkAsync(
+            connection, tx, documents.Options.DatabaseSchemaName, workId, after, limit + 1, requireWaitUntil: true, cancellationToken);
         var intent = visit.Document.Visit.Intent;
         if (launches.Any(entry => entry.Request.Address != intent.Address || entry.Request.LaunchId != entry.Id))
         {

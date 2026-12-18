@@ -143,8 +143,8 @@ public sealed partial class DurableCoordinator(
         var id = WorkflowRunDocument.Key(run);
         if (allowKernel &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
-            transactions.FastPathEnabled &&
-            !transactions.RecordHistoryEnabled &&
+            transactions.KernelPathEnabled &&
+            (!transactions.RecordHistoryEnabled || transactions.ExplicitKernelEnabled) &&
             run.Generation == 1)
         {
             return DurableTracing.TraceWorkflowStartAsync(
@@ -826,7 +826,7 @@ public sealed partial class DurableCoordinator(
 
     private static ContinuationDecision Reconcile(string reason) => new(ContinuationDisposition.Reconcile, Reason: reason);
 
-    private readonly record struct CoordinatorExecution(
+    internal sealed record CoordinatorExecution(
         WorkflowTransitionTable Table,
         DurableActivationExecutionCache.BoundContinuationPlanner Planner,
         IContinuationBindings Bindings,

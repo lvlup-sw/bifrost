@@ -54,7 +54,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await CrashAtAsync(crash with { Cut = cut }, connection);
             bool committed = cut == "AfterCommit";
-            await Assert.That(await CountAsync("doc.mt_doc_workflowemissionreceipt")).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await CountEmissionReceiptsAsync()).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await CountAsync("doc.mt_doc_workflowapprovaldocument", "data->>'DecisionId' IS NOT NULL")).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await CountAsync("doc.mt_doc_workflowrundocument", "(data->>'Revision')::int = 2")).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await OutgoingAsync(new ProbePatchAuthorized(default, open.Run, 0, "", default, default, "", "", "")))
@@ -73,7 +73,7 @@ public sealed partial class WorkflowCoordinatorTests
         var winner = await restarted.Coordinator.DecideApprovalAsync(open.Run, crash.Cursor, decision);
         await Assert.That(winner.Receipt!.DecisionId).IsEqualTo(crash.Decision);
         await using var documents = restarted.Documents.QuerySession();
-        var receipt = (await documents.LoadAsync<WorkflowEmissionReceipt>(crash.Emission))!;
+        var receipt = (await SqlDeliveryAndEmissionStore.LoadEmissionAsync(restarted.Documents, crash.Emission))!;
         var message = JsonSerializer.Deserialize<ProbePatchAuthorized>(receipt.Payload, JsonSerializerOptions.Web)!;
         await Assert.That(message).IsEqualTo(new ProbePatchAuthorized(crash.Emission, open.Run, 2, TerminalEmissionProbe.PatchEnd,
             crash.Cursor, crash.Decision, decision.Actor, TerminalEmissionProbe.Grant, digest));
@@ -92,13 +92,21 @@ public sealed partial class WorkflowCoordinatorTests
             await Task.Delay(50, timeout.Token);
         }
 
-        await Assert.That(await CountAsync("doc.mt_doc_workflowemissionreceipt")).IsEqualTo(1L);
+        await Assert.That(await CountEmissionReceiptsAsync()).IsEqualTo(1L);
         await Assert.That(await CountAsync("doc.mt_doc_probepublicationintent")).IsEqualTo(1L);
         await Assert.That(await CountAsync("doc.mt_doc_probepublisherdelivery")).IsEqualTo(1L);
         await Assert.That((await documents.LoadAsync<ProbePublicationIntent>(crash.Emission))!.Candidate).IsEqualTo(digest);
 
         Task<long> OutgoingAsync(object payload) => CountAsync("msg.wolverine_outgoing_envelopes", "message_type = $1",
             new Envelope(payload).MessageType!);
+
+        async Task<long> CountEmissionReceiptsAsync()
+        {
+            await using var inspect = NpgsqlDataSource.Create(connection);
+            await using var command = inspect.CreateCommand("SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1");
+            command.Parameters.AddWithValue(schema + "doc");
+            return (long)(await command.ExecuteScalarAsync())!;
+        }
 
         async Task<long> CountAsync(string table, string predicate = "TRUE", params object[] arguments)
         {
@@ -143,8 +151,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(finished.Run.ActivationId).IsEqualTo(retained.Manifest.Identity);
         await Assert.That(finished.NextNode).IsNull();
         await Assert.That(finished.Revision).IsEqualTo(2L);
-        using var query = upgraded.Documents.QuerySession();
-        await Assert.That(await query.Query<WorkflowEmissionReceipt>().CountAsync()).IsEqualTo(0);
+        await Assert.That(await SqlDeliveryAndEmissionStore.CountEmissionsAsync(upgraded.Documents)).IsEqualTo(0);
     }
 
     [Test]
@@ -159,8 +166,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, decision));
         await Assert.That((await ReadApprovalAsync(fixture, open.CursorId!.Value))!.DecisionId).IsNull();
         await Assert.That((await fixture.ReadRunAsync(run))!.Revision).IsEqualTo(open.Revision);
-        using var query = fixture.Documents.QuerySession();
-        await Assert.That(await query.Query<WorkflowEmissionReceipt>().CountAsync()).IsEqualTo(0);
+        await Assert.That(await SqlDeliveryAndEmissionStore.CountEmissionsAsync(fixture.Documents)).IsEqualTo(0);
         var outgoing = await fixture.ExecuteEffectFixtureSqlAsync($"SELECT count(*) FROM {schema}msg.wolverine_outgoing_envelopes");
         await Assert.That((long)outgoing!).IsEqualTo(0L);
     }

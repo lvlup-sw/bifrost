@@ -19,6 +19,8 @@
     <InternalsVisibleTo Include="Bifrost.WorkerRunner.Hosting" />
     <InternalsVisibleTo Include="Bifrost.Durable.Tests" />
     <InternalsVisibleTo Include="Bifrost.Durable.Redis.Tests" />
+    <InternalsVisibleTo Include="Bifrost.Durable.Wolverine" />
+    <InternalsVisibleTo Include="Bifrost.Durable.Wolverine.Tests" />
     <InternalsVisibleTo Include="Bifrost.Server" />
     <InternalsVisibleTo Include="BifrostBench" />
     <InternalsVisibleTo Include="BifrostServerBench" />

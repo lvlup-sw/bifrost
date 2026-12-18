@@ -388,7 +388,7 @@ public sealed partial class DurableCoordinator
         return ResolveCursor(execution, execution.Table.FindEdge(frame.Join, EdgeKind.Next)?.Target, state, iterations, stateAlreadyCloned: true);
     }
 
-    private static WorkflowForkPlan? FindCachedFork(WorkflowTransitionTable table, string node)
+    internal static WorkflowForkPlan? FindCachedFork(WorkflowTransitionTable table, string node)
     {
         var plans = ForkPlans.GetValue(table, static _ => new ConcurrentDictionary<string, WorkflowForkPlan?>(StringComparer.Ordinal));
         return plans.TryGetValue(node, out var plan)
@@ -409,7 +409,7 @@ public sealed partial class DurableCoordinator
         return false;
     }
 
-    private static JsonElement InvokeJoinMerge(
+    internal static JsonElement InvokeJoinMerge(
         IContinuationBindings bindings,
         BindingReference merge,
         JsonElement seed,
@@ -468,7 +468,7 @@ public sealed partial class DurableCoordinator
         }
     }
 
-    private static string OutcomeName(EdgeKind outcome) => outcome switch
+    internal static string OutcomeName(EdgeKind outcome) => outcome switch
     {
         EdgeKind.Success or EdgeKind.Signaled => "succeeded",
         EdgeKind.Failure or EdgeKind.TimedOut => "failed",

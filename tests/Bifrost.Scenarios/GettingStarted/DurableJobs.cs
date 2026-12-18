@@ -2,6 +2,7 @@
 // documents job over PostgreSQL. It compiles here; tests/Bifrost.Durable.Tests runs the same registration against a
 // database. src/Bifrost.Durable/README.md quotes the snippet below.
 using System.Text.Json;
+using Bifrost.Durable.Wolverine;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Services.Compilation;
@@ -29,6 +30,30 @@ internal static class DurableJobs
         {
             var schemas = new DurableWorkflowSchemas { Documents = "documents", Messages = "messages", Queues = "queues" };
             options.UseBifrostDurableWorkflow(connectionString, schemas, coordinator, dispatcher, worker);
+            options.UseBifrostWorkflowSupervisor();
+        });
+        #endregion
+    }
+
+    internal static void RegisterWithWolverine(
+        HostApplicationBuilder builder,
+        string connectionString,
+        HostActivationCheck coordinator,
+        HostActivationCheck dispatcher,
+        HostActivationCheck worker)
+    {
+        #region durable-wolverine-host
+        builder.UseWolverine(options =>
+        {
+            var schemas = new DurableWorkflowSchemas
+            {
+                Documents = "app_docs",
+                Messages = "app_messages",
+                Queues = "app_queues",
+            };
+
+            options.UseBifrostDurableWorkflow(connectionString, schemas, coordinator, dispatcher, worker);
+            options.AddBifrostWolverineMessaging();
             options.UseBifrostWorkflowSupervisor();
         });
         #endregion

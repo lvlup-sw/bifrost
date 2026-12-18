@@ -7,6 +7,7 @@ using Marten;
 using Bifrost.Agents.Workers;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services.Compilation;
@@ -76,7 +77,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<FixtureFault>(() => connector.CommitFinalAsync(retained, CancellationToken.None).AsTask());
         using (var documents = fixture.Documents.QuerySession())
         {
-            await Assert.That(await documents.Query<WorkflowInferenceEvidenceDocument>().AnyAsync()).IsFalse();
+            await Assert.That((await SqlSupervisorAndBatchStore.ListInferenceEvidenceAsync(fixture.Documents)).Count).IsZero();
             await Assert.That(await documents.Query<WorkflowResultDocument>().AnyAsync()).IsFalse();
         }
 
@@ -86,9 +87,8 @@ public sealed partial class WorkflowCoordinatorTests
         source.Index = "index-v3";
         source.Revision = "altered";
         await Assert.That(await worker.RunAndCommitAsync(7, actor, connector)).IsEqualTo(AgentCommitStatus.Stale);
-        using (var documents = fixture.Documents.QuerySession())
         {
-            var proof = await documents.Query<WorkflowInferenceEvidenceDocument>().SingleAsync();
+            var proof = (await SqlSupervisorAndBatchStore.ListInferenceEvidenceAsync(fixture.Documents)).Single();
             await Assert.That(proof.Address).IsEqualTo(intent.Address);
             await Assert.That(proof.ActivationId).IsEqualTo(admission.ActivationId);
             await Assert.That(proof.Executable).IsEqualTo(admission.Executable);

@@ -90,7 +90,6 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync(ct)).IsEqualTo(0);
                 await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync(ct)).IsEqualTo(0);
                 await Assert.That(await query.Query<WorkflowResultDocument>().CountAsync(ct)).IsEqualTo(0);
-                await Assert.That(await query.Query<WorkflowDeliveryDocument>().CountAsync(ct)).IsEqualTo(0);
                 await Assert.That(await query.Query<WorkflowRunSeedDocument>().CountAsync(ct)).IsEqualTo(0);
             }
 
@@ -150,15 +149,15 @@ public sealed partial class WorkflowCoordinatorTests
                 await postCommit.AfterCommitAsync();
             }
 
-            var settledTxDoc = await WaitForSettledRunAsync(host, txRun, useWorkflowKernel: false, ct);
+            var settledTxDoc = await WaitForSettledRunAsync(host, txRun, useWorkflowKernel: true, ct);
             await Assert.That(settledTxDoc.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settledTxDoc.State.GetInt32()).IsEqualTo(35);
 
             long kernelRows = (long)(await host.ExecuteEffectFixtureSqlAsync(
                 "SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1",
                 txSchema + "doc"))!;
-            await Assert.That(kernelRows).IsEqualTo(0L)
-                .Because("caller-transaction starts stay on the Marten document path");
+            await Assert.That(kernelRows).IsEqualTo(1L)
+                .Because("caller-transaction starts execute directly on the SQL workflow kernel");
         }
         finally
         {
@@ -188,15 +187,15 @@ public sealed partial class WorkflowCoordinatorTests
 
             var emitRun = emitHost.NewRun();
             await Assert.That(await emitHost.Coordinator.StartAsync(emitRun, Json(7), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
-            var settledEmit = await WaitForSettledRunAsync(emitHost, emitRun, useWorkflowKernel: false, ct);
+            var settledEmit = await WaitForSettledRunAsync(emitHost, emitRun, useWorkflowKernel: true, ct);
             await Assert.That(settledEmit.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settledEmit.State.GetInt32()).IsEqualTo(17);
 
             long emitKernelRows = (long)(await emitHost.ExecuteEffectFixtureSqlAsync(
                 "SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1",
                 emitSchema + "doc"))!;
-            await Assert.That(emitKernelRows).IsEqualTo(0L)
-                .Because("workflows with an emitting End stay on the document and outbox path");
+            await Assert.That(emitKernelRows).IsEqualTo(1L)
+                .Because("workflows with an emitting End execute on the SQL workflow kernel and stage terminal outbox emissions");
         }
         finally
         {
@@ -216,15 +215,15 @@ public sealed partial class WorkflowCoordinatorTests
             var childFirstIntent = await childHost.Coordinator.StartAsync(parentRun, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
             await Assert.That(childFirstIntent).IsNotNull();
 
-            var settledParent = await WaitForSettledRunAsync(childHost, parentRun, useWorkflowKernel: false, ct);
+            var settledParent = await WaitForSettledRunAsync(childHost, parentRun, useWorkflowKernel: true, ct);
             await Assert.That(settledParent.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settledParent.State.GetInt32()).IsEqualTo(34);
 
             long childKernelRows = (long)(await childHost.ExecuteEffectFixtureSqlAsync(
                 "SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1",
                 childSchema + "doc"))!;
-            await Assert.That(childKernelRows).IsEqualTo(0L)
-                .Because("parent workflows with child calls and child runs themselves stay on the document path");
+            await Assert.That(childKernelRows).IsEqualTo(2L)
+                .Because("parent workflows with child calls and child runs themselves execute on the SQL workflow kernel");
         }
         finally
         {

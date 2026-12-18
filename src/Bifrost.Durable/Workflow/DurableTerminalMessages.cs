@@ -3,17 +3,14 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 using CommunityToolkit.HighPerformance.Buffers;
 using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Bifrost.Durable.Allocation;
-using Bifrost.Execution.Continuation;
-using Bifrost.Services;
-using Wolverine;
-using Wolverine.Configuration;
-using Wolverine.Runtime;
-using Wolverine.Postgresql.Transport;
+using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -41,7 +38,7 @@ public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completi
         Guid emissionId, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var receipt = await context.Documents.LoadAsync<WorkflowEmissionReceipt>(emissionId, cancellationToken);
+        var receipt = await SqlDeliveryAndEmissionStore.LoadEmissionAsync(context, emissionId, cancellationToken);
         Span<byte> bodyDigest = stackalloc byte[SHA256.HashSizeInBytes];
         SHA256.HashData(body.Span, bodyDigest);
         bool payloadMatches = false;
@@ -85,13 +82,14 @@ public static class TerminalMessageRegistration
             throw new ArgumentException("A lowercase SHA-256 reader digest is required.", nameof(readerDigest));
         }
 
+        DurableSchemaPreflight.Register(services, "workflow");
         return services.AddSingleton(new TerminalMessageCodec(StringPool.Shared.GetOrAdd(schema), version, readerDigest, codec));
     }
 }
 
 internal sealed record TerminalMessageCodec(string Schema, int Version, string Digest, JsonTypeInfo Json);
 
-internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> codecs, IWolverineRuntime runtime)
+internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> codecs, ITerminalOutboxEmitter outboxEmitter)
 {
     private readonly FrozenDictionary<(string, int, string), TerminalMessageCodec> catalog =
         codecs.ToFrozenDictionary(codec => (codec.Schema, codec.Version, codec.Digest));
@@ -107,7 +105,86 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
     internal async Task StageAsync(WorkflowTransactionContext context, WorkflowActivation activation, IContinuationBindings bindings, TerminalEmission emission,
         WorkflowTerminalArrival arrival, CancellationToken cancellationToken)
     {
-        var (codec, endpoint) = this.Resolve(activation, emission);
+        var (codec, destination, receipt, message, payloadBytes) = this.ProjectEmission(activation, bindings, emission, arrival);
+        await SqlDeliveryAndEmissionStore.InsertEmissionAsync(context, receipt, cancellationToken);
+        if (context.RecordHistory)
+        {
+            var at = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken);
+            context.Record(arrival.Run.Run, "TerminalEmitted", arrival.End, at, receipt.Id, detail: codec.Schema);
+        }
+
+        await context.ObserveWriteAsync("terminal-receipt", cancellationToken);
+        if (outboxEmitter is LegacyWolverineTerminalOutboxEmitter)
+        {
+            await outboxEmitter.StageInContextAsync(context, message, destination, payloadBytes, cancellationToken);
+            return;
+        }
+
+        var handle = await outboxEmitter.StageInTransactionAsync(
+            context.Transaction,
+            message,
+            destination,
+            payloadBytes,
+            () => context.ObserveWriteAsync("terminal-envelope", cancellationToken),
+            cancellationToken);
+        WorkflowTransactions.RegisterPostCommitFlushHandle(context, handle);
+    }
+
+    internal async Task<IOutboxFlushHandle> StageKernelAsync(
+        NpgsqlTransaction transaction,
+        string serviceSchema,
+        bool recordHistory,
+        WorkflowActivation activation,
+        IContinuationBindings bindings,
+        TerminalEmission emission,
+        WorkflowTerminalArrival arrival,
+        Func<string, ValueTask>? observeWrite,
+        CancellationToken cancellationToken)
+    {
+        var (codec, destination, receipt, message, payloadBytes) = this.ProjectEmission(activation, bindings, emission, arrival);
+        await SqlDeliveryAndEmissionStore.InsertEmissionAsync(transaction.Connection!, transaction, serviceSchema, receipt, cancellationToken);
+        if (recordHistory)
+        {
+            await using var clockCmd = new NpgsqlCommand("SELECT clock_timestamp()", transaction.Connection, transaction);
+            var at = new DateTimeOffset((DateTime)(await clockCmd.ExecuteScalarAsync(cancellationToken))!);
+            await EmbeddedWorkflowKernelStore.AppendKernelHistoryInTxAsync(
+                transaction.Connection!,
+                transaction,
+                serviceSchema,
+                arrival.Run.Id,
+                arrival.Run.Run.Tenant,
+                arrival.Run.Run.Scope,
+                arrival.Run.Run.Generation,
+                "TerminalEmitted",
+                arrival.End,
+                at,
+                receipt.Id,
+                attempt: null,
+                detail: codec.Schema,
+                cancellationToken);
+        }
+
+        if (observeWrite is not null)
+        {
+            await observeWrite("terminal-receipt");
+        }
+
+        return await outboxEmitter.StageInTransactionAsync(
+            transaction,
+            message,
+            destination,
+            payloadBytes,
+            observeWrite is null ? null : () => observeWrite("terminal-envelope"),
+            cancellationToken);
+    }
+
+    private (TerminalMessageCodec Codec, Uri Destination, WorkflowEmissionReceipt Receipt, IWorkflowTerminalMessage Message, byte[] PayloadUtf8) ProjectEmission(
+        WorkflowActivation activation,
+        IContinuationBindings bindings,
+        TerminalEmission emission,
+        WorkflowTerminalArrival arrival)
+    {
+        var (codec, destination) = this.Resolve(activation, emission);
         var run = arrival.Run;
         var id = WorkflowEmissionReceipt.Key(run.Run, run.Revision, arrival.End);
         var ticket = arrival.Approval;
@@ -137,28 +214,15 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
             JsonSerializer.Serialize(json, message, codec.Json);
         }
 
+        var writtenBytes = buffer.WrittenSpan.ToArray();
         Span<byte> payloadDigest = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(buffer.WrittenSpan, payloadDigest);
-        context.Documents.Insert(new WorkflowEmissionReceipt(id, completion, codec.Schema, codec.Version, codec.Digest,
-            Convert.ToHexStringLower(payloadDigest), Encoding.UTF8.GetString(buffer.WrittenSpan)));
-        if (context.RecordHistory)
-        {
-            var at = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken);
-            context.Record(run.Run, "TerminalEmitted", arrival.End, at, id, detail: codec.Schema);
-        }
-
-        await context.ObserveWriteAsync("terminal-receipt", cancellationToken);
-        await context.Outbox.SendAsync(message, DurableTracing.CreateOutboxOptions());
-        var envelope = context.Outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
-        if (envelope.Destination != endpoint.Uri || !buffer.WrittenSpan.SequenceEqual(envelope.Body.Span))
-        {
-            throw new InvalidDataException("The staged Wolverine envelope differs from the pinned terminal codec or route.");
-        }
-
-        await context.ObserveWriteAsync("terminal-envelope", cancellationToken);
+        SHA256.HashData(writtenBytes, payloadDigest);
+        var receipt = new WorkflowEmissionReceipt(id, completion, codec.Schema, codec.Version, codec.Digest,
+            Convert.ToHexStringLower(payloadDigest), Encoding.UTF8.GetString(writtenBytes));
+        return (codec, destination, receipt, message, writtenBytes);
     }
 
-    private (TerminalMessageCodec Codec, Endpoint Endpoint) Resolve(WorkflowActivation activation, TerminalEmission emission)
+    private (TerminalMessageCodec Codec, Uri Destination) Resolve(WorkflowActivation activation, TerminalEmission emission)
     {
         var schema = StringPool.Shared.GetOrAdd(emission.Projection.OutputSchema);
         var digest = activation.Manifest.CoordinatorReaders.Single(reader => reader.Name == schema).Digest;
@@ -167,14 +231,8 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
             throw new InvalidOperationException($"Missing terminal codec for {schema} version {emission.MessageVersion} and reader {digest}.");
         }
 
-        var routes = runtime.ExplainRoutingFor(codec.Json.Type).FinalRoutes;
-        var endpoint = routes.Count == 1 ? runtime.Options.Transports.AllEndpoints().SingleOrDefault(item => item.Uri == routes[0].Endpoint) : null;
-        if (endpoint?.Mode != EndpointMode.Durable || endpoint.Uri.Scheme != "postgresql")
-        {
-            throw new InvalidOperationException($"Terminal message {schema} requires exactly one durable PostgreSQL route.");
-        }
-
-        return (codec, endpoint);
+        var destination = outboxEmitter.ValidateRoute(codec.Json.Type, schema);
+        return (codec, destination);
     }
 }
 
@@ -196,12 +254,11 @@ internal sealed class TerminalMessagePreflight(IServiceProvider services, IEnume
             return;
         }
 
-        await using var documents = services.GetRequiredService<IDocumentStore>().QuerySession();
-        _ = await documents.Query<WorkflowEmissionReceipt>().AnyAsync(cancellationToken);
+        var documents = services.GetRequiredService<IDocumentStore>();
+        _ = await SqlDeliveryAndEmissionStore.CountEmissionsAsync(documents, cancellationToken);
         var messages = services.GetRequiredService<DurableTerminalMessages>();
-        var runtime = services.GetRequiredService<IWolverineRuntime>();
-        var transport = runtime.Options.Transports.GetOrCreate<PostgresqlTransport>(null);
-        await transport.ConfigureAsync(runtime);
+        var emitter = services.GetRequiredService<ITerminalOutboxEmitter>();
+        await emitter.ConfigureTransportAsync(cancellationToken);
         foreach (var activation in emitting)
         {
             messages.Validate(activation);

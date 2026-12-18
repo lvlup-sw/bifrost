@@ -1,1 +1,81 @@
 #nullable enable
+Bifrost.Durable.Workflow.DuplicateDurableMessageException
+Bifrost.Durable.Workflow.DuplicateDurableMessageException.DuplicateDurableMessageException() -> void
+Bifrost.Durable.Workflow.DuplicateDurableMessageException.DuplicateDurableMessageException(string! message) -> void
+Bifrost.Durable.Workflow.DuplicateDurableMessageException.DuplicateDurableMessageException(string! message, System.Exception! innerException) -> void
+Bifrost.Durable.Workflow.DuplicateDurableMessageException.DuplicateDurableMessageException(System.Guid messageId) -> void
+Bifrost.Durable.Workflow.DuplicateDurableMessageException.MessageId.get -> System.Guid
+Bifrost.Durable.Workflow.DurableMessageEnvelope
+Bifrost.Durable.Workflow.DurableMessageEnvelope.Body.get -> System.ReadOnlyMemory<byte>
+Bifrost.Durable.Workflow.DurableMessageEnvelope.Body.init -> void
+Bifrost.Durable.Workflow.DurableMessageEnvelope.Destination.get -> System.Uri?
+Bifrost.Durable.Workflow.DurableMessageEnvelope.Destination.init -> void
+Bifrost.Durable.Workflow.DurableMessageEnvelope.DurableMessageEnvelope(System.Guid Id, System.Uri? Destination = null, System.ReadOnlyMemory<byte> Body = default(System.ReadOnlyMemory<byte>), bool PersistedInInbox = false, System.Collections.Generic.IReadOnlyDictionary<string!, string?>? Headers = null, object? NativeEnvelope = null) -> void
+Bifrost.Durable.Workflow.DurableMessageEnvelope.Headers.get -> System.Collections.Generic.IReadOnlyDictionary<string!, string?>?
+Bifrost.Durable.Workflow.DurableMessageEnvelope.Headers.init -> void
+Bifrost.Durable.Workflow.DurableMessageEnvelope.Id.get -> System.Guid
+Bifrost.Durable.Workflow.DurableMessageEnvelope.Id.init -> void
+Bifrost.Durable.Workflow.DurableMessageEnvelope.NativeEnvelope.get -> object?
+Bifrost.Durable.Workflow.DurableMessageEnvelope.NativeEnvelope.init -> void
+Bifrost.Durable.Workflow.DurableMessageEnvelope.PersistedInInbox.get -> bool
+Bifrost.Durable.Workflow.DurableMessageEnvelope.PersistedInInbox.init -> void
+Bifrost.Durable.Workflow.DurableRecordSession
+Bifrost.Durable.Workflow.DurableRecordSession.CountAllAsync<T>(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<int>!
+Bifrost.Durable.Workflow.DurableRecordSession.Delete<T>(string! id) -> void
+Bifrost.Durable.Workflow.DurableRecordSession.Delete<T>(System.Guid id) -> void
+Bifrost.Durable.Workflow.DurableRecordSession.DeleteEntity<T>(T! entity) -> void
+Bifrost.Durable.Workflow.DurableRecordSession.Dispose() -> void
+Bifrost.Durable.Workflow.DurableRecordSession.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Bifrost.Durable.Workflow.DurableRecordSession.DocumentStore.get -> Bifrost.Durable.Workflow.DurableRecordStore!
+Bifrost.Durable.Workflow.DurableRecordSession.EjectAllPendingChanges() -> void
+Bifrost.Durable.Workflow.DurableRecordSession.Insert<T>(params T![]! entities) -> void
+Bifrost.Durable.Workflow.DurableRecordSession.ListAllAsync<T>(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<T!>!>!
+Bifrost.Durable.Workflow.DurableRecordSession.LoadAsync<T>(string! id, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<T?>!
+Bifrost.Durable.Workflow.DurableRecordSession.LoadAsync<T>(System.Guid id, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<T?>!
+Bifrost.Durable.Workflow.DurableRecordSession.LoadManyAsync<T>(System.Collections.Generic.IEnumerable<string!>! ids, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<T!>!>!
+Bifrost.Durable.Workflow.DurableRecordSession.LoadManyAsync<T>(System.Collections.Generic.IEnumerable<System.Guid>! ids, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<T!>!>!
+Bifrost.Durable.Workflow.DurableRecordSession.SaveChangesAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.DurableRecordSession.Store<T>(params T![]! entities) -> void
+Bifrost.Durable.Workflow.DurableRecordStore
+Bifrost.Durable.Workflow.DurableRecordStore.DataSource.get -> Npgsql.NpgsqlDataSource!
+Bifrost.Durable.Workflow.DurableRecordStore.DurableRecordStore(Npgsql.NpgsqlDataSource! dataSource, string! schemaName) -> void
+Bifrost.Durable.Workflow.DurableRecordStore.LightweightSession(Npgsql.NpgsqlTransaction? transaction = null) -> Bifrost.Durable.Workflow.DurableRecordSession!
+Bifrost.Durable.Workflow.DurableRecordStore.Options.get -> Bifrost.Durable.Workflow.DurableRecordStoreOptions!
+Bifrost.Durable.Workflow.DurableRecordStore.QuerySession(Npgsql.NpgsqlTransaction? transaction = null) -> Bifrost.Durable.Workflow.DurableRecordSession!
+Bifrost.Durable.Workflow.DurableRecordStore.SchemaName.get -> string!
+Bifrost.Durable.Workflow.DurableRecordStoreOptions
+Bifrost.Durable.Workflow.DurableRecordStoreOptions.DatabaseSchemaName.get -> string!
+Bifrost.Durable.Workflow.DurableRecordStoreOptions.DatabaseSchemaName.init -> void
+Bifrost.Durable.Workflow.DurableRecordStoreOptions.DurableRecordStoreOptions(string! DatabaseSchemaName) -> void
+Bifrost.Durable.Workflow.IDurableInboxTransaction
+Bifrost.Durable.Workflow.IDurableInboxTransaction.ConfirmCommitted(Bifrost.Durable.Workflow.DurableMessageEnvelope! incoming) -> void
+Bifrost.Durable.Workflow.IDurableInboxTransaction.IsValidIncoming(Bifrost.Durable.Workflow.DurableMessageEnvelope! incoming) -> bool
+Bifrost.Durable.Workflow.IDurableInboxTransaction.KeepAfterHandling.get -> System.TimeSpan
+Bifrost.Durable.Workflow.IDurableInboxTransaction.MarkHandledAsync(Npgsql.NpgsqlConnection! connection, Npgsql.NpgsqlTransaction! transaction, Bifrost.Durable.Workflow.DurableMessageEnvelope! incoming, System.DateTimeOffset keepUntil, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.IDurableOutboxSession
+Bifrost.Durable.Workflow.IDurableOutboxSession.FlushOutgoingMessagesAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.IDurableOutboxSession.SendAsync<T>(T! message, System.DateTimeOffset? scheduledTime = null, System.Collections.Generic.IReadOnlyDictionary<string!, string?>? headers = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Bifrost.Durable.Workflow.IDurableTransactionOutbox
+Bifrost.Durable.Workflow.IDurableTransactionOutbox.EnlistAsync(Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.IDurableOutboxSession!>
+Bifrost.Durable.Workflow.IOutboxFlushHandle
+Bifrost.Durable.Workflow.IOutboxFlushHandle.FlushAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.ITerminalOutboxEmitter
+Bifrost.Durable.Workflow.ITerminalOutboxEmitter.ConfigureTransportAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.ITerminalOutboxEmitter.StageInContextAsync(Bifrost.Durable.Workflow.WorkflowTransactionContext! context, Bifrost.Services.IWorkflowTerminalMessage! message, System.Uri! expectedDestination, System.ReadOnlyMemory<byte> expectedBodyUtf8, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.ITerminalOutboxEmitter.StageInTransactionAsync(Npgsql.NpgsqlTransaction! transaction, Bifrost.Services.IWorkflowTerminalMessage! message, System.Uri! expectedDestination, System.ReadOnlyMemory<byte> expectedBodyUtf8, System.Func<System.Threading.Tasks.ValueTask>? observeEnvelopeStaged = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.IOutboxFlushHandle!>!
+Bifrost.Durable.Workflow.ITerminalOutboxEmitter.ValidateRoute(System.Type! messageType, string! schema) -> System.Uri!
+Bifrost.Durable.Workflow.PostgresDurableMessageTransport
+Bifrost.Durable.Workflow.PostgresDurableMessageTransport.ConfirmCommitted(Bifrost.Durable.Workflow.DurableMessageEnvelope! incoming) -> void
+Bifrost.Durable.Workflow.PostgresDurableMessageTransport.Dispose() -> void
+Bifrost.Durable.Workflow.PostgresDurableMessageTransport.DrainOnceAsync(int batchSize = 32, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<int>!
+Bifrost.Durable.Workflow.PostgresDurableMessageTransport.EnlistAsync(Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.IDurableOutboxSession!>
+Bifrost.Durable.Workflow.PostgresDurableMessageTransport.IsValidIncoming(Bifrost.Durable.Workflow.DurableMessageEnvelope! incoming) -> bool
+Bifrost.Durable.Workflow.PostgresDurableMessageTransport.KeepAfterHandling.get -> System.TimeSpan
+Bifrost.Durable.Workflow.PostgresDurableMessageTransport.MarkHandledAsync(Npgsql.NpgsqlConnection! connection, Npgsql.NpgsqlTransaction! transaction, Bifrost.Durable.Workflow.DurableMessageEnvelope! incoming, System.DateTimeOffset keepUntil, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.PostgresDurableMessageTransport.PostgresDurableMessageTransport(Npgsql.NpgsqlDataSource! dataSource, string! serviceSchema, Microsoft.Extensions.Logging.ILogger<Bifrost.Durable.Workflow.PostgresDurableMessageTransport!>! logger, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory? scopeFactory = null, System.Collections.Generic.IEnumerable<string!>? subscribedQueues = null, System.TimeSpan? keepAfterHandling = null, System.Func<System.IServiceProvider!, string!, string!, Bifrost.Durable.Workflow.DurableMessageEnvelope!, System.Threading.CancellationToken, System.Threading.Tasks.Task!>? customDispatcher = null) -> void
+Bifrost.Durable.Workflow.PostgresDurableMessageTransport.Pulse() -> void
+Bifrost.Durable.Workflow.PostgresDurableMessageTransport.StartAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.PostgresDurableMessageTransport.StopAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.StepExecutionOutcome.IsFinalFailure.get -> bool
+Bifrost.Durable.Workflow.StepExecutionOutcome.IsFinalFailure.init -> void
+Bifrost.Durable.Workflow.DurableRecordStoreOptions.DurableRecordStoreOptions() -> void

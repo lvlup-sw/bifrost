@@ -107,15 +107,17 @@ public sealed class RecoveryInventoryAssemblyTests
         await using var artifactRedirect = source.CreateCommand("""
             UPDATE fixture_documents.mt_doc_workflowsupervisorlaunch
             SET data = jsonb_set(data, '{Artifact,ObjectVersion}', '"other_object_version"')
+            WHERE id = '33333333-3333-4333-8333-333333333333'
             """);
-        await artifactRedirect.ExecuteNonQueryAsync();
+        await Assert.That(await artifactRedirect.ExecuteNonQueryAsync()).IsEqualTo(1);
         var wrongArtifact = await assembly.SealAsync(target);
         await Assert.That(wrongArtifact.Failures.Single().Code).IsEqualTo("snapshot-supervisor-artifact-unregistered");
         await using var restoreArtifact = source.CreateCommand("""
             UPDATE fixture_documents.mt_doc_workflowsupervisorlaunch
             SET data = jsonb_set(data, '{Artifact,ObjectVersion}', '"object_version_1"')
+            WHERE id = '33333333-3333-4333-8333-333333333333'
             """);
-        await restoreArtifact.ExecuteNonQueryAsync();
+        await Assert.That(await restoreArtifact.ExecuteNonQueryAsync()).IsEqualTo(1);
 
         await using var mismatch = independent.CreateCommand("UPDATE bifrost_recovery.artifact_registration SET reference = '\\x00'::bytea");
         await mismatch.ExecuteNonQueryAsync();

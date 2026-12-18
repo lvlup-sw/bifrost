@@ -14,6 +14,7 @@ using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
+using Npgsql;
 
 using Wolverine;
 
@@ -143,7 +144,197 @@ public static class DurableSignalTimeoutHandler
 public sealed partial class DurableCoordinator
 {
     /// <summary>Delivers an external signal to a workflow run under the generation lock, consuming an active signal cursor or buffering early arrivals in FIFO order.</summary>
-    public Task<DurableSignalDeliveryResult> DeliverSignalAsync(
+    internal async Task<(DurableSignalDeliveryResult Result, CallerTransactionCommit Commit)> DeliverSignalInCallerTransactionAsync(
+        NpgsqlTransaction transaction,
+        WorkflowRunIdentity run,
+        WorkflowSignal signal,
+        JsonElement payload,
+        string? actor = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(signal);
+        var (signalName, deliveryId, payloadSchema) = (signal.Name, signal.DeliveryKey, signal.PayloadSchema);
+        ArgumentException.ThrowIfNullOrWhiteSpace(signalName, nameof(signal));
+        ArgumentException.ThrowIfNullOrWhiteSpace(deliveryId, nameof(signal));
+        ArgumentException.ThrowIfNullOrWhiteSpace(payloadSchema, nameof(signal));
+        if (payload.ValueKind == JsonValueKind.Undefined)
+        {
+            throw new ArgumentException("Signal payload must be a defined JSON value.", nameof(payload));
+        }
+
+        transactions.ValidateCallerTransaction(transaction);
+        if (!transactions.RecoveryEnabled)
+        {
+            var kernelDelivered = await EmbeddedWorkflowKernelStore.TryDeliverKernelSignalInCallerTransactionAsync(
+                transactions,
+                activations,
+                routes,
+                transaction,
+                run,
+                signal,
+                payload,
+                actor,
+                cancellationToken);
+            if (kernelDelivered is { } stagedOnKernel)
+            {
+                return stagedOnKernel;
+            }
+        }
+
+        Guid deliveryDocId = WorkflowBufferedSignalDocument.Key(run, signalName, deliveryId);
+        return await transactions.ExecuteInCallerTransactionAsync<DurableSignalDeliveryResult>(
+            ExecutionTransaction.Resume,
+            deliveryDocId,
+            transaction,
+            async (context, ct) =>
+            {
+                var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct);
+                var existingDelivery = await context.Documents.LoadAsync<WorkflowBufferedSignalDocument>(deliveryDocId, ct);
+                if (existingDelivery is not null)
+                {
+                    var storedElement = ParseSingleJsonValue(Encoding.UTF8.GetBytes(existingDelivery.PayloadJson));
+                    if (!StringComparer.Ordinal.Equals(existingDelivery.PayloadSchema, payloadSchema)
+                        || !JsonElement.DeepEquals(storedElement, payload))
+                    {
+                        throw new InvalidOperationException("The signal delivery identity already exists with a different payload or schema.");
+                    }
+
+                    if (existingDelivery.ConsumedByCursorId is { } consumedCursorId)
+                    {
+                        var priorReceipt = await context.Documents.LoadAsync<WorkflowSignalCursorDocument>(consumedCursorId, ct);
+                        var priorIntent = priorReceipt?.SuccessorInvocation is { } invocation
+                            ? (await context.Documents.LoadAsync<WorkflowVisitDocument>(invocation, ct))?.Visit.Intent
+                            : null;
+                        return new(DurableSignalDeliveryStatus.Duplicate, priorReceipt, priorIntent);
+                    }
+
+                    return new(DurableSignalDeliveryStatus.Duplicate);
+                }
+
+                if (active != run.Generation)
+                {
+                    return new(DurableSignalDeliveryStatus.Ignored);
+                }
+
+                var document = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(run), ct);
+                if (document is null || document.Run != run || document.TerminalOutcome is not null || document.NextNode is null)
+                {
+                    return new(DurableSignalDeliveryStatus.Ignored);
+                }
+
+                var now = await DatabaseNowAsync(context, ct);
+                var execution = this.RestoreExecution(document, now);
+                var declared = ValidateDeclaredSignalContract(execution.Table, signalName, payloadSchema);
+                ValidateSignalPayload(execution, declared, document.State, signalName, payloadSchema, payload);
+                string rawPayloadJson = payload.GetRawText();
+
+                if (document.CursorId is { } activeCursorId
+                    && execution.Table.Nodes.TryGetValue(document.NextNode, out var currentNode)
+                    && currentNode.Kind == NodeKind.Signal
+                    && currentNode.Signal is { } activeSignal
+                    && StringComparer.Ordinal.Equals(activeSignal.SignalName, signalName)
+                    && StringComparer.Ordinal.Equals(activeSignal.PayloadSchema, payloadSchema))
+                {
+                    var ticket = await context.Documents.LoadAsync<WorkflowSignalCursorDocument>(activeCursorId, ct);
+                    bool notExpired = ticket is null || ticket.Deadline is not { } expires || now < expires;
+                    if (notExpired && (ticket is null || ticket.Outcome is null))
+                    {
+                        ticket ??= new WorkflowSignalCursorDocument(
+                            activeCursorId,
+                            run,
+                            currentNode.Key,
+                            activeSignal.SignalName,
+                            activeSignal.PayloadSchema,
+                            now,
+                            Deadline: null,
+                            WakeToken: null);
+
+                        context.Documents.Insert(new WorkflowBufferedSignalDocument(
+                            deliveryDocId,
+                            run,
+                            signalName,
+                            deliveryId,
+                            payloadSchema,
+                            rawPayloadJson,
+                            Sequence: 0,
+                            BufferedAt: now,
+                            Actor: actor,
+                            ConsumedByCursorId: activeCursorId,
+                            ConsumedAt: now));
+
+                        context.Record(run, "SignalConsumed", currentNode.Key, now, activeCursorId, detail: signalName);
+                        var signaledEdge = execution.Table.FindEdge(currentNode.Key, EdgeKind.Signaled)
+                            ?? throw new InvalidOperationException($"Signal node '{currentNode.Key}' has no compiled Signaled edge.");
+                        JsonElement nextState = execution.Bindings.Invoke(signaledEdge.Function!, [document.State, payload]).Clone();
+                        var cursor = ResolveCursor(execution, signaledEdge.Target, nextState, document.LoopIterations, stateAlreadyCloned: true);
+                        var entry = await this.EnterCursorAsync(
+                            context,
+                            execution,
+                            run,
+                            checked(document.Revision + 1),
+                            cursor,
+                            null,
+                            null,
+                            now,
+                            ct);
+                        ticket = ticket with
+                        {
+                            Outcome = DurableSignalOutcome.Signaled,
+                            DeliveryId = deliveryId,
+                            Actor = actor,
+                            ResolvedAt = now,
+                            SuccessorInvocation = entry.FirstIntent?.InvocationId,
+                        };
+                        context.Documents.Store(ticket);
+                        var advanced = document with
+                        {
+                            State = entry.Cursor.State,
+                            NextNode = entry.Cursor.Node,
+                            CursorId = entry.CursorId,
+                            FirstInvocation = document.FirstInvocation ?? entry.FirstIntent?.InvocationId,
+                            CurrentInvocation = entry.SingleIntent?.InvocationId,
+                            LoopIterations = entry.Cursor.Iterations,
+                            Revision = checked(document.Revision + 1),
+                            TerminalOutcome = entry.Cursor.Node is null ? EdgeKind.Success : null,
+                        };
+                        context.Documents.Store(advanced);
+                        await StoreTerminalChildAsync(context, advanced, now, ct);
+                        await context.ObserveWriteAsync("signal-delivery", ct);
+                        await this.StageTerminalAsync(context, execution, entry, advanced, ct);
+                        return new(DurableSignalDeliveryStatus.Consumed, ticket, entry.FirstIntent);
+                    }
+                }
+
+                Guid mailboxId = WorkflowSignalMailboxDocument.Key(run, signalName, payloadSchema);
+                var mailbox = await context.Documents.LoadAsync<WorkflowSignalMailboxDocument>(mailboxId, ct)
+                    ?? new WorkflowSignalMailboxDocument(mailboxId, run, signalName, NextSequence: 1, PendingIds: []);
+                long sequence = mailbox.NextSequence;
+                context.Documents.Insert(new WorkflowBufferedSignalDocument(
+                    deliveryDocId,
+                    run,
+                    signalName,
+                    deliveryId,
+                    payloadSchema,
+                    rawPayloadJson,
+                    sequence,
+                    now,
+                    actor));
+                context.Documents.Store(mailbox with
+                {
+                    NextSequence = checked(sequence + 1),
+                    PendingIds = mailbox.PendingIds.Add(deliveryDocId),
+                });
+                context.Record(run, "SignalBuffered", document.NextNode, now, deliveryDocId, detail: signalName);
+                await context.ObserveWriteAsync("signal-buffer", ct);
+                return new(DurableSignalDeliveryStatus.Buffered);
+            },
+            cancellationToken);
+    }
+
+    /// <summary>Delivers an external signal to a workflow run under the generation lock, consuming an active signal cursor or buffering early arrivals in FIFO order.</summary>
+    public async Task<DurableSignalDeliveryResult> DeliverSignalAsync(
         WorkflowRunIdentity run,
         WorkflowSignal signal,
         JsonElement payload,
@@ -161,8 +352,25 @@ public sealed partial class DurableCoordinator
             throw new ArgumentException("Signal payload must be a defined JSON value.", nameof(payload));
         }
 
+        if (!transactions.RecoveryEnabled)
+        {
+            var kernelDelivered = await EmbeddedWorkflowKernelStore.TryDeliverKernelSignalAsync(
+                transactions,
+                activations,
+                routes,
+                run,
+                signal,
+                payload,
+                actor,
+                cancellationToken);
+            if (kernelDelivered is not null)
+            {
+                return kernelDelivered;
+            }
+        }
+
         Guid deliveryDocId = WorkflowBufferedSignalDocument.Key(run, signalName, deliveryId);
-        return transactions.ExecuteScopedAsync<DurableSignalDeliveryResult>(
+        return await transactions.ExecuteScopedAsync<DurableSignalDeliveryResult>(
             ExecutionTransaction.Resume,
             deliveryDocId,
             null,
@@ -313,7 +521,7 @@ public sealed partial class DurableCoordinator
     }
 
     /// <summary>Expires an active signal wait cursor once its recorded PostgreSQL deadline is reached.</summary>
-    public Task<DurableSignalTimeoutResult> ExpireSignalAsync(
+    public async Task<DurableSignalTimeoutResult> ExpireSignalAsync(
         DurableSignalTimeout message,
         Envelope? incoming = null,
         CancellationToken cancellationToken = default)
@@ -326,7 +534,23 @@ public sealed partial class DurableCoordinator
         var run = message.Run;
         var cursorId = message.CursorId;
         var wakeToken = message.WakeToken;
-        return transactions.ExecuteScopedAsync<DurableSignalTimeoutResult>(
+        if (incoming is null && transactions.KernelPathEnabled)
+        {
+            var kernelExpired = await EmbeddedWorkflowKernelStore.TryExpireKernelSignalAsync(
+                transactions,
+                activations,
+                routes,
+                run,
+                cursorId,
+                wakeToken,
+                cancellationToken);
+            if (kernelExpired is not null)
+            {
+                return kernelExpired;
+            }
+        }
+
+        return await transactions.ExecuteScopedAsync<DurableSignalTimeoutResult>(
             ExecutionTransaction.Resume,
             cursorId,
             incoming,

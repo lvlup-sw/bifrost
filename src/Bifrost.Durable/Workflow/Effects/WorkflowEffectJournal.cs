@@ -237,12 +237,23 @@ public sealed partial class WorkflowEffectJournal(
         return cases;
     }
 
-    private async Task<(bool Owned, WorkflowVisitDocument? Visit)> OwnsAsync(
+    internal sealed record OwnedVisitAuthority(WorkflowEffectTransfer? EffectTransfer);
+
+    private async Task<(bool Owned, OwnedVisitAuthority? Visit)> OwnsAsync(
         WorkflowTransactionContext context, WorkflowEffectClaim claim, CancellationToken cancellationToken)
     {
         var address = claim.Address;
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
-        if (observed?.ActiveGeneration != address.Generation || observed.VisitGeneration != address.Generation ||
+        if (observed is null)
+        {
+            var (kernelOwned, kernelTransfer) = await EmbeddedWorkflowKernelStore.TryObserveOwnedKernelVisitInTxAsync(
+                context,
+                claim,
+                cancellationToken);
+            return kernelOwned && kernelTransfer is not null ? (true, new OwnedVisitAuthority(kernelTransfer)) : (false, null);
+        }
+
+        if (observed.ActiveGeneration != address.Generation || observed.VisitGeneration != address.Generation ||
             observed.WorkId != claim.WorkId || observed.CurrentOutcome is not null)
         {
             return (false, null);
@@ -261,7 +272,7 @@ public sealed partial class WorkflowEffectJournal(
                 AND work_id = $5 AND lease_id = $6 AND outcome_kind IS NULL
             """, address.Tenant, address.Scope, address.Generation, address.InvocationId, claim.WorkId, claim.LeaseId);
         bool activeLease = await lease.ExecuteScalarAsync(cancellationToken) is true;
-        return (activeLease, activeLease ? visit : null);
+        return (activeLease, activeLease ? new OwnedVisitAuthority(visit.EffectTransfer) : null);
     }
 
     private bool Accepts(WorkflowEffectCase effect, WorkflowEffectObservation observation) => observation switch

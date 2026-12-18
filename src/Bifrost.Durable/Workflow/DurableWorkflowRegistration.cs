@@ -206,9 +206,7 @@ public static class DurableWorkflowRegistration
 
         useStorage(options);
         bool useWorkflowKernel = configuredWorkflowOptions?.UseWorkflowKernel ?? true;
-        if (useWorkflowKernel
-            && roles.Any(role => role.Role == ServiceRole.Dispatcher)
-            && roles.Any(role => role.Role == ServiceRole.Coordinator))
+        if (roles.Any(role => role.Role == ServiceRole.Coordinator))
         {
             DurableSchemaPreflight.Register(options.Services, "workflow");
         }
@@ -271,7 +269,6 @@ public static class DurableWorkflowRegistration
         }
 
         if (useWorkflowKernel
-            && roles.Any(role => role.Role == ServiceRole.Dispatcher)
             && roles.Any(role => role.Role == ServiceRole.Coordinator))
         {
             options.Services.TryAddSingleton<EmbeddedWorkflowKernelService>();
@@ -459,6 +456,8 @@ public static class DurableWorkflowRegistration
             return store;
         });
         options.Services.TryAddSingleton(TimeProvider.System);
+        options.Services.TryAddSingleton<ITerminalOutboxEmitter, LegacyWolverineTerminalOutboxEmitter>();
+        options.Services.TryAddSingleton<IDurableInboxTransaction, LegacyWolverineDurableInboxTransaction>();
         options.Services.TryAddSingleton<DurableTerminalMessages>();
         options.Services.TryAddSingleton<PostgresAttemptStepMemoizer>(services => new PostgresAttemptStepMemoizer(DataSource(services)));
         options.Services.TryAddSingleton<IAttemptStepMemoizer>(services => services.GetRequiredService<PostgresAttemptStepMemoizer>());
@@ -505,6 +504,7 @@ public static class DurableWorkflowRegistration
 
         if (activation.Role == ServiceRole.Coordinator)
         {
+            DurableSchemaPreflight.Register(options.Services, "workflow");
             options.Services.AddSingleton(new TerminalCoordinatorRole(activation.GraphDigest, activation.RoleSchemaVersion));
             options.Services.AddHostedService<TerminalMessagePreflight>();
         }
@@ -555,6 +555,10 @@ public static class DurableWorkflowRegistration
 
         var documents = services.GetRequiredService<IDocumentStore>();
         await documents.Storage.ApplyAllConfiguredChangesToDatabaseAsync(AutoCreate.CreateOrUpdate);
+        await Supervisor.SqlSupervisorAndBatchStore.MigrateLegacyMartenDocumentsAsync(
+            DataSource(services),
+            documents.Options.DatabaseSchemaName,
+            cancellationToken);
         await WorkflowActivationStore.PreseedCatalogAsync(
             DataSource(services),
             documents,
