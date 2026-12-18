@@ -10,6 +10,7 @@ bash scripts/check-builder-api-stability.sh src/Bifrost/Bifrost.csproj \
   src/Bifrost.Ontology/Bifrost.Ontology.csproj \
   src/Bifrost.Durable/Bifrost.Durable.csproj \
   src/Bifrost.Durable.Redis/Bifrost.Durable.Redis.csproj \
+  src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj \
   src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj \
   src/Bifrost.Client/Bifrost.Client.csproj \
   src/Bifrost.Aspire/Bifrost.Aspire.csproj \

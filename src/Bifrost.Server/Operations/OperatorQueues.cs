@@ -39,7 +39,7 @@ public sealed partial class OperationsStore
 {
     private readonly ConcurrentDictionary<Guid, OperatorQueuePolicy> queues = new();
 
-    /// <summary>Registers a dedicated queue on this replica after allocator migration 48. Re-registration preserves edits.</summary>
+    /// <summary>Registers a dedicated queue on this replica after allocator migration 50. Re-registration preserves edits.</summary>
     public async Task RegisterQueueAsync(OperatorQueuePolicy queue, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(queue);

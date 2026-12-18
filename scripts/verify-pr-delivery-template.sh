@@ -38,7 +38,7 @@ fi
 TEMPLATE_PACKAGE="${templates[0]}"
 VERSION="$(basename "$TEMPLATE_PACKAGE" .nupkg)"
 VERSION="${VERSION#LevelUp.Bifrost.Templates.}"
-for id in LevelUp.Bifrost LevelUp.Bifrost.Durable LevelUp.Bifrost.Aspire LevelUp.Bifrost.WorkerRunner.Hosting \
+for id in LevelUp.Bifrost LevelUp.Bifrost.Durable LevelUp.Bifrost.Durable.Wolverine LevelUp.Bifrost.Aspire LevelUp.Bifrost.WorkerRunner.Hosting \
   LevelUp.Bifrost.WorkerRunner.Docker LevelUp.Bifrost.WorkerRunner.Testing; do
   if [[ ! -f "$FEED_DIR_ABS/$id.$VERSION.nupkg" ]]; then
     echo "ERROR: the feed lacks $id $VERSION, which the template references." >&2

@@ -5,7 +5,6 @@ using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
-using Wolverine;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -67,7 +66,7 @@ internal static class DurableTracing
 
     internal static readonly ActivitySource Source = new(BifrostDurableTelemetry.ActivitySourceName, "1.0.0");
 
-    internal static Activity? StartTransaction(ExecutionTransaction step, Guid invocationId, Envelope? incoming)
+    internal static Activity? StartTransaction(ExecutionTransaction step, Guid invocationId, DurableMessageEnvelope? incoming)
     {
         Activity? activity;
         try
@@ -91,19 +90,23 @@ internal static class DurableTracing
         return activity;
     }
 
-    internal static DeliveryOptions CreateOutboxOptions()
+    internal static IReadOnlyDictionary<string, string?>? CaptureOutboxHeaders()
     {
-        var options = new DeliveryOptions();
         if (Activity.Current is { IdFormat: ActivityIdFormat.W3C, Id: { Length: > 0 } traceParent } current)
         {
-            options.Headers[TraceParentHeader] = traceParent;
+            var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [TraceParentHeader] = traceParent,
+            };
             if (!string.IsNullOrWhiteSpace(current.TraceStateString))
             {
-                options.Headers[TraceStateHeader] = current.TraceStateString;
+                headers[TraceStateHeader] = current.TraceStateString;
             }
+
+            return headers;
         }
 
-        return options;
+        return null;
     }
 
     // Storage exceptions may quote payload bytes. Do not attach exception messages to this span.
@@ -166,7 +169,7 @@ internal static class DurableTracing
         }
     }
 
-    internal static async Task<ContinuationDecision> TraceWorkflowResumeAsync(OutcomeNotification notice, Envelope? incoming, Func<Task<ContinuationDecision>> work)
+    internal static async Task<ContinuationDecision> TraceWorkflowResumeAsync(OutcomeNotification notice, DurableMessageEnvelope? incoming, Func<Task<ContinuationDecision>> work)
     {
         Activity? activity = null;
         try
@@ -254,7 +257,7 @@ internal static class DurableTracing
         }
     }
 
-    private static bool TryExtractEnvelopeContext(Envelope? incoming, out ActivityContext parentContext)
+    private static bool TryExtractEnvelopeContext(DurableMessageEnvelope? incoming, out ActivityContext parentContext)
     {
         parentContext = default;
         if (incoming?.Headers is not { } headers)

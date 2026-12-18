@@ -1,5 +1,3 @@
-using Marten;
-
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -19,7 +17,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
     private readonly RecoveryRuntimeSession? recovery;
 
     /// <summary>Composes the trusted launch authority, runner ledger, and deployment-owned provider.</summary>
-    public TrustedWorkerRunner(NpgsqlDataSource workload, IDocumentStore documents, PostgresAllocator allocator,
+    public TrustedWorkerRunner(NpgsqlDataSource workload, DurableRecordStore documents, PostgresAllocator allocator,
         NpgsqlDataSource runnerDatabase, IWorkerIsolationDeployments deployments, IWorkerIsolationBackend backend,
         RecoveryRuntimeSession? recovery = null)
     {

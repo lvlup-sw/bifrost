@@ -6,14 +6,14 @@ public sealed partial class OperationsStore
 {
     private async Task<OperationsObservationV1> ProviderAsync(string tenant, string provider, CancellationToken token)
     {
-        await using var command = this.source.CreateCommand($"""
+        await using var command = this.source.CreateCommand("""
             WITH operations AS (
-                SELECT data->>'Step' AS endpoint,(data->>'Holding')::boolean AS held,
-                       (data->>'Ordinal')::int AS grants,
-                       CASE WHEN data->>'Phase' IN ('0','Waiting') THEN data->>'Reason' END AS delay,
-                       (data->>'RetryAt')::timestamptz AS retry
-                FROM {this.schema}.mt_doc_workflowoperation
-                WHERE data->>'Tenant'=$1 AND data->>'Resource'=$2
+                SELECT payload->>'Step' AS endpoint,holding AS held,
+                       (payload->>'Ordinal')::int AS grants,
+                       CASE WHEN payload->>'Phase' IN ('0','Waiting') THEN reason END AS delay,
+                       retry_at AS retry
+                FROM bifrost_allocation.inline_operation
+                WHERE service_schema=$3 AND tenant=$1 AND resource_key=$2
             ), summary AS (
                 SELECT endpoint,count(*) FILTER(WHERE held)::int AS active,sum(grants)::int AS charged,
                     count(*) FILTER(WHERE delay='operation-capacity')::int AS concurrency,
@@ -26,6 +26,7 @@ public sealed partial class OperationsStore
             """);
         command.Parameters.AddWithValue(tenant);
         command.Parameters.AddWithValue(provider);
+        command.Parameters.AddWithValue(this.service);
         var targets = new List<TargetObservationV1>();
         int active = 0, concurrency = 0, rate = 0;
         DateTime? refill = null;

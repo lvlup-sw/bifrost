@@ -1,8 +1,6 @@
 using System.Data;
 
 using Bifrost.Contracts;
-using Marten;
-using Marten.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
@@ -25,14 +23,14 @@ public static class DurableWorkHistoryRegistration
     }
 }
 
-internal sealed class DurableDependencyHistory(NpgsqlDataSource database, IDocumentStore documents, PostgresAllocator allocator,
+internal sealed class DurableDependencyHistory(NpgsqlDataSource database, DurableRecordStore documents, PostgresAllocator allocator,
     WorkflowActivationCatalog activations, IJobStartPolicy? starts, IRemoteWorkflowVisitAccess? workflows,
     IRemoteWorkflowActionAuditAccess? audits) : IRemoteJobDependencyHistory, IRemoteJobWorkHistory
 {
     internal static void Register(IServiceCollection services)
     {
         services.TryAddScoped(sp => new DurableDependencyHistory(DurableWorkflowRegistration.DataSource(sp),
-            sp.GetRequiredService<IDocumentStore>(), sp.GetRequiredService<PostgresAllocator>(), sp.GetRequiredService<WorkflowActivationCatalog>(),
+            sp.GetRequiredService<DurableRecordStore>(), sp.GetRequiredService<PostgresAllocator>(), sp.GetRequiredService<WorkflowActivationCatalog>(),
             sp.GetService<IJobStartPolicy>(), sp.GetService<IRemoteWorkflowVisitAccess>(), sp.GetService<IRemoteWorkflowActionAuditAccess>()));
         services.TryAddScoped<IRemoteJobDependencyHistory>(sp => sp.GetRequiredService<DurableDependencyHistory>());
         services.TryAddScoped<IRemoteJobWorkHistory>(sp => sp.GetRequiredService<DurableDependencyHistory>());
@@ -44,14 +42,15 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, IDocum
         if (!JobOutcomeHistoryPaging.IsValid(after, limit)) throw new ArgumentOutOfRangeException(nameof(limit));
         await using var conn = await database.OpenConnectionAsync(cancellationToken);
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-        await using var session = documents.LightweightSession(SessionOptions.ForTransaction(tx, shouldAutoCommit: false));
+        await using var session = documents.LightweightSession(tx);
         var resolved = await ResolveAsync(principal, job, workId, session, tx, cancellationToken);
         if (resolved is null) return null;
         var wire = resolved.Value.Receipt;
-        var current = await session.Query<WorkflowSupervisorLaunch>().Where(l => l.WorkId == workId)
-            .OrderByDescending(l => l.Number).FirstOrDefaultAsync(cancellationToken);
-        var rows = await session.Query<WorkflowDependencyTransition>().Where(e => e.WorkId == workId && e.Revision > after)
-            .OrderBy(e => e.Revision).Take(limit + 1).ToListAsync(cancellationToken);
+        string serviceSchema = documents.Options.DatabaseSchemaName;
+        var current = await SqlSupervisorAndBatchStore.FindLatestLaunchByWorkAsync(
+            conn, tx, serviceSchema, workId, cancellationToken);
+        var rows = await SqlSupervisorAndBatchStore.ListDependencyTransitionsAsync(
+            conn, tx, serviceSchema, workId, after, limit + 1, cancellationToken);
         var entries = rows.Take(limit).Select(e => new JobDependencyTransitionV1(e.Revision, e.Launch, e.RecordedAt, e.Phase switch
         {
             SupervisorLaunchPhase.Reserved => JobWorkerLaunchStateV1.Reserved,
@@ -64,7 +63,7 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, IDocum
     }
 
     private async ValueTask<(ReceiptV1 Receipt, DispatchIntent Intent)?> ResolveAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId,
-        IDocumentSession session, NpgsqlTransaction tx, CancellationToken cancellationToken)
+        DurableRecordSession session, NpgsqlTransaction tx, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(principal?.TenantId) || string.IsNullOrWhiteSpace(principal.ActorId) ||
             job.Service != activations.Current.Manifest.Service || workId == Guid.Empty) return null;
@@ -96,7 +95,7 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, IDocum
         if (!JobOutcomeHistoryPaging.IsValid(after, limit)) throw new ArgumentOutOfRangeException(nameof(limit));
         await using var conn = await database.OpenConnectionAsync(cancellationToken);
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-        await using var session = documents.LightweightSession(SessionOptions.ForTransaction(tx, shouldAutoCommit: false));
+        await using var session = documents.LightweightSession(tx);
         var resolved = await ResolveAsync(principal, job, workId, session, tx, cancellationToken);
         if (resolved is null) return null;
 

@@ -281,11 +281,11 @@ public sealed partial class WorkflowCoordinatorTests
 
         string docSchema = fixture.Documents.Options.DatabaseSchemaName;
         long distinctTransactions = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
-            $"""
+            """
             SELECT count(DISTINCT txid) FROM (
                 SELECT xmin::text AS txid FROM bifrost_allocation.outcome WHERE tenant = $1 AND work_id = $2
                 UNION ALL
-                SELECT xmin::text AS txid FROM {docSchema}.mt_doc_workflowrundocument WHERE id = $3
+                SELECT xmin::text AS txid FROM bifrost_allocation.coordinator_record WHERE service_schema = $5 AND record_kind = 'run' AND run_id = $3
                 UNION ALL
                 SELECT xmin::text AS txid FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $4
             ) AS fused_writes
@@ -293,7 +293,8 @@ public sealed partial class WorkflowCoordinatorTests
             run.Tenant,
             claim1.WorkId,
             WorkflowRunDocument.Key(run),
-            advancedRun.CurrentInvocation!.Value))!;
+            advancedRun.CurrentInvocation!.Value,
+            docSchema))!;
 
         await Assert.That(distinctTransactions).IsEqualTo(1L);
     }

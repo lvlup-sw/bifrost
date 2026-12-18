@@ -30,8 +30,8 @@ Before you push, follow the "PR shape" section of the same skill: one feature in
 
 - **Microsoft.Extensions.AI** - AI abstractions for LLM integration
 - **Microsoft.CodeAnalysis** - Roslyn APIs for source generation
-- **Wolverine** - Transactional outbox and messaging for `Bifrost.Durable` (external runtime dependency; no sagas)
-- **Marten** - Document storage for durable runs and visits on PostgreSQL (external runtime dependency)
+- **Npgsql** - PostgreSQL driver for `Bifrost.Durable`, `Bifrost.Server`, and `Bifrost.Schema` (zero Marten or Wolverine dependencies in `Bifrost.Durable`)
+- **Wolverine** - Opt-in external PostgreSQL transactional outbox and durable inbox adapter in `Bifrost.Durable.Wolverine`, and ordered delivery to RabbitMQ in `Bifrost.Durable.RabbitMQ` (no sagas)
 
 ## Code Organization
 
@@ -40,7 +40,8 @@ bifrost.slnx, Directory.Build.props, Directory.Build.targets, Directory.Packages
 src/
 ├── Bifrost/                   # Core catalogs and routes, service compiler, local workflow runner, host preflight, Contracts (wire projection)
 ├── Bifrost.Generators/        # Roslyn source generator (service catalog compiler, role manifests, continuation bindings, .service.json import)
-├── Bifrost.Durable/           # Durable coordinator, allocator and supervisor on PostgreSQL + Marten + Wolverine outbox
+├── Bifrost.Durable/           # Pure-SQL durable coordinator, embedded workflow kernel, allocator, supervisor and PostgreSQL transport
+├── Bifrost.Durable.Wolverine/ # Opt-in Wolverine PostgreSQL transactional outbox (End.Emit) and durable inbox adapter
 ├── Bifrost.Platform.Contracts/         # TypeSpec sources, Generated/*.g.cs, schemas/, fixture corpus — the shared IR spine
 ├── Bifrost.Contracts.Codegen/ # TypeSpec -> C# / JSON Schema / docs emitter
 ├── Bifrost.Ontology/          # Descriptor model, graph builder, object sets, action calculus

@@ -4,7 +4,6 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 
 using Bifrost.Durable.Workflow;
@@ -68,7 +67,7 @@ internal static partial class AssuranceVerification
         Require(conflict.StatusCode == HttpStatusCode.Conflict, "A changed replay overwrote the immutable intake event.");
 
         var verified = receipt!;
-        await using var session = host.Services.GetRequiredService<IDocumentStore>().QuerySession();
+        await using var session = host.Services.GetRequiredService<DurableRecordStore>().QuerySession();
         var run = AssuranceDefinition.Run(verified.Snapshot, compiled.Digest);
         var saved = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
         Require(saved?.IngressActor == actor && saved.FirstInvocation == verified.InvocationId,

@@ -12,36 +12,41 @@ public sealed partial class OperationsStore
     {
         if ((query.RunId == null) == (query.Scope == null) || (query.RunId != null && !Guid.TryParseExact(query.RunId, "D", out _)) ||
             (query.Scope != null && !ValidText(query.Scope, 512))) throw new ArgumentException("Supply one run or scope.", nameof(query));
-        await using var command = this.source.CreateCommand($$"""
+        await using var command = this.source.CreateCommand("""
             WITH RECURSIVE selected AS (
-                SELECT id,data->'Run' AS run FROM {{this.schema}}.mt_doc_workflowrundocument
-                WHERE data#>>'{Run,Tenant}'=$1 AND
-                    (id=nullif($2,'')::uuid OR data#>>'{Run,Scope}'=nullif($3,''))
-                ORDER BY (data#>>'{Run,Generation}')::bigint DESC,id LIMIT 1),
+                SELECT run_id AS id,payload->'Run' AS run FROM bifrost_allocation.coordinator_record
+                WHERE service_schema=$4 AND record_kind='run' AND tenant=$1 AND
+                    (run_id=nullif($2,'')::uuid OR scope=nullif($3,''))
+                ORDER BY (payload#>>'{Run,Generation}')::bigint DESC,run_id LIMIT 1),
             tree AS (
                 SELECT id,run,''::text AS path,ARRAY[id] AS seen FROM selected
                 UNION ALL
-                SELECT r.id,c.data->'Child',r.path || (c.data->>'ParentNode') || ' · ' || c.id::text || ' › ',r.seen || c.id
-                FROM tree r JOIN {{this.schema}}.mt_doc_workflowchildcalldocument c ON c.data->'Parent'=r.run
-                WHERE c.data#>>'{Child,Tenant}'=$1 AND NOT c.id=ANY(r.seen)
+                SELECT r.id,c.payload->'Child',r.path || (c.payload->>'ParentNode') || ' · ' || c.record_id::uuid::text || ' › ',
+                    r.seen || c.record_id::uuid
+                FROM tree r JOIN bifrost_allocation.coordinator_record c
+                    ON c.service_schema=$4 AND c.record_kind='child_call' AND c.payload->'Parent'=r.run
+                WHERE c.payload#>>'{Child,Tenant}'=$1 AND NOT c.record_id::uuid=ANY(r.seen)
             )
-            SELECT r.id,s.run->>'Scope',s.run->>'GraphDigest',v.id,v.data#>>'{Visit,Intent,Node}',
-                   coalesce(v.data#>>'{Visit,Intent,Executable,Handler}',v.data#>>'{Visit,Intent,Job,Name}'),
-                   nullif(rtrim(r.path || coalesce((f.data->>'Fork') || ' · ' || f.id::text || ' → ' || (f.data->>'Join')
-                       || ' › ' || (f.data->'Arms'->((v.data#>>'{ForkArm,Index}')::int)->>'Label'),
-                       (v.data#>>'{ForkArm,Fork}')||'/'||(v.data#>>'{ForkArm,Index}'),''),' ›'),''),
-                   l.id,coalesce((l.data->>'Number')::integer,0),l.data->>'Failure' IS NOT NULL,
-                   v.data#>>'{Visit,Intent,Executable,HandlerDigest}'
-            FROM tree r JOIN selected s ON s.id=r.id LEFT JOIN {{this.schema}}.mt_doc_workflowvisitdocument v ON v.data#>'{Visit,Intent,Run}'=r.run
-            LEFT JOIN {{this.schema}}.mt_doc_workflowforkdocument f ON f.id=(v.data#>>'{ForkArm,Fork}')::uuid AND f.data->'Run'=r.run
-            LEFT JOIN {{this.schema}}.mt_doc_workflowsupervisorlaunch l ON l.data->>'WorkId'=v.data#>>'{Visit,WorkId}'
-                AND l.data#>>'{Request,Address,Tenant}'=$1
-            WHERE v.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM tree WHERE path <> '')
-            ORDER BY 7,v.id,9 LIMIT 201
+            SELECT r.id,s.run->>'Scope',s.run->>'GraphDigest',v.invocation_id,v.payload#>>'{Visit,Intent,Node}',
+                   coalesce(v.payload#>>'{Visit,Intent,Executable,Handler}',v.payload#>>'{Visit,Intent,Job,Name}'),
+                   nullif(rtrim(r.path || coalesce((f.payload->>'Fork') || ' · ' || f.record_id::uuid::text || ' → ' || (f.payload->>'Join')
+                       || ' › ' || (f.payload->'Arms'->((v.payload#>>'{ForkArm,Index}')::int)->>'Label'),
+                       (v.payload#>>'{ForkArm,Fork}')||'/'||(v.payload#>>'{ForkArm,Index}'),''),' ›'),''),
+                   l.launch_id,coalesce(l.launch_number,0),l.payload->>'Failure' IS NOT NULL,
+                   v.payload#>>'{Visit,Intent,Executable,HandlerDigest}'
+            FROM tree r JOIN selected s ON s.id=r.id
+            LEFT JOIN bifrost_allocation.visit_record v ON v.service_schema=$4 AND v.tenant=$1
+                AND v.payload#>'{Visit,Intent,Run}'=r.run
+            LEFT JOIN bifrost_allocation.coordinator_record f ON f.service_schema=$4 AND f.record_kind='fork'
+                AND f.record_id=replace(v.payload#>>'{ForkArm,Fork}','-','') AND f.payload->'Run'=r.run
+            LEFT JOIN bifrost_allocation.supervisor_launch l ON l.service_schema=$4 AND l.work_id=v.work_id AND l.tenant=$1
+            WHERE v.invocation_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM tree WHERE path <> '')
+            ORDER BY 7,v.invocation_id,9 LIMIT 201
             """);
         command.Parameters.AddWithValue(tenant);
         command.Parameters.AddWithValue(query.RunId ?? "");
         command.Parameters.AddWithValue(query.Scope ?? "");
+        command.Parameters.AddWithValue(this.service);
         await using var rows = await command.ExecuteReaderAsync(token);
         if (!await rows.ReadAsync(token)) return null;
         var current = this.CurrentDeployment?.Invoke(tenant);

@@ -9,6 +9,14 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Pure-SQL workflow kernel and Wolverine extraction (#575, #593)
+
+- **Full Workflow IR on the PostgreSQL kernel.** `EmbeddedWorkflowKernelService` and `ServerWorkflowRuntime` now lower every Workflow IR construct directly to `LevelUp.Bifrost.Schema` (`workflow` migrations `0004`–`0007` and `allocator` migrations `0045`–`0046`): zero-delay and timed retries (`RetryPolicy`), `Sleep`, cross-pool handoffs, zero-dispatch control graphs, non-terminal `Failure`/`Cancelled`/`Superseded` routes, `Signal` (including early buffering), `Approval` (grants and timeouts), `Subworkflow` (`Call` and `#577` first-child sets), `Fork`/`Join`, reverse `Compensation` unwinds, `End.Emit`, history capture, and effect-free or cancelled `WorkRerun`.
+- **Direct caller-owned `NpgsqlTransaction` execution.** `StageStartAsync` and transactional signal delivery now execute on the caller's read-committed `NpgsqlTransaction` under PostgreSQL `SAVEPOINT`s without falling back to a separate document runner.
+- **Breaking: Marten is removed from `LevelUp.Bifrost.Durable`.** `MartenDefinition`, `MartenBatchDocumentWriter`, and `DurableWorkflowDocuments` are removed. Supervisor launches, named dependency quotas, batches, evidence, receipts, deliveries, history, and standalone or `UseWorkflowKernel = false` visit records now live in `LevelUp.Bifrost.Schema` PostgreSQL tables (`DurableRecordStore`).
+- **Breaking: Wolverine is extracted to `LevelUp.Bifrost.Durable.Wolverine`.** `LevelUp.Bifrost.Durable` now depends only on `Npgsql` and `LevelUp.Bifrost.Schema`, using `PostgresDurableMessageTransport` for internal durable work queues and inbox deduplication. Pure-SQL hosts configure `services.AddBifrostDurableWorkflow(...)` or `AddBifrost(...).UsePostgres(connectionString, schemas)` without `UseWolverine`. Hosts that publish external `IWorkflowTerminalMessage` envelopes through Wolverine's PostgreSQL outbox or configure `WolverineRole` / `UseBifrostDurableWorkflow` on `WolverineOptions` add `LevelUp.Bifrost.Durable.Wolverine`.
+- **Qualification (`docs/architecture/benchmarks/2026-12-16-v42-pure-sql-kernel-benchmark.md`).** On PostgreSQL 16, pure-SQL embedded kernel execution reaches `3,988.5 runs/s` (`5.039x` over `UseWorkflowKernel = false`, `0.1805` top-level statements/run, `4,525.8` WAL B/run), and `Bifrost.Server` HTTP/2 loopback reaches `3,902.8 runs/s` median (`4,248.5` WAL B/run).
+
 ### P2 recovery and diagnostics
 
 - Standalone jobs can commit logical duration receipts with their outcomes through `PostgresAllocator.CompleteAndCommitWithDurationAsync`.

@@ -66,9 +66,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// </returns>
     /// <remarks>
     /// <para>
-    /// Bounded queues reserve a slot through the shared atomic capacity gate
-    /// <i>before</i> any sub-queue is touched: a failed reservation returns <see langword="false"/>
-    /// without mutating any stripe and never leaks capacity (the reservation is exactly undone).
+    /// Bounded queues reserve one slot before trying a stripe lock. Large queues can reuse a
+    /// locally returned slot. If the shared counter has no room, the queue collects all returns
+    /// before deciding whether to reject the entry.
     /// </para>
     /// <para>
     /// <b>Thread Safety:</b> This method is thread-safe and may be called concurrently from
@@ -93,12 +93,8 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// </returns>
     /// <remarks>
     /// <para>
-    /// Bounded-capacity gate: a single
-    /// <see cref="System.Threading.Interlocked"/>-based reservation is taken <i>before</i> the
-    /// resample loop: a successful reservation guarantees a slot and the loop proceeds unchanged; a
-    /// failed reservation is exactly undone (so nothing leaks) and "full" is reported without
-    /// touching any sub-queue. The gate is the only mutation entry point both public enqueue methods
-    /// funnel through.
+    /// A bounded enqueue reserves one slot before the resample loop. A failed push returns
+    /// that reservation to the shared counter, including when it came from a return cache.
     /// </para>
     /// <para>
     /// The unbounded path executes no atomic: the reservation is guarded by
@@ -121,39 +117,125 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// The <c>catch</c> block covers a reservation that was taken when the element never landed in a
     /// sub-queue, for example a comparer or heap-path throw inside <c>TryLockedPush</c>. It releases
     /// the reservation, so a transient failure cannot permanently shrink the usable capacity of a
-    /// bounded queue by leaking <c>_boundedCount</c>.
+    /// bounded queue.
     /// </para>
     /// </remarks>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private bool EnqueueCore(TElement element, TPriority priority)
     {
         ThreadHandle handle = ThreadHandle.Current;
+        if (_boundedCapacity <= 0 && _emptyStripe is null && _stickiness == 1 && !_localityBias)
+        {
+            if (_queues[handle.NextIndex(_subQueueMask)].TryLockedPush(element, priority))
+            {
+                return true;
+            }
+        }
+
+        return EnqueueCoreSlow(handle, element, priority);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private bool EnqueueCoreSlow(ThreadHandle handle, TElement element, TPriority priority)
+    {
         SubQueue<TElement, TPriority>[] queues = _queues;
-        bool reserved = false;
+        int mask = _subQueueMask;
+        int stickiness = _stickiness;
+        SubQueue<TElement, TPriority>? emptyStripe = _emptyStripe;
 
         if (_boundedCapacity > 0)
         {
-            int count;
-            do
-            {
-                count = Volatile.Read(ref _boundedCount);
-                if (count >= _boundedCapacity) return false;
-            }
-            while (Interlocked.CompareExchange(ref _boundedCount, count + 1, count) != count);
+            return EnqueueBounded(handle, queues, mask, stickiness, emptyStripe, element, priority);
+        }
 
-            reserved = true;
+        if (emptyStripe is null)
+        {
+            if (stickiness == 1)
+            {
+                if (_localityBias)
+                {
+                    int localIdx = handle.NextLocalityEnqueueIndex(mask, _localityMask, _localityCpuShift);
+                    if (queues[localIdx].TryLockedPush(element, priority))
+                    {
+                        return true;
+                    }
+                }
+
+                int misses = 1;
+                while (true)
+                {
+                    if (queues[handle.NextIndex(mask)].TryLockedPush(element, priority))
+                    {
+                        return true;
+                    }
+
+                    if ((++misses & 3) == 0)
+                    {
+                        Thread.SpinWait(1);
+                    }
+                }
+            }
+
+            int stickyMisses = 0;
+            while (true)
+            {
+                if (queues[handle.NextStickyIndex(mask, stickiness)].TryLockedPush(element, priority))
+                {
+                    return true;
+                }
+
+                handle.ResetStickyEnqueue();
+                if ((++stickyMisses & 3) == 0)
+                {
+                    Thread.SpinWait(1);
+                }
+            }
+        }
+
+        while (true)
+        {
+            int index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
+            var stripe = Volatile.Read(ref queues[index]);
+            if (stripe == emptyStripe)
+            {
+                stripe = MaterializeDeferredStripe(queues, index, emptyStripe);
+            }
+
+            if (stripe.TryLockedPush(element, priority))
+            {
+                return true;
+            }
+
+            if (stickiness > 1)
+            {
+                handle.ResetStickyEnqueue();
+            }
+        }
+    }
+
+    private bool EnqueueBounded(
+        ThreadHandle handle,
+        SubQueue<TElement, TPriority>[] queues,
+        int mask,
+        int stickiness,
+        SubQueue<TElement, TPriority>? emptyStripe,
+        TElement element,
+        TPriority priority)
+    {
+        int index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
+        if ((_returns is null || !_returns.TryTake(1)) && ReserveBulkBoundedSlots(1, requireAll: true) == 0)
+        {
+            return false;
         }
 
         try
         {
             while (true)
             {
-                int index = handle.NextStickyIndex(_subQueueMask, _stickiness);
-                var stripe = Volatile.Read(ref queues[index]);
-                if (stripe == _emptyStripe)
+                SubQueue<TElement, TPriority> stripe = emptyStripe is null ? queues[index] : Volatile.Read(ref queues[index]);
+                if (stripe == emptyStripe)
                 {
-                    var candidate = new SubQueue<TElement, TPriority>(_comparer, index, _occupancy, _bufferCapacity);
-                    var previous = Interlocked.CompareExchange(ref queues[index], candidate, stripe);
-                    stripe = previous == stripe ? candidate : previous;
+                    stripe = MaterializeDeferredStripe(queues, index, emptyStripe!);
                 }
 
                 if (stripe.TryLockedPush(element, priority))
@@ -161,17 +243,35 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     return true;
                 }
 
-                handle.ResetStickyEnqueue();
+                if (stickiness > 1)
+                {
+                    handle.ResetStickyEnqueue();
+                }
+
+                index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
             }
         }
         catch
         {
-            if (reserved)
-            {
-                Interlocked.Decrement(ref _boundedCount);
-            }
-
+            Interlocked.Decrement(ref _boundedCounter![SubQueue<TElement, TPriority>.BoundedCounterSlot]);
             throw;
         }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private SubQueue<TElement, TPriority> MaterializeDeferredStripe(
+        SubQueue<TElement, TPriority>[] queues,
+        int index,
+        SubQueue<TElement, TPriority> emptyStripe)
+    {
+        var candidate = new SubQueue<TElement, TPriority>(
+            _comparer,
+            index,
+            _occupancy,
+            _bufferCapacity,
+            _boundedCounter,
+            occupancyStrideShift: OccupancyStrideShift);
+        var previous = Interlocked.CompareExchange(ref queues[index], candidate, emptyStripe);
+        return previous == emptyStripe ? candidate : previous;
     }
 }

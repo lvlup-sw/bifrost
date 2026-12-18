@@ -57,7 +57,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             allocLimits.Pool <= roundMin ||
             allocLimits.PerTenant <= roundMin ||
             this.WorkerPool.HasOverflowPendingWork ||
-            Volatile.Read(ref this.pendingQueuedStarts) > 0)
+            this.HasPotentialQueuedWaiters)
         {
             return false;
         }
@@ -252,7 +252,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         string previousResultReference,
         Transition continuation,
         bool fromDispatcherWorker,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int settledAttempt = 0)
     {
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var item = new PendingFusedTerminalStep(
@@ -263,7 +264,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             previousResultReference,
             continuation,
             fromDispatcherWorker,
-            tcs);
+            tcs,
+            settledAttempt);
         bool spawnWorker = false;
         TaskCompletionSource<bool>? wake = null;
         lock (this.workflowPoolSlotGate)
@@ -291,6 +293,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     }
 
     // An expiring admission owns its transaction. Its rollback must never undo unrelated starts or finishes.
+    // It is flushed alone, so the advance transaction never holds a settled attempt and an admission deadline together.
     private async Task DrainWorkflowPoolSlotCommitsAsync()
     {
         var terminalBatch = new List<PendingFusedTerminalStep>(MaxGroupCommitBatchSize);
@@ -711,11 +714,92 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
 
         await reader.CloseAsync();
+        await ApplySettledKernelAttemptsAsync(connection, tx, terminalBatch, stagedApplied);
         await tx.CommitAsync();
         for (int i = 0; i < stagedApplied.Count; i++)
         {
             applied[stagedApplied[i]] = true;
         }
+    }
+
+    private const string RecordBatchSettledKernelAttemptsSql = """
+        WITH input AS (
+            SELECT tenant, wf_name, wf_ver, scope, expected_gen, settled_rev, work_id, attempt_val
+            FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::bigint[], $6::int[], $7::uuid[], $8::int[])
+                AS u(tenant, wf_name, wf_ver, scope, expected_gen, settled_rev, work_id, attempt_val)
+        )
+        UPDATE bifrost_server.workflow_run AS wr
+        SET active_work_id = COALESCE(wr.active_work_id, inp.work_id),
+            attempt = inp.attempt_val
+        FROM input AS inp
+        WHERE wr.tenant = inp.tenant
+          AND wr.workflow_name = inp.wf_name
+          AND wr.workflow_version = inp.wf_ver
+          AND wr.scope = inp.scope
+          AND wr.generation = inp.expected_gen
+          AND wr.revision = inp.settled_rev
+          AND (wr.active_work_id IS NULL OR wr.active_work_id = inp.work_id)
+          AND wr.status NOT IN ('Running', 'Waiting', 'Paused')
+        """;
+
+    private static async Task ApplySettledKernelAttemptsAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        List<PendingFusedTerminalStep> terminalBatch,
+        List<int> appliedOrds)
+    {
+        int count = 0;
+        for (int i = 0; i < appliedOrds.Count; i++)
+        {
+            if (terminalBatch[appliedOrds[i]].SettledAttempt > 0)
+            {
+                count++;
+            }
+        }
+
+        if (count == 0)
+        {
+            return;
+        }
+
+        var tenants = new string[count];
+        var wfNames = new string[count];
+        var wfVers = new int[count];
+        var scopes = new string[count];
+        var expectedGens = new long[count];
+        var settledRevs = new int[count];
+        var workIds = new Guid[count];
+        var attempts = new int[count];
+        int k = 0;
+        for (int i = 0; i < appliedOrds.Count; i++)
+        {
+            var entry = terminalBatch[appliedOrds[i]];
+            if (entry.SettledAttempt <= 0)
+            {
+                continue;
+            }
+
+            tenants[k] = entry.CurrentGrant.Tenant;
+            wfNames[k] = entry.Run.WorkflowName;
+            wfVers[k] = entry.Run.WorkflowVersion;
+            scopes[k] = entry.Run.Scope;
+            expectedGens[k] = entry.Run.Generation;
+            settledRevs[k] = checked(entry.Continuation.ExpectedRunRevision + 1);
+            workIds[k] = entry.CurrentGrant.WorkId;
+            attempts[k] = entry.SettledAttempt;
+            k++;
+        }
+
+        await using var cmd = new NpgsqlCommand(RecordBatchSettledKernelAttemptsSql, connection, transaction);
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNames });
+        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = wfVers });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
+        cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = expectedGens });
+        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = settledRevs });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = workIds });
+        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = attempts });
+        await cmd.ExecuteNonQueryAsync(CancellationToken.None);
     }
 
     /// <summary>Commits one slot-lane flush: the finishes of the batch, then its starts (#533 DR-5, DR-10).</summary>
@@ -885,7 +969,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             }
             else
             {
-                stagedJsons[i] = string.Empty;
+                stagedJsons[i] = entry.Continuation.StagedJson;
             }
 
             canDirect[i] = false;
@@ -1077,6 +1161,11 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         {
                             this.PulseAttachWaiters(entry.Tenant, entry.Run.WorkflowName, entry.Run.WorkflowVersion, entry.Run.Scope);
                         }
+                        else if (entry.Continuation.WakeAtUtc is { } wakeAt)
+                        {
+                            this.RecordTimedWaitParked();
+                            this.OnTimedWaitScheduled(this.DefaultPool, wakeAt);
+                        }
 
                         CompleteStartedWaiter(entry, runIds[i], committedAt);
                     }
@@ -1142,9 +1231,23 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
                 if (kernelCount > 0 || startCount > 0)
                 {
+                    bool needsSettledAttemptTx = false;
+                    for (int j = 0; j < termCount; j++)
+                    {
+                        if (terminalBatch[j].CurrentGrant.KernelLease && terminalBatch[j].SettledAttempt > 0)
+                        {
+                            needsSettledAttemptTx = true;
+                            break;
+                        }
+                    }
+
                     var deadline = startCount == 1 ? startBatch[0].Continuation.AdmissionDeadline : null;
-                    await using var admission = deadline.HasValue ? await connection.BeginTransactionAsync() : null;
-                    await using var cmd = new NpgsqlCommand(AdvanceLeasesCallSql, connection, admission);
+                    await using NpgsqlTransaction? advanceTx = needsSettledAttemptTx || deadline.HasValue
+                        ? await connection.BeginTransactionAsync(CancellationToken.None)
+                        : null;
+                    await using var cmd = advanceTx is null
+                        ? new NpgsqlCommand(AdvanceLeasesCallSql, connection)
+                        : new NpgsqlCommand(AdvanceLeasesCallSql, connection, advanceTx);
                     PopulateTerminalBatchParameters(
                         cmd.Parameters,
                         allKernel ? termOrds : [.. kernelTerminals!],
@@ -1185,61 +1288,83 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         maxDirectLeaseCount,
                         originJsons);
 
-                    await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
-                    while (await reader.ReadAsync(CancellationToken.None))
+                    var accepted = new List<int>(kernelCount);
+                    int queuedStarts = 0;
+                    List<int>? appliedWithAttempts = needsSettledAttemptTx ? new List<int>(kernelCount) : null;
+                    await using (var reader = await cmd.ExecuteReaderAsync(CancellationToken.None))
                     {
-                        int ord = reader.GetInt32(1);
-                        short resultKind = reader.GetInt16(0);
-                        if (resultKind == SlotResultFinish)
+                        while (await reader.ReadAsync(CancellationToken.None))
                         {
-                            termApplied[ord] = true;
-                            termEvaluated[ord] = true;
-                            kernelTermApplied++;
-                            continue;
-                        }
-
-                        if (resultKind == SlotResultQueueFull)
-                        {
-                            rejectedFull[ord] = true;
-                            continue;
-                        }
-
-                        if (!await reader.IsDBNullAsync(2, CancellationToken.None))
-                        {
-                            startedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(2, CancellationToken.None);
-                        }
-
-                        if (!await reader.IsDBNullAsync(3, CancellationToken.None))
-                        {
-                            leasedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(3, CancellationToken.None);
-                            directAdmittedStarts++;
-                        }
-                        else if (this.QueueDeniedStarts && canDirect[ord] && startedTimes[ord].HasValue)
-                        {
-                            if (admission is null)
+                            int ord = reader.GetInt32(1);
+                            short resultKind = reader.GetInt16(0);
+                            if (resultKind == SlotResultFinish)
                             {
-                                Interlocked.Increment(ref this.pendingQueuedStarts);
+                                accepted.Add(ord);
+                                kernelTermApplied++;
+                                if (appliedWithAttempts is not null && terminalBatch[ord].SettledAttempt > 0)
+                                {
+                                    appliedWithAttempts.Add(ord);
+                                }
+
+                                continue;
+                            }
+
+                            if (resultKind == SlotResultQueueFull)
+                            {
+                                rejectedFull[ord] = true;
+                                continue;
+                            }
+
+                            if (!await reader.IsDBNullAsync(2, CancellationToken.None))
+                            {
+                                startedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(2, CancellationToken.None);
+                            }
+
+                            if (!await reader.IsDBNullAsync(3, CancellationToken.None))
+                            {
+                                leasedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(3, CancellationToken.None);
+                                directAdmittedStarts++;
+                            }
+                            else if (this.QueueDeniedStarts && canDirect[ord] && startedTimes[ord].HasValue && !deadline.HasValue)
+                            {
+                                queuedStarts++;
                             }
                         }
                     }
 
-                    if (admission is not null)
+                    if (advanceTx is not null)
                     {
-                        await reader.DisposeAsync();
-                        await using var check = new NpgsqlCommand("SELECT clock_timestamp() < $1", connection, admission);
-                        check.Parameters.AddWithValue(deadline!.Value.UtcDateTime);
-                        if (await check.ExecuteScalarAsync() is not true)
+                        if (appliedWithAttempts is { Count: > 0 })
                         {
-                            throw new TimeoutException("Workflow admission deadline elapsed before commit.");
+                            await ApplySettledKernelAttemptsAsync(connection, advanceTx, terminalBatch, appliedWithAttempts);
                         }
 
-                        startBatch[0].CancellationToken.ThrowIfCancellationRequested();
-                        await admission.CommitAsync();
-                        if (this.QueueDeniedStarts && canDirect[0] && startedTimes[0].HasValue && !leasedTimes[0].HasValue)
+                        if (deadline is { } admissionDeadline)
+                        {
+                            await using var check = new NpgsqlCommand("SELECT clock_timestamp() < $1", connection, advanceTx);
+                            check.Parameters.AddWithValue(admissionDeadline.UtcDateTime);
+                            if (await check.ExecuteScalarAsync() is not true)
+                            {
+                                throw new TimeoutException("Workflow admission deadline elapsed before commit.");
+                            }
+
+                            startBatch[0].CancellationToken.ThrowIfCancellationRequested();
+                        }
+
+                        await advanceTx.CommitAsync(CancellationToken.None);
+                        if (deadline.HasValue && this.QueueDeniedStarts && canDirect[0] && startedTimes[0].HasValue && !leasedTimes[0].HasValue)
                         {
                             Interlocked.Increment(ref this.pendingQueuedStarts);
                         }
                     }
+
+                    foreach (int ord in accepted)
+                    {
+                        termApplied[ord] = true;
+                        termEvaluated[ord] = true;
+                    }
+
+                    Interlocked.Add(ref this.pendingQueuedStarts, queuedStarts);
 
                     if (startCount > 0)
                     {
@@ -1307,7 +1432,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 if (phase3Error is null &&
                     this.QueueDeniedStarts &&
                     !this.AdmitThroughAllocatorOnly &&
-                    Volatile.Read(ref this.pendingQueuedStarts) > 0 &&
+                    this.HasPotentialQueuedWaiters &&
                     this.WorkerPool.AvailableDirectSlots >= 0)
                 {
                     int appliedTransferable = 0;

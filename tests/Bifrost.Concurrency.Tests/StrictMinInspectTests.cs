@@ -300,7 +300,7 @@ public class StrictMinInspectTests
 
         SubQueuePopStatus s1, s2, s3, s4;
         int e1, p1, e2, p2, e3, p3, e4, p4;
-        lock (subQueue.SyncLock)
+        using (subQueue.EnterLockScope())
         {
             s1 = subQueue.PopHeldRoot(out e1, out p1);
             s2 = subQueue.PopHeldRoot(out e2, out p2);

@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Bifrost.Schema.Allocator.Migrations;
 
 [DbContext(typeof(AllocatorContext))]
-[Migration("20261204000046_LastClaim")]
+[Migration("20261204000048_LastClaim")]
 internal sealed class LastClaim : Microsoft.EntityFrameworkCore.Migrations.Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -23,7 +23,7 @@ internal sealed class LastClaim : Microsoft.EntityFrameworkCore.Migrations.Migra
             CREATE TRIGGER capture_claim BEFORE INSERT OR UPDATE OF lease_id ON bifrost_allocation.intent
                 FOR EACH ROW WHEN (NEW.lease_id IS NOT NULL) EXECUTE FUNCTION bifrost_allocation.capture_claim();
             """);
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 46, schema: "bifrost_allocation");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 48, schema: "bifrost_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

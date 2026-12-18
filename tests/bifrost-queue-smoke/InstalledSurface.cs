@@ -33,7 +33,41 @@ internal static class InstalledSurface
         Check(queue.IsEmpty && !queue.TryDequeue(out _, out _) && !queue.TryPeekBestObserved(out _, out _), "empty removal");
         queue.Enqueue("again", 5);
         Check(queue.TryDequeue(out next, out priority) && next == "again" && priority == 5, "capacity reuse");
-        Console.WriteLine("All 32 original compiled queue declarations, including the option and enumerator surfaces, passed.");
+
+        var sotaQueue = ConcurrentPriorityQueue<int, AotTrustedRank>.Create(new()
+        {
+            SubQueueCount = 16,
+            BufferCapacity = 8,
+            LocalityBias = true,
+        });
+        Check(sotaQueue.LocalityBias, "locality option");
+        var session = sotaQueue.CreateSession();
+        ReadOnlySpan<(int Element, AotTrustedRank Priority)> batch =
+        [
+            (10, new AotTrustedRank(10, 1)),
+            (2, new AotTrustedRank(2, 2)),
+            (7, new AotTrustedRank(7, 3)),
+        ];
+        session.EnqueueRange(batch);
+        Span<(int Element, AotTrustedRank Priority)> outBatch = stackalloc (int, AotTrustedRank)[3];
+        int got = session.TryDequeueRange(outBatch);
+        Check(got >= 1 && got <= 3, "session batch dequeue");
+        while (session.TryDequeue(out _, out _))
+        {
+        }
+
+        Check(sotaQueue.IsEmpty, "sota drain");
+        Console.WriteLine("All compiled queue declarations, including batch, session, locality, and NonThrowingComparable surfaces, passed.");
+    }
+
+    [NonThrowingComparable]
+    private readonly record struct AotTrustedRank(long VirtualTime, int Tie) : IComparable<AotTrustedRank>
+    {
+        public int CompareTo(AotTrustedRank other)
+        {
+            int c = VirtualTime.CompareTo(other.VirtualTime);
+            return c != 0 ? c : Tie.CompareTo(other.Tie);
+        }
     }
 
     private static void Check(bool accepted, string operation)

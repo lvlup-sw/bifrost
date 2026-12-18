@@ -129,8 +129,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(admitted.Grant).IsNotEqualTo(Guid.Empty);
         }
 
-        await using var session = inline.Documents.QuerySession();
-        var bucket = (await session.LoadAsync<WorkflowDependencyBucket>(provider, ct))!;
+        var bucket = (await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(inline.Documents, provider, ct))!;
         await Assert.That(bucket.PreviousQuota).IsEqualTo(old);
         await Assert.That(bucket.Quota).IsEqualTo(replacement);
         await Assert.That(bucket.Tokens).IsGreaterThanOrEqualTo(1m);

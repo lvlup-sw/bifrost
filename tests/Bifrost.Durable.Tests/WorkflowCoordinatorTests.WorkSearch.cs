@@ -5,8 +5,6 @@ using System.Text;
 using Bifrost.Client;
 using Bifrost.Contracts;
 
-using Marten;
-
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
