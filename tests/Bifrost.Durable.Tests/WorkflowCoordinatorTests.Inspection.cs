@@ -38,6 +38,20 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(decided!.Status).IsEqualTo("Approved");
         await Assert.That(decided.Actor).IsEqualTo("reviewer-1");
 
+        for (int i = 0; i < 3; i++)
+        {
+            await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(7), inputs);
+        }
+
+        var limited = await inspection.ReadWorkflowRunsAsync(run.Workflow, 2);
+        await Assert.That(limited.Count).IsEqualTo(2);
+        await Assert.That(limited.All(item => item.TerminalOutcome is null)).IsTrue();
+        await Assert.That(await inspection.ReadWorkflowRunsAsync(new(run.Workflow.Name, run.Workflow.Version + 1), 2)).IsEmpty();
+        var newest = await inspection.ReadApprovalsAsync(includeResolved: false, maxApprovals: 2);
+        await Assert.That(newest.Count).IsEqualTo(2);
+        await Assert.That(newest.All(item => item.Status == "Pending")).IsTrue();
+        await Assert.That(newest[0].OpenedAt >= newest[1].OpenedAt).IsTrue();
+
         var poolStore = await inspection.ReadPoolStoreAsync();
         await Assert.That(poolStore.Pools).IsNotNull();
         await Assert.That(poolStore.Slices.Any(slice => slice.Tenant == run.Tenant)).IsTrue();

@@ -69,11 +69,11 @@ public sealed partial class WorkflowTransactions
 
     internal IDurableInboxTransaction InboxTransaction =>
         this.inboxTransaction ??= this.services.GetService<IDurableInboxTransaction>()
-            ?? throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
+            ?? throw new InvalidOperationException("IDurableInboxTransaction is missing. Call AddBifrostDurableWorkflow or register IDurableInboxTransaction explicitly.");
 
     internal IDurableTransactionOutbox TransactionOutbox =>
         this.transactionOutbox ??= this.services.GetService<IDurableTransactionOutbox>()
-            ?? throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
+            ?? throw new InvalidOperationException("IDurableTransactionOutbox is missing. Call AddBifrostDurableWorkflow or register IDurableTransactionOutbox explicitly.");
 
     internal ITransactionObserver? Observer => this.observer;
 
