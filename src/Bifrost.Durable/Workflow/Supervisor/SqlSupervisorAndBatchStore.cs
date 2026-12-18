@@ -8,7 +8,6 @@ using System.Text.Json;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
-using Marten;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -19,10 +18,10 @@ internal static class SqlSupervisorAndBatchStore
     internal static string SchemaOf(WorkflowTransactionContext context) =>
         context.Documents.DocumentStore.Options.DatabaseSchemaName;
 
-    internal static string SchemaOf(IDocumentStore documents) =>
+    internal static string SchemaOf(DurableRecordStore documents) =>
         documents.Options.DatabaseSchemaName;
 
-    internal static string SchemaOf(IDocumentSession session) =>
+    internal static string SchemaOf(DurableRecordSession session) =>
         session.DocumentStore.Options.DatabaseSchemaName;
 
     internal static Task<WorkflowSupervisorBudget?> LoadBudgetAsync(
@@ -30,9 +29,9 @@ internal static class SqlSupervisorAndBatchStore
         LoadBudgetAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), budgetId, cancellationToken);
 
     internal static async Task<WorkflowSupervisorBudget?> LoadBudgetAsync(
-        IDocumentStore documents, string budgetId, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, string budgetId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         return await LoadBudgetAsync(conn, null, SchemaOf(documents), budgetId, cancellationToken);
     }
@@ -120,9 +119,9 @@ internal static class SqlSupervisorAndBatchStore
     }
 
     internal static async Task<int> CountBudgetsAsync(
-        IDocumentStore documents, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::int FROM bifrost_allocation.supervisor_budget WHERE service_schema = $1",
@@ -140,9 +139,9 @@ internal static class SqlSupervisorAndBatchStore
         WriteLaunchAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), launch, upsert: true, cancellationToken);
 
     internal static async Task StoreLaunchAsync(
-        IDocumentStore documents, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await WriteLaunchAsync(conn, null, SchemaOf(documents), launch, upsert: true, cancellationToken);
     }
@@ -215,9 +214,9 @@ internal static class SqlSupervisorAndBatchStore
         LoadLaunchAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), launchId, forUpdate, cancellationToken);
 
     internal static async Task<WorkflowSupervisorLaunch?> LoadLaunchAsync(
-        IDocumentStore documents, Guid launchId, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, Guid launchId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         return await LoadLaunchAsync(conn, null, SchemaOf(documents), launchId, forUpdate: false, cancellationToken);
     }
@@ -359,9 +358,9 @@ internal static class SqlSupervisorAndBatchStore
     }
 
     internal static async Task<int> CountLaunchesForWorkAsync(
-        IDocumentStore documents, Guid workId, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, Guid workId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::int FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1 AND work_id = $2",
@@ -372,9 +371,9 @@ internal static class SqlSupervisorAndBatchStore
     }
 
     internal static async Task<int> CountAllLaunchesAsync(
-        IDocumentStore documents, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::int FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1",
@@ -517,9 +516,9 @@ internal static class SqlSupervisorAndBatchStore
     }
 
     internal static async Task<InProcessLaunchOutputDocument?> LoadLaunchOutputAsync(
-        IDocumentStore documents, Guid launchId, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, Guid launchId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         return await LoadLaunchOutputAsync(conn, SchemaOf(documents), launchId, cancellationToken);
     }
@@ -563,9 +562,9 @@ internal static class SqlSupervisorAndBatchStore
     }
 
     internal static async Task<int> CountLaunchOutputsAsync(
-        IDocumentStore documents, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::int FROM bifrost_allocation.launch_output WHERE service_schema = $1",
@@ -579,9 +578,9 @@ internal static class SqlSupervisorAndBatchStore
         LoadDependencyBucketAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), dependencyKey, cancellationToken);
 
     internal static async Task<WorkflowDependencyBucket?> LoadDependencyBucketAsync(
-        IDocumentStore documents, string dependencyKey, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, string dependencyKey, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         return await LoadDependencyBucketAsync(conn, null, SchemaOf(documents), dependencyKey, cancellationToken);
     }
@@ -631,9 +630,9 @@ internal static class SqlSupervisorAndBatchStore
         StoreDependencyBucketAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), bucket, cancellationToken);
 
     internal static async Task StoreDependencyBucketAsync(
-        IDocumentStore documents, WorkflowDependencyBucket bucket, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, WorkflowDependencyBucket bucket, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await StoreDependencyBucketAsync(conn, null, SchemaOf(documents), bucket, cancellationToken);
     }
@@ -801,9 +800,9 @@ internal static class SqlSupervisorAndBatchStore
     }
 
     internal static async Task<IReadOnlyList<WorkflowOperation>> ListOperationsAsync(
-        IDocumentStore documents, Guid? workId = null, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, Guid? workId = null, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         string sql = workId.HasValue
             ? "SELECT payload::text FROM bifrost_allocation.inline_operation WHERE service_schema = $1 AND work_id = $2"
@@ -882,9 +881,9 @@ internal static class SqlSupervisorAndBatchStore
     }
 
     internal static async Task<int> CountDependencyTransitionsAsync(
-        IDocumentStore documents, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::int FROM bifrost_allocation.dependency_transition WHERE service_schema = $1",
@@ -957,9 +956,9 @@ internal static class SqlSupervisorAndBatchStore
         LoadBatchGroupAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), groupId, cancellationToken);
 
     internal static async Task<WorkflowBatchGroup?> LoadBatchGroupAsync(
-        IDocumentStore documents, Guid groupId, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, Guid groupId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         return await LoadBatchGroupAsync(conn, null, SchemaOf(documents), groupId, cancellationToken);
     }
@@ -988,9 +987,9 @@ internal static class SqlSupervisorAndBatchStore
         WriteBatchGroupAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), group, upsert: true, cancellationToken);
 
     internal static async Task StoreBatchGroupAsync(
-        IDocumentStore documents, WorkflowBatchGroup group, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, WorkflowBatchGroup group, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await WriteBatchGroupAsync(conn, null, SchemaOf(documents), group, upsert: true, cancellationToken);
     }
@@ -1095,9 +1094,9 @@ internal static class SqlSupervisorAndBatchStore
     }
 
     internal static async Task<IReadOnlyList<WorkflowBatchGroup>> ListBatchGroupsAsync(
-        IDocumentStore documents, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT payload::text FROM bifrost_allocation.batch_group WHERE service_schema = $1",
@@ -1111,9 +1110,9 @@ internal static class SqlSupervisorAndBatchStore
         LoadBatchItemAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), itemId, cancellationToken);
 
     internal static async Task<WorkflowBatchItem?> LoadBatchItemAsync(
-        IDocumentStore documents, Guid itemId, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, Guid itemId, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         return await LoadBatchItemAsync(conn, null, SchemaOf(documents), itemId, cancellationToken);
     }
@@ -1184,9 +1183,9 @@ internal static class SqlSupervisorAndBatchStore
         WriteBatchItemAsync(context.Transaction.Connection!, context.Transaction, SchemaOf(context), item, upsert: true, cancellationToken);
 
     internal static async Task StoreBatchItemAsync(
-        IDocumentStore documents, WorkflowBatchItem item, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, WorkflowBatchItem item, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await WriteBatchItemAsync(conn, null, SchemaOf(documents), item, upsert: true, cancellationToken);
     }
@@ -1248,9 +1247,9 @@ internal static class SqlSupervisorAndBatchStore
     }
 
     internal static async Task<int> CountBatchItemsAsync(
-        IDocumentStore documents, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::int FROM bifrost_allocation.batch_item WHERE service_schema = $1",
@@ -1337,9 +1336,9 @@ internal static class SqlSupervisorAndBatchStore
     }
 
     internal static async Task<IReadOnlyList<WorkflowReconciliationDocument>> ListReconciliationCasesAsync(
-        IDocumentStore documents, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             """
@@ -1421,9 +1420,9 @@ internal static class SqlSupervisorAndBatchStore
     }
 
     internal static async Task<IReadOnlyList<WorkflowInferenceEvidenceDocument>> ListInferenceEvidenceAsync(
-        IDocumentStore documents, CancellationToken cancellationToken = default)
+        DurableRecordStore documents, CancellationToken cancellationToken = default)
     {
-        await using var conn = documents.Storage.Database.CreateConnection();
+        await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT payload::text FROM bifrost_allocation.inference_evidence WHERE service_schema = $1",

@@ -8,7 +8,6 @@ using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Durable.Workflow.Supervisor.Runner;
 using Bifrost.WorkerRunner.Docker;
 using Bifrost.WorkerRunner.Hosting;
-using Marten;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -42,7 +41,7 @@ var deployments = await PinnedWorkerIsolationDeployments.LoadAsync(
     Path.GetFullPath(Required("DELIVERY_DEPLOYMENTS")), Required("DELIVERY_DEPLOYMENTS_SHA256"));
 
 builder.Host.UseWolverine(wolverine => wolverine.UseBifrostWorkflowPostgresql(
-    workloadConnection, DeliveryCatalog.Schemas, DurableWorkflowDocuments.Configure));
+    workloadConnection, DeliveryCatalog.Schemas));
 builder.Services.AddBifrostDockerWorkerIsolation(options =>
 {
     options.StateDirectory = Path.Combine(dataRoot, "runner-state");
@@ -51,7 +50,7 @@ builder.Services.AddBifrostDockerWorkerIsolation(options =>
 builder.Services.AddSingleton<IWorkerIsolationDeployments>(deployments);
 builder.Services.AddScoped(services => new TrustedWorkerRunner(
     workload,
-    services.GetRequiredService<IDocumentStore>(),
+    services.GetRequiredService<DurableRecordStore>(),
     services.GetRequiredService<PostgresAllocator>(),
     ledger,
     services.GetRequiredService<IWorkerIsolationDeployments>(),

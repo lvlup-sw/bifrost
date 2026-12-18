@@ -6,7 +6,6 @@ using Bifrost.Contracts;
 using Bifrost.Execution;
 using Bifrost.Services.Compilation;
 
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Bifrost.Durable.Workflow.Supervisor;

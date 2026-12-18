@@ -10,7 +10,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 
-using Marten;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow;

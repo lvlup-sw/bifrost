@@ -25,7 +25,7 @@ public sealed partial class WorkflowCoordinatorTests
         var coordinator = services.GetRequiredService<DurableCoordinator>();
         var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = "payment-gateway" };
         var activations = services.GetRequiredService<WorkflowActivationCatalog>();
-        var access = new WorkflowRunAccess(services.GetRequiredService<Marten.IDocumentStore>(),
+        var access = new WorkflowRunAccess(services.GetRequiredService<DurableRecordStore>(),
             services.GetRequiredService<WorkflowTransactions>(), activations, principal,
             authorize ?? (static (actor, _, _, _) => ValueTask.FromResult(actor.ActorId == "payment-gateway")));
         var catalog = new WorkflowSignalCatalog(service, activations.Current);

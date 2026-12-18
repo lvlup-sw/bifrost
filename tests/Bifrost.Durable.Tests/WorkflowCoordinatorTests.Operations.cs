@@ -1,8 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
 
 using Bifrost.Contracts;

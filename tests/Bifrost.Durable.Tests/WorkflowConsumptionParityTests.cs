@@ -8,7 +8,6 @@ using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
 
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -235,7 +234,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task ExpireInvoicePaymentAsync(IServiceProvider services, CancellationToken ct)
     {
-        await using var session = services.GetRequiredService<IDocumentStore>().LightweightSession();
+        await using var session = services.GetRequiredService<DurableRecordStore>().LightweightSession();
         var wait = await session.Query<WorkflowSignalCursorDocument>().SingleAsync(ct);
         session.Store(wait with { Deadline = wait.OpenedAt - TimeSpan.FromMinutes(1) });
         await session.SaveChangesAsync(ct);

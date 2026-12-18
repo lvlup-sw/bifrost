@@ -2,8 +2,6 @@ using Bifrost.Contracts;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 
-using Marten;
-
 namespace Bifrost.Durable.Workflow;
 
 public sealed partial class DurableStandaloneJobStore : IBatchItemStore

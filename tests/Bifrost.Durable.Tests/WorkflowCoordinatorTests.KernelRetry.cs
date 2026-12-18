@@ -17,7 +17,6 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -434,10 +433,11 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 var rawClient = txScope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
+                string deliveryKey = "kernel-caller-tx-" + Guid.NewGuid().ToString("N");
                 var (startRes, postCommit) = await rawClient.StartWorkflowAsync(
                     handle,
                     initial,
-                    "kernel-caller-tx-" + Guid.NewGuid().ToString("N"),
+                    deliveryKey,
                     tx,
                     ct);
                 var accepted = (WorkflowStartResult.Accepted)startRes;
@@ -452,40 +452,29 @@ public sealed partial class WorkflowCoordinatorTests
                 };
                 await tx.CommitAsync(ct);
                 await postCommit.AfterCommitAsync();
+                var client = txScope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+                var run = await client.GetRunAsync(handle, DurableWorkflowRuns.Identifier(kernelTxIdentity, handle, deliveryKey), ct);
+                await Assert.That(await run!.WaitForCompletionAsync(ct)).IsTypeOf<WorkflowCompletion<KernelRetryOrder>.Succeeded>();
             }
 
             var kernelCompletion = await kernelAccepted.Run.WaitForCompletionAsync(ct);
             var kernelSucceeded = kernelCompletion as WorkflowCompletion<KernelRetryOrder>.Succeeded;
             await Assert.That(kernelSucceeded).IsNotNull();
 
-            WorkflowRunDocument? settledKernelTxSnap = null;
-            while (settledKernelTxSnap?.TerminalOutcome is null)
-            {
-                ct.ThrowIfCancellationRequested();
-                var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
-                    source,
-                    tenant,
-                    kernelTxIdentity.Workflow.Name,
-                    kernelTxIdentity.Workflow.Version,
-                    kernelTxIdentity.Scope,
-                    ct);
-                if (kernelRow is not null)
-                {
-                    settledKernelTxSnap = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
-                }
-
-                if (settledKernelTxSnap?.TerminalOutcome is null)
-                {
-                    await Task.Delay(15, ct);
-                }
-            }
-
+            var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+                source,
+                tenant,
+                kernelTxIdentity.Workflow.Name,
+                kernelTxIdentity.Workflow.Version,
+                kernelTxIdentity.Scope,
+                ct);
+            var settledKernelTxSnap = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow!);
             var settledKernelTxState = settledKernelTxSnap.State.Deserialize<KernelRetryOrder>(JsonSerializerOptions.Web)!;
             await Assert.That(settledKernelTxSnap.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settledKernelTxSnap.Revision).IsEqualTo(3);
             await Assert.That(settledKernelTxState).IsEqualTo(kernelSucceeded!.State);
 
-            var store = host.Services.GetRequiredService<IDocumentStore>();
+            var store = host.Services.GetRequiredService<DurableRecordStore>();
             await using (var verifyQuery = store.QuerySession())
             {
                 int supervisorLaunches = await SqlSupervisorAndBatchStore.CountAllLaunchesAsync(store, ct);
@@ -515,10 +504,11 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 var rawClient = txScope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
+                string deliveryKey = "caller-tx-" + Guid.NewGuid().ToString("N");
                 var (startRes, postCommit) = await rawClient.StartWorkflowAsync(
                     handle,
                     initial,
-                    "caller-tx-" + Guid.NewGuid().ToString("N"),
+                    deliveryKey,
                     tx,
                     ct);
                 var accepted = (WorkflowStartResult.Accepted)startRes;
@@ -533,21 +523,15 @@ public sealed partial class WorkflowCoordinatorTests
                 };
                 await tx.CommitAsync(ct);
                 await postCommit.AfterCommitAsync();
+                var client = txScope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
+                var run = await client.GetRunAsync(handle, DurableWorkflowRuns.Identifier(txRunIdentity, handle, deliveryKey), ct);
+                await Assert.That(await run!.WaitForCompletionAsync(ct)).IsTypeOf<WorkflowCompletion<KernelRetryOrder>.Succeeded>();
             }
 
-            var fallbackStore = fallbackHost.Services.GetRequiredService<IDocumentStore>();
-            WorkflowRunDocument? settledTxDoc = null;
+            var fallbackStore = fallbackHost.Services.GetRequiredService<DurableRecordStore>();
             var docKey = WorkflowRunDocument.Key(txRunIdentity);
-            while (settledTxDoc?.TerminalOutcome is null)
-            {
-                ct.ThrowIfCancellationRequested();
-                await using var query = fallbackStore.QuerySession();
-                settledTxDoc = await query.LoadAsync<WorkflowRunDocument>(docKey, ct);
-                if (settledTxDoc?.TerminalOutcome is null)
-                {
-                    await Task.Delay(15, ct);
-                }
-            }
+            await using var query = fallbackStore.QuerySession();
+            var settledTxDoc = (await query.LoadAsync<WorkflowRunDocument>(docKey, ct))!;
 
             await Assert.That(attemptCounts.Count).IsEqualTo(6);
             foreach (var visit in attemptCounts)
@@ -1352,7 +1336,7 @@ public sealed partial class WorkflowCoordinatorTests
         bool useWorkflowKernel,
         CancellationToken ct)
     {
-        var store = host.Services.GetRequiredService<IDocumentStore>();
+        var store = host.Services.GetRequiredService<DurableRecordStore>();
         int martenDocs = 0;
         await using (var query = store.QuerySession())
         {
@@ -1674,7 +1658,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             int martenRunDocs = 0;
             int martenVisitDocs = 0;
-            var docStore = host.Services.GetRequiredService<IDocumentStore>();
+            var docStore = host.Services.GetRequiredService<DurableRecordStore>();
             await using (var query = docStore.QuerySession())
             {
                 martenRunDocs = await query.Query<WorkflowRunDocument>().CountAsync(ct);

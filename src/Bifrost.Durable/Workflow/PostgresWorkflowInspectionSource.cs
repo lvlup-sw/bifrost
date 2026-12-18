@@ -6,17 +6,16 @@
 
 using Bifrost.Execution;
 using Bifrost.Services;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>
-/// PostgreSQL and Marten implementation of <see cref="IWorkflowInspectionSource"/> for durable workflow hosts.
+/// PostgreSQL implementation of <see cref="IWorkflowInspectionSource"/> for durable workflow hosts.
 /// </summary>
 internal sealed class PostgresWorkflowInspectionSource(
-    IDocumentStore documents,
+    DurableRecordStore documents,
     NpgsqlDataSource dataSource,
     IServiceScopeFactory scopes) : IWorkflowInspectionSource
 {
@@ -181,45 +180,13 @@ internal sealed class PostgresWorkflowInspectionSource(
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxRuns);
         await using var session = documents.QuerySession();
 
-        var openRuns = tenant is null
-            ? await session.Query<WorkflowRunDocument>()
-                .Where(doc => doc.Run.Workflow.Name == workflow.Name && doc.Run.Workflow.Version == workflow.Version
-                    && doc.TerminalOutcome == null)
-                .ToListAsync(cancellationToken)
-            : await session.Query<WorkflowRunDocument>()
-                .Where(doc => doc.Run.Tenant == tenant
-                    && doc.Run.Workflow.Name == workflow.Name && doc.Run.Workflow.Version == workflow.Version
-                    && doc.TerminalOutcome == null)
-                .ToListAsync(cancellationToken);
-        var closedRuns = openRuns.Count >= maxRuns
-            ? []
-            : tenant is null
-                ? await session.Query<WorkflowRunDocument>()
-                    .Where(doc => doc.Run.Workflow.Name == workflow.Name && doc.Run.Workflow.Version == workflow.Version
-                        && doc.TerminalOutcome != null)
-                    .OrderByDescending(doc => doc.Inputs.CapturedAt)
-                    .Take(maxRuns - openRuns.Count)
-                    .ToListAsync(cancellationToken)
-                : await session.Query<WorkflowRunDocument>()
-                    .Where(doc => doc.Run.Tenant == tenant
-                        && doc.Run.Workflow.Name == workflow.Name && doc.Run.Workflow.Version == workflow.Version
-                        && doc.TerminalOutcome != null)
-                    .OrderByDescending(doc => doc.Inputs.CapturedAt)
-                    .Take(maxRuns - openRuns.Count)
-                    .ToListAsync(cancellationToken);
-        List<WorkflowRunDocument> runDocs = [.. openRuns, .. closedRuns];
-        await WorkflowActivationStore.OverlayOpenRunCursorsAsync(
-            dataSource,
-            documents.Options.DatabaseSchemaName,
-            runDocs,
-            cancellationToken);
+        var runDocs = await session.QueryRunsAsync(
+            tenant, workflow: workflow, limit: maxRuns, cancellationToken: cancellationToken);
 
-        var runIds = runDocs.Select(doc => doc.Id).ToArray();
+        var runIds = runDocs.Select(static doc => doc.Id).ToArray();
         var historyDocs = runIds.Length == 0
             ? []
-            : await session.Query<WorkflowHistoryDocument>()
-                .Where(doc => doc.RunId.In(runIds))
-                .ToListAsync(cancellationToken);
+            : await session.QueryHistoryForRunsAsync(runIds, cancellationToken);
 
         var historyByRun = historyDocs
             .GroupBy(doc => doc.RunId)
@@ -394,34 +361,7 @@ internal sealed class PostgresWorkflowInspectionSource(
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxApprovals);
         await using var session = documents.QuerySession();
-        IReadOnlyList<WorkflowApprovalDocument> docs;
-        if (tenant is null)
-        {
-            docs = includeResolved
-                ? await session.Query<WorkflowApprovalDocument>()
-                    .OrderByDescending(doc => doc.OpenedAt)
-                    .Take(maxApprovals)
-                    .ToListAsync(cancellationToken)
-                : await session.Query<WorkflowApprovalDocument>()
-                    .Where(doc => doc.Outcome == null)
-                    .OrderByDescending(doc => doc.OpenedAt)
-                    .Take(maxApprovals)
-                    .ToListAsync(cancellationToken);
-        }
-        else
-        {
-            docs = includeResolved
-                ? await session.Query<WorkflowApprovalDocument>()
-                    .Where(doc => doc.Run.Tenant == tenant)
-                    .OrderByDescending(doc => doc.OpenedAt)
-                    .Take(maxApprovals)
-                    .ToListAsync(cancellationToken)
-                : await session.Query<WorkflowApprovalDocument>()
-                    .Where(doc => doc.Run.Tenant == tenant && doc.Outcome == null)
-                    .OrderByDescending(doc => doc.OpenedAt)
-                    .Take(maxApprovals)
-                    .ToListAsync(cancellationToken);
-        }
+        var docs = await session.QueryApprovalsAsync(tenant, includeResolved, maxApprovals, cancellationToken);
 
         var kernelDocs = await EmbeddedWorkflowKernelStore.ReadKernelApprovalsAsync(
             dataSource,

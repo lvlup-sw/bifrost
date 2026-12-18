@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization.Metadata;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 using Bifrost.Services.Routes;
@@ -14,15 +15,21 @@ internal static class AssuranceMessages
 
 internal static class AssuranceHostDefinition
 {
+    internal const string DocumentSchema = "assurance_docs";
+
     private static PostgresQueue Admissions { get; } = new(DurableWorkflowRegistration.AdmissionQueue);
     private static PostgresQueue Outcomes { get; } = new(DurableWorkflowRegistration.OutcomeQueue);
     private static PostgresQueue Cases { get; } = new("assurance_case");
 
-    internal static MartenDefinition Documents { get; } = new("assurance_docs")
+    internal static void RegisterCustomRecords(DurableRecordStore store)
     {
-        Include = [DurableWorkflowDocuments.Configure],
-        Documents = [new Document<AssuranceCaseUpdate>(), new Document<PatchPublicationIntent>()],
-    };
+        store.RegisterCustomRecord<AssuranceCaseUpdate>(
+            static update => update.Id.ToString("N"),
+            (JsonTypeInfo<AssuranceCaseUpdate>)AssuranceJson.Options.GetTypeInfo(typeof(AssuranceCaseUpdate)));
+        store.RegisterCustomRecord<PatchPublicationIntent>(
+            static intent => intent.Id.ToString("N"),
+            (JsonTypeInfo<PatchPublicationIntent>)AssuranceJson.Options.GetTypeInfo(typeof(PatchPublicationIntent)));
+    }
 
     internal static WolverineRole Shared { get; } = new()
     {
@@ -59,7 +66,10 @@ internal static class AssuranceHostDefinition
 
     internal static void Apply(WolverineOptions options, string database, AssuranceRole role)
     {
-        options.UseBifrostWorkflowPostgresql(database, new DurableWorkflowSchemas { Documents = Documents.Schema, Messages = "assurance_messages", Queues = "assurance_queue" }, Documents.Apply);
+        options.UseBifrostWorkflowPostgresql(
+            database,
+            new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = "assurance_messages", Queues = "assurance_queue" },
+            RegisterCustomRecords);
         Shared.Apply(options);
         if (role.HasFlag(AssuranceRole.Coordinator))
         {

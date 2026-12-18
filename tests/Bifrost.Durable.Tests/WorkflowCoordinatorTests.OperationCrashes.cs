@@ -10,8 +10,6 @@ using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Server;
 using Bifrost.Server.Sdk;
 
-using Marten;
-
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;

@@ -222,8 +222,7 @@ public class CachingEmbeddingProviderTests
                 var call = Interlocked.Increment(ref upstreamCalls);
                 if (call == 1)
                 {
-                    await using var reg = ct.Register(() => firstCancelled.Release());
-                    await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                    await WaitForCancellationAsync(ct, () => firstCancelled.Release());
                 }
 
                 return [0.5f, 0.25f];
@@ -458,8 +457,7 @@ public class CachingEmbeddingProviderTests
                     if (call == 1)
                     {
                         bStarted.Release();
-                        await using var reg = ct.Register(() => bCancelled.Release());
-                        await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                        await WaitForCancellationAsync(ct, () => bCancelled.Release());
                     }
 
                     return [[0.25f, 0.75f]];
@@ -532,12 +530,11 @@ public class CachingEmbeddingProviderTests
             embedBatchAsync: async (_, ct) =>
             {
                 bStarted.Release();
-                await using var reg = ct.Register(() =>
+                await WaitForCancellationAsync(ct, () =>
                 {
                     Volatile.Write(ref bWasCancelled, true);
                     bCancelled.Release();
                 });
-                await Task.Delay(TimeSpan.FromSeconds(10), ct);
                 return [[0.5f, 0.5f]];
             });
 
@@ -592,6 +589,20 @@ public class CachingEmbeddingProviderTests
 
         await Assert.That(cancelledB).IsNotNull();
         await Assert.That(await bCancelled.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(2)))).IsTrue();
+    }
+
+    /// <summary>Observe cancellation in the delay itself so its continuation cannot dispose a competing callback.</summary>
+    private static async Task WaitForCancellationAsync(CancellationToken token, Action observed)
+    {
+        try
+        {
+            await Task.Delay(TestTiming.Deadline(TimeSpan.FromSeconds(10)), token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            observed();
+            throw;
+        }
     }
 
     private sealed class DelegateEmbeddingProvider(

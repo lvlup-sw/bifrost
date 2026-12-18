@@ -5,8 +5,6 @@ using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 
-using Marten;
-
 namespace Bifrost.Durable.Workflow;
 
 internal sealed partial record WorkflowBatchGroup

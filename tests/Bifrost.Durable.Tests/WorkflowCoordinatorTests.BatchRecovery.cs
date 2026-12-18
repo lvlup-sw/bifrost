@@ -10,7 +10,6 @@ using Bifrost.Execution;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 

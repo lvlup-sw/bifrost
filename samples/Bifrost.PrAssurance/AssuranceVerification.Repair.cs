@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution.Continuation;
@@ -62,8 +61,13 @@ internal static partial class AssuranceVerification
             return row.NextNode == "approve-patch" ? row : null;
         }, "repair candidate awaiting approval", ct);
         await viewer.ObserveAsync("ApprovalOpened", "approve-patch", ct);
-        Require(await ReadEmissionAsync(host, patch.Run, ct) is null,
-            "Spend approval must park at the apply gate before emitting a terminal message.");
+        await using (var session = host.Services.GetRequiredService<DurableRecordStore>().QuerySession())
+        {
+            var key = WorkflowRunDocument.Key(patch.Run);
+            var emissions = await session.ListAllAsync<WorkflowEmissionReceipt>(ct);
+            Require(!emissions.Any(item => item.Completion.RunId == key),
+                "Spend approval must park at the apply gate before emitting a terminal message.");
+        }
 
         var state = AssuranceJson.Read<RepairState>(patch.State);
         var artifact = state.Candidate?.Artifact ?? throw new InvalidOperationException("The reducer lost the worker result.");
@@ -111,45 +115,18 @@ internal static partial class AssuranceVerification
         }
     }
 
-    private static async Task<WorkflowEmissionReceipt?> ReadEmissionAsync(AssuranceHost host, WorkflowRunIdentity run, CancellationToken ct)
-    {
-        await using var command = host.DataSource.CreateCommand(
-            """
-            SELECT payload::text FROM bifrost_server.workflow_emission_receipt
-            WHERE service_schema = $1 AND tenant = $2 AND scope = $3 AND generation = $4
-              AND workflow_name = $5 AND workflow_version = $6
-            """);
-        command.Parameters.AddWithValue(AssuranceHostDefinition.Documents.Schema);
-        command.Parameters.AddWithValue(run.Tenant);
-        command.Parameters.AddWithValue(run.Scope);
-        command.Parameters.AddWithValue(run.Generation);
-        command.Parameters.AddWithValue(run.Workflow.Name);
-        command.Parameters.AddWithValue(run.Workflow.Version);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct))
-        {
-            return null;
-        }
-
-        var receipt = JsonSerializer.Deserialize<WorkflowEmissionReceipt>(reader.GetString(0), JsonSerializerOptions.Web);
-        Require(receipt?.Completion.RunId == WorkflowRunDocument.Key(run) && !await reader.ReadAsync(ct),
-            "A run must have exactly one matching terminal receipt.");
-        return receipt;
-    }
-
     private static async Task<(T Message, WorkflowEmissionReceipt Receipt)> ReadDeliveryAsync<T>(AssuranceHost host,
         WorkflowRunIdentity run, string schema, CancellationToken ct) where T : class, IWorkflowTerminalMessage
     {
-        var documents = host.Services.GetRequiredService<IDocumentStore>();
+        var documents = host.Services.GetRequiredService<DurableRecordStore>();
         var runId = WorkflowRunDocument.Key(run);
         var update = await WaitForAsync(async () =>
         {
             await using var read = documents.QuerySession();
-            return await read.Query<AssuranceCaseUpdate>().SingleOrDefaultAsync(row => row.RunId == runId, ct);
+            return (await read.ListAllAsync<AssuranceCaseUpdate>(ct)).SingleOrDefault(row => row.RunId == runId);
         }, schema, ct);
         await using var session = documents.QuerySession();
-        var receipt = await ReadEmissionAsync(host, run, ct)
-            ?? throw new InvalidOperationException("The delivery has no committed emission receipt.");
+        var receipt = (await session.ListAllAsync<WorkflowEmissionReceipt>(ct)).Single(row => row.Completion.RunId == runId);
         var message = JsonSerializer.Deserialize<T>(receipt.Payload, AssuranceJson.Options)!;
         Require(message.EmissionId == update.Id && receipt.Id == update.Id && update.Schema == schema &&
             receipt is { MessageVersion: 1 } && receipt.Schema == schema && receipt.PayloadDigest == update.PayloadDigest &&

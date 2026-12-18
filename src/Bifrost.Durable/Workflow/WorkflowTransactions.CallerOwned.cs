@@ -4,8 +4,6 @@ using System.Globalization;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
-using Marten;
-using Marten.Services;
 using Npgsql;
 using Wolverine.RDBMS;
 using Wolverine.Runtime;
@@ -40,6 +38,8 @@ public sealed class CallerTransactionCommit
 
 public sealed partial class WorkflowTransactions
 {
+    private const string CallerSavepoint = "bifrost_caller_workflow";
+
     // Recovery-protected hosts record workload receipts after their own commit, so they keep owning the transaction.
     internal async Task<(T Result, CallerTransactionCommit Commit)> ExecuteInCallerTransactionAsync<T>(
         ExecutionTransaction step,
@@ -78,8 +78,7 @@ public sealed partial class WorkflowTransactions
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
         List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
         List<IOutboxFlushHandle>? stagedFlushHandles;
-        await using (var session = this.documents.LightweightSession(
-            SessionOptions.ForTransaction(transaction, shouldAutoCommit: false)))
+        await using (var session = this.documents.LightweightSession(transaction))
         {
             await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
             await using var context = new WorkflowTransactionContext(
@@ -93,11 +92,6 @@ public sealed partial class WorkflowTransactions
             {
                 result = await work(context, cancellationToken);
                 await context.WriteHistoryAsync(cancellationToken);
-                if (this.FastPathEnabled)
-                {
-                    await MartenBatchDocumentWriter.FlushAsync(this.documents, session, transaction, context.TakeStagedRunCursors(), cancellationToken);
-                }
-
                 await session.SaveChangesAsync(cancellationToken);
                 await context.ObserveWriteAsync("documents", cancellationToken);
                 await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken);
@@ -120,8 +114,6 @@ public sealed partial class WorkflowTransactions
         return (result, new CallerTransactionCommit(
             () => this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations, stagedFlushHandles)));
     }
-
-    private const string CallerSavepoint = "bifrost_caller_owned";
 
     // Defense in depth: the contract is that a throw requires the caller to roll back. Returning to the savepoint keeps a
     // caller that commits anyway from committing half-staged state when the failure was client-side. If the undo itself

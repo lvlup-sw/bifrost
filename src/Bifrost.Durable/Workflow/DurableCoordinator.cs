@@ -588,19 +588,7 @@ public sealed partial class DurableCoordinator(
             TerminalOutcome = !awaitingReview && entry.Cursor.Node is null ? outcome.Kind : null,
             LastTerminalInvocation = !awaitingReview && entry.Cursor.Node is null ? document.Id : null,
         };
-        bool useHotCursor = skipCompletedVisitRewrite &&
-            advanced.TerminalOutcome is null &&
-            advanced.Rollback is null &&
-            advanced.CompletedVisits.IsEmpty &&
-            WorkflowActivationStore.IsCursorTableReady(transactions.DataSource, transactions.DocumentStore.Options.DatabaseSchemaName);
-        if (useHotCursor)
-        {
-            context.StageRunCursorUpdate(advanced);
-        }
-        else
-        {
-            context.Documents.Store(advanced);
-        }
+        context.Documents.Store(advanced);
 
         await StoreTerminalChildAsync(context, advanced, recordedAt, cancellationToken);
         await context.ObserveWriteAsync("workflow-continuation", cancellationToken);

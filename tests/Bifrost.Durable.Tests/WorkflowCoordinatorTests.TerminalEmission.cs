@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Bifrost.Builders;
@@ -55,16 +54,16 @@ public sealed partial class WorkflowCoordinatorTests
             await CrashAtAsync(crash with { Cut = cut }, connection);
             bool committed = cut == "AfterCommit";
             await Assert.That(await CountEmissionReceiptsAsync()).IsEqualTo(committed ? 1L : 0L);
-            await Assert.That(await CountAsync("doc.mt_doc_workflowapprovaldocument", "data->>'DecisionId' IS NOT NULL")).IsEqualTo(committed ? 1L : 0L);
-            await Assert.That(await CountAsync("doc.mt_doc_workflowrundocument", "(data->>'Revision')::int = 2")).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await CountCoordinatorAsync("approval", "payload->>'DecisionId' IS NOT NULL")).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await CountCoordinatorAsync("run", "(payload->>'Revision')::int = 2")).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await OutgoingAsync(new ProbePatchAuthorized(default, open.Run, 0, "", default, default, "", "", "")))
                 .IsEqualTo(committed ? 1L : 0L);
         }
 
         await CrashAtAsync(crash with { Cut = "case-commit" }, connection);
-        await Assert.That(await CountAsync("doc.mt_doc_probepublicationintent")).IsEqualTo(1L);
-        await Assert.That(await CountAsync("doc.mt_doc_probecase")).IsEqualTo(1L);
-        await Assert.That(await CountAsync("doc.mt_doc_probepublisherdelivery")).IsEqualTo(0L);
+        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublicationIntent).FullName)).IsEqualTo(1L);
+        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbeCase).FullName)).IsEqualTo(1L);
+        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublisherDelivery).FullName)).IsEqualTo(0L);
         await Assert.That(await OutgoingAsync(new ProbePublishPatch(crash.Emission))).IsEqualTo(1L);
 
         await using var restored = await database.CloneAsync();
@@ -87,14 +86,14 @@ public sealed partial class WorkflowCoordinatorTests
         var messageType = new Envelope(message).MessageType!;
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
         while (await CountAsync("msg.wolverine_incoming_envelopes", "status = 'Handled' AND message_type = $1", messageType) < 3 ||
-               await CountAsync("doc.mt_doc_probepublisherdelivery") == 0)
+               await CountCoordinatorAsync("custom:" + typeof(ProbePublisherDelivery).FullName) == 0)
         {
             await Task.Delay(50, timeout.Token);
         }
 
         await Assert.That(await CountEmissionReceiptsAsync()).IsEqualTo(1L);
-        await Assert.That(await CountAsync("doc.mt_doc_probepublicationintent")).IsEqualTo(1L);
-        await Assert.That(await CountAsync("doc.mt_doc_probepublisherdelivery")).IsEqualTo(1L);
+        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublicationIntent).FullName)).IsEqualTo(1L);
+        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublisherDelivery).FullName)).IsEqualTo(1L);
         await Assert.That((await documents.LoadAsync<ProbePublicationIntent>(crash.Emission))!.Candidate).IsEqualTo(digest);
 
         Task<long> OutgoingAsync(object payload) => CountAsync("msg.wolverine_outgoing_envelopes", "message_type = $1",
@@ -105,6 +104,16 @@ public sealed partial class WorkflowCoordinatorTests
             await using var inspect = NpgsqlDataSource.Create(connection);
             await using var command = inspect.CreateCommand("SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1");
             command.Parameters.AddWithValue(schema + "doc");
+            return (long)(await command.ExecuteScalarAsync())!;
+        }
+
+        async Task<long> CountCoordinatorAsync(string kind, string predicate = "TRUE")
+        {
+            await using var inspect = NpgsqlDataSource.Create(connection);
+            await using var command = inspect.CreateCommand(
+                $"SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind = $2 AND ({predicate})");
+            command.Parameters.AddWithValue(schema + "doc");
+            command.Parameters.AddWithValue(kind);
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
@@ -199,9 +208,9 @@ public sealed partial class WorkflowCoordinatorTests
             service: CompileEmissionProbe(deadline, spendFirst), providerSchema: schema, transactionObserver: observer,
             configureDocuments: store =>
             {
-                store.Schema.For<ProbePublicationIntent>();
-                store.Schema.For<ProbeCase>();
-                store.Schema.For<ProbePublisherDelivery>();
+                store.RegisterTestRecord<ProbePublicationIntent>(static x => x.Id.ToString("N"));
+                store.RegisterTestRecord<ProbeCase>(static x => x.Id.ToString("N"));
+                store.RegisterTestRecord<ProbePublisherDelivery>(static x => x.Id.ToString("N"));
             },
             configureHost: options =>
             {

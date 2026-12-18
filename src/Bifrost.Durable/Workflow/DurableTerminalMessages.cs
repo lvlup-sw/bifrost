@@ -7,7 +7,6 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using CommunityToolkit.HighPerformance.Buffers;
-using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
@@ -254,7 +253,7 @@ internal sealed class TerminalMessagePreflight(IServiceProvider services, IEnume
             return;
         }
 
-        var documents = services.GetRequiredService<IDocumentStore>();
+        var documents = services.GetRequiredService<DurableRecordStore>();
         _ = await SqlDeliveryAndEmissionStore.CountEmissionsAsync(documents, cancellationToken);
         var messages = services.GetRequiredService<DurableTerminalMessages>();
         var emitter = services.GetRequiredService<ITerminalOutboxEmitter>();

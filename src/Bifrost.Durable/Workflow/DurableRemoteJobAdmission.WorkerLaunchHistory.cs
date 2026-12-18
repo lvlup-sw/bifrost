@@ -2,9 +2,6 @@ using System.Data;
 
 using Bifrost.Contracts;
 
-using Marten;
-using Marten.Services;
-
 using Bifrost.Durable.Workflow.Supervisor;
 
 using Bifrost.Execution;

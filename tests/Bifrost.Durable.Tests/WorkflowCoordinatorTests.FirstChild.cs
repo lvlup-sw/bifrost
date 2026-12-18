@@ -10,7 +10,6 @@ using Bifrost.Execution.Continuation;
 using Microsoft.Extensions.DependencyInjection;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
-using Marten;
 
 namespace Bifrost.Durable.Tests;
 

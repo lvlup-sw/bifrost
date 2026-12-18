@@ -4,8 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -286,7 +284,7 @@ public sealed class DurableDataSourceFactoryDatabaseTests
                         TimeSpan.FromMinutes(30),
                         TimeSpan.FromSeconds(1)),
                     new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema },
-                    documents => documents.Schema.For<WorkflowTransactionVisit>());
+                    documents => documents.RegisterTestRecord<WorkflowTransactionVisit>(static v => v.Id.ToString("N")));
                 options.Discovery.DisableConventionalDiscovery();
                 options.Discovery.IncludeType(typeof(WorkflowTransactionNoticeProbeHandler));
                 options.ListenToPostgresqlQueue(NoticeQueue).UseDurableInbox();
@@ -303,7 +301,7 @@ public sealed class DurableDataSourceFactoryDatabaseTests
             await root.Services.GetRequiredService<IMessageBus>().PublishAsync(sent);
             var received = await probe.Notice.WaitAsync(TimeSpan.FromSeconds(30), shutdown);
 
-            await using (var session = root.Services.GetRequiredService<IDocumentStore>().LightweightSession())
+            await using (var session = root.Services.GetRequiredService<DurableRecordStore>().LightweightSession())
             {
                 session.Store(new WorkflowTransactionVisit { Id = sent.InvocationId });
                 await session.SaveChangesAsync(shutdown);
