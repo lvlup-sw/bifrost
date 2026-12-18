@@ -201,6 +201,7 @@ public sealed partial class PostgresAllocatorTests
         builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(DrainStore)!));
         builder.Services.AddHealthChecks().AddBifrostDurableHealth();
         builder.Services.AddBifrostWorkerDrain(TimeSpan.FromMilliseconds(scenario == "short" ? 300 : 8000));
+        var gate = scenario == "direct" ? new DirectAdmissionGate() : null;
         int starts = 0;
         builder.Services.AddBifrostPostgresWorkDispatcher(DrainPool, DrainLimits, async (_, grant, ct) =>
         {
@@ -221,20 +222,20 @@ public sealed partial class PostgresAllocatorTests
             options.WorkerCount = 1;
             options.PrefetchPerWorker = 1;
             options.LeaseDuration = TimeSpan.FromSeconds(2);
+            options.WakeNotifier = gate;
         });
         using var host = builder.Build();
+        var dispatcher = host.Services.GetRequiredKeyedService<PostgresWorkDispatcher>(DrainPool);
+        if (gate is not null) gate.Dispatcher = dispatcher;
         await host.StartAsync(token);
         var health = host.Services.GetRequiredService<HealthCheckService>();
         var drain = host.Services.GetRequiredService<DurableWorkerDrain>();
         await Assert.That((await health.CheckHealthAsync(token)).Status).IsEqualTo(HealthStatus.Healthy);
-        var dispatcher = host.Services.GetRequiredKeyedService<PostgresWorkDispatcher>(DrainPool);
-        if (scenario == "direct")
+        if (gate is not null)
         {
-            while (dispatcher.CompletedCount < 1) await Task.Delay(10, token);
-            object? reservation;
-            while (!dispatcher.TryReserveSingleDirectSlot(out reservation)) await Task.Delay(10, token);
-            dispatcher.ReleaseReservedDirectSlot(reservation);
+            await gate.Idle.Task.WaitAsync(token);
             var count = await dispatcher.StartAndClaimAsync(DrainRequests(2), DrainPending, token);
+            gate.Admitted.TrySetResult();
             await Assert.That(count).IsEqualTo(2);
         }
 
@@ -245,6 +246,34 @@ public sealed partial class PostgresAllocatorTests
         await File.WriteAllTextAsync(Path.Combine(path, "closed"), "draining", token);
         await host.StopAsync(token);
         await File.WriteAllTextAsync(Path.Combine(path, "stopped"), "stopped", token);
+    }
+
+    // Hold the empty poll until direct admission owns both slots. The pump otherwise
+    // reserves the same slots on each poll, even when PostgreSQL has no pending work.
+    private sealed class DirectAdmissionGate : IPoolWakeNotifier
+    {
+        public PostgresWorkDispatcher? Dispatcher { get; set; }
+        public TaskCompletionSource Idle { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Admitted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async ValueTask<bool> WaitForWakeAsync(string pool, long observedEpoch, TimeSpan fallbackDelay, CancellationToken cancellationToken)
+        {
+            if (this.Dispatcher is { CompletedCount: 1, AvailableDirectSlots: 2 })
+            {
+                this.Idle.TrySetResult();
+                await this.Admitted.Task.WaitAsync(cancellationToken);
+            }
+
+            await Task.Delay(fallbackDelay, cancellationToken);
+            return false;
+        }
+
+        public long ReadEpoch(string pool) => 0;
+        public void PulseLocal(string pool) { }
+        public void ScheduleNotify(string pool) { }
+        public ValueTask NotifyAsync(string pool, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public IAsyncDisposable AcquireScope() => this;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private static async Task SetDrainAccessAsync(string connectionString, bool allow, CancellationToken token)
