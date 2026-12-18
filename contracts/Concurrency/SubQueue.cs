@@ -609,10 +609,10 @@ internal sealed class SubQueue<TElement, TPriority>
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal bool TryHeapPop(out TElement element, out TPriority priority, bool trackRoot = false)
-        => TryHeapPopCore(out element, out priority, HasNonThrowingComparer, trackRoot);
+        => TryHeapPopCore(out element, out priority, knownNonThrowing: false, trackRoot);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryHeapPopCore(out TElement element, out TPriority priority, bool nonThrowing, bool trackRoot)
+    private bool TryHeapPopCore(out TElement element, out TPriority priority, bool knownNonThrowing, bool trackRoot)
     {
         if (_header.HeapSize == 0)
         {
@@ -631,7 +631,7 @@ internal sealed class SubQueue<TElement, TPriority>
         {
             (TElement Element, TPriority Priority) moving = Unsafe.Add(ref baseRef, last);
 
-            if (nonThrowing)
+            if (knownNonThrowing || HasNonThrowingComparer)
             {
                 FastMoveDownDefaultComparer(0, moving.Element, moving.Priority, last);
                 if (trackRoot) _rootChanged = CompareEffective(baseRef.Priority, priority) != 0;
@@ -648,7 +648,7 @@ internal sealed class SubQueue<TElement, TPriority>
 
         if (RuntimeHelpers.IsReferenceOrContainsReferences<(TElement, TPriority)>())
         {
-            if (nonThrowing)
+            if (knownNonThrowing || HasNonThrowingComparer)
             {
                 Unsafe.Add(ref baseRef, last) = default;
             }
@@ -1730,7 +1730,7 @@ internal sealed class SubQueue<TElement, TPriority>
     private SubQueuePopStatus UnbufferedPopHeldRoot(out TElement element, out TPriority priority)
     {
         bool popped = UsesBounceSift && HasNonThrowingComparer
-            ? TryHeapPopCore(out element, out priority, nonThrowing: true, trackRoot: false)
+            ? TryHeapPopCore(out element, out priority, knownNonThrowing: true, trackRoot: false)
             : TryHeapPop(out element, out priority, trackRoot: !HasNonThrowingComparer);
         if (!popped)
         {
