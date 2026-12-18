@@ -140,6 +140,22 @@ internal static class TopSlot<TPriority>
         Volatile.Write(ref slot, settled);
     }
 
+    /// <summary>Return the priority and status in one word. Exhausted retries report only the writer bit.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong ReadPackedSample(ref ulong slot)
+    {
+        ulong word = Volatile.Read(ref slot);
+        if ((word & TopSlotArena.TopWriterBit) == 0)
+        {
+            return word;
+        }
+
+        return TryReadStableObservationSpin(ref slot, out word, out _) ? word : TopSlotArena.TopWriterBit;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static TPriority DecodePacked(ulong word) => Unpack32((uint)(word >> 32));
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool TryReadInline(ref ulong slot, out TPriority top, out bool empty)
     {

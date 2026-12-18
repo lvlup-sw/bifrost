@@ -25,6 +25,37 @@ namespace Bifrost.Tests.Concurrency;
 /// </remarks>
 public class SubQueueEdgeTests
 {
+    /// <summary>With two stripes the ordinary dequeue samples both published priorities.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PackedSamplesRespectSignedExtremesAndCustomComparison(bool reverse)
+    {
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new()
+        {
+            SubQueueCount = 2,
+            Comparer = reverse ? Comparer<int>.Create((x, y) => y.CompareTo(x)) : null,
+        });
+        queue.SubQueuesForTest[0].TryLockedPush(1, int.MinValue);
+        queue.SubQueuesForTest[1].TryLockedPush(2, int.MaxValue);
+        await Assert.That(queue.TryDequeue(out _, out int first)).IsTrue();
+        await Assert.That(first).IsEqualTo(reverse ? int.MaxValue : int.MinValue);
+        await Assert.That(queue.TryDequeue(out _, out int second)).IsTrue();
+        await Assert.That(second).IsEqualTo(reverse ? int.MinValue : int.MaxValue);
+        await Assert.That(queue.TryDequeue(out _, out _)).IsFalse();
+    }
+
+    /// <summary>A packed priority with its high bit set still follows its own comparer.</summary>
+    [Test]
+    public async Task UnsignedSamplesUseUnsignedOrdering()
+    {
+        var queue = ConcurrentPriorityQueue<int, uint>.Create(new() { SubQueueCount = 2 });
+        queue.SubQueuesForTest[0].TryLockedPush(1, uint.MaxValue);
+        queue.SubQueuesForTest[1].TryLockedPush(2, 0);
+        await Assert.That(queue.TryDequeue(out _, out uint priority)).IsTrue();
+        await Assert.That(priority).IsEqualTo(0u);
+    }
+
     /// <summary>
     /// The normal growth ladder: doubling from the empty store. The first growth jumps to the initial
     /// capacity (16); subsequent growths double (32, 64, ...). Asserted directly through the pure

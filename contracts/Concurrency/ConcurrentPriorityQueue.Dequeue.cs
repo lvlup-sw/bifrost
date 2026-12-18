@@ -205,39 +205,10 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     handle.NextStickyPair(mask, stickiness, out i, out j);
                 }
 
-                bool iFinite = TopSlot<TPriority>.TryReadInline(
-                    ref Unsafe.Add(ref arenaBase, i << TopSlotArena.StrideShift),
-                    out TPriority topI,
-                    out bool emptyI) && !emptyI;
-                bool jFinite = TopSlot<TPriority>.TryReadInline(
-                    ref Unsafe.Add(ref arenaBase, j << TopSlotArena.StrideShift),
-                    out TPriority topJ,
-                    out bool emptyJ) && !emptyJ;
-
-                int chosenIndex;
-                if (iFinite && jFinite)
-                {
-                    chosenIndex = CompareEffective(topI, topJ) <= 0 ? i : j;
-                }
-                else if (jFinite)
-                {
-                    chosenIndex = j;
-                }
-                else if (emptyI && emptyJ)
-                {
-                    if (stickiness > 1)
-                    {
-                        handle.ResetStickyDequeue();
-                    }
-
-                    continue;
-                }
-                else
-                {
-                    chosenIndex = i;
-                }
-
-                if (TryPopStripe(queues[chosenIndex], out element, out priority) == SubQueuePopStatus.Success)
+                ref ulong first = ref Unsafe.Add(ref arenaBase, i << TopSlotArena.StrideShift);
+                ref ulong second = ref Unsafe.Add(ref arenaBase, j << TopSlotArena.StrideShift);
+                int chosenIndex = SelectSample(ref first, ref second, i, j);
+                if (chosenIndex >= 0 && TryPopStripe(queues[chosenIndex], out element, out priority) == SubQueuePopStatus.Success)
                 {
                     return true;
                 }
@@ -310,6 +281,45 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
 
         return TryDequeueSlow(i, out element, out priority);
+    }
+
+    /// <summary>
+    /// Choose the better finite top, preferring the first on ties. Only two observed empty
+    /// tops skip the lock. An unknown top may still have a live root under the lock.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int SelectSample(ref ulong first, ref ulong second, int i, int j)
+    {
+        if (TopSlot<TPriority>.UsesPacked32)
+        {
+            ulong a = TopSlot<TPriority>.ReadPackedSample(ref first);
+            ulong b = TopSlot<TPriority>.ReadPackedSample(ref second);
+            if (((a | b) & TopSlotArena.TopStatusMask) == 0)
+            {
+                if (typeof(TPriority) == typeof(int) && _comparer is null)
+                {
+                    return unchecked((int)(a >> 32)) <= unchecked((int)(b >> 32)) ? i : j;
+                }
+
+                return CompareEffective(TopSlot<TPriority>.DecodePacked(a), TopSlot<TPriority>.DecodePacked(b)) <= 0 ? i : j;
+            }
+
+            if ((a & b & TopSlotArena.TopEmptyBit) != 0)
+            {
+                return -1;
+            }
+
+            return (b & TopSlotArena.TopStatusMask) == 0 ? j : i;
+        }
+
+        bool iFinite = TopSlot<TPriority>.TryReadInline(ref first, out TPriority topI, out bool emptyI) && !emptyI;
+        bool jFinite = TopSlot<TPriority>.TryReadInline(ref second, out TPriority topJ, out bool emptyJ) && !emptyJ;
+        if (iFinite && jFinite)
+        {
+            return CompareEffective(topI, topJ) <= 0 ? i : j;
+        }
+
+        return jFinite ? j : emptyI && emptyJ ? -1 : i;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
