@@ -9,7 +9,8 @@ Start with `LevelUp.Bifrost` in a single process, or `LevelUp.Bifrost.Client` in
 | NuGet package | License | What it does | Use it when… |
 | --- | --- | --- | --- |
 | `LevelUp.Bifrost` | BSL 1.1 | Generates typed job handles and workflows, validates workflows at build time, and runs bounded pools in memory. | You define jobs or workflows and run them in your .NET 10 app. |
-| `LevelUp.Bifrost.Durable` | BSL 1.1 | Persists work, receipts, leases, and workflow state in PostgreSQL. | Accepted work or paused workflows must survive restarts. |
+| `LevelUp.Bifrost.Durable` | BSL 1.1 | Persists work, receipts, leases, and workflow state in PostgreSQL with no Marten or Wolverine runtime dependencies. | Accepted work or paused workflows must survive restarts. |
+| `LevelUp.Bifrost.Durable.Wolverine` | BSL 1.1 | Adds opt-in Wolverine PostgreSQL transactional outbox (`End.Emit`) and durable inbox deduplication for durable hosts. | Workflows emit external Wolverine messages or consume Wolverine queues. |
 | `LevelUp.Bifrost.Durable.Redis` | BSL 1.1 | Adds an opt-in Redis pub/sub wake backplane for durable workers. PostgreSQL stays the system of record. | A large durable worker cluster needs faster wakes than PostgreSQL notifications give. |
 | `LevelUp.Bifrost.Quartz` | BSL 1.1 | Wakes cron, interval, and one-shot schedules and delivers due occurrences. | Your service runs scheduled work alongside on-demand pools. |
 | `LevelUp.Bifrost.Testing` | BSL 1.1 | Controls virtual time, transaction boundaries, and redelivery deterministically. | You test retries, lease expiry, or schedule recovery. |

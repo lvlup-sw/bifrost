@@ -5,15 +5,13 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Npgsql;
-using Wolverine.RDBMS;
-using Wolverine.Runtime;
 
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>Post-commit delivery for work staged in a PostgreSQL transaction that the caller owns.</summary>
 /// <remarks>
 /// Call <see cref="AfterCommitAsync"/> once the caller's commit succeeds. Durable messages are already in the outbox, so a
-/// skipped call or a rollback only delays delivery: Wolverine recovers committed envelopes, and a rollback removes them.
+/// skipped call or a rollback only delays delivery: the outbox recovers committed messages, and a rollback removes them.
 /// </remarks>
 public sealed class CallerTransactionCommit
 {
@@ -57,11 +55,7 @@ public sealed partial class WorkflowTransactions
                 "A host protected by an independent recovery session cannot write workflow state in a caller-owned transaction.");
         }
 
-        if (this.runtime.Storage is not MessageDatabase<NpgsqlConnection> database)
-        {
-            throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
-        }
-
+        var outboxFactory = this.TransactionOutbox;
         ValidateCallerTransaction(transaction);
         using var transactionActivity = new DurableTracing.QuietScope(DurableTracing.StartTransaction(step, invocationId, incoming: null));
         if (this.observer is not null)
@@ -71,7 +65,7 @@ public sealed partial class WorkflowTransactions
         }
 
         T result;
-        MessageContext outbox = new(this.runtime);
+        IDurableOutboxSession outbox;
         List<AdmissionResult>? stagedAdmissions;
         HashSet<string>? stagedPoolWakes;
         List<OutcomeNotification>? stagedOutcomeResumes;
@@ -80,7 +74,7 @@ public sealed partial class WorkflowTransactions
         List<IOutboxFlushHandle>? stagedFlushHandles;
         await using (var session = this.documents.LightweightSession(transaction))
         {
-            await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
+            outbox = await outboxFactory.EnlistAsync(transaction, cancellationToken);
             await using var context = new WorkflowTransactionContext(
                 transaction, session, outbox, step, invocationId, this.observer, null, this.recordHistory)
             {

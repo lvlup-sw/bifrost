@@ -120,9 +120,9 @@ In portable JSON the End has zero edges and carries the following descriptor.
 }
 ```
 
-Register the projection in the activation's coordinator bindings. Call `AddWorkflowTerminalMessage<T>(schema, version, readerDigest, codec)` on the coordinator's services. The message implements `IWorkflowTerminalMessage` and copies `CompletionReceipt.EmissionId`. Configure one PostgreSQL Wolverine destination with a durable outbox and a consumer with a durable inbox. Match the Wolverine JSON serializer to the registered `JsonTypeInfo<T>`. Startup validates current and retained codecs and routes. A serialization mismatch rolls back the transition.
+Register the projection in the activation's coordinator bindings. Call `AddWorkflowTerminalMessage<T>(schema, version, readerDigest, codec)` on the coordinator's services. The message implements `IWorkflowTerminalMessage` and copies `CompletionReceipt.EmissionId`. Add `LevelUp.Bifrost.Durable.Wolverine` to configure a PostgreSQL Wolverine destination with a durable outbox and a consumer with a durable inbox, or supply a custom `ITerminalOutboxEmitter`. Match the Wolverine JSON serializer to the registered `JsonTypeInfo<T>`. Startup validates current and retained codecs and routes. A serialization mismatch rolls back the transition.
 
-The coordinator stages the final run, the Marten receipt and the outgoing message together. Approval provenance includes the winning grant, actor and decision. Dispatch provenance includes the invocation, work ID and outcome revision. Use `WorkflowEmissionReceipt.Key(run, revision, end)` to locate the committed bytes after a lost reply. A case handler calls `ReadCurrentAsync` inside its inbox transaction, then records its effect under the stable emission ID. A stale generation returns null. Retain the receipt, case key, codec and referenced artifacts through the recovery horizon.
+The coordinator stages the final run, the SQL emission receipt in `bifrost_server.workflow_emission_receipt`, and the outgoing message together. Approval provenance includes the winning grant, actor and decision. Dispatch provenance includes the invocation, work ID and outcome revision. Use `WorkflowEmissionReceipt.Key(run, revision, end)` to locate the committed bytes after a lost reply. A case handler calls `ReadCurrentAsync` inside its inbox transaction, then records its effect under the stable emission ID. A stale generation returns null. Retain the receipt, case key, codec and referenced artifacts through the recovery horizon.
 
 The [portable fluent API inventory](../portable-fluent-inventory/) maps the former builder methods to properties and routes and explains how to migrate runtime-composed catalogs.
 
@@ -144,7 +144,7 @@ public End<RepairState, PatchAuthorized> Authorized { get; } =
     new(Messages.Authorized) { Emit = AuthorizePatch };
 ```
 
-The `Bifrost.Durable.Hosting` namespace in `LevelUp.Bifrost.Durable` supplies host declarations. Apply a `WolverineRole` to the shared host, or select it inside an existing coordinator or dispatcher role check. `Publish<T>` and `Listener` use the named PostgreSQL queue and opt in to the durable outbox and inbox independently. `TerminalRoutes` always uses a durable outbox. Its declared codecs and reader digests participate in the same coordinator startup checks as a native terminal registration.
+The `Bifrost.Durable.Hosting` namespace in `LevelUp.Bifrost.Durable.Wolverine` supplies Wolverine host declarations. Apply a `WolverineRole` to the shared host, or select it inside an existing coordinator or dispatcher role check. `Publish<T>` and `Listener` use the named PostgreSQL queue and opt in to the durable outbox and inbox independently. `TerminalRoutes` always uses a durable outbox. Its declared codecs and reader digests participate in the same coordinator startup checks as a native terminal registration.
 
 ```csharp
 internal static PostgresQueue Cases { get; } = new("assurance_case");
@@ -160,14 +160,20 @@ internal static WolverineRole Coordinator { get; } = new()
         Json = AssuranceJson.Options,
     },
 };
-
-internal static MartenDefinition Documents { get; } = new("assurance_docs")
-{
-    Include = [DurableWorkflowDocuments.Configure],
-    Documents = [new Document<AssuranceCaseUpdate>(), new Document<PatchPublicationIntent>()],
-};
 ```
 
-At startup pass `Documents.Schema` and `Documents.Apply` to `UseBifrostWorkflowPostgresql`. A document uses Marten’s identity conventions. Supply a typed callback such as `new Document<AssuranceCaseUpdate>(doc => doc.Index(update => update.RunId))` when that mapping needs a native refinement. Queue names, listener ownership, store schemas, and mappings are deployment settings. Only the workflow's message schema, version and projection enter the portable graph.
+Configure the coordinator and PostgreSQL storage at startup.
+
+```csharp
+Coordinator.Apply(options);
+options.UseBifrostWorkflowPostgresql(connectionString, new DurableWorkflowSchemas
+{
+    Documents = documentSchema,
+    Messages = messageSchema,
+    Queues = queueSchema,
+});
+```
+
+Store application case tables alongside the workflow store and query them inside the active Npgsql transaction. Queue names, listener ownership, and store schemas are deployment settings. Only the workflow's message schema, version and projection enter the portable graph.
 
 See [Durable workflow history](../workflow-history/) to observe approval decisions, isolated worker attempts, and terminal emissions across host restarts.

@@ -2,7 +2,7 @@
 
 Opt-in Wolverine PostgreSQL transactional outbox and durable inbox adapter for `LevelUp.Bifrost.Durable`.
 
-`LevelUp.Bifrost.Durable` runs its workflow kernel, allocator, supervisor, and internal durable message transport directly on PostgreSQL (`Npgsql` + `LevelUp.Bifrost.Schema`) for kernel workflows. In this release the core package still references Marten and Wolverine for compatibility. Add `LevelUp.Bifrost.Durable.Wolverine` when a host publishes external `IWorkflowTerminalMessage` envelopes through Wolverine's PostgreSQL transactional outbox (`DatabaseEnvelopeTransaction` + `DurabilityAgent`), declares `WolverineRole` / `TerminalRoutes`, or consumes inbound Wolverine queues with PostgreSQL durable inbox deduplication.
+`LevelUp.Bifrost.Durable` runs its workflow kernel, allocator, supervisor, and internal durable message transport directly on PostgreSQL (`Npgsql` + `LevelUp.Bifrost.Schema`) with zero Wolverine or Marten dependencies. Add `LevelUp.Bifrost.Durable.Wolverine` when a host publishes external `IWorkflowTerminalMessage` envelopes through Wolverine's PostgreSQL transactional outbox (`DatabaseEnvelopeTransaction` + `DurabilityAgent`), declares `WolverineRole` / `TerminalRoutes`, or consumes inbound Wolverine queues with PostgreSQL durable inbox deduplication.
 
 ## Host registration
 

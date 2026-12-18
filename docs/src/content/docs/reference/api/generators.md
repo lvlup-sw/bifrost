@@ -15,7 +15,7 @@ title: "Source Generators"
 | Typed handles | Job and workflow handles that bind handlers and start runs without restating keys and versions. |
 | `{Catalog}ContinuationBindings` | Calls the workflows' `[Binding]` methods for `LocalWorkflowRunner` and, through `Activate`, for `DurableCoordinator`. `[BindingsFrom(typeof(T))]` adds static bindings declared in another assembly. |
 
-The generator emits no Wolverine saga, phase enum, commands or events. Durable execution belongs to `Bifrost.Durable`, which runs the compiled graph on PostgreSQL with Marten documents and the Wolverine outbox.
+The generator emits no Wolverine saga, phase enum, commands or events. Durable execution belongs to `Bifrost.Durable`, which runs the compiled graph directly on PostgreSQL (`LevelUp.Bifrost.Schema`), with optional external Wolverine outbox delivery in `Bifrost.Durable.Wolverine`.
 
 ## Selecting the role
 

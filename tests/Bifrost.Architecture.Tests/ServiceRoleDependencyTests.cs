@@ -34,6 +34,10 @@ public sealed class ServiceRoleDependencyTests
         await Assert.That(FindDependencies(ontology, [.. StorageDependencies, "Microsoft.Agents.AI", "Bifrost.Agents"]))
             .IsEmpty();
         await Assert.That(server.Libraries).Contains("Microsoft.AspNetCore.App");
+
+        var durable = ReadClosure("src/Bifrost.Durable/Bifrost.Durable.csproj");
+        await Assert.That(FindDependencies(durable, ["Marten", "Wolverine", "WolverineFx", "JasperFx", "Quartz", "Microsoft.AspNetCore"]))
+            .IsEmpty();
     }
 
     private static string[] FindDependencies(Dependencies dependencies, string[] prefixes) =>

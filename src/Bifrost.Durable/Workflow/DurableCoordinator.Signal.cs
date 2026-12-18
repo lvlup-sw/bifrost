@@ -16,8 +16,6 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Npgsql;
 
-using Wolverine;
-
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>A committed terminal disposition for a durable signal wait cursor.</summary>
@@ -124,22 +122,6 @@ public sealed record DurableSignalTimeoutResult(
 
 /// <summary>A durable scheduled timeout wake for a specific signal wait cursor.</summary>
 public sealed record DurableSignalTimeout(WorkflowRunIdentity Run, Guid CursorId, Guid WakeToken);
-
-/// <summary>Processes durable signal timeout wakes on the coordinator outcome queue.</summary>
-public static class DurableSignalTimeoutHandler
-{
-    /// <summary>Attempts the signal timeout within its owning PostgreSQL transaction.</summary>
-    public static Task Handle(
-        DurableSignalTimeout message,
-        DurableCoordinator coordinator,
-        IMessageContext context,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(coordinator);
-        return coordinator.ExpireSignalAsync(message, context.Envelope, cancellationToken);
-    }
-}
 
 public sealed partial class DurableCoordinator
 {
@@ -523,7 +505,7 @@ public sealed partial class DurableCoordinator
     /// <summary>Expires an active signal wait cursor once its recorded PostgreSQL deadline is reached.</summary>
     public async Task<DurableSignalTimeoutResult> ExpireSignalAsync(
         DurableSignalTimeout message,
-        Envelope? incoming = null,
+        DurableMessageEnvelope? incoming = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);

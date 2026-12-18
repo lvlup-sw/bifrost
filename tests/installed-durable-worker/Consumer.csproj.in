@@ -11,5 +11,6 @@
     <PackageReference Include="LevelUp.Bifrost.AspNetCore" Version="[$(CandidateVersion)]" />
     <PackageReference Include="LevelUp.Bifrost.Client" Version="[$(CandidateVersion)]" />
     <PackageReference Include="LevelUp.Bifrost.Durable" Version="[$(CandidateVersion)]" />
+    <PackageReference Include="LevelUp.Bifrost.Durable.Wolverine" Version="[$(CandidateVersion)]" />
   </ItemGroup>
 </Project>

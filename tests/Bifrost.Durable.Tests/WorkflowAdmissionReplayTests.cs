@@ -163,7 +163,7 @@ public sealed partial class WorkflowCoordinatorTests
             Timeout = 5,
         };
         await using var pool = NpgsqlDataSource.Create(settings.ConnectionString);
-        var transactions = new WorkflowTransactions(pool, fixture.Documents, services.GetRequiredService<IWolverineRuntime>(),
+        var transactions = new WorkflowTransactions(pool, fixture.Documents, services,
             NullLogger<WorkflowTransactions>.Instance);
         var catalog = services.GetRequiredService<WorkflowActivationCatalog>();
         var coordinator = new DurableCoordinator(transactions, services.GetRequiredService<PostgresAllocator>(),

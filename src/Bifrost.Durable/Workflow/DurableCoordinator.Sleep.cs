@@ -13,8 +13,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 
-using Wolverine;
-
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>A committed terminal disposition for a durable sleep cursor.</summary>
@@ -46,28 +44,12 @@ public sealed record DurableSleepResult(WorkflowSleepDocument? Receipt, Dispatch
 /// <summary>A durable scheduled wake for a specific sleep cursor and wake token.</summary>
 public sealed record DurableSleepWake(WorkflowRunIdentity Run, Guid CursorId, Guid WakeToken);
 
-/// <summary>Processes durable sleep wakes on the coordinator outcome queue.</summary>
-public static class DurableSleepWakeHandler
-{
-    /// <summary>Completes the sleep cursor within its owning PostgreSQL transaction.</summary>
-    public static Task Handle(
-        DurableSleepWake message,
-        DurableCoordinator coordinator,
-        IMessageContext context,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(coordinator);
-        return coordinator.CompleteSleepAsync(message, context.Envelope, cancellationToken);
-    }
-}
-
 public sealed partial class DurableCoordinator
 {
     /// <summary>Advances a sleep cursor once its recorded PostgreSQL wake timestamp is reached.</summary>
     public Task<DurableSleepResult> CompleteSleepAsync(
         DurableSleepWake message,
-        Envelope? incoming = null,
+        DurableMessageEnvelope? incoming = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);

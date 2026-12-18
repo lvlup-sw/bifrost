@@ -71,17 +71,12 @@ public sealed class WolverineTerminalOutboxEmitter : ITerminalOutboxEmitter
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(expectedDestination);
-        MessageContext? enlisted = (object)context.Outbox switch
+        if (context.Outbox is WolverineTransactionOutbox.OutboxSession wolverineOutbox)
         {
-            MessageContext direct => direct,
-            WolverineTransactionOutbox.OutboxSession session => session.InnerOutbox,
-            _ => null,
-        };
-        if (enlisted is not null)
-        {
+            var outbox = wolverineOutbox.NativeOutbox;
             cancellationToken.ThrowIfCancellationRequested();
-            await enlisted.SendAsync(message, CreateDeliveryOptions(scheduledTime: null, headers: null));
-            var envelope = enlisted.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
+            await outbox.SendAsync(message, CreateDeliveryOptions(scheduledTime: null, headers: null));
+            var envelope = outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
             if (envelope.Destination != expectedDestination || !expectedBodyUtf8.Span.SequenceEqual(envelope.Body.Span))
             {
                 throw new InvalidDataException("The staged Wolverine envelope differs from the pinned terminal codec or route.");
@@ -293,7 +288,7 @@ public sealed class WolverineTransactionOutbox : IDurableTransactionOutbox
 
     internal sealed class OutboxSession(MessageContext outbox, IWolverineRuntime runtime) : IDurableOutboxSession
     {
-        internal MessageContext InnerOutbox => outbox;
+        internal MessageContext NativeOutbox => outbox;
 
         public ValueTask SendAsync<T>(
             T message,
@@ -314,6 +309,18 @@ public sealed class WolverineTransactionOutbox : IDurableTransactionOutbox
             return outbox.SendAsync(message, WolverineTerminalOutboxEmitter.CreateDeliveryOptions(scheduledTime, headers));
         }
 
+        public ValueTask PublishAsync<T>(
+            T message,
+            DateTimeOffset? scheduledTime = null,
+            IReadOnlyDictionary<string, string?>? headers = null,
+            CancellationToken cancellationToken = default)
+            where T : class
+        {
+            ArgumentNullException.ThrowIfNull(message);
+            cancellationToken.ThrowIfCancellationRequested();
+            return outbox.PublishAsync(message, WolverineTerminalOutboxEmitter.CreateDeliveryOptions(scheduledTime, headers));
+        }
+
         public Task FlushOutgoingMessagesAsync(CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -332,6 +339,7 @@ public static class WolverineDurableServiceCollectionExtensions
     public static WolverineOptions AddBifrostWolverineMessaging(this WolverineOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        options.Services.TryAddSingleton<DurableWorkflowRegistration.ExternalMessageTransport>();
         options.Services.Replace(ServiceDescriptor.Singleton<ITerminalOutboxEmitter, WolverineTerminalOutboxEmitter>());
         options.Services.Replace(ServiceDescriptor.Singleton<IDurableInboxTransaction, WolverineDurableInboxTransaction>());
         options.Services.Replace(ServiceDescriptor.Singleton<IDurableTransactionOutbox, WolverineTransactionOutbox>());

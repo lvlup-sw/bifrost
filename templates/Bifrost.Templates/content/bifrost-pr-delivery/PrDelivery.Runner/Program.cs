@@ -12,7 +12,6 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using PrDelivery.Catalog;
-using Wolverine;
 
 if (args is ["pin", var image, var output, ..])
 {
@@ -40,8 +39,7 @@ var dataRoot = Required("DELIVERY_RUNNER_DATA");
 var deployments = await PinnedWorkerIsolationDeployments.LoadAsync(
     Path.GetFullPath(Required("DELIVERY_DEPLOYMENTS")), Required("DELIVERY_DEPLOYMENTS_SHA256"));
 
-builder.Host.UseWolverine(wolverine => wolverine.UseBifrostWorkflowPostgresql(
-    workloadConnection, DeliveryCatalog.Schemas));
+builder.Services.AddBifrostWorkflowPostgresql(workloadConnection, DeliveryCatalog.Schemas);
 builder.Services.AddBifrostDockerWorkerIsolation(options =>
 {
     options.StateDirectory = Path.Combine(dataRoot, "runner-state");

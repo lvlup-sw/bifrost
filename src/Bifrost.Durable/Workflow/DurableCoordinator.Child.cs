@@ -10,8 +10,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 
-using Wolverine;
-
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>The immutable link owned by one parent cursor and its child run.</summary>
@@ -35,26 +33,13 @@ public sealed record WorkflowChildTerminalDocument(
 /// <summary>Wakes the parent to read its own child's authoritative terminal receipt.</summary>
 public sealed record DurableChildOutcomeMessage(WorkflowRunIdentity Parent, Guid CallId);
 
-/// <summary>Consumes a child completion through the standard coordinator inbox.</summary>
-public static class DurableChildOutcomeHandler
-{
-    /// <summary>Resumes the exact waiting parent cursor from its saved child receipt.</summary>
-    public static Task Handle(
-        DurableChildOutcomeMessage message, DurableCoordinator coordinator, IMessageContext context, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(coordinator);
-        return coordinator.ResumeChildAsync(message, context.Envelope, cancellationToken);
-    }
-}
-
 public sealed partial class DurableCoordinator
 {
     internal const string ChildScopePrefix = "bifrost-child:";
 
     /// <summary>Advances only the waiting parent cursor owned by this committed child outcome.</summary>
     public Task<ContinuationDisposition> ResumeChildAsync(
-        DurableChildOutcomeMessage message, Envelope? incoming = null, CancellationToken cancellationToken = default)
+        DurableChildOutcomeMessage message, DurableMessageEnvelope? incoming = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(message.Parent);
@@ -64,7 +49,7 @@ public sealed partial class DurableCoordinator
 
     // The independent permit is issued for the saved parent, even before the workflow transaction opens.
     private async Task<ContinuationDisposition> ResumeChildAuthorizedAsync(
-        DurableChildOutcomeMessage message, Envelope? incoming, CancellationToken cancellationToken)
+        DurableChildOutcomeMessage message, DurableMessageEnvelope? incoming, CancellationToken cancellationToken)
     {
         bool protectedRecovery = transactions.RecoveryEnabled;
         var original = protectedRecovery

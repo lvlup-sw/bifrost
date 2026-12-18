@@ -7,8 +7,6 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
-using Wolverine.RDBMS;
-using Wolverine.Runtime;
 
 namespace Bifrost.Durable.Tests;
 
@@ -48,8 +46,7 @@ public sealed class DurableP15Tests
     {
         await using var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=bifrost_p15_unit");
         var documents = new DurableRecordStore(dataSource, "bifrost_p15_docs");
-        var runtime = DispatchProxy.Create<IWolverineRuntime, NonPostgresRuntimeProxy>();
-        var tx = new WorkflowTransactions(dataSource, documents, runtime, NullLogger<WorkflowTransactions>.Instance);
+        var tx = new WorkflowTransactions(dataSource, documents, new EmptyServiceProvider(), NullLogger<WorkflowTransactions>.Instance);
 
         var batch = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 4 });
         var batchError = await Assert.ThrowsAsync<InvalidOperationException>(() => Task.WhenAll(
@@ -63,7 +60,10 @@ public sealed class DurableP15Tests
                 new DispatchAddress("t1", "s1", 1, Guid.NewGuid()),
                 (_, _) => Task.FromResult(new OutcomeResult(OutcomeStatus.Applied)),
                 CancellationToken.None)));
-        await Assert.That(batchError!.Message).Contains("PostgreSQL message store");
+        await Assert.That(batchError!.Message).Contains(nameof(IDurableTransactionOutbox));
+        await Assert.That(batchError.Message).Contains(nameof(DurableWorkflowRegistration.AddBifrostDurableWorkflow));
+        var missingInbox = Assert.Throws<InvalidOperationException>(() => _ = tx.InboxTransaction);
+        await Assert.That(missingInbox!.Message).Contains(nameof(IDurableInboxTransaction));
 
         var singleBatch = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 1 });
         await Assert.ThrowsAsync<InvalidOperationException>(() => singleBatch.SubmitAsync(
@@ -73,23 +73,8 @@ public sealed class DurableP15Tests
             CancellationToken.None));
     }
 
-    private class NonPostgresRuntimeProxy : DispatchProxy
+    private sealed class EmptyServiceProvider : IServiceProvider
     {
-        private readonly IServiceProvider services = new EmptyServiceProvider();
-
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-        {
-            if (targetMethod?.Name == "get_Services")
-            {
-                return this.services;
-            }
-
-            return null;
-        }
-
-        private sealed class EmptyServiceProvider : IServiceProvider
-        {
-            public object? GetService(Type serviceType) => null;
-        }
+        public object? GetService(Type serviceType) => null;
     }
 }
