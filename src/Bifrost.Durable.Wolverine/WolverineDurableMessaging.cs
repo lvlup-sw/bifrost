@@ -339,6 +339,7 @@ public static class WolverineDurableServiceCollectionExtensions
     public static WolverineOptions AddBifrostWolverineMessaging(this WolverineOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        options.Services.TryAddSingleton<DurableWorkflowRegistration.ExternalMessageTransport>();
         options.Services.Replace(ServiceDescriptor.Singleton<ITerminalOutboxEmitter, WolverineTerminalOutboxEmitter>());
         options.Services.Replace(ServiceDescriptor.Singleton<IDurableInboxTransaction, WolverineDurableInboxTransaction>());
         options.Services.Replace(ServiceDescriptor.Singleton<IDurableTransactionOutbox, WolverineTransactionOutbox>());

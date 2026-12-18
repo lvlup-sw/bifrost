@@ -27,6 +27,9 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(first.NextNode).IsEqualTo(TerminalEmissionProbe.SpendGate);
             await Assert.That(await reader.ReadAsync("another-tenant", run.Scope, open.Id)).IsNull();
             await Assert.That(await reader.ReadAsync(run.Tenant, "another-scope", open.Id)).IsNull();
+            var last = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id, after: long.MaxValue))!;
+            await Assert.That(last.Entries).IsEmpty();
+            await Assert.That(last.HasMore).IsFalse();
             var spend = new WorkflowApprovalDecision(Guid.NewGuid(), "spender", true, new HashSet<string> { TerminalEmissionProbe.SpendGrant });
             await fixture.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, spend);
             await fixture.Coordinator.DecideApprovalAsync(open.Run, open.CursorId.Value, spend);

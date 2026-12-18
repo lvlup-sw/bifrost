@@ -634,17 +634,20 @@ public static class DurableWorkflowRegistration
         services.TryAddSingleton<IPoolWakeNotifier>(provider => provider.GetRequiredService<PostgresWakeNotifier>());
     }
 
-    private sealed class ActiveInternalTransportHostedService(IDurableTransactionOutbox outbox) : IHostedService
+    /// <summary>An external messaging adapter owns dispatch, including when hosts decorate its outbox.</summary>
+    internal sealed class ExternalMessageTransport;
+
+    private sealed class ActiveInternalTransportHostedService(IServiceProvider services) : IHostedService
     {
+        private readonly PostgresDurableMessageTransport? transport = services.GetService<ExternalMessageTransport>() is null
+            ? services.GetRequiredService<PostgresDurableMessageTransport>()
+            : null;
+
         public Task StartAsync(CancellationToken cancellationToken) =>
-            outbox is PostgresDurableMessageTransport transport
-                ? transport.StartAsync(cancellationToken)
-                : Task.CompletedTask;
+            this.transport?.StartAsync(cancellationToken) ?? Task.CompletedTask;
 
         public Task StopAsync(CancellationToken cancellationToken) =>
-            outbox is PostgresDurableMessageTransport transport
-                ? transport.StopAsync(cancellationToken)
-                : Task.CompletedTask;
+            this.transport?.StopAsync(cancellationToken) ?? Task.CompletedTask;
     }
 
     private sealed class ConfiguredWorkflowDataSources
