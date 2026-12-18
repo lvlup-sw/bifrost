@@ -2164,6 +2164,8 @@ internal sealed class SubQueue<TElement, TPriority>
     /// ascending buffer. When <c>D</c> is full (<c>_deletionCount == C</c>), slot 0 (<c>max(D)</c>) is
     /// evicted into <c>I</c> (flushing to the heap if <c>I</c> is full). Returns <see langword="true"/>
     /// when the inserted entry became the new strict minimum at the tail of <c>D</c>.
+    /// With space left, a strict new minimum can go straight to the tail. Equal keys still
+    /// use the normal insertion order. Only trusted comparers can take the extra comparison.
     /// </summary>
     private bool SortedInsertIntoDeletion(TElement element, TPriority priority, bool strictlyBelowMax)
     {
@@ -2242,6 +2244,14 @@ internal sealed class SubQueue<TElement, TPriority>
         }
         else
         {
+            if (HasNonThrowingComparer && strictlyBelowMax &&
+                Comparer<TPriority>.Default.Compare(priority, original[count - 1].Priority) < 0)
+            {
+                _deletion[count] = (element, priority);
+                _deletionCount = count + 1;
+                return true;
+            }
+
             int hole = strictlyBelowMax ? 1 : 0;
             if (strictlyBelowMax)
             {

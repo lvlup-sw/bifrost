@@ -118,6 +118,74 @@ public class BufferedSubQueueTests
         return drained;
     }
 
+    /// <summary>Exercise strict minima and interior insertions across different logical buffer limits.</summary>
+    [Test]
+    [Arguments(1)]
+    [Arguments(2)]
+    [Arguments(6)]
+    [Arguments(16)]
+    public async Task Drain_AfterMixedInsertions_PreservesOrderAndPayload(int bufferCapacity)
+    {
+        var random = new Random(7129);
+        for (int size = 1; size <= 96; size++)
+        {
+            var queue = NewSubQueue(bufferCapacity);
+            int[] priorities = Enumerable.Range(0, size).ToArray();
+            random.Shuffle(priorities);
+            foreach (int priority in priorities)
+            {
+                queue.TryLockedPush(~priority, priority);
+            }
+
+            var actual = new List<(int, int)>();
+            while (queue.TryLockedPop(out int element, out int poppedPriority) == SubQueuePopStatus.Success)
+            {
+                actual.Add((element, poppedPriority));
+            }
+
+            await Assert.That(actual.SequenceEqual(Enumerable.Range(0, size).Select(i => (~i, i)))).IsTrue();
+        }
+    }
+
+    /// <summary>Only a strict new minimum can append. A full buffer must still evict its maximum.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task NewMinimum_RespectsEqualPrioritiesAndFullBuffer(bool batch)
+    {
+        var queue = NewSubQueue(4);
+        queue.TryLockedPush(1, 20);
+        queue.TryLockedPush(2, 10);
+        (int Element, int Priority)[] entries = [(3, 10), (4, 5)];
+        if (batch)
+        {
+            await Assert.That(queue.TryLockedPushBatch(entries, out int pushed)).IsTrue();
+            await Assert.That(pushed).IsEqualTo(entries.Length);
+        }
+        else
+        {
+            foreach (var entry in entries)
+            {
+                queue.TryLockedPush(entry.Element, entry.Priority);
+            }
+        }
+
+        await Assert.That(queue.TryReadTop(out int top, out bool empty)).IsTrue();
+        await Assert.That(empty).IsFalse();
+        await Assert.That(top).IsEqualTo(5);
+
+        queue.TryLockedPush(5, int.MinValue);
+        await Assert.That(queue.TryReadTop(out int afterEviction, out _)).IsTrue();
+        await Assert.That(afterEviction).IsEqualTo(int.MinValue);
+        var elements = new List<int>();
+        while (queue.TryLockedPop(out int element, out _) == SubQueuePopStatus.Success)
+        {
+            elements.Add(element);
+        }
+
+        await Assert.That(elements.SequenceEqual(new[] { 5, 4, 2, 3, 1 })).IsTrue();
+    }
+
     /// <summary>
     /// DR-2 (T3): a push-only sequence into a buffered (cap 16) sub-queue drains in exactly the same
     /// order as the proven unbuffered arity-4 heap over an identical seed. With pushes only, every
