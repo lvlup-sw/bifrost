@@ -136,4 +136,29 @@ internal static class ContractJsonValidation
             }
         }
     }
+
+    /// <summary>
+    /// The items of a string list must differ, as <c>uniqueItems</c> of its
+    /// schema requires. Strings compare by ordinal value. An absent optional
+    /// list passes.
+    /// </summary>
+    internal static void RequireUniqueElements(
+        IReadOnlyList<string>? values,
+        string propertyName)
+    {
+        if (values is null)
+        {
+            return;
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var index = 0; index < values.Count; index++)
+        {
+            if (values[index] is not null && !seen.Add(values[index]))
+            {
+                throw new JsonException(
+                    $"Contract property '{propertyName}[{index}]' repeats an earlier item.");
+            }
+        }
+    }
 }

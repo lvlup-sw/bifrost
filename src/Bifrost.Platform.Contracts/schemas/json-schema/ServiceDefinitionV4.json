@@ -1,0 +1,1709 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "ServiceDefinitionV4.json",
+    "$ref": "#/$defs/ServiceDefinitionV4",
+    "x-bifrost-family-v1": "ServiceDefinitionV4",
+    "$defs": {
+        "ServiceArrayShapeV4": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "array"
+                },
+                "nullable": {
+                    "type": "boolean"
+                },
+                "items": {
+                    "$ref": "#/$defs/ServiceSchemaShapeV4"
+                },
+                "minItems": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                },
+                "maxItems": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "type",
+                "items"
+            ],
+            "description": "An array with one item schema and optional size bounds.",
+            "additionalProperties": false
+        },
+        "ServiceBatchPolicyV4": {
+            "type": "object",
+            "properties": {
+                "keySelector": {
+                    "$ref": "#/$defs/ServiceIdentifierV4",
+                    "description": "The versioned host identifier of the item projection. It is not an expression position."
+                },
+                "maxItems": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10000
+                },
+                "maxAge": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1",
+                    "description": "The time from the oldest acceptance to eligibility."
+                },
+                "flushBeforeDeadline": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1",
+                    "description": "The time kept for dispatch before the earliest member deadline. Absent keeps age-only timers."
+                },
+                "maxBytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
+                "maxAttempts": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000
+                }
+            },
+            "required": [
+                "keySelector",
+                "maxItems",
+                "maxAge",
+                "maxBytes",
+                "maxAttempts"
+            ],
+            "description": "The limits that form one batch from independent producers of a job.",
+            "additionalProperties": false
+        },
+        "ServiceBooleanShapeV4": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "boolean"
+                },
+                "nullable": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "type"
+            ],
+            "description": "A Boolean.",
+            "additionalProperties": false
+        },
+        "ServiceCadenceV4": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/ServiceCronCadenceV4"
+                },
+                {
+                    "$ref": "#/$defs/ServiceIntervalCadenceV4"
+                },
+                {
+                    "$ref": "#/$defs/ServiceOneShotCadenceV4"
+                },
+                {
+                    "$ref": "#/$defs/ServiceCustomCadenceV4"
+                }
+            ],
+            "description": "A cadence. The `kind` is a closed set: `Cron`, `Interval`, `OneShot` and `Custom`."
+        },
+        "ServiceCronCadenceV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "Cron"
+                },
+                "cron": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "required": [
+                "kind",
+                "cron"
+            ],
+            "description": "A five-field cron cadence.",
+            "additionalProperties": false
+        },
+        "ServiceCustomCadenceV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "Custom"
+                },
+                "registration": {
+                    "$ref": "#/$defs/ServiceRegisteredCadenceV4"
+                }
+            },
+            "required": [
+                "kind",
+                "registration"
+            ],
+            "description": "A registered, versioned application calendar.",
+            "additionalProperties": false
+        },
+        "ServiceDefinitionV4": {
+            "type": "object",
+            "properties": {
+                "serviceKey": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "formatVersion": {
+                    "type": "number",
+                    "const": 4
+                },
+                "features": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ServiceFeatureNameV4"
+                    },
+                    "uniqueItems": true,
+                    "description": "The optional features that a reader must support to read the document.\nEach name is unique. v4.2.0 defines no feature, so a v4.2.0 host\nrefuses any name, and the SDK never writes the member. An absent\nmember and an empty list mean the same: no feature."
+                },
+                "schemas": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ServiceSchemaV4"
+                    },
+                    "description": "The pinned schemas of states, jobs, signals and messages."
+                },
+                "pools": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ServicePoolV4"
+                    }
+                },
+                "jobs": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ServiceJobV4"
+                    }
+                },
+                "workflows": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ServiceWorkflowV4"
+                    }
+                },
+                "schedules": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ServiceScheduleV4"
+                    }
+                },
+                "requiredCapabilities": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ServiceIdentifierV4"
+                    }
+                },
+                "roleContracts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ServiceRoleContractV4"
+                    }
+                },
+                "imports": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ServiceModuleReferenceV4"
+                    }
+                }
+            },
+            "required": [
+                "serviceKey",
+                "formatVersion",
+                "schemas",
+                "pools",
+                "jobs",
+                "workflows",
+                "schedules",
+                "requiredCapabilities",
+                "roleContracts",
+                "imports"
+            ],
+            "description": "The root of a format 4 service document. `formatVersion` is the integer\n4. A host from v4.2.0 on reads `formatVersion` and `features` first and\nreports `BF102` with the first version or feature that it does not\nsupport.",
+            "additionalProperties": false
+        },
+        "ServiceDigestV4": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "A lowercase hexadecimal SHA-256 digest."
+        },
+        "ServiceFeatureNameV4": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The name of an optional feature of the format. A reader that does not know it refuses the document."
+        },
+        "ServiceIdentifierV4": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+            "description": "A portable identifier: an ASCII letter or digit, then at most 127 ASCII\nletters, digits, periods, underscores, colons and hyphens."
+        },
+        "ServiceIntegerShapeV4": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "integer"
+                },
+                "nullable": {
+                    "type": "boolean"
+                },
+                "minimum": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                },
+                "maximum": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                }
+            },
+            "required": [
+                "type"
+            ],
+            "description": "An integer that is a JSON number.",
+            "additionalProperties": false
+        },
+        "ServiceIntervalCadenceV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "Interval"
+                },
+                "interval": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1"
+                },
+                "jitter": {
+                    "$ref": "#/$defs/ServiceIntervalJitterV4"
+                }
+            },
+            "required": [
+                "kind",
+                "interval"
+            ],
+            "description": "A positive duration between occurrences.",
+            "additionalProperties": false
+        },
+        "ServiceIntervalJitterV4": {
+            "type": "object",
+            "properties": {
+                "fraction": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDecimalV1",
+                    "description": "The spread as a fraction of the interval, from 0 to 1."
+                },
+                "minimumSpacing": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1"
+                }
+            },
+            "required": [
+                "fraction",
+                "minimumSpacing"
+            ],
+            "description": "A bounded deterministic spread and a minimum gap between due instants.",
+            "additionalProperties": false
+        },
+        "ServiceJobRecoveryV4": {
+            "type": "string",
+            "enum": [
+                "Reconcile",
+                "Idempotent"
+            ],
+            "description": "Whether an ambiguous attempt may be sent again."
+        },
+        "ServiceJobV4": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "$ref": "#/$defs/ServiceVersionedKeyV4"
+                },
+                "pool": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "inputSchema": {
+                    "$ref": "#/$defs/ServiceIdentifierV4",
+                    "description": "The pinned schema of the request."
+                },
+                "resultSchema": {
+                    "$ref": "#/$defs/ServiceIdentifierV4",
+                    "description": "The pinned schema of the result."
+                },
+                "recovery": {
+                    "$ref": "#/$defs/ServiceJobRecoveryV4"
+                },
+                "dependency": {
+                    "$ref": "#/$defs/ServiceIdentifierV4",
+                    "description": "The logical resource that one launch of the job charges."
+                },
+                "receiptRetention": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1"
+                },
+                "handler": {
+                    "$ref": "#/$defs/ServiceIdentifierV4",
+                    "description": "The identifier of the worker function that runs the job."
+                },
+                "batch": {
+                    "$ref": "#/$defs/ServiceBatchPolicyV4"
+                },
+                "operationDependencies": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ServiceIdentifierV4"
+                    },
+                    "description": "The logical resources that each explicit metered operation charges."
+                },
+                "standaloneRetry": {
+                    "$ref": "#/$defs/ServiceRetryPolicyV4",
+                    "description": "The retry policy of a durable standalone invocation."
+                }
+            },
+            "required": [
+                "key",
+                "pool",
+                "inputSchema",
+                "resultSchema",
+                "recovery"
+            ],
+            "description": "A typed job, its schemas, its pool and its runtime requirements.",
+            "additionalProperties": false
+        },
+        "ServiceMissedOccurrencePolicyV4": {
+            "type": "string",
+            "enum": [
+                "Skip",
+                "Coalesce",
+                "Replay"
+            ],
+            "description": "What a scheduler does when it falls behind."
+        },
+        "ServiceModuleReferenceV4": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "$ref": "#/$defs/ServiceVersionedKeyV4"
+                },
+                "digest": {
+                    "$ref": "#/$defs/ServiceDigestV4",
+                    "description": "The digest of the module, computed with the rule of its own format."
+                }
+            },
+            "required": [
+                "key",
+                "digest"
+            ],
+            "description": "A versioned dependency on a portable service module of any format.",
+            "additionalProperties": false
+        },
+        "ServiceNumberShapeV4": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "number"
+                },
+                "nullable": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "type"
+            ],
+            "description": "A JSON number. The evaluator reads the token exactly and writes it back in the same form.",
+            "additionalProperties": false
+        },
+        "ServiceObjectShapeV4": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "object"
+                },
+                "nullable": {
+                    "type": "boolean"
+                },
+                "properties": {
+                    "$ref": "#/$defs/ServiceSchemaPropertiesV4"
+                },
+                "required": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "closed": {
+                    "type": "boolean",
+                    "description": "True when the object refuses an undeclared member."
+                }
+            },
+            "required": [
+                "type",
+                "properties",
+                "closed"
+            ],
+            "description": "An object. A closed object refuses a member that it does not declare.",
+            "additionalProperties": false
+        },
+        "ServiceOneShotCadenceV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "OneShot"
+                },
+                "at": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableInstantV1"
+                }
+            },
+            "required": [
+                "kind",
+                "at"
+            ],
+            "description": "One occurrence at an absolute instant.",
+            "additionalProperties": false
+        },
+        "ServicePoolOrderingV4": {
+            "type": "string",
+            "enum": [
+                "TenantRotation",
+                "FirstInFirstOut",
+                "TenantRotationRelaxedPriority",
+                "PoolWidePriority"
+            ],
+            "description": "How a pool selects its next item."
+        },
+        "ServicePoolRoutingV4": {
+            "type": "object",
+            "properties": {
+                "inputSchema": {
+                    "$ref": "#/$defs/ServiceIdentifierV4",
+                    "description": "The pinned schema of the `input` that both selectors read."
+                },
+                "tenant": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Pool tenant selector. Input `input`, result string."
+                },
+                "fairnessKey": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Pool fairness selector. Input `input`, result string."
+                }
+            },
+            "required": [
+                "inputSchema"
+            ],
+            "description": "The routing selectors of a pool and the pinned schema of their input.\nA pool serves jobs with different request schemas, so the selectors do\nnot read a job request directly. They read `input` in `inputSchema`.\nEach job of the pool declares each member that a selector reads, with\nthe same type, in its own input schema. The validator reports a job that\ndoes not with `BF105`.",
+            "additionalProperties": false
+        },
+        "ServicePoolV4": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "ordering": {
+                    "$ref": "#/$defs/ServicePoolOrderingV4"
+                },
+                "capacity": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
+                "perTenantConcurrency": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
+                "minimumCapacity": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                },
+                "maximumCapacity": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
+                "routing": {
+                    "$ref": "#/$defs/ServicePoolRoutingV4",
+                    "description": "The routing selectors. Absent routes by the tenant of the call and no fairness key."
+                }
+            },
+            "required": [
+                "key",
+                "ordering",
+                "capacity",
+                "perTenantConcurrency",
+                "minimumCapacity",
+                "maximumCapacity"
+            ],
+            "description": "The ordering, routing selectors and capacity bounds of a pool.",
+            "additionalProperties": false
+        },
+        "ServiceRegisteredCadenceV4": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "$ref": "#/$defs/ServiceVersionedKeyV4"
+                },
+                "payloadJson": {
+                    "type": "string",
+                    "description": "The JSON payload as text. It is part of the program identity."
+                },
+                "minimumSpacing": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1"
+                }
+            },
+            "required": [
+                "key",
+                "payloadJson",
+                "minimumSpacing"
+            ],
+            "description": "An application calendar, pinned by name, version, JSON payload and minimum spacing.",
+            "additionalProperties": false
+        },
+        "ServiceRetryPolicyV4": {
+            "type": "object",
+            "properties": {
+                "maxAttempts": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32,
+                    "description": "The number of attempts, including the first call."
+                },
+                "delay": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1",
+                    "description": "The fixed pause between two calls."
+                }
+            },
+            "required": [
+                "maxAttempts",
+                "delay"
+            ],
+            "description": "A bounded retry policy for one visit.",
+            "additionalProperties": false
+        },
+        "ServiceRoleContractV4": {
+            "type": "object",
+            "properties": {
+                "role": {
+                    "$ref": "#/$defs/ServiceRoleV4"
+                },
+                "schemaVersion": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
+                "requiredCapabilities": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ServiceIdentifierV4"
+                    }
+                }
+            },
+            "required": [
+                "role",
+                "schemaVersion",
+                "requiredCapabilities"
+            ],
+            "description": "The schema version and the required capabilities of one host role.",
+            "additionalProperties": false
+        },
+        "ServiceRoleV4": {
+            "type": "string",
+            "enum": [
+                "Coordinator",
+                "Dispatcher",
+                "Worker"
+            ],
+            "description": "The independently deployed programs that consume a service."
+        },
+        "ServiceScheduleTargetV4": {
+            "type": "string",
+            "enum": [
+                "Job",
+                "Workflow"
+            ],
+            "description": "What a schedule occurrence reaches."
+        },
+        "ServiceScheduleV4": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "generation": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                },
+                "target": {
+                    "$ref": "#/$defs/ServiceScheduleTargetV4"
+                },
+                "job": {
+                    "$ref": "#/$defs/ServiceVersionedKeyV4",
+                    "description": "The job, or the workflow when `target` is `Workflow`."
+                },
+                "cadence": {
+                    "$ref": "#/$defs/ServiceCadenceV4"
+                },
+                "timeZone": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The IANA time zone. It is required, because the host does not guess it."
+                },
+                "missed": {
+                    "$ref": "#/$defs/ServiceMissedOccurrencePolicyV4"
+                },
+                "replayLimit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
+                "input": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Schedule input. Input `occurrence` (`PortableOccurrenceV1`), result the\njob input in the `inputSchema` of the job, or the workflow state in the\n`stateSchema` of the workflow."
+                }
+            },
+            "required": [
+                "key",
+                "generation",
+                "target",
+                "job",
+                "cadence",
+                "timeZone",
+                "missed"
+            ],
+            "description": "A schedule of a job or a workflow, with a stable generation and a missed-occurrence policy.",
+            "additionalProperties": false
+        },
+        "ServiceSchemaAdapterV4": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "$ref": "#/$defs/ServiceSchemaReferenceV4"
+                },
+                "target": {
+                    "$ref": "#/$defs/ServiceSchemaReferenceV4"
+                },
+                "expression": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Schema adapter. Input `payload` in the source schema, result the payload in the target schema."
+                }
+            },
+            "required": [
+                "source",
+                "target",
+                "expression"
+            ],
+            "description": "A schema adapter: it moves a payload from the source schema to the target\nschema. An adapter is published on its own, with the body\n`SchemaAdapterPublishRequestV1`, and is keyed by the two digests.",
+            "additionalProperties": false
+        },
+        "ServiceSchemaPropertiesV4": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "$ref": "#/$defs/ServiceSchemaShapeV4"
+            },
+            "description": "The members of an object schema, by member name."
+        },
+        "ServiceSchemaReferenceV4": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "digest": {
+                    "$ref": "#/$defs/ServiceDigestV4"
+                }
+            },
+            "required": [
+                "id",
+                "digest"
+            ],
+            "description": "The identifier and digest of one pinned schema.",
+            "additionalProperties": false
+        },
+        "ServiceSchemaShapeV4": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/ServiceObjectShapeV4"
+                },
+                {
+                    "$ref": "#/$defs/ServiceArrayShapeV4"
+                },
+                {
+                    "$ref": "#/$defs/ServiceStringShapeV4"
+                },
+                {
+                    "$ref": "#/$defs/ServiceIntegerShapeV4"
+                },
+                {
+                    "$ref": "#/$defs/ServiceNumberShapeV4"
+                },
+                {
+                    "$ref": "#/$defs/ServiceBooleanShapeV4"
+                }
+            ],
+            "description": "One node of the closed schema profile: types, required, nullable, enum,\nopen or closed objects, array items and size bounds."
+        },
+        "ServiceSchemaV4": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "digest": {
+                    "$ref": "#/$defs/ServiceDigestV4"
+                },
+                "shape": {
+                    "$ref": "#/$defs/ServiceSchemaShapeV4"
+                }
+            },
+            "required": [
+                "id",
+                "digest",
+                "shape"
+            ],
+            "description": "A pinned schema: its identifier, its shape and the digest of the shape.\nThe digest is the lowercase SHA-256 of the RFC 8785 bytes of `shape`.",
+            "additionalProperties": false
+        },
+        "ServiceStringFormatV4": {
+            "type": "string",
+            "enum": [
+                "decimal",
+                "integer",
+                "duration",
+                "instant"
+            ],
+            "description": "The meaning of a string in the closed schema profile."
+        },
+        "ServiceStringShapeV4": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "string"
+                },
+                "nullable": {
+                    "type": "boolean"
+                },
+                "format": {
+                    "$ref": "#/$defs/ServiceStringFormatV4"
+                },
+                "values": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "minLength": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                },
+                "maxLength": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "type"
+            ],
+            "description": "A string. `format` says when the string holds a decimal, an integer, a\nduration or an instant. `values` makes the string an enum.",
+            "additionalProperties": false
+        },
+        "ServiceVersionedKeyV4": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "name",
+                "version"
+            ],
+            "description": "A declaration name and its explicit version.",
+            "additionalProperties": false
+        },
+        "ServiceWorkflowV4": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "$ref": "#/$defs/ServiceVersionedKeyV4"
+                },
+                "stateSchema": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "entry": {
+                    "$ref": "#/$defs/ServiceIdentifierV4",
+                    "description": "The first step. It is required, because the host does not guess it."
+                },
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/WorkflowStepV4"
+                    }
+                },
+                "migrations": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/WorkflowMigrationV4"
+                    },
+                    "description": "The run migrations that this workflow accepts."
+                }
+            },
+            "required": [
+                "key",
+                "stateSchema",
+                "entry",
+                "steps"
+            ],
+            "description": "A versioned workflow: its state schema, its entry step and its steps.",
+            "additionalProperties": false
+        },
+        "WorkflowApprovalStepV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "Approval"
+                },
+                "key": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "routes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/WorkflowRouteV4"
+                    }
+                },
+                "approvalGrant": {
+                    "$ref": "#/$defs/ServiceIdentifierV4",
+                    "description": "The grant that the coordinator checks when it accepts a decision."
+                },
+                "retry": {
+                    "$ref": "#/$defs/ServiceRetryPolicyV4"
+                },
+                "timeout": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1"
+                },
+                "compensation": {
+                    "$ref": "#/$defs/WorkflowCompensationV4"
+                },
+                "action": {
+                    "$ref": "ActionReferenceV1.json"
+                },
+                "context": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "diagnostic": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                }
+            },
+            "required": [
+                "kind",
+                "key",
+                "routes",
+                "approvalGrant"
+            ],
+            "description": "Waits for an authorized decision. A timeout takes the `Rejected` route.",
+            "additionalProperties": false
+        },
+        "WorkflowBranchStepV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "Branch"
+                },
+                "key": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "routes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/WorkflowRouteV4"
+                    }
+                },
+                "retry": {
+                    "$ref": "#/$defs/ServiceRetryPolicyV4"
+                },
+                "timeout": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1"
+                },
+                "compensation": {
+                    "$ref": "#/$defs/WorkflowCompensationV4"
+                },
+                "action": {
+                    "$ref": "ActionReferenceV1.json"
+                },
+                "context": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "diagnostic": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                }
+            },
+            "required": [
+                "kind",
+                "key",
+                "routes"
+            ],
+            "description": "Routes by ordered case guards and a fallback. Each guard reads `state` and gives a Boolean.",
+            "additionalProperties": false
+        },
+        "WorkflowChildCallV4": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/WorkflowSingleChildV4"
+                },
+                {
+                    "$ref": "#/$defs/WorkflowFirstChildV4"
+                }
+            ],
+            "description": "A child workflow call. The `kind` is `Single` or `FirstChild`."
+        },
+        "WorkflowCompensationDispatchV4": {
+            "type": "object",
+            "properties": {
+                "job": {
+                    "$ref": "#/$defs/ServiceVersionedKeyV4"
+                },
+                "request": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Compensation request. Result the job input."
+                },
+                "operation": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Compensation operation key. Result string."
+                },
+                "deadline": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Compensation deadline. Result instant."
+                },
+                "onSuccess": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Outcome reducer of the compensating job. Inputs `state` and `result`, in the `resultSchema` of the job, result state."
+                },
+                "retry": {
+                    "$ref": "#/$defs/ServiceRetryPolicyV4"
+                }
+            },
+            "required": [
+                "job"
+            ],
+            "description": "An asynchronous compensating job dispatch. The request, operation key and\ndeadline read `state` and `compensation` (`PortableCompensationV1`).\nThe outcome reducer reads `state` and `result`.",
+            "additionalProperties": false
+        },
+        "WorkflowCompensationV4": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "expression": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Compensation reducer. Inputs `state` and `compensation` (`PortableCompensationV1`), result state."
+                },
+                "dispatch": {
+                    "$ref": "#/$defs/WorkflowCompensationDispatchV4"
+                },
+                "inverseAction": {
+                    "$ref": "ActionReferenceV1.json"
+                }
+            },
+            "required": [
+                "key"
+            ],
+            "description": "A named compensation of one step, scoped to the service, workflow version and step.",
+            "additionalProperties": false
+        },
+        "WorkflowDispatchStepV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "Dispatch"
+                },
+                "key": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "routes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/WorkflowRouteV4"
+                    }
+                },
+                "dispatch": {
+                    "$ref": "#/$defs/WorkflowDispatchV4"
+                },
+                "retry": {
+                    "$ref": "#/$defs/ServiceRetryPolicyV4"
+                },
+                "timeout": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1"
+                },
+                "compensation": {
+                    "$ref": "#/$defs/WorkflowCompensationV4"
+                },
+                "action": {
+                    "$ref": "ActionReferenceV1.json"
+                },
+                "context": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "diagnostic": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                }
+            },
+            "required": [
+                "kind",
+                "key",
+                "routes",
+                "dispatch"
+            ],
+            "description": "Dispatches a typed job and waits for its outcome.",
+            "additionalProperties": false
+        },
+        "WorkflowDispatchV4": {
+            "type": "object",
+            "properties": {
+                "job": {
+                    "$ref": "#/$defs/ServiceVersionedKeyV4"
+                },
+                "request": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Dispatch request. Result the job input."
+                },
+                "operation": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Operation key. Result string."
+                },
+                "deadline": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Deadline. Result instant."
+                }
+            },
+            "required": [
+                "job"
+            ],
+            "description": "A typed job dispatch. Each expression reads `state`.",
+            "additionalProperties": false
+        },
+        "WorkflowEmissionV4": {
+            "type": "object",
+            "properties": {
+                "projection": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Terminal emission. Inputs `state` and `receipt` (`PortableReceiptV1`),\nresult the message in `messageSchema`."
+                },
+                "messageSchema": {
+                    "$ref": "#/$defs/ServiceIdentifierV4",
+                    "description": "The pinned schema of the message."
+                },
+                "messageVersion": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "projection",
+                "messageSchema",
+                "messageVersion"
+            ],
+            "description": "The projection, the message schema and the message contract version of a terminal message.",
+            "additionalProperties": false
+        },
+        "WorkflowEndStepV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "End"
+                },
+                "key": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "emit": {
+                    "$ref": "#/$defs/WorkflowEmissionV4"
+                },
+                "retry": {
+                    "$ref": "#/$defs/ServiceRetryPolicyV4"
+                },
+                "timeout": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1"
+                },
+                "compensation": {
+                    "$ref": "#/$defs/WorkflowCompensationV4"
+                },
+                "action": {
+                    "$ref": "ActionReferenceV1.json"
+                },
+                "context": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "diagnostic": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                }
+            },
+            "required": [
+                "kind",
+                "key"
+            ],
+            "description": "Completes the workflow. It has no routes.",
+            "additionalProperties": false
+        },
+        "WorkflowFirstChildV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "FirstChild"
+                },
+                "workflow": {
+                    "$ref": "#/$defs/ServiceVersionedKeyV4"
+                },
+                "maxOutstanding": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 128,
+                    "description": "The largest number of live children."
+                },
+                "select": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "First-child selection. Input `state`, result `PortableChildSelectionV1`:\nthe new starts, with each `input` in the child state schema, the\neligible keys and the completion flag."
+                },
+                "completion": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Subworkflow completion. Inputs `state` and `child`, the first eligible\ncompletion (`PortableChildCompletionV1` with `key`, with `state` in the\nchild state schema), result state."
+                }
+            },
+            "required": [
+                "kind",
+                "workflow",
+                "maxOutstanding",
+                "select",
+                "completion"
+            ],
+            "description": "A bounded set of child workflows. The parent continues with the first\neligible committed child outcome.",
+            "additionalProperties": false
+        },
+        "WorkflowForkStepV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "Fork"
+                },
+                "key": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "routes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/WorkflowRouteV4"
+                    }
+                },
+                "retry": {
+                    "$ref": "#/$defs/ServiceRetryPolicyV4"
+                },
+                "timeout": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1"
+                },
+                "compensation": {
+                    "$ref": "#/$defs/WorkflowCompensationV4"
+                },
+                "action": {
+                    "$ref": "ActionReferenceV1.json"
+                },
+                "context": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "diagnostic": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                }
+            },
+            "required": [
+                "kind",
+                "key",
+                "routes"
+            ],
+            "description": "Starts each outbound route as one arm.",
+            "additionalProperties": false
+        },
+        "WorkflowJoinStepV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "Join"
+                },
+                "key": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "routes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/WorkflowRouteV4"
+                    }
+                },
+                "joinSources": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ServiceIdentifierV4"
+                    }
+                },
+                "merge": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Join merge. Inputs `state` and `arms` (an array of\n`PortableJoinedArmV1`, each `state` in the workflow state schema),\nresult state. Absent for a join that does not merge."
+                },
+                "retry": {
+                    "$ref": "#/$defs/ServiceRetryPolicyV4"
+                },
+                "timeout": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1"
+                },
+                "compensation": {
+                    "$ref": "#/$defs/WorkflowCompensationV4"
+                },
+                "action": {
+                    "$ref": "ActionReferenceV1.json"
+                },
+                "context": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "diagnostic": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                }
+            },
+            "required": [
+                "kind",
+                "key",
+                "routes",
+                "joinSources"
+            ],
+            "description": "Waits for its declared arrivals.",
+            "additionalProperties": false
+        },
+        "WorkflowLocalStepV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "Step"
+                },
+                "key": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "routes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/WorkflowRouteV4"
+                    }
+                },
+                "expression": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Step. Input `state`, result state."
+                },
+                "retry": {
+                    "$ref": "#/$defs/ServiceRetryPolicyV4"
+                },
+                "timeout": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1"
+                },
+                "compensation": {
+                    "$ref": "#/$defs/WorkflowCompensationV4"
+                },
+                "action": {
+                    "$ref": "ActionReferenceV1.json"
+                },
+                "context": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "diagnostic": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                }
+            },
+            "required": [
+                "kind",
+                "key",
+                "routes",
+                "expression"
+            ],
+            "description": "Applies a local state change.",
+            "additionalProperties": false
+        },
+        "WorkflowLoopStepV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "Loop"
+                },
+                "key": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "routes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/WorkflowRouteV4"
+                    }
+                },
+                "maxIterations": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
+                "retry": {
+                    "$ref": "#/$defs/ServiceRetryPolicyV4"
+                },
+                "timeout": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1"
+                },
+                "compensation": {
+                    "$ref": "#/$defs/WorkflowCompensationV4"
+                },
+                "action": {
+                    "$ref": "ActionReferenceV1.json"
+                },
+                "context": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "diagnostic": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                }
+            },
+            "required": [
+                "kind",
+                "key",
+                "routes",
+                "maxIterations"
+            ],
+            "description": "A bounded iteration and its exit. The iterate guard reads `state` and gives a Boolean.",
+            "additionalProperties": false
+        },
+        "WorkflowMigrationSourceV4": {
+            "type": "object",
+            "properties": {
+                "graphDigest": {
+                    "$ref": "#/$defs/ServiceDigestV4",
+                    "description": "The digest of the source program."
+                },
+                "workflow": {
+                    "$ref": "#/$defs/ServiceVersionedKeyV4"
+                }
+            },
+            "required": [
+                "graphDigest",
+                "workflow"
+            ],
+            "description": "The program and workflow version that a run migration accepts runs from.",
+            "additionalProperties": false
+        },
+        "WorkflowMigrationV4": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "$ref": "#/$defs/WorkflowMigrationSourceV4"
+                },
+                "target": {
+                    "$ref": "#/$defs/ServiceIdentifierV4",
+                    "description": "The step where the moved run continues."
+                },
+                "state": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Run migration. Input `state` in the source state schema, result state."
+                }
+            },
+            "required": [
+                "source",
+                "target",
+                "state"
+            ],
+            "description": "A run migration into this workflow (DR-5). The operator moves a run from\nthe source program to this workflow at `target`, with a new generation. A\nfailure leaves the run unchanged.",
+            "additionalProperties": false
+        },
+        "WorkflowRouteKindV4": {
+            "type": "string",
+            "enum": [
+                "Next",
+                "Case",
+                "Otherwise",
+                "Iterate",
+                "Exit",
+                "Success",
+                "Failure",
+                "Cancelled",
+                "Superseded",
+                "ReviewRequired",
+                "Approved",
+                "Rejected",
+                "Signaled",
+                "TimedOut"
+            ],
+            "description": "The kind of a route. These are the format 1 `EdgeKind` values."
+        },
+        "WorkflowRouteV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "$ref": "#/$defs/WorkflowRouteKindV4"
+                },
+                "label": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "target": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "expression": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "The guard of a case or an iteration, or the reducer of an outcome. Its kind sets its inputs."
+                }
+            },
+            "required": [
+                "kind",
+                "label"
+            ],
+            "description": "A labelled transition from one step. An absent `target` ends the selected\npath, unless the route keeps a review suspended.\n\nThe kind decides the `expression` member. `Case` and `Iterate` require a\nguard. `Success`, `Failure`, `Cancelled`, `Superseded`, `ReviewRequired`,\n`Signaled` and `TimedOut` allow a reducer, and an absent reducer keeps the\nstate. `Next`, `Otherwise`, `Exit`, `Approved` and `Rejected` evaluate\nnothing, so the validator refuses an expression on them with `BF108`, and\nrefuses a `Case` or an `Iterate` without a guard with `BF108`.",
+            "additionalProperties": false
+        },
+        "WorkflowSignalDefinitionV4": {
+            "type": "object",
+            "properties": {
+                "signalName": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "payloadSchema": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                }
+            },
+            "required": [
+                "signalName",
+                "payloadSchema"
+            ],
+            "description": "A named external signal and the pinned schema of its payload.",
+            "additionalProperties": false
+        },
+        "WorkflowSignalStepV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "Signal"
+                },
+                "key": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "routes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/WorkflowRouteV4"
+                    }
+                },
+                "signal": {
+                    "$ref": "#/$defs/WorkflowSignalDefinitionV4"
+                },
+                "retry": {
+                    "$ref": "#/$defs/ServiceRetryPolicyV4"
+                },
+                "timeout": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1"
+                },
+                "compensation": {
+                    "$ref": "#/$defs/WorkflowCompensationV4"
+                },
+                "action": {
+                    "$ref": "ActionReferenceV1.json"
+                },
+                "context": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "diagnostic": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                }
+            },
+            "required": [
+                "kind",
+                "key",
+                "routes",
+                "signal"
+            ],
+            "description": "Waits for a named external signal, or until an optional timeout passes.",
+            "additionalProperties": false
+        },
+        "WorkflowSingleChildV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "Single"
+                },
+                "workflow": {
+                    "$ref": "#/$defs/ServiceVersionedKeyV4"
+                },
+                "input": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Subworkflow input. Input `state`, result the child state."
+                },
+                "completion": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Subworkflow completion. Inputs `state` and `child`\n(`PortableChildCompletionV1` without `key`, with `state` in the child\nstate schema), result state."
+                }
+            },
+            "required": [
+                "kind",
+                "workflow",
+                "input",
+                "completion"
+            ],
+            "description": "A call of one child workflow.",
+            "additionalProperties": false
+        },
+        "WorkflowSleepStepV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "Sleep"
+                },
+                "key": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "routes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/WorkflowRouteV4"
+                    }
+                },
+                "duration": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Sleep. Input `state`, result duration. A fixed sleep is a duration literal."
+                },
+                "retry": {
+                    "$ref": "#/$defs/ServiceRetryPolicyV4"
+                },
+                "compensation": {
+                    "$ref": "#/$defs/WorkflowCompensationV4"
+                },
+                "action": {
+                    "$ref": "ActionReferenceV1.json"
+                },
+                "context": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "diagnostic": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                }
+            },
+            "required": [
+                "kind",
+                "key",
+                "routes",
+                "duration"
+            ],
+            "description": "Waits until a duration passes.",
+            "additionalProperties": false
+        },
+        "WorkflowStepV4": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/WorkflowLocalStepV4"
+                },
+                {
+                    "$ref": "#/$defs/WorkflowDispatchStepV4"
+                },
+                {
+                    "$ref": "#/$defs/WorkflowBranchStepV4"
+                },
+                {
+                    "$ref": "#/$defs/WorkflowForkStepV4"
+                },
+                {
+                    "$ref": "#/$defs/WorkflowJoinStepV4"
+                },
+                {
+                    "$ref": "#/$defs/WorkflowLoopStepV4"
+                },
+                {
+                    "$ref": "#/$defs/WorkflowApprovalStepV4"
+                },
+                {
+                    "$ref": "#/$defs/WorkflowSubworkflowStepV4"
+                },
+                {
+                    "$ref": "#/$defs/WorkflowEndStepV4"
+                },
+                {
+                    "$ref": "#/$defs/WorkflowSleepStepV4"
+                },
+                {
+                    "$ref": "#/$defs/WorkflowSignalStepV4"
+                }
+            ],
+            "description": "One step of a workflow. The `kind` is a closed set: the format 1\n`NodeKind` values `Step`, `Dispatch`, `Branch`, `Fork`, `Join`, `Loop`,\n`Approval`, `Subworkflow`, `End`, `Sleep` and `Signal`."
+        },
+        "WorkflowSubworkflowStepV4": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "Subworkflow"
+                },
+                "key": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "routes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/WorkflowRouteV4"
+                    }
+                },
+                "subworkflow": {
+                    "$ref": "#/$defs/WorkflowChildCallV4"
+                },
+                "retry": {
+                    "$ref": "#/$defs/ServiceRetryPolicyV4"
+                },
+                "timeout": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableDurationV1"
+                },
+                "compensation": {
+                    "$ref": "#/$defs/WorkflowCompensationV4"
+                },
+                "action": {
+                    "$ref": "ActionReferenceV1.json"
+                },
+                "context": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                },
+                "diagnostic": {
+                    "$ref": "#/$defs/ServiceIdentifierV4"
+                }
+            },
+            "required": [
+                "kind",
+                "key",
+                "routes",
+                "subworkflow"
+            ],
+            "description": "Runs a versioned child workflow, or a bounded set of them.",
+            "additionalProperties": false
+        }
+    }
+}

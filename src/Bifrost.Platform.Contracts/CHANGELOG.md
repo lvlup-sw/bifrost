@@ -15,6 +15,32 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.32.0]
+
+This release defines the format 4 contract of portable workflows (DR-1 to DR-3, DR-11, DR-13). Every change is additive: each new type is in a new schema file, and the one changed field becomes looser.
+
+### Added
+
+- `ServiceDefinitionV4.json`: format 4 of the executable service contract, one family of 62 types. It has pools with routing selectors and the pinned schema of their input (`ServicePoolRoutingV4`), jobs, schedules, workflows with one step arm for each step kind, first-child selection, schema adapters (`ServiceSchemaAdapterV4`) and run migrations (`WorkflowMigrationV4`). Each function position holds a portable expression. A terminal emission pins the schema of its message (`WorkflowEmissionV4.messageSchema`).
+- `ServiceDefinitionV4.features`: an optional set of unique, non-empty feature names. A host from v4.2.0 reads `formatVersion` and `features` first and reports `BF102` with the first version or feature that it does not support. v4.2.0 defines no feature, and the SDK never writes the member.
+- `PortableExpressionV1.json`: the portable expression language, one family of 46 types with a recursive `anyOf` union and the closed `kind` and `op` values.
+  - `PortableMemberV1` (`kind` `member`) reads a non-empty member path of the value that its `operand` gives, for example `arms[i].state` of a join merge. `field` reads only a named input. Each read has one form: the operand of a `member` is never a `field` or a `member`, and the type checker refuses that form with `BF105`. A missing optional member reads as null, as for `field`.
+  - The result of an `if` of two objects has the members of both branches. A member is required only when both branches require it.
+  - Each named input has one wire shape: `PortableInputShapesV1` has one member for each `PortableInputV1` value. The system inputs are the closed models `PortableFailureV1`, `PortableCancellationV1`, `PortableSupersessionV1`, `PortableReviewV1`, `PortableJoinedArmV1`, `PortableCompensationV1`, `PortableReceiptV1`, `PortableOccurrenceV1` and `PortableChildCompletionV1`. A first-child selection gives `PortableChildSelectionV1`.
+  - An instant is a real date of the years 0001 to 9999, a duration has at most 11 digits of whole seconds, and a decimal has at most 18 integer digits and 10 fraction digits, so each runtime reads one value.
+- `ServerBodiesV1.json`: the request and response bodies of `Bifrost.Server`, one family of 23 types without a root type. A reader selects a body with `ServerBodiesV1.json#/$defs/<Body>`.
+  - `WorkflowStartRequestV1`, `WorkflowSignalRequestV1`, `WorkflowSignalWithStartRequestV1`, `WorkflowSnapshotV1`, `MemoWriteRequestV1`, `DeploymentRegisterRequestV1` and `DeploymentStatusV1` are the JSON of the present `Bifrost.Server` records, proved by `fixtures/server-bodies-v1/`.
+  - The approval, program, adapter, migrate and abandon bodies are new. A digest in them is 64 lowercase hex characters, as in format 4. Each generation and count is an integer up to 2^53 - 1, and its C# member is a `long`. `SchemaAdapterPublishRequestV1` has the shape of `ServiceSchemaAdapterV4` and its `expression` is a `PortableExpressionV1`. `RunMigrateRequestV1` names the target program only: the run migration that the program declares gives the step and the state expression, and `RunMigrateReceiptV1.targetStep` reports the step.
+  - The closed enums `WorkflowRunStatusV1`, `ApprovalOutcomeV1` and `ServerCommitDispositionV1`.
+- `HandlerJobContractV1` and the optional `jobContracts` field of `HandlerDiscoveryManifestV1`: a worker repeats the job key, version, and the request and result schema ids with digests. A digest is the same value as `ServiceSchemaV4.digest`: 64 lowercase hex characters without a prefix. The capability token is `portable-jobs.v1`.
+- `AGWF054` (a binding uses C# that has no portable form) and `AGWF055` (portable arithmetic is not a checked expression), both errors.
+- `fixtures/service-definition-v4/cases.json`: one JSON array with a valid and a wrong-type document for each slot of each DR-3 position, cases for the `features` header, and cases that pin the limits of the instant, duration and decimal forms. A wrong-type document is valid by schema and fails only the type checker, with the `error` id and path that its entry states. Each entry states `name`, `valid`, `schemaValid`, `document`, `canonical` (the RFC 8785 text) and `digest` (its SHA-256), and the position metadata. Each digest inside a document is true. Each valid document is also graph-valid: the job `charge` has an operation dependency that differs from its launch dependency, and the batch policy is on the job `settle`, which no step, compensation or schedule dispatches. The cases `join-merge-member`, `member-one-form` and `if-object-unify` pin the `member` read, its one form and the object result of an `if`. The NuGet package ships it under `contentFiles/any/any/service-definition-v4-fixtures/`, and the npm package exports it as `@lvlup-sw/bifrost-contracts/fixtures/service-definition-v4/cases.json`.
+
+### Changed
+
+- `HandlerDiscoveryManifestV1.serviceDefinitionsJson` no longer has a minimum of one item, so a worker with `portable-jobs.v1` can register without a service document. This loosens the schema. The server enforces the rule for workers without the token.
+- A namespace marked `@family` gives one schema, one C# file and one Zod module. `@family("<Name>", #{ root: false })` declares a family without a root type. The C# and Zod emitters lower `uniqueItems` for lists of strings.
+
 ## [0.31.0]
 
 ### Added

@@ -33,6 +33,9 @@ import "./Design/DesignUnitState.tsp";
 import "./Design/DesignUnitResult.tsp";
 import "./Server/HandlerProtocolV1.tsp";
 import "./Server/OperationsV1.tsp";
+import "./Server/ServerBodiesV1.tsp";
+import "./Workflow/PortableExpressionV1.tsp";
+import "./Workflow/ServiceDefinitionV4.tsp";
 
 using JsonSchema;
 

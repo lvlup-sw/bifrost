@@ -1,0 +1,55 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "HandlerJobContractV1.json",
+    "type": "object",
+    "properties": {
+        "jobName": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Job key, as in the catalog job name."
+        },
+        "jobVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Job version (`>= 1`)."
+        },
+        "requestSchemaId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Identifier of the request schema."
+        },
+        "requestSchemaDigest": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Digest of the request schema: 64 lowercase hex characters, equal to `ServiceSchemaV4.digest` of the pinned schema."
+        },
+        "resultSchemaId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Identifier of the result schema."
+        },
+        "resultSchemaDigest": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Digest of the result schema: 64 lowercase hex characters, equal to `ServiceSchemaV4.digest` of the pinned schema."
+        }
+    },
+    "required": [
+        "jobName",
+        "jobVersion",
+        "requestSchemaId",
+        "requestSchemaDigest",
+        "resultSchemaId",
+        "resultSchemaDigest"
+    ],
+    "description": "One job contract that a worker repeats in `HandlerDiscoveryManifestV1.jobContracts`.\nThe worker states the contract that it was built against: the job key and version,\nand the id and digest of the request schema and of the result schema. The server\ncompares each digest with the published contract. A mismatch fails registration.\n\nA schema digest here is the same value as `ServiceSchemaV4.digest` and\n`ServiceSchemaReferenceV4.digest` of format 4: the lowercase SHA-256, as 64 hex\ncharacters without a prefix, of the RFC 8785 bytes of the pinned schema shape\n(`ServiceSchemaV4.shape`). The router compares the two strings with plain equality.",
+    "additionalProperties": true
+}

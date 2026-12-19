@@ -45,6 +45,13 @@ namespace Bifrost.Contracts.Generated
             "soft",
         };
 
+        /// <summary>The 2 wire values of the closed <c>ApprovalOutcomeV1</c> enum.</summary>
+        public static readonly string[] ApprovalOutcomeV1 = new[]
+        {
+            "Approved",
+            "Rejected",
+        };
+
         /// <summary>The 14 wire values of the closed <c>BindingEvaluateKindV1</c> enum.</summary>
         public static readonly string[] BindingEvaluateKindV1 = new[]
         {
@@ -280,6 +287,46 @@ namespace Bifrost.Contracts.Generated
             "escalate_human",
         };
 
+        /// <summary>The 9 wire values of the closed <c>PortableBinaryOperatorV1</c> enum.</summary>
+        public static readonly string[] PortableBinaryOperatorV1 = new[]
+        {
+            "equal",
+            "not-equal",
+            "less-than",
+            "less-than-or-equal",
+            "greater-than",
+            "greater-than-or-equal",
+            "add",
+            "subtract",
+            "index",
+        };
+
+        /// <summary>The 13 wire values of the closed <c>PortableInputV1</c> enum.</summary>
+        public static readonly string[] PortableInputV1 = new[]
+        {
+            "state",
+            "result",
+            "failure",
+            "cancellation",
+            "supersession",
+            "review",
+            "payload",
+            "child",
+            "arms",
+            "compensation",
+            "receipt",
+            "input",
+            "occurrence",
+        };
+
+        /// <summary>The 3 wire values of the closed <c>PortableUnaryOperatorV1</c> enum.</summary>
+        public static readonly string[] PortableUnaryOperatorV1 = new[]
+        {
+            "not",
+            "length",
+            "integer-to-string",
+        };
+
         /// <summary>The 6 wire values of the closed <c>RecordStatus</c> enum.</summary>
         public static readonly string[] RecordStatus = new[]
         {
@@ -289,6 +336,61 @@ namespace Bifrost.Contracts.Generated
             "executing",
             "completed",
             "failed",
+        };
+
+        /// <summary>The 2 wire values of the closed <c>ServerCommitDispositionV1</c> enum.</summary>
+        public static readonly string[] ServerCommitDispositionV1 = new[]
+        {
+            "Committed",
+            "Duplicate",
+        };
+
+        /// <summary>The 2 wire values of the closed <c>ServiceJobRecoveryV4</c> enum.</summary>
+        public static readonly string[] ServiceJobRecoveryV4 = new[]
+        {
+            "Reconcile",
+            "Idempotent",
+        };
+
+        /// <summary>The 3 wire values of the closed <c>ServiceMissedOccurrencePolicyV4</c> enum.</summary>
+        public static readonly string[] ServiceMissedOccurrencePolicyV4 = new[]
+        {
+            "Skip",
+            "Coalesce",
+            "Replay",
+        };
+
+        /// <summary>The 4 wire values of the closed <c>ServicePoolOrderingV4</c> enum.</summary>
+        public static readonly string[] ServicePoolOrderingV4 = new[]
+        {
+            "TenantRotation",
+            "FirstInFirstOut",
+            "TenantRotationRelaxedPriority",
+            "PoolWidePriority",
+        };
+
+        /// <summary>The 3 wire values of the closed <c>ServiceRoleV4</c> enum.</summary>
+        public static readonly string[] ServiceRoleV4 = new[]
+        {
+            "Coordinator",
+            "Dispatcher",
+            "Worker",
+        };
+
+        /// <summary>The 2 wire values of the closed <c>ServiceScheduleTargetV4</c> enum.</summary>
+        public static readonly string[] ServiceScheduleTargetV4 = new[]
+        {
+            "Job",
+            "Workflow",
+        };
+
+        /// <summary>The 4 wire values of the closed <c>ServiceStringFormatV4</c> enum.</summary>
+        public static readonly string[] ServiceStringFormatV4 = new[]
+        {
+            "decimal",
+            "integer",
+            "duration",
+            "instant",
         };
 
         /// <summary>The 2 wire values of the closed <c>StepAttemptOutcomeKindV1</c> enum.</summary>
@@ -312,6 +414,37 @@ namespace Bifrost.Contracts.Generated
             "red",
             "green",
             "refactor",
+        };
+
+        /// <summary>The 14 wire values of the closed <c>WorkflowRouteKindV4</c> enum.</summary>
+        public static readonly string[] WorkflowRouteKindV4 = new[]
+        {
+            "Next",
+            "Case",
+            "Otherwise",
+            "Iterate",
+            "Exit",
+            "Success",
+            "Failure",
+            "Cancelled",
+            "Superseded",
+            "ReviewRequired",
+            "Approved",
+            "Rejected",
+            "Signaled",
+            "TimedOut",
+        };
+
+        /// <summary>The 7 wire values of the closed <c>WorkflowRunStatusV1</c> enum.</summary>
+        public static readonly string[] WorkflowRunStatusV1 = new[]
+        {
+            "Running",
+            "Waiting",
+            "Paused",
+            "Succeeded",
+            "Failed",
+            "ReviewRequired",
+            "Cancelled",
         };
     }
 }

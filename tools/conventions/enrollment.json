@@ -53,6 +53,52 @@
         "mode": "required",
         "check": "contracts"
       }
+    },
+    {
+      "id": "bifrost-sdk",
+      "owner": "bifrost maintainers",
+      "root": "contracts/sdk",
+      "tsconfig": "contracts/sdk/tsconfig.json",
+      "sources": [
+        "contracts/sdk/src"
+      ],
+      "typedSources": [
+        "contracts/sdk/src"
+      ],
+      "writable": [
+        "contracts/sdk/src"
+      ],
+      "excluded": [],
+      "triggers": [
+        "contracts/sdk",
+        "contracts/typescript",
+        "contracts/package-lock.json",
+        "src/Bifrost.Platform.Contracts/Generated/zod",
+        "tools/conventions",
+        ".editorconfig",
+        ".buildkite/pipeline.yml"
+      ],
+      "requiredChecks": [
+        "contracts"
+      ],
+      "capabilities": [
+        "syntax",
+        "typed",
+        "format"
+      ],
+      "install": [
+        "npm",
+        "ci",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "formatConfig": "contracts/sdk/.oxfmtrc.json",
+      "commentPlacement": {
+        "command": "npm --prefix contracts/sdk run conventions:comments",
+        "mode": "required",
+        "check": "contracts"
+      }
     }
   ]
 }

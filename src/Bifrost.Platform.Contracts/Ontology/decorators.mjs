@@ -1,4 +1,4 @@
-import { createTypeSpecLibrary, getDoc, getTypeName, paramMessage } from "@typespec/compiler";
+import { createTypeSpecLibrary, getDoc, getNamespaceFullName, getTypeName, isTemplateDeclaration, paramMessage } from "@typespec/compiler";
 import { setExtension } from "@typespec/json-schema";
 
 export const namespace = "LevelUp.Bifrost.Ontology";
@@ -64,6 +64,36 @@ export const $lib = createTypeSpecLibrary({
       severity: "error",
       messages: {
         default: paramMessage`Ontology operations '${"operationName"}' and '${"existingOperationName"}' declare conflicting object kinds '${"objectKind"}' and '${"existingObjectKind"}' for action subject '${"actionSubject"}'.`,
+      },
+    },
+    "contract-family-name": {
+      severity: "error",
+      messages: {
+        default: paramMessage`Namespace '${"namespaceName"}' declares contract family '${"familyName"}'. A family name is a PascalCase type name.`,
+      },
+    },
+    "contract-family-root": {
+      severity: "error",
+      messages: {
+        default: paramMessage`Contract family '${"familyName"}' declares no type named '${"familyName"}'. The root type of a family has the name of the family.`,
+      },
+    },
+    "contract-family-unexpected-root": {
+      severity: "error",
+      messages: {
+        default: paramMessage`Contract family '${"familyName"}' sets root: false but declares a type named '${"familyName"}'. Remove the option or rename the type.`,
+      },
+    },
+    "contract-family-duplicate": {
+      severity: "error",
+      messages: {
+        default: paramMessage`Namespaces '${"namespaceName"}' and '${"existingNamespaceName"}' both declare contract family '${"familyName"}'.`,
+      },
+    },
+    "contract-family-nested": {
+      severity: "error",
+      messages: {
+        default: paramMessage`Contract family '${"familyName"}' is inside contract family '${"outerFamilyName"}'. A type belongs to one family only.`,
       },
     },
   },
@@ -773,13 +803,135 @@ function referencesDecorator(context, property, collection, idField) {
   });
 }
 
+// =============================================================================
+// @family — one schema, one C# file and one Zod module for a contract family.
+//
+// Declared in family.tsp. The decorator only records the namespace. The
+// validation pass checks the family and then writes the
+// `x-bifrost-family-v1` extension onto each type that the namespace declares,
+// including the types of its child namespaces. It runs after every member is
+// checked, so the result does not depend on the order of declaration.
+//
+// The extension is the only signal that the bundler (scripts/bundle-families.mjs)
+// reads. It removes the extension again when it writes the family schema.
+// =============================================================================
+
+const FAMILY_EXTENSION = "x-bifrost-family-v1";
+const FAMILY_NAME = /^[A-Z][A-Za-z0-9]*$/;
+const familiesByProgram = new WeakMap();
+
+/**
+ * Records a namespace as a contract family. The validation pass checks the
+ * name with the other family rules, so one compile reports all of them.
+ * `options.root` is false for a family without a root type.
+ */
+function familyDecorator(context, namespace, name, options) {
+  let families = familiesByProgram.get(context.program);
+  if (families === undefined) {
+    families = new Map();
+    familiesByProgram.set(context.program, families);
+  }
+  families.set(namespace, { name, rooted: options?.root !== false });
+}
+
+/** Each declared model, union, enum and scalar of a namespace and of its child namespaces. */
+function familyMembers(namespace, into = []) {
+  for (const collection of [namespace.models, namespace.unions, namespace.enums, namespace.scalars]) {
+    for (const type of collection.values()) {
+      if (type.name !== "" && !isTemplateDeclaration(type)) {
+        into.push(type);
+      }
+    }
+  }
+  for (const child of namespace.namespaces.values()) {
+    familyMembers(child, into);
+  }
+  return into;
+}
+
+/** The family namespace that encloses `namespace`, or undefined. */
+function enclosingFamily(families, namespace) {
+  for (let current = namespace.namespace; current !== undefined; current = current.namespace) {
+    if (families.has(current)) {
+      return current;
+    }
+  }
+  return undefined;
+}
+
+/** Checks each recorded family and marks its members with the family extension. */
+function validateFamilies(program) {
+  const families = familiesByProgram.get(program);
+  if (families === undefined) {
+    return;
+  }
+
+  const owners = new Map();
+  for (const [namespace, { name, rooted }] of families) {
+    if (typeof name !== "string" || !FAMILY_NAME.test(name)) {
+      reportDiagnostic(program, {
+        code: "contract-family-name",
+        format: {
+          namespaceName: getNamespaceFullName(namespace),
+          familyName: typeof name === "string" ? name : String(name),
+        },
+        target: namespace,
+      });
+      continue;
+    }
+
+    const outer = enclosingFamily(families, namespace);
+    if (outer !== undefined) {
+      reportDiagnostic(program, {
+        code: "contract-family-nested",
+        format: { familyName: name, outerFamilyName: families.get(outer).name },
+        target: namespace,
+      });
+      continue;
+    }
+
+    const existing = owners.get(name);
+    if (existing !== undefined) {
+      reportDiagnostic(program, {
+        code: "contract-family-duplicate",
+        format: {
+          familyName: name,
+          namespaceName: getNamespaceFullName(namespace),
+          existingNamespaceName: getNamespaceFullName(existing),
+        },
+        target: namespace,
+      });
+      continue;
+    }
+    owners.set(name, namespace);
+
+    const members = familyMembers(namespace);
+    const declaresRoot = members.some((member) => member.name === name);
+    if (rooted !== declaresRoot) {
+      reportDiagnostic(program, {
+        code: rooted ? "contract-family-root" : "contract-family-unexpected-root",
+        format: { familyName: name },
+        target: namespace,
+      });
+      continue;
+    }
+
+    for (const member of members) {
+      setExtension(program, member, FAMILY_EXTENSION, name);
+    }
+  }
+}
+
 export const $decorators = {
   "LevelUp.Bifrost.Contracts": {
     references: referencesDecorator,
+    family: familyDecorator,
   },
 };
 
 export function $onValidate(program) {
+  validateFamilies(program);
+
   const operations = actionMetadataByProgram.get(program);
   if (operations === undefined) {
     return;

@@ -40,6 +40,8 @@ public sealed record HandlerDiscoveryManifestV1 : IJsonOnDeserialized, IJsonOnSe
 
     /// <summary>
     /// Portable `ServiceDefinition` JSON documents compiled via `ServiceCompiler.CompileJson` at registration.
+    /// A worker that lists the capability `portable-jobs.v1` and states `jobContracts` may send an empty list.
+    /// A worker without that capability sends at least one document. The server enforces this rule at registration.
     /// </summary>
     [JsonPropertyName("serviceDefinitionsJson")]
     [JsonRequired]
@@ -67,7 +69,7 @@ public sealed record HandlerDiscoveryManifestV1 : IJsonOnDeserialized, IJsonOnSe
     public IReadOnlyList<HandlerUpcasterDescriptorV1> Upcasters { get; init; } = default!;
 
     /// <summary>
-    /// Optional additive `1.0` transport capabilities supported by this worker (for example, `&quot;fused-step-session.v1&quot;`).
+    /// Optional additive `1.0` transport capabilities supported by this worker (for example, `&quot;fused-step-session.v1&quot;` or `&quot;portable-jobs.v1&quot;`).
     /// </summary>
     [JsonPropertyName("capabilities")]
     public IReadOnlyList<string>? Capabilities { get; init; }
@@ -77,6 +79,13 @@ public sealed record HandlerDiscoveryManifestV1 : IJsonOnDeserialized, IJsonOnSe
     /// </summary>
     [JsonPropertyName("workflowStarts")]
     public IReadOnlyList<HandlerWorkflowStartDescriptorV1>? WorkflowStarts { get; init; }
+
+    /// <summary>
+    /// Optional job contracts that this worker was built against, one per job. The field is
+    /// used with the capability `portable-jobs.v1`. A manifest without it stays valid.
+    /// </summary>
+    [JsonPropertyName("jobContracts")]
+    public IReadOnlyList<HandlerJobContractV1>? JobContracts { get; init; }
 
     void IJsonOnDeserialized.OnDeserialized() =>
         ValidateRequiredReferences();

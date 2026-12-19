@@ -11,8 +11,9 @@ Subcommands:
   nuget               Check the license of every package in the restored closure of each
                       release-roster project against eng/licenses/policy.json, and keep the
                       Apache-2.0 packages free of BSL-licensed Bifrost projects.
-  npm                 Check package-lock.json licenses: runtime packages of the published
-                      contracts package, every package of the docs and benchmarks sites.
+  npm                 Check package-lock.json licenses: runtime packages of the contracts
+                      package and the SDK, every package of the docs and benchmarks sites.
+                      A linked workspace package is checked in its own lockfile.
   all DIR             notices, packages DIR, nuget and npm.
 """
 
@@ -34,7 +35,8 @@ APACHE_TEXT = ROOT / "LICENSE-APACHE"
 FIRST_PARTY = re.compile(r"^(Bifrost|LevelUp\.Bifrost|bifrost-)")
 BUNDLE_SUFFIXES = (".dll", ".exe", ".so", ".dylib", ".wasm", ".js", ".mjs", ".cjs", ".css",
                    ".woff", ".woff2", ".ttf", ".otf")
-NPM_PROJECTS = ("contracts", "src/Bifrost.Platform.Contracts", "docs", "benchmarks")
+NPM_PROJECTS = ("contracts", "src/Bifrost.Platform.Contracts", "docs", "benchmarks", "contracts/sdk")
+PUBLISHED_NPM = ("contracts", "contracts/sdk")
 
 errors: list[str] = []
 
@@ -286,7 +288,9 @@ def check_npm() -> None:
         for key, entry in lock.get("packages", {}).items():
             if not key or "node_modules/" not in key:
                 continue
-            if project == "contracts" and entry.get("dev"):
+            if project in PUBLISHED_NPM and entry.get("dev"):
+                continue
+            if entry.get("link"):
                 continue
             name = key.rsplit("node_modules/", 1)[-1]
             expression = entry.get("license")

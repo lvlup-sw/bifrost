@@ -1,0 +1,45 @@
+{
+  "name": "@lvlup-sw/bifrost",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Author, publish and serve portable Bifrost workflows.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lvlup-sw/bifrost.git",
+    "directory": "contracts/sdk"
+  },
+  "type": "module",
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "test": "npm run conventions:comments && npm run build && node --test test/*.test.mjs",
+    "golden:write": "npm run build && node test/write-golden.mjs",
+    "conventions:check": "node ../../tools/conventions/typescript/run.mjs check --project bifrost-sdk",
+    "conventions:fix": "node ../../tools/conventions/typescript/run.mjs fix --project bifrost-sdk",
+    "conventions:comments": "node ../../tools/conventions/typescript/check-comments.mjs --root ../.. --typescript ./contracts/sdk/node_modules/typescript --enrollment tools/conventions/enrollment.json --project bifrost-sdk"
+  },
+  "dependencies": {
+    "@lvlup-sw/bifrost-contracts": "file:..",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
+    "tsrs": "7.1.0-beta.tsrs9",
+    "typescript": "5.9.3"
+  }
+}

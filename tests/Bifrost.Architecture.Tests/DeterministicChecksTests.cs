@@ -30,6 +30,8 @@ namespace Bifrost.Architecture.Tests;
 /// </remarks>
 public class DeterministicChecksTests
 {
+    private const string BfCatalogPath = "eng/diagnostics/bf-catalog.json";
+
     private static readonly string[] SealedByDefaultDirectories =
     [
         "src/Bifrost/Builders",
@@ -78,6 +80,7 @@ public class DeterministicChecksTests
     private static readonly Regex ResultType = new(@"ResultType", RegexOptions.CultureInvariant);
     private static readonly Regex GraphTheoryTerm = new(@"\b(graph|node|edge|vertex)\w*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private static readonly Regex DiagnosticIdLiteral = new(@"""(AGWF|AONT|BFI)[0-9]{3,}""", RegexOptions.CultureInvariant);
+    private static readonly Regex BfLiteral = new(@"""(BF[0-9]{3,})""", RegexOptions.CultureInvariant);
     private static readonly Regex AgwfLiteral = new(@"""AGWF[0-9]{3,}""", RegexOptions.CultureInvariant);
     private static readonly Regex PublicClass = new(@"^\s*public\s+(?:\w+\s+)*class\s+\w", RegexOptions.CultureInvariant);
     private static readonly Regex AllowedClassModifier = new(@"\b(sealed|static|abstract|partial)\b", RegexOptions.CultureInvariant);
@@ -316,7 +319,14 @@ public class DeterministicChecksTests
         await AssertNoHits("4.1", "the workflow DSL never says Graph/Node/Edge/Vertex; use the words a workflow author thinks in", hits);
     }
 
-    /// <summary>U-5 / 5.1: no duplicate diagnostic id in the authoritative catalogs.</summary>
+    /// <summary>
+    /// U-5 / 5.1: no duplicate diagnostic id in the authoritative catalogs. The
+    /// <c>BF</c> ids have their catalog in <c>eng/diagnostics/bf-catalog.json</c>:
+    /// one entry for each id, with one meaning and the files that may report it.
+    /// The check reads every <c>"BF###"</c> literal under <c>src</c>, so it covers
+    /// each id that the compiler, the analyzers and the generators report, also
+    /// the ones that are created at run time from a compiler code.
+    /// </summary>
     [Test]
     public async Task Check_5_1_NoDuplicateDiagnosticIdsInTheCatalogs()
     {
@@ -331,16 +341,127 @@ public class DeterministicChecksTests
             .Select(m => m.Value)
             .ToList();
 
+        var bfCatalog = ReadBfCatalog(File.ReadAllText(RepoTree.RequireFile(BfCatalogPath)));
+        var bfReports = BfReports();
+        await Assert.That(bfReports).IsNotEmpty()
+            .Because("Check 5.1: no \"BF###\" literal found under src; the check has lost its subject");
+
+        var bfFaults = BfCatalogFaults(bfCatalog, bfReports);
+        await Assert.That(bfFaults).IsEmpty()
+            .Because("Check 5.1: each BF id has one meaning, in " + BfCatalogPath + ": " + string.Join("; ", bfFaults));
+
+        ids.AddRange(bfCatalog.Select(entry => $"\"{entry.Id}\""));
+
         await Assert.That(ids).IsNotEmpty()
             .Because("Check 5.1: no \"AGWF###\"/\"AONT###\"/\"BFI###\" literal found in the catalogs; the check has lost its subject");
 
-        var duplicates = ids.GroupBy(id => id, StringComparer.Ordinal)
+        var duplicates = FindDuplicates(ids);
+
+        await Assert.That(duplicates).IsEmpty()
+            .Because("Check 5.1: consumers suppress by id, so a duplicated diagnostic id is a contract violation: " + string.Join(", ", duplicates));
+    }
+
+    /// <summary>
+    /// Control for 5.1: the <c>BF</c> catalog check reports an id that two catalog
+    /// entries declare, an id under <c>src</c> that the catalog does not know, a
+    /// file that reports an id it is not listed for, and a listed file that no
+    /// longer reports its id. The BF120 collision of 4.2.0-dev is the third case:
+    /// <c>GraphValidator.cs</c> reported BF120 for operation dependencies, while
+    /// BF120 means a direct call of a durable body.
+    /// </summary>
+    [Test]
+    public async Task Check_5_1_BfCatalogFaultsAreDetected()
+    {
+        var catalog = ReadBfCatalog("""
+            { "ids": [
+              { "id": "BF120", "meaning": "A durable body is called directly.", "sites": ["src/Analyzer.cs"] },
+              { "id": "BF127", "meaning": "Operation dependencies are invalid.", "sites": ["src/GraphValidator.cs"] }
+            ] }
+            """);
+        (string Id, string File)[] fixedReports = [("BF120", "src/Analyzer.cs"), ("BF127", "src/GraphValidator.cs")];
+        await Assert.That(BfCatalogFaults(catalog, fixedReports)).IsEmpty();
+
+        (string Id, string File)[] collision = [.. fixedReports, ("BF120", "src/GraphValidator.cs")];
+        await Assert.That(BfCatalogFaults(catalog, collision))
+            .IsEquivalentTo(["src/GraphValidator.cs reports BF120, which the catalog does not list for that file"]);
+
+        (string Id, string File)[] unknown = [.. fixedReports, ("BF999", "src/Analyzer.cs")];
+        await Assert.That(BfCatalogFaults(catalog, unknown)).IsEquivalentTo(["BF999 is reported under src and has no catalog entry"]);
+
+        (string Id, string File)[] stale = [("BF120", "src/Analyzer.cs")];
+        await Assert.That(BfCatalogFaults(catalog, stale)).IsEquivalentTo(["BF127 lists src/GraphValidator.cs, which does not report it"]);
+
+        var repeated = ReadBfCatalog("""
+            { "ids": [
+              { "id": "BF120", "meaning": "One meaning.", "sites": ["src/Analyzer.cs"] },
+              { "id": "BF120", "meaning": "Another meaning.", "sites": ["src/GraphValidator.cs"] }
+            ] }
+            """);
+        (string Id, string File)[] both = [("BF120", "src/Analyzer.cs"), ("BF120", "src/GraphValidator.cs")];
+        await Assert.That(BfCatalogFaults(repeated, both)).Contains("BF120 has 2 catalog entries");
+    }
+
+    private static List<string> FindDuplicates(IEnumerable<string> ids) =>
+        ids.GroupBy(id => id, StringComparer.Ordinal)
             .Where(g => g.Count() > 1)
             .Select(g => $"{g.Key} (x{g.Count()})")
             .ToList();
 
-        await Assert.That(duplicates).IsEmpty()
-            .Because("Check 5.1: consumers suppress by id, so a duplicated diagnostic id is a contract violation: " + string.Join(", ", duplicates));
+    /// <summary>Reads the entries of a <c>BF</c> catalog document.</summary>
+    private static List<(string Id, string Meaning, string[] Sites)> ReadBfCatalog(string json)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(json);
+        return document.RootElement.GetProperty("ids").EnumerateArray()
+            .Select(entry => (
+                entry.GetProperty("id").GetString()!,
+                entry.GetProperty("meaning").GetString()!,
+                entry.GetProperty("sites").EnumerateArray().Select(site => site.GetString()!).ToArray()))
+            .ToList();
+    }
+
+    /// <summary>Each <c>"BF###"</c> literal under <c>src</c>, as the id and the repository path of its file.</summary>
+    private static List<(string Id, string File)> BfReports() =>
+        RepoTree.Files("src", "*.cs")
+            .SelectMany(file => BfLiteral.Matches(File.ReadAllText(file))
+                .Select(m => (m.Groups[1].Value, RepoTree.Relative(file).Replace('\\', '/'))))
+            .Distinct()
+            .ToList();
+
+    /// <summary>
+    /// Lists each fault of a <c>BF</c> catalog against the reports under <c>src</c>:
+    /// an id with more than one entry or without a meaning, an id that is reported
+    /// and has no entry, a file that reports an id it is not listed for, and a
+    /// listed file that does not report its id.
+    /// </summary>
+    private static List<string> BfCatalogFaults(
+        IReadOnlyList<(string Id, string Meaning, string[] Sites)> catalog,
+        IReadOnlyCollection<(string Id, string File)> reports)
+    {
+        var faults = new List<string>();
+        faults.AddRange(catalog.GroupBy(entry => entry.Id, StringComparer.Ordinal)
+            .Where(group => group.Count() > 1)
+            .Select(group => $"{group.Key} has {group.Count()} catalog entries"));
+        faults.AddRange(catalog.Where(entry => string.IsNullOrWhiteSpace(entry.Meaning) || entry.Sites.Length == 0)
+            .Select(entry => $"{entry.Id} has no meaning or no site"));
+
+        var sites = catalog.GroupBy(entry => entry.Id, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.SelectMany(entry => entry.Sites).ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal);
+        foreach (var (id, file) in reports.OrderBy(r => r.Id, StringComparer.Ordinal).ThenBy(r => r.File, StringComparer.Ordinal))
+        {
+            if (!sites.TryGetValue(id, out var listed))
+            {
+                faults.Add($"{id} is reported under src and has no catalog entry");
+            }
+            else if (!listed.Contains(file))
+            {
+                faults.Add($"{file} reports {id}, which the catalog does not list for that file");
+            }
+        }
+
+        faults.AddRange(catalog.SelectMany(entry => entry.Sites.Select(site => (entry.Id, Site: site)))
+            .Where(pair => !reports.Contains((pair.Id, pair.Site)))
+            .Select(pair => $"{pair.Id} lists {pair.Site}, which does not report it"));
+        return faults.Distinct(StringComparer.Ordinal).ToList();
     }
 
     /// <summary>

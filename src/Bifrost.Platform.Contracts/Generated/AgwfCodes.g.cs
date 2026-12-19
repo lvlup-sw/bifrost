@@ -155,5 +155,11 @@ namespace Bifrost.Contracts.Generated
 
         /// <summary>AGWF053 — Duplicate literal attempt stepKey in handler.</summary>
         public const string DuplicateAttemptStepKey = "AGWF053";
+
+        /// <summary>AGWF054 — Binding uses C# that has no portable form.</summary>
+        public const string BindingNotPortable = "AGWF054";
+
+        /// <summary>AGWF055 — Portable arithmetic is not a checked expression.</summary>
+        public const string PortableArithmeticNotChecked = "AGWF055";
     }
 }

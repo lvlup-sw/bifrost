@@ -68,6 +68,8 @@ public sealed class AgwfCodeEnumTests
         ("InvalidStepIdentifier", "AGWF051"),
         ("RetryMaxAttemptsAboveLimit", "AGWF052"),
         ("DuplicateAttemptStepKey", "AGWF053"),
+        ("BindingNotPortable", "AGWF054"),
+        ("PortableArithmeticNotChecked", "AGWF055"),
     ];
 
     // Serialize → wire string.
