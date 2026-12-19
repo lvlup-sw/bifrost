@@ -307,5 +307,303 @@
         "defaultDeadlineSeconds": 3600
       }
     ]
-  }
+  },
+  "discoveryManifestWithJobContracts": {
+    "protocolVersion": "1.0",
+    "supportedProtocolVersions": [
+      "1.0"
+    ],
+    "deploymentName": "checkout-workers",
+    "serviceDefinitionsJson": [
+      "{\"format\":1,\"service\":\"orders\",\"version\":1}"
+    ],
+    "jobs": [
+      "charge-card@1",
+      "reserve-shipment@1"
+    ],
+    "bindings": [
+      {
+        "bindingId": "fairness.customer-tier",
+        "inputSchemas": [
+          "orders.shipment-request"
+        ],
+        "outputSchema": "bifrost.string",
+        "jsonPointer": "/customer/tier"
+      }
+    ],
+    "upcasters": [
+      {
+        "schemaId": "orders.checkout-state",
+        "fromVersion": 1,
+        "toVersion": 2
+      }
+    ],
+    "capabilities": [
+      "fused-step-session.v1",
+      "portable-jobs.v1"
+    ],
+    "workflowStarts": [
+      {
+        "workflowName": "order-checkout",
+        "workflowVersion": 1,
+        "stateSchemaId": "orders.checkout-state",
+        "stateSchemaVersion": 2,
+        "entryNode": "charge",
+        "jobName": "charge-card",
+        "jobVersion": 1,
+        "requestSchemaId": "orders.charge-request",
+        "operationKey": "op-charge-entry",
+        "inputJsonPointer": "/orderId",
+        "fairnessKeyJsonPointer": "/customer/tier",
+        "defaultDeadlineSeconds": 3600
+      }
+    ],
+    "jobContracts": [
+      {
+        "jobName": "charge-card",
+        "jobVersion": 1,
+        "requestSchemaId": "orders.charge-request",
+        "requestSchemaDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resultSchemaId": "orders.charge-result",
+        "resultSchemaDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "jobName": "reserve-shipment",
+        "jobVersion": 2,
+        "requestSchemaId": "orders.shipment-request",
+        "requestSchemaDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "resultSchemaId": "orders.shipment-result",
+        "resultSchemaDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    ]
+  },
+  "discoveryManifestPortableOnly": {
+    "protocolVersion": "1.0",
+    "supportedProtocolVersions": [
+      "1.0"
+    ],
+    "deploymentName": "portable-workers",
+    "serviceDefinitionsJson": [],
+    "jobs": [
+      "charge@1"
+    ],
+    "bindings": [],
+    "upcasters": [],
+    "capabilities": [
+      "portable-jobs.v1"
+    ],
+    "jobContracts": [
+      {
+        "jobName": "charge",
+        "jobVersion": 1,
+        "requestSchemaId": "order.v1",
+        "requestSchemaDigest": "daf8dbe9cdc4b0b690b3f1d166b1c759f612ab321cadff88f14042553a78f114",
+        "resultSchemaId": "order.v1",
+        "resultSchemaDigest": "daf8dbe9cdc4b0b690b3f1d166b1c759f612ab321cadff88f14042553a78f114"
+      }
+    ]
+  },
+  "invalidJobContracts": [
+    {
+      "case": "digestNotSha256",
+      "value": {
+        "jobName": "charge-card",
+        "jobVersion": 1,
+        "requestSchemaId": "orders.charge-request",
+        "requestSchemaDigest": "md5:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resultSchemaId": "orders.charge-result",
+        "resultSchemaDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "case": "digestUppercase",
+      "value": {
+        "jobName": "charge-card",
+        "jobVersion": 1,
+        "requestSchemaId": "orders.charge-request",
+        "requestSchemaDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resultSchemaId": "orders.charge-result",
+        "resultSchemaDigest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    },
+    {
+      "case": "jobVersionZero",
+      "value": {
+        "jobName": "charge-card",
+        "jobVersion": 0,
+        "requestSchemaId": "orders.charge-request",
+        "requestSchemaDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resultSchemaId": "orders.charge-result",
+        "resultSchemaDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "case": "requestSchemaIdBlank",
+      "value": {
+        "jobName": "charge-card",
+        "jobVersion": 1,
+        "requestSchemaId": " ",
+        "requestSchemaDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resultSchemaId": "orders.charge-result",
+        "resultSchemaDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "case": "resultSchemaDigestMissing",
+      "value": {
+        "jobName": "charge-card",
+        "jobVersion": 1,
+        "requestSchemaId": "orders.charge-request",
+        "requestSchemaDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resultSchemaId": "orders.charge-result"
+      }
+    },
+    {
+      "case": "jobNameMissing",
+      "value": {
+        "jobVersion": 1,
+        "requestSchemaId": "orders.charge-request",
+        "requestSchemaDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resultSchemaId": "orders.charge-result",
+        "resultSchemaDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "case": "digestWithPrefix",
+      "value": {
+        "jobName": "charge-card",
+        "jobVersion": 1,
+        "requestSchemaId": "orders.charge-request",
+        "requestSchemaDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resultSchemaId": "orders.charge-result",
+        "resultSchemaDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    }
+  ],
+  "invalidDiscoveryManifests": [
+    {
+      "case": "jobContractsNotArray",
+      "value": {
+        "protocolVersion": "1.0",
+        "supportedProtocolVersions": [
+          "1.0"
+        ],
+        "deploymentName": "checkout-workers",
+        "serviceDefinitionsJson": [
+          "{\"format\":1,\"service\":\"orders\",\"version\":1}"
+        ],
+        "jobs": [
+          "charge-card@1",
+          "reserve-shipment@1"
+        ],
+        "bindings": [
+          {
+            "bindingId": "fairness.customer-tier",
+            "inputSchemas": [
+              "orders.shipment-request"
+            ],
+            "outputSchema": "bifrost.string",
+            "jsonPointer": "/customer/tier"
+          }
+        ],
+        "upcasters": [
+          {
+            "schemaId": "orders.checkout-state",
+            "fromVersion": 1,
+            "toVersion": 2
+          }
+        ],
+        "capabilities": [
+          "fused-step-session.v1"
+        ],
+        "workflowStarts": [
+          {
+            "workflowName": "order-checkout",
+            "workflowVersion": 1,
+            "stateSchemaId": "orders.checkout-state",
+            "stateSchemaVersion": 2,
+            "entryNode": "charge",
+            "jobName": "charge-card",
+            "jobVersion": 1,
+            "requestSchemaId": "orders.charge-request",
+            "operationKey": "op-charge-entry",
+            "inputJsonPointer": "/orderId",
+            "fairnessKeyJsonPointer": "/customer/tier",
+            "defaultDeadlineSeconds": 3600
+          }
+        ],
+        "jobContracts": {
+          "jobName": "charge-card",
+          "jobVersion": 1,
+          "requestSchemaId": "orders.charge-request",
+          "requestSchemaDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "resultSchemaId": "orders.charge-result",
+          "resultSchemaDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      }
+    },
+    {
+      "case": "jobContractEntryInvalid",
+      "value": {
+        "protocolVersion": "1.0",
+        "supportedProtocolVersions": [
+          "1.0"
+        ],
+        "deploymentName": "checkout-workers",
+        "serviceDefinitionsJson": [
+          "{\"format\":1,\"service\":\"orders\",\"version\":1}"
+        ],
+        "jobs": [
+          "charge-card@1",
+          "reserve-shipment@1"
+        ],
+        "bindings": [
+          {
+            "bindingId": "fairness.customer-tier",
+            "inputSchemas": [
+              "orders.shipment-request"
+            ],
+            "outputSchema": "bifrost.string",
+            "jsonPointer": "/customer/tier"
+          }
+        ],
+        "upcasters": [
+          {
+            "schemaId": "orders.checkout-state",
+            "fromVersion": 1,
+            "toVersion": 2
+          }
+        ],
+        "capabilities": [
+          "fused-step-session.v1"
+        ],
+        "workflowStarts": [
+          {
+            "workflowName": "order-checkout",
+            "workflowVersion": 1,
+            "stateSchemaId": "orders.checkout-state",
+            "stateSchemaVersion": 2,
+            "entryNode": "charge",
+            "jobName": "charge-card",
+            "jobVersion": 1,
+            "requestSchemaId": "orders.charge-request",
+            "operationKey": "op-charge-entry",
+            "inputJsonPointer": "/orderId",
+            "fairnessKeyJsonPointer": "/customer/tier",
+            "defaultDeadlineSeconds": 3600
+          }
+        ],
+        "jobContracts": [
+          {
+            "jobName": "charge-card",
+            "jobVersion": 0,
+            "requestSchemaId": "orders.charge-request",
+            "requestSchemaDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "resultSchemaId": "orders.charge-result",
+            "resultSchemaDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ]
+      }
+    }
+  ]
 }

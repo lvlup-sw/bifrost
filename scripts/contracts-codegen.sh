@@ -3,6 +3,7 @@
 # Bifrost.Contracts code generation — the single regeneration entry point.
 #
 # 1. tsp compile  : TypeSpec (canonical) -> JSON Schema in schemas/json-schema/
+#    bundle-families : one schema document for each @family namespace
 # 2. ContractsCodegen : JSON Schema -> sealed records in Generated/*.g.cs
 # 3. emit-zod         : JSON Schema -> Zod modules in Generated/zod/*.ts
 #
@@ -31,6 +32,13 @@ echo "[contracts-codegen] tsp compile ..."
 # propagates to schemas/ + Generated/ in one regeneration.
 rm -f "$CONTRACTS_DIR/schemas/json-schema/"*.json
 npx tsp compile .
+
+echo "[contracts-codegen] bundling contract families ..."
+# A namespace marked @family("<Name>") (family.tsp) becomes one schema,
+# <Name>.json, with its members under $defs. The C# and Zod emitters below
+# then write one file for the family. A schema outside every family is not
+# written again, so its bytes do not change.
+node scripts/bundle-families.mjs
 
 echo "[contracts-codegen] bundling workflow IR schema ..."
 # Inline the per-model workflow schemas reachable from WorkflowDefinitionV1 into

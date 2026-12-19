@@ -34,3 +34,12 @@ When an ontology action binds to a workflow, check the binding before changing t
 | AGWF042 | Replace opaque inputs with declarations the analyzer can prove. A runtime check alone cannot discharge a compile-time proof. |
 
 See the [action calculus](/bifrost/reference/action-calculus/) for the proof rules.
+
+## Portable binding diagnostics
+
+A portable binding is a binding that the host can also evaluate from the program document. Use these resolutions when a binding is legal C# but has no portable form.
+
+| Code | Resolution |
+| --- | --- |
+| AGWF054 | Rewrite the reported construct with a form that the portable expression language supports, or move the work into a job. |
+| AGWF055 | Write each arithmetic operation in a `checked` expression, so the C# path and the portable path fail in the same way on overflow. |

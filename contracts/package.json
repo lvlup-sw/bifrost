@@ -1,6 +1,6 @@
 {
   "name": "@lvlup-sw/bifrost-contracts",
-  "version": "0.31.0",
+  "version": "0.32.0",
   "description": "Versioned Bifrost wire contracts, validators, and JSON Schema.",
   "license": "Apache-2.0",
   "repository": {
@@ -24,6 +24,7 @@
       "default": "./dist/platform/*.js"
     },
     "./design-units/*.json": "./dist/platform/design-units/*.json",
+    "./fixtures/service-definition-v4/cases.json": "./dist/platform/fixtures/service-definition-v4/cases.json",
     "./workflow": {
       "types": "./dist/platform/index.d.ts",
       "default": "./dist/platform/index.js"

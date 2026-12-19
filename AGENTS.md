@@ -53,6 +53,8 @@ tests/
 ├── Bifrost.*.Tests/              # one test project per product project (17), named for its subject
 ├── Bifrost.Architecture.Tests/   # cross-cutting: invariants catalog + deterministic checks
 └── basileus-smoke/                 # PackageReference consumer probe; own .slnx; empty props stoppers keep it outside the build tree
+contracts/                       # LevelUp.Bifrost.Contracts and the @lvlup-sw/bifrost-contracts npm package
+└── sdk/                         # @lvlup-sw/bifrost, the TypeScript SDK (private): authoring, canonical bytes; Node 22 and 24
 samples/                         # runnable examples (ProjectReference into src/)
 scripts/                         # codegen, schema diff, packed-artifact probes, drift checks
 docs/                            # Astro + Starlight site (src/content/docs/) + adrs/ architecture/ designs/ plans/ specs/ research/ handoffs/ diagnostics/

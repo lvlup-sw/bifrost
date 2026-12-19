@@ -442,7 +442,7 @@ public sealed partial class LocalExecutionTests
         service.Job("a", 1, ValueSchema, ValueSchema).In(pool).Handler("a").RequiresDependency("x").MeterOperations("y");
         service.Job("b", 1, ValueSchema, ValueSchema).In(pool).Handler("b").RequiresDependency("y").MeterOperations("x");
         var result = ServiceCompiler.Compile(service.Build());
-        await Assert.That(result.Diagnostics.Any(d => d.Code == "BF120")).IsTrue();
+        await Assert.That(result.Diagnostics.Any(d => d.Code == "BF127")).IsTrue();
         await Assert.That(result.Service).IsNull();
     }
 

@@ -143,7 +143,7 @@ public sealed partial class ServiceDeclarationTests
         foreach (var name in new[] { "supplier", "launch", "bad name" })
         {
             var invalid = Run(source.Replace("backup", name, StringComparison.Ordinal));
-            await Assert.That(invalid.Diagnostics.Any(diagnostic => diagnostic.Id == "BF120")).IsTrue();
+            await Assert.That(invalid.Diagnostics.Any(diagnostic => diagnostic.Id == "BF127")).IsTrue();
             await Assert.That(invalid.GeneratedTrees).IsEmpty();
         }
     }

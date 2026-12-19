@@ -22,11 +22,11 @@ internal sealed partial class DeclarationInterpreter
         };
 
     private static DeclarationException ImperativeSignatureError(ISymbol target, string message) =>
-        ImperativeError("BF120", "durable-body", target.Locations.FirstOrDefault() ?? Location.None, message);
+        ImperativeError("BF128", "durable-body", target.Locations.FirstOrDefault() ?? Location.None, message);
 
     private static DeclarationException ImperativeUnsupported(SyntaxNode node, string? message = null, Location? related = null) =>
         ImperativeError(
-            "BF121",
+            "BF129",
             "durable-body",
             node.GetLocation(),
             message ?? "Use an explicit workflow operation on recorded facts. Dispatch arbitrary work to a job.",

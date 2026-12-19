@@ -662,7 +662,7 @@ internal static partial class GraphValidator
         }
 
         if (remaining != 0)
-            Add(errors, "BF120", "jobs", "Launch and operation dependencies must form an acyclic acquisition order.");
+            Add(errors, "BF127", "jobs", "Launch and operation dependencies must form an acyclic acquisition order.");
     }
 
     private static void ValidateJobs(
@@ -712,7 +712,7 @@ internal static partial class GraphValidator
                 if (names.IsEmpty || names.Any(name => !IsPortableId(name) || name == job.Dependency)
                     || names.Distinct(StringComparer.Ordinal).Count() != names.Length)
                 {
-                    Add(errors, "BF120", $"jobs/{key.Name}:{key.Version}/operationDependencies",
+                    Add(errors, "BF127", $"jobs/{key.Name}:{key.Version}/operationDependencies",
                         "Declare unique portable operation dependencies distinct from the launch dependency.");
                 }
             }

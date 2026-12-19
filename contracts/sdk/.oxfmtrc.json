@@ -1,0 +1,9 @@
+{
+  "sortImports": false,
+  "tabWidth": 2,
+  "ignorePatterns": [
+    "*",
+    "!src/",
+    "!src/*.ts"
+  ]
+}

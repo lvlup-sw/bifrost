@@ -1,0 +1,799 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "ServerBodiesV1.json",
+    "x-bifrost-family-v1": "ServerBodiesV1",
+    "$defs": {
+        "ApprovalDecisionReceiptV1": {
+            "type": "object",
+            "properties": {
+                "approvalId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Approval that was decided."
+                },
+                "decisionId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Identity of the decision."
+                },
+                "runId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Run that the approval belongs to."
+                },
+                "outcome": {
+                    "$ref": "#/$defs/ApprovalOutcomeV1",
+                    "description": "The recorded outcome."
+                },
+                "disposition": {
+                    "$ref": "#/$defs/ServerCommitDispositionV1",
+                    "description": "`Duplicate` when the same decision was already committed."
+                },
+                "generation": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Generation of the run after the decision."
+                }
+            },
+            "required": [
+                "approvalId",
+                "decisionId",
+                "runId",
+                "outcome",
+                "disposition",
+                "generation"
+            ],
+            "description": "Result of an approval decision."
+        },
+        "ApprovalDecisionRequestV1": {
+            "type": "object",
+            "properties": {
+                "decisionId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Identity of this decision, chosen by the caller."
+                },
+                "outcome": {
+                    "$ref": "#/$defs/ApprovalOutcomeV1",
+                    "description": "The decision."
+                },
+                "reason": {
+                    "type": "string",
+                    "maxLength": 1024,
+                    "description": "Note that is recorded with the decision."
+                }
+            },
+            "required": [
+                "decisionId",
+                "outcome"
+            ],
+            "description": "Body of `POST /bifrost/v1/approvals/{approvalId}/decisions`.\n\nAn approval decision is identified by its approval and `decisionId`. The same\nidentity with another outcome is a conflict. The actor comes from the\nauthenticated call."
+        },
+        "ApprovalOutcomeV1": {
+            "type": "string",
+            "enum": [
+                "Approved",
+                "Rejected"
+            ],
+            "description": "The decision of an operator on an approval."
+        },
+        "DeploymentRegisterRequestV1": {
+            "type": "object",
+            "properties": {
+                "baseUri": {
+                    "type": "string",
+                    "format": "uri",
+                    "description": "Base URI of the worker deployment to discover and register."
+                },
+                "deploymentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Immutable deployment identifier. The default is derived from the content."
+                },
+                "stateSchemaVersions": {
+                    "$ref": "RecordInt32.json",
+                    "description": "Target schema versions, keyed by portable state schema identifier."
+                }
+            },
+            "required": [
+                "baseUri"
+            ],
+            "description": "Body of `POST /bifrost/v1/deployments`."
+        },
+        "DeploymentStatusV1": {
+            "type": "object",
+            "properties": {
+                "deploymentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Immutable deployment identifier."
+                },
+                "tenant": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Tenant that owns the deployment."
+                },
+                "deploymentName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Deployment name that the worker advertises."
+                },
+                "baseUri": {
+                    "type": "string",
+                    "format": "uri",
+                    "description": "Base URI of the worker deployment."
+                },
+                "graphDigest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Digest of the service graph, 64 lowercase hex characters."
+                },
+                "draining": {
+                    "type": "boolean",
+                    "description": "True when the deployment accepts no new activation."
+                },
+                "activeWorkflowRuns": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Non-terminal runs that are pinned to the deployment."
+                },
+                "activeLeasedSteps": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Open allocator intents that target the deployment."
+                },
+                "isSafeToRetire": {
+                    "type": "boolean",
+                    "description": "True when the deployment drains and all pinned work has settled."
+                },
+                "registeredAtUtc": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "UTC time of registration."
+                },
+                "drainedAtUtc": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "UTC time that draining began."
+                },
+                "stateSchemaVersions": {
+                    "$ref": "RecordInt32.json",
+                    "description": "State schema versions that the deployment serves."
+                }
+            },
+            "required": [
+                "deploymentId",
+                "tenant",
+                "deploymentName",
+                "baseUri",
+                "graphDigest",
+                "draining",
+                "activeWorkflowRuns",
+                "activeLeasedSteps",
+                "isSafeToRetire",
+                "registeredAtUtc",
+                "stateSchemaVersions"
+            ],
+            "description": "Status of one registered deployment, with its drain counters."
+        },
+        "MemoWriteRequestV1": {
+            "type": "object",
+            "properties": {
+                "tenant": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Tenant that owns the memo."
+                },
+                "invocationId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Invocation that the lease token must name, when given."
+                },
+                "workId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Work item that the lease token must name, when given."
+                },
+                "effectScope": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Effect scope of the visit."
+                },
+                "leaseToken": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Signed lease token for the scope."
+                },
+                "stepKey": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Logical sub-step key."
+                },
+                "schemaId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Portable schema identifier of the value."
+                },
+                "value": {
+                    "description": "Value to memoize."
+                }
+            },
+            "required": [
+                "tenant",
+                "effectScope",
+                "leaseToken",
+                "stepKey"
+            ],
+            "description": "Body of `POST /bifrost/v1/memos:write`."
+        },
+        "ProgramActivateRequestV1": {
+            "type": "object",
+            "properties": {
+                "serviceSchema": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Schema of the service."
+                },
+                "serviceKey": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Key of the service."
+                },
+                "digest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Digest of the program to activate."
+                },
+                "expectedActivationId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Activation that must be active now. It is absent for the first activation."
+                }
+            },
+            "required": [
+                "serviceSchema",
+                "serviceKey",
+                "digest"
+            ],
+            "description": "Body of `POST /bifrost/v1/programs:activate`. The activation of a whole\nservice changes by compare-and-set on `expectedActivationId`."
+        },
+        "ProgramActivationReceiptV1": {
+            "type": "object",
+            "properties": {
+                "activationId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Identity of the new activation."
+                },
+                "digest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Digest of the active program."
+                },
+                "previousActivationId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Activation that was replaced, when there was one."
+                }
+            },
+            "required": [
+                "activationId",
+                "digest"
+            ],
+            "description": "Result of an activation."
+        },
+        "ProgramPublishReceiptV1": {
+            "type": "object",
+            "properties": {
+                "digest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Digest of the stored bytes."
+                },
+                "disposition": {
+                    "$ref": "#/$defs/ServerCommitDispositionV1",
+                    "description": "`Duplicate` when the same bytes were already published."
+                },
+                "unprovedActions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Action references that have no build-time proof."
+                }
+            },
+            "required": [
+                "digest",
+                "disposition",
+                "unprovedActions"
+            ],
+            "description": "Result of a program publication."
+        },
+        "ProgramPublishRequestV1": {
+            "type": "object",
+            "properties": {
+                "format": {
+                    "type": "integer",
+                    "minimum": 4,
+                    "maximum": 2147483647,
+                    "description": "Format of the program. 4 is the first portable format."
+                },
+                "digest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Expected digest of the bytes: the lowercase SHA-256 of the RFC 8785 bytes, 64 hex characters."
+                },
+                "document": {
+                    "type": "string",
+                    "minLength": 2,
+                    "description": "Exact UTF-8 text of the service definition."
+                }
+            },
+            "required": [
+                "format",
+                "digest",
+                "document"
+            ],
+            "description": "Body of `POST /bifrost/v1/programs:publish`.\n\n`document` is the exact text of the service definition. The server hashes\nthese bytes and compares the result with `digest`. A program is never\ndeleted."
+        },
+        "ProgramRetireRequestV1": {
+            "type": "object",
+            "properties": {
+                "digest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Digest of the program to retire."
+                },
+                "reason": {
+                    "type": "string",
+                    "maxLength": 1024,
+                    "description": "Note that is recorded with the retirement."
+                }
+            },
+            "required": [
+                "digest"
+            ],
+            "description": "Body of `POST /bifrost/v1/programs:retire`. A retired program accepts no new start."
+        },
+        "RunAbandonReceiptV1": {
+            "type": "object",
+            "properties": {
+                "runId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Run that was abandoned."
+                },
+                "generation": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Generation of the run after the abandon."
+                },
+                "disposition": {
+                    "$ref": "#/$defs/ServerCommitDispositionV1",
+                    "description": "`Duplicate` when the run was already cancelled by the same call."
+                }
+            },
+            "required": [
+                "runId",
+                "generation",
+                "disposition"
+            ],
+            "description": "Result of an abandon."
+        },
+        "RunAbandonRequestV1": {
+            "type": "object",
+            "properties": {
+                "workflowName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Workflow name."
+                },
+                "workflowVersion": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Workflow version. The default is 1."
+                },
+                "scope": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Run scope."
+                },
+                "expectedGeneration": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Generation that the run must have now."
+                },
+                "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024,
+                    "description": "Reason that is recorded with the actor."
+                }
+            },
+            "required": [
+                "workflowName",
+                "scope",
+                "expectedGeneration",
+                "reason"
+            ],
+            "description": "Body of `POST /bifrost/v1/workflows:abandon`: the run becomes `Cancelled`\nunder the generation fence. The call is refused while an effect permit is open."
+        },
+        "RunMigrateReceiptV1": {
+            "type": "object",
+            "properties": {
+                "runId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Run that moved."
+                },
+                "generation": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "New generation of the run."
+                },
+                "targetDigest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Digest of the program that the run is pinned to now, 64 lowercase hex characters."
+                },
+                "targetStep": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Step of the target program where the run continues, from its run migration."
+                }
+            },
+            "required": [
+                "runId",
+                "generation",
+                "targetDigest",
+                "targetStep"
+            ],
+            "description": "Result of a migration."
+        },
+        "RunMigrateRequestV1": {
+            "type": "object",
+            "properties": {
+                "workflowName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Workflow name."
+                },
+                "workflowVersion": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Workflow version. The default is 1."
+                },
+                "scope": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Run scope."
+                },
+                "expectedGeneration": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Generation that the run must have now."
+                },
+                "targetDigest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Digest of the program that the run moves to, 64 lowercase hex characters."
+                },
+                "reason": {
+                    "type": "string",
+                    "maxLength": 1024,
+                    "description": "Note that is recorded with the migration."
+                }
+            },
+            "required": [
+                "workflowName",
+                "scope",
+                "expectedGeneration",
+                "targetDigest"
+            ],
+            "description": "Body of `POST /bifrost/v1/workflows:migrate`: move a run to another program.\nThe target program declares the run migration (`WorkflowMigrationV4`) for\nthe program and workflow version of the run. That declaration gives the\nstep where the run continues and the expression that changes its state. The\nexpected generation is a claim, not part of an identity. A failure of the\nmigration expression leaves the run unchanged."
+        },
+        "SchemaAdapterPublishRequestV1": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "$ref": "ServiceDefinitionV4.json#/$defs/ServiceSchemaReferenceV4",
+                    "description": "The schema that the adapter reads."
+                },
+                "target": {
+                    "$ref": "ServiceDefinitionV4.json#/$defs/ServiceSchemaReferenceV4",
+                    "description": "The schema that the adapter writes."
+                },
+                "expression": {
+                    "$ref": "PortableExpressionV1.json#/$defs/PortableExpressionV1",
+                    "description": "Schema adapter. Input `payload` in the source schema, result the payload in the target schema."
+                }
+            },
+            "required": [
+                "source",
+                "target",
+                "expression"
+            ],
+            "description": "Body of `POST /bifrost/v1/adapters:publish`: a schema adapter between two\npinned schemas. The shape is the schema adapter of format 4\n(`ServiceSchemaAdapterV4`). An adapter is keyed by the two schema digests."
+        },
+        "SchemaAdapterReceiptV1": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "$ref": "ServiceDefinitionV4.json#/$defs/ServiceSchemaReferenceV4",
+                    "description": "The schema that the adapter reads."
+                },
+                "target": {
+                    "$ref": "ServiceDefinitionV4.json#/$defs/ServiceSchemaReferenceV4",
+                    "description": "The schema that the adapter writes."
+                },
+                "disposition": {
+                    "$ref": "#/$defs/ServerCommitDispositionV1",
+                    "description": "`Duplicate` when the same adapter was already published."
+                }
+            },
+            "required": [
+                "source",
+                "target",
+                "disposition"
+            ],
+            "description": "Result of an adapter publication."
+        },
+        "ServerCommitDispositionV1": {
+            "type": "string",
+            "enum": [
+                "Committed",
+                "Duplicate"
+            ],
+            "description": "How a committed command is reported. A repeat of a committed command is `Duplicate`."
+        },
+        "WorkflowRunStatusV1": {
+            "type": "string",
+            "enum": [
+                "Running",
+                "Waiting",
+                "Paused",
+                "Succeeded",
+                "Failed",
+                "ReviewRequired",
+                "Cancelled"
+            ],
+            "description": "Lifecycle status of a workflow run on the server."
+        },
+        "WorkflowSignalRequestV1": {
+            "type": "object",
+            "properties": {
+                "workflowName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Workflow name. A caller that is already bound to a run can omit it."
+                },
+                "workflowVersion": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Workflow version. The default is 1."
+                },
+                "scope": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Run scope. A caller that is already bound to a run can omit it."
+                },
+                "signalName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Signal name that the workflow declares."
+                },
+                "deduplicationId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Identity of this delivery. The same identity with other content is a conflict."
+                },
+                "payload": {
+                    "description": "Signal payload."
+                }
+            },
+            "required": [
+                "signalName",
+                "deduplicationId"
+            ],
+            "description": "Body of `POST /bifrost/v1/workflows:signal`."
+        },
+        "WorkflowSignalWithStartRequestV1": {
+            "type": "object",
+            "properties": {
+                "workflowName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Workflow name."
+                },
+                "workflowVersion": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Workflow version. The default is 1."
+                },
+                "scope": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Run scope."
+                },
+                "initialState": {
+                    "$ref": "StateEnvelopeV1.json",
+                    "description": "State that a new run starts with."
+                },
+                "signalName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Signal name to deliver or to buffer."
+                },
+                "signalDeduplicationId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Identity of the signal delivery."
+                },
+                "signalPayload": {
+                    "description": "Signal payload."
+                },
+                "deploymentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Target deployment when the call starts a run."
+                }
+            },
+            "required": [
+                "workflowName",
+                "scope",
+                "initialState",
+                "signalName",
+                "signalDeduplicationId"
+            ],
+            "description": "Body of `POST /bifrost/v1/workflows:signal-with-start`."
+        },
+        "WorkflowSnapshotV1": {
+            "type": "object",
+            "properties": {
+                "runId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Run identifier."
+                },
+                "tenant": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Tenant of the run."
+                },
+                "workflowName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Workflow name."
+                },
+                "workflowVersion": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Workflow version."
+                },
+                "scope": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Run scope."
+                },
+                "deploymentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Deployment that the run is pinned to."
+                },
+                "graphDigest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Digest of the service graph, 64 lowercase hex characters."
+                },
+                "generation": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Fenced generation of the run."
+                },
+                "revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "description": "Revision of the cursor."
+                },
+                "status": {
+                    "$ref": "#/$defs/WorkflowRunStatusV1",
+                    "description": "Lifecycle status."
+                },
+                "currentNode": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Current node key. It is absent when the run is terminal."
+                },
+                "state": {
+                    "$ref": "StateEnvelopeV1.json",
+                    "description": "Latest committed state."
+                },
+                "startedAtUtc": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "UTC time that the run started."
+                },
+                "updatedAtUtc": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "UTC time of the last commit of the cursor."
+                }
+            },
+            "required": [
+                "runId",
+                "tenant",
+                "workflowName",
+                "workflowVersion",
+                "scope",
+                "deploymentId",
+                "graphDigest",
+                "generation",
+                "revision",
+                "status",
+                "state",
+                "startedAtUtc",
+                "updatedAtUtc"
+            ],
+            "description": "Committed state of one workflow run."
+        },
+        "WorkflowStartRequestV1": {
+            "type": "object",
+            "properties": {
+                "workflowName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Workflow name."
+                },
+                "workflowVersion": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Workflow version. The default is 1."
+                },
+                "scope": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Logical run scope inside the tenant of the caller."
+                },
+                "initialState": {
+                    "$ref": "StateEnvelopeV1.json",
+                    "description": "Initial state envelope."
+                },
+                "operationKey": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Idempotency key of the delivery."
+                },
+                "deploymentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Target deployment. The default is the newest active deployment of the workflow."
+                },
+                "precomputedStart": {
+                    "$ref": "SpeculativeContinuationV1.json",
+                    "description": "Initial continuation that the client computed. It applies only when the run is new."
+                }
+            },
+            "required": [
+                "workflowName",
+                "scope",
+                "initialState"
+            ],
+            "description": "Body of `POST /bifrost/v1/workflows:start`.\n\nReplay policy: `operationKey` is the delivery identity. A repeat with the same\nkey and the same content returns the committed run. When `operationKey` is\nabsent, the call is not deduplicated and a second call starts a second run\nonly if the run key is free. This is the policy of 4.1.0 and it does not change."
+        }
+    }
+}

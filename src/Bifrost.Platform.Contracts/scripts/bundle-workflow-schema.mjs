@@ -12,6 +12,17 @@
 //
 // Run by scripts/contracts-codegen.sh after `tsp compile`, so the bundle is
 // emitter-owned and covered by the codegen-guard diff.
+//
+// The script fails closed. It stops when a reachable document is a contract
+// family (scripts/bundle-families.mjs), when a reference points into a family
+// (`<Family>.json#/$defs/<Member>`) or into a fragment of any document, and
+// when a referenced document does not exist. It does not inline a family, so
+// without these checks the bundle would keep a reference that resolves to
+// nothing and a fixture would validate against less than the whole IR.
+//
+// Usage:  node scripts/bundle-workflow-schema.mjs [schema-dir] [out-path]
+//         (defaults: ../schemas/json-schema and
+//          ../schemas/workflow-definition-v1.schema.json)
 // =============================================================================
 
 import { readFile, writeFile, readdir } from "node:fs/promises";
@@ -23,8 +34,16 @@ const STABLE_ID =
   "https://schemas.levelup.software/bifrost/workflow-definition-v1.schema.json";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const schemaDir = path.join(projectRoot, "schemas", "json-schema");
-const outPath = path.join(projectRoot, "schemas", "workflow-definition-v1.schema.json");
+const schemaDir = process.argv[2]
+  ? path.resolve(process.argv[2])
+  : path.join(projectRoot, "schemas", "json-schema");
+const outPath = process.argv[3]
+  ? path.resolve(process.argv[3])
+  : path.join(projectRoot, "schemas", "workflow-definition-v1.schema.json");
+const FAMILY_KEY = "x-bifrost-family-v1";
+const PLAIN_REF = /^[A-Za-z_][A-Za-z0-9_]*\.json$/;
+
+class BundleError extends Error {}
 
 // Use `definitions` (not `$defs`) as the local store: it is the keyword the
 // broadest set of validators — including NJsonSchema, the in-repo C# validator
@@ -51,23 +70,41 @@ function rewriteRefs(node) {
   return node;
 }
 
-/** Collect the set of document names reachable via $ref from a starting doc. */
-function collectRefs(node, acc) {
+/**
+ * Collect the set of document names reachable via $ref from a starting doc.
+ * A reference that is not a plain `<Name>.json` stops the script, because the
+ * bundle cannot inline it.
+ */
+function collectRefs(node, acc, owner) {
   if (Array.isArray(node)) {
-    node.forEach((n) => collectRefs(n, acc));
+    node.forEach((n) => collectRefs(n, acc, owner));
   } else if (node && typeof node === "object") {
     for (const [k, v] of Object.entries(node)) {
-      if (k === "$ref" && typeof v === "string" && v.endsWith(".json")) {
-        acc.add(path.basename(v, ".json"));
+      if (k !== "$ref") {
+        collectRefs(v, acc, owner);
+      } else if (typeof v !== "string" || !PLAIN_REF.test(v)) {
+        throw new BundleError(
+          `${owner}.json refers to ${JSON.stringify(v)}. The workflow bundle inlines only whole documents, ` +
+            "and a contract family or a fragment is not one.");
       } else {
-        collectRefs(v, acc);
+        acc.add(path.basename(v, ".json"));
       }
     }
   }
 }
 
-async function loadSchema(name) {
-  return JSON.parse(await readFile(path.join(schemaDir, `${name}.json`), "utf8"));
+/** Reads one document. A missing document or a contract family stops the script. */
+async function loadSchema(name, available) {
+  if (!available.has(name)) {
+    throw new BundleError(`${name}.json is reachable from ${ROOT} but does not exist in ${schemaDir}`);
+  }
+  const document = JSON.parse(await readFile(path.join(schemaDir, `${name}.json`), "utf8"));
+  if (FAMILY_KEY in document) {
+    throw new BundleError(
+      `${name}.json is the contract family ${JSON.stringify(document[FAMILY_KEY])} and is reachable from ${ROOT}. ` +
+        "The workflow bundle does not inline a family.");
+  }
+  return document;
 }
 
 // Transitive closure of everything reachable from the root.
@@ -93,11 +130,11 @@ async function main() {
   const queue = [ROOT];
   while (queue.length > 0) {
     const name = queue.shift();
-    const doc = await loadSchema(name);
+    const doc = await loadSchema(name, available);
     const refs = new Set();
-    collectRefs(doc, refs);
+    collectRefs(doc, refs, name);
     for (const ref of refs) {
-      if (available.has(ref) && !reachable.has(ref)) {
+      if (!reachable.has(ref)) {
         reachable.add(ref);
         queue.push(ref);
       }
@@ -106,7 +143,7 @@ async function main() {
 
   const defs = {};
   for (const name of [...reachable].sort()) {
-    const doc = rewriteRefs(await loadSchema(name));
+    const doc = rewriteRefs(await loadSchema(name, available));
     delete doc.$schema;
     delete doc.$id;
     defs[name] = doc;
@@ -126,6 +163,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(err);
+  console.error(err instanceof BundleError ? `bundle: ${err.message}` : err);
   process.exit(1);
 });

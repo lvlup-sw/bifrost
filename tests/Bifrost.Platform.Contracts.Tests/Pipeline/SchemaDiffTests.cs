@@ -1717,6 +1717,60 @@ public class SchemaDiffTests
         await Assert.That(gate.Output).DoesNotContain("safety cannot be proven");
     }
 
+    /// <summary>
+    /// The node gate compares a contract family member by member: a required
+    /// property added to one member, a narrowed constraint in a member of a
+    /// family without a root type, and a removed member are each reported as
+    /// BREAKING at the path of the member inside <c>$defs</c>. The committed
+    /// family documents, unchanged, give no change.
+    /// </summary>
+    [Test]
+    public async Task SchemaDiff_NodeGate_ReportsABreakingChangeInsideAFamilyMember()
+    {
+        var committed = Path.Combine(RepoLayout.ContractsProjectDir, "schemas", "json-schema");
+        var previousDirectory = Directory.CreateTempSubdirectory("schema-diff-family-prev-").FullName;
+        var nextDirectory = Directory.CreateTempSubdirectory("schema-diff-family-next-").FullName;
+        try
+        {
+            foreach (var family in new[] { "ServiceDefinitionV4.json", "ServerBodiesV1.json" })
+            {
+                File.Copy(Path.Combine(committed, family), Path.Combine(previousDirectory, family));
+                File.Copy(Path.Combine(committed, family), Path.Combine(nextDirectory, family));
+            }
+
+            var unchanged = await RunNodeSchemaDiff(previousDirectory, nextDirectory, "0.31.0", "0.31.1");
+            await Assert.That(unchanged.ExitCode).IsEqualTo(0).Because(unchanged.Output);
+            await Assert.That(unchanged.Output).Contains("no structural changes");
+
+            var service = System.Text.Json.Nodes.JsonNode.Parse(
+                await File.ReadAllTextAsync(Path.Combine(nextDirectory, "ServiceDefinitionV4.json")))!;
+            var adapter = service["$defs"]!["ServiceSchemaAdapterV4"]!;
+            adapter["properties"]!["label"] = new System.Text.Json.Nodes.JsonObject { ["type"] = "string" };
+            adapter["required"]!.AsArray().Add("label");
+            await File.WriteAllTextAsync(Path.Combine(nextDirectory, "ServiceDefinitionV4.json"), service.ToJsonString());
+
+            var bodies = System.Text.Json.Nodes.JsonNode.Parse(
+                await File.ReadAllTextAsync(Path.Combine(nextDirectory, "ServerBodiesV1.json")))!;
+            bodies["$defs"]!["WorkflowStartRequestV1"]!["properties"]!["workflowName"]!["minLength"] = 2;
+            bodies["$defs"]!.AsObject().Remove("RunAbandonReceiptV1");
+            await File.WriteAllTextAsync(Path.Combine(nextDirectory, "ServerBodiesV1.json"), bodies.ToJsonString());
+
+            var gate = await RunNodeSchemaDiff(previousDirectory, nextDirectory, "0.31.0", "0.31.1");
+            await Assert.That(gate.ExitCode).IsEqualTo(1).Because(gate.Output);
+            await Assert.That(gate.Output)
+                .Contains("[BREAKING] ServiceDefinitionV4.json: $.$defs[\"ServiceSchemaAdapterV4\"]: property 'label' was added as required");
+            await Assert.That(gate.Output)
+                .Contains("[BREAKING] ServerBodiesV1.json: $.$defs[\"WorkflowStartRequestV1\"].properties[\"workflowName\"]: 'minLength' increased from 1 to 2");
+            await Assert.That(gate.Output)
+                .Contains("[BREAKING] ServerBodiesV1.json: $: definition 'RunAbandonReceiptV1' was removed");
+        }
+        finally
+        {
+            Directory.Delete(previousDirectory, recursive: true);
+            Directory.Delete(nextDirectory, recursive: true);
+        }
+    }
+
     private static async Task<CliResult> RunNodeSchemaDiffOnPair(
         string previous,
         string next,

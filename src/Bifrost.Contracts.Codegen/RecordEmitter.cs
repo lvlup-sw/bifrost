@@ -94,18 +94,32 @@ public static class RecordEmitter
             .ToList();
 
         var docs = new Dictionary<string, SchemaDoc>(StringComparer.Ordinal);
+        var familyOf = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var schemaFile in schemaFiles)
         {
             var fileName = Path.GetFileName(schemaFile);
-            using var parsed = JsonDocument.Parse(await File.ReadAllTextAsync(schemaFile));
-            docs[fileName] = SchemaDoc.Classify(fileName, parsed.RootElement);
+            var text = await File.ReadAllTextAsync(schemaFile);
+            foreach (var (memberFile, family, root) in ContractFamilies.Expand(fileName, text))
+            {
+                using var parsed = JsonDocument.Parse(root);
+                if (!docs.TryAdd(memberFile, SchemaDoc.Classify(memberFile, parsed.RootElement)))
+                {
+                    throw new InvalidOperationException($"{fileName}: member {memberFile} is declared twice.");
+                }
+
+                if (family is not null)
+                {
+                    familyOf[memberFile] = family;
+                }
+            }
         }
 
         var armToUnion = BuildArmIndex(docs);
 
+        var familySources = new SortedDictionary<string, List<GeneratedSource>>(StringComparer.Ordinal);
         foreach (var doc in docs.Values)
         {
-            string? source = doc.Kind switch
+            GeneratedSource? source = doc.Kind switch
             {
                 SchemaKind.Enum => EmitEnum(doc),
                 SchemaKind.DiscriminatedUnion => EmitUnionBase(doc, docs),
@@ -114,11 +128,31 @@ public static class RecordEmitter
                 _ => null,
             };
 
-            if (source is not null)
+            if (source is null)
             {
-                await File.WriteAllTextAsync(
-                    Path.Combine(outputDir, doc.TypeName + ".g.cs"), source);
+                continue;
             }
+
+            if (familyOf.TryGetValue(doc.FileName, out var family))
+            {
+                if (!familySources.TryGetValue(family, out var members))
+                {
+                    members = [];
+                    familySources[family] = members;
+                }
+
+                members.Add(source);
+                continue;
+            }
+
+            await File.WriteAllTextAsync(
+                Path.Combine(outputDir, doc.TypeName + ".g.cs"), Compose([source]));
+        }
+
+        foreach (var (family, members) in familySources)
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(outputDir, ToPascalCase(family) + ".g.cs"), Compose(members));
         }
 
         await WireEnumVocabularyEmitter.WriteAsync(
@@ -259,10 +293,10 @@ public static class RecordEmitter
     /// per arm, so a serialized arm round-trips through the base-typed property
     /// (e.g. <c>WorkflowDefinitionV1.Steps</c>).
     /// </summary>
-    private static string EmitUnionBase(SchemaDoc doc, IReadOnlyDictionary<string, SchemaDoc> docs)
+    private static GeneratedSource EmitUnionBase(SchemaDoc doc, IReadOnlyDictionary<string, SchemaDoc> docs)
     {
         var sb = new StringBuilder();
-        AppendHeader(sb, usings: ["System.Text.Json.Serialization"]);
+        string[] usings = ["System.Text.Json.Serialization"];
 
         if (!string.IsNullOrEmpty(doc.Description))
         {
@@ -292,7 +326,7 @@ public static class RecordEmitter
         }
 
         sb.Append("public abstract record ").Append(doc.TypeName).AppendLine(";");
-        return sb.ToString();
+        return new GeneratedSource(usings, sb.ToString());
     }
 
     private static void ValidateStructuralUnion(SchemaDoc union, IReadOnlyDictionary<string, SchemaDoc> docs)
@@ -323,10 +357,10 @@ public static class RecordEmitter
     // The structural oneOf contains only object arms: null is invalid on both
     // read and write. HandleNull opts into rejecting it instead of letting
     // System.Text.Json bypass the converter and silently emit invalid JSON.
-    private static string EmitStructuralUnion(SchemaDoc doc, IReadOnlyDictionary<string, SchemaDoc> docs)
+    private static GeneratedSource EmitStructuralUnion(SchemaDoc doc, IReadOnlyDictionary<string, SchemaDoc> docs)
     {
         var sb = new StringBuilder();
-        AppendHeader(sb, ["System", "System.Text.Json", "System.Text.Json.Serialization", "System.Text.Json.Serialization.Metadata"]);
+        string[] usings = ["System", "System.Text.Json", "System.Text.Json.Serialization", "System.Text.Json.Serialization.Metadata"];
         sb.Append("[JsonConverter(typeof(").Append(doc.TypeName).AppendLine("JsonConverter))]");
         sb.Append("public abstract record ").Append(doc.TypeName).AppendLine(";");
         sb.AppendLine();
@@ -388,7 +422,7 @@ public static class RecordEmitter
         sb.AppendLine("        }");
         sb.AppendLine("    }");
         sb.AppendLine("}");
-        return sb.ToString();
+        return new GeneratedSource(usings, sb.ToString());
     }
 
     // Bind only the exact schema strings. JsonStringEnumConverter deliberately
@@ -398,10 +432,10 @@ public static class RecordEmitter
     // Preserve the exact wire value when the C# member name diverges
     // from it (kebab-case, snake_case, camelCase, reserved words …),
     // so System.Text.Json round-trips the wire form verbatim.
-    private static string EmitEnum(SchemaDoc doc)
+    private static GeneratedSource EmitEnum(SchemaDoc doc)
     {
         var sb = new StringBuilder();
-        AppendHeader(sb, usings: ["System", "System.Text.Json", "System.Text.Json.Serialization"]);
+        string[] usings = ["System", "System.Text.Json", "System.Text.Json.Serialization"];
 
         if (!string.IsNullOrEmpty(doc.Description))
         {
@@ -436,7 +470,7 @@ public static class RecordEmitter
             sb,
             doc.TypeName,
             doc.EnumValues.Select(wire => (Member: ToPascalCase(wire), Wire: wire)).ToList());
-        return sb.ToString();
+        return new GeneratedSource(usings, sb.ToString());
     }
 
     // System.Text.Json source-generated contexts instantiate a converter
@@ -506,13 +540,13 @@ public static class RecordEmitter
     // A required member whose schema is empty admits any JSON value,
     // null included. It must be written even when null, or the
     // null-omitting canonical options would drop a required key.
-    private static string EmitRecord(
+    private static GeneratedSource EmitRecord(
         SchemaDoc doc,
         IReadOnlyDictionary<string, SchemaDoc> docs,
         IReadOnlyDictionary<string, ArmBinding> armToUnion)
     {
         var sb = new StringBuilder();
-        AppendHeader(sb, usings: ["System.Collections.Generic", "System.Text.Json.Serialization"]);
+        string[] usings = ["System.Collections.Generic", "System.Text.Json.Serialization"];
 
         if (!string.IsNullOrEmpty(doc.Description))
         {
@@ -540,14 +574,24 @@ public static class RecordEmitter
             .Where(item => item.RequiresNonWhitespace)
             .ToList();
         var constrainedProperties = emitProps
-            .Where(p => (doc.Validated && p.ConstValue is not null)
+            .Where(p => (doc.Validated && (p.ConstValue is not null || p.IntegerConst is not null))
                 || (p.MinLength is not null && !(p.MinLength <= 1 && p.Pattern == ContainsNonWhitespacePattern)))
             .ToList();
 
         var constrainedItemProperties = emitProps
             .Select(property => (Property: property, Item: ItemStringConstraints(property, docs)))
-            .Where(item => item.Item.Pattern == ContainsNonWhitespacePattern || item.Item.MinLength is not null)
+            .Where(item => item.Item.Pattern == ContainsNonWhitespacePattern || item.Item.MinLength is not null
+                || item.Property.UniqueItems)
             .ToList();
+        foreach (var (property, _) in constrainedItemProperties.Where(item => item.Property.UniqueItems))
+        {
+            if (!IsStringList(property, docs))
+            {
+                throw new InvalidOperationException(
+                    $"{doc.FileName}: '{property.WireName}' has uniqueItems, which is emitted only for a list of strings.");
+            }
+        }
+
         var requiresValidation = validatedReferenceProperties.Count > 0
             || nonWhitespaceProperties.Count > 0 || constrainedProperties.Count > 0
             || constrainedItemProperties.Count > 0;
@@ -607,6 +651,10 @@ public static class RecordEmitter
             {
                 sb.Append(" = ").Append(JsonSerializer.Serialize(prop.ConstValue)).Append(';');
             }
+            else if (doc.Validated && prop.IntegerConst is not null)
+            {
+                sb.Append(" = ").Append(prop.IntegerConst.Value.ToString(CultureInfo.InvariantCulture)).Append(';');
+            }
             else if (prop.Required && isReference)
             {
                 sb.Append(" = default!;");
@@ -643,7 +691,9 @@ public static class RecordEmitter
                 var name = ToPascalCase(property.WireName);
                 var condition = property.ConstValue is not null
                     ? $"{name} != {JsonSerializer.Serialize(property.ConstValue)}"
-                    : $"{name} is not null && {name}.Length < {property.MinLength}";
+                    : property.IntegerConst is not null
+                        ? $"{name} != {property.IntegerConst.Value.ToString(CultureInfo.InvariantCulture)}"
+                        : $"{name} is not null && {name}.Length < {property.MinLength}";
                 sb.Append("        if (").Append(condition).AppendLine(")");
                 sb.AppendLine("        {");
                 sb.Append("            throw new global::System.Text.Json.JsonException(\"")
@@ -681,6 +731,12 @@ public static class RecordEmitter
                         .Append(name).Append(", ").Append(item.MinLength.Value.ToString(CultureInfo.InvariantCulture))
                         .Append(", \"").Append(wire).AppendLine("\");");
                 }
+
+                if (property.UniqueItems)
+                {
+                    sb.Append("        global::Bifrost.Contracts.ContractJsonValidation.RequireUniqueElements(")
+                        .Append(name).Append(", \"").Append(wire).AppendLine("\");");
+                }
             }
 
             if (string.Equals(doc.TypeName, "ActionPropertyReferenceV1", StringComparison.Ordinal))
@@ -703,7 +759,7 @@ public static class RecordEmitter
         }
 
         sb.AppendLine("}");
-        return sb.ToString();
+        return new GeneratedSource(usings, sb.ToString());
     }
 
     // A $ref to a record/open-object is a reference type; an enum ref
@@ -741,7 +797,7 @@ public static class RecordEmitter
         }
         else
         {
-            clr = MapScalar(prop.ScalarType);
+            clr = prop.IsWideInteger ? "long" : MapScalar(prop.ScalarType);
             isReference = clr is "string" or "object";
         }
 
@@ -828,6 +884,15 @@ public static class RecordEmitter
             : (null, null);
     }
 
+    /// <summary>True when the member is a list whose items are strings, inline or through a named scalar.</summary>
+    private static bool IsStringList(PropertyInfo property, IReadOnlyDictionary<string, SchemaDoc> docs) =>
+        property.IsArray
+        && (property.ItemRef is null
+            ? property.ItemScalarType == "string"
+            : docs.TryGetValue(property.ItemRef, out var item)
+                && item.Kind == SchemaKind.OpenObjectOrScalar
+                && item.UnderlyingScalarType == "string");
+
     private static bool IsReferenceProperty(
         PropertyInfo property,
         IReadOnlyDictionary<string, SchemaDoc> docs)
@@ -844,6 +909,32 @@ public static class RecordEmitter
         "boolean" => "bool",
         _ => "object",
     };
+
+    /// <summary>
+    /// Writes one C# file for the given types. A file for one type keeps the
+    /// <c>using</c> order of that type. A family file has the sorted union of
+    /// the <c>using</c> directives of its types, then the types in the order
+    /// given, with one blank line between two types.
+    /// </summary>
+    private static string Compose(IReadOnlyList<GeneratedSource> sources)
+    {
+        var usings = sources.Count == 1
+            ? sources[0].Usings
+            : sources.SelectMany(source => source.Usings).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+        var sb = new StringBuilder();
+        AppendHeader(sb, usings);
+        for (var i = 0; i < sources.Count; i++)
+        {
+            if (i > 0)
+            {
+                sb.AppendLine();
+            }
+
+            sb.Append(sources[i].Body);
+        }
+
+        return sb.ToString();
+    }
 
     private static void AppendHeader(StringBuilder sb, IEnumerable<string> usings)
     {
@@ -892,6 +983,9 @@ public static class RecordEmitter
         return sb.ToString();
     }
 
+    /// <summary>The <c>using</c> directives and the body of the C# source for one type.</summary>
+    private sealed record GeneratedSource(IReadOnlyList<string> Usings, string Body);
+
     private enum SchemaKind
     {
         OpenObjectOrScalar,
@@ -921,6 +1015,16 @@ public static class RecordEmitter
         /// <summary>The <c>const</c> literal value of the property, if any (e.g. a union arm's <c>kind</c>).</summary>
         public string? ConstValue { get; init; }
 
+        /// <summary>The integer <c>const</c> of the property, if any (e.g. a document's <c>formatVersion: 4</c>).</summary>
+        public long? IntegerConst { get; init; }
+
+        /// <summary>
+        /// True for an integer whose <c>minimum</c> or <c>maximum</c> is outside the
+        /// range of <c>int</c>. Such a member is a <c>long</c>, so a value up to
+        /// 2^53 - 1 reads without overflow.
+        /// </summary>
+        public bool IsWideInteger { get; init; }
+
         /// <summary>Document name a non-array property <c>$ref</c>s, if any.</summary>
         public string? Ref { get; init; }
 
@@ -940,6 +1044,9 @@ public static class RecordEmitter
 
         /// <summary>JSON Schema <c>minLength</c> of inline string items, if any.</summary>
         public int? ItemMinLength { get; init; }
+
+        /// <summary>True when the array schema has <c>uniqueItems: true</c>.</summary>
+        public bool UniqueItems { get; init; }
 
         /// <summary>JSON Schema <c>pattern</c> for a string property.</summary>
         public string? Pattern { get; init; }
@@ -1196,6 +1303,7 @@ public static class RecordEmitter
                     ItemScalarType = itemScalar,
                     ItemPattern = itemPattern,
                     ItemMinLength = itemMinLength,
+                    UniqueItems = prop.TryGetProperty("uniqueItems", out var unique) && unique.ValueKind == JsonValueKind.True,
                 };
             }
 
@@ -1218,6 +1326,20 @@ public static class RecordEmitter
                 ? c.GetString()
                 : null;
 
+            long? integerConst = c.ValueKind == JsonValueKind.Number && c.TryGetInt64(out var whole)
+                ? whole
+                : null;
+            if (integerConst is not null)
+            {
+                scalar = "integer";
+            }
+
+            var isWideInteger = scalar == "integer"
+                && ((prop.TryGetProperty("minimum", out var minimum) && minimum.ValueKind == JsonValueKind.Number
+                        && minimum.GetDecimal() < int.MinValue)
+                    || (prop.TryGetProperty("maximum", out var maximum) && maximum.ValueKind == JsonValueKind.Number
+                        && maximum.GetDecimal() > int.MaxValue));
+
             return new PropertyInfo
             {
                 WireName = wireName,
@@ -1226,6 +1348,8 @@ public static class RecordEmitter
                 IsAnyValue = IsEmptySchema(prop),
                 ScalarType = scalar,
                 ConstValue = constValue,
+                IntegerConst = integerConst,
+                IsWideInteger = isWideInteger,
                 Pattern = ReadPattern(prop),
                 MinLength = prop.TryGetProperty("minLength", out var length) ? length.GetInt32() : null,
             };

@@ -1,0 +1,366 @@
+{
+  "$comment": "The one source of truth for the BF diagnostic ids. Each id has one meaning and the files that may report it. Architecture check 5.1 fails on an id in src that is not here, on a file that reports an id it is not listed for, and on a listed site that no longer reports its id.",
+  "ids": [
+    {
+      "id": "BF001",
+      "meaning": "The service document is unreadable: it is not a JSON object, or it has invalid JSON or values.",
+      "sites": [
+        "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs",
+        "src/Bifrost/Services/Compilation/ServiceCompiler.cs"
+      ]
+    },
+    {
+      "id": "BF002",
+      "meaning": "A C# service declaration cannot be read as a declaration.",
+      "sites": [
+        "src/Bifrost.Generators/Services/DeclarationInterpreter.Routes.cs",
+        "src/Bifrost.Generators/Services/DeclarationInterpreter.ServiceFlows.cs",
+        "src/Bifrost.Generators/Services/DeclarationInterpreter.cs"
+      ]
+    },
+    {
+      "id": "BF101",
+      "meaning": "A declaration key or an identifier is declared more than once.",
+      "sites": [
+        "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs",
+        "src/Bifrost/Services/Compilation/GraphValidator.cs"
+      ]
+    },
+    {
+      "id": "BF102",
+      "meaning": "The format version, normalization version, feature, role, role schema version or role capability is not supported.",
+      "sites": [
+        "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs",
+        "src/Bifrost/Services/Compilation/GraphValidator.cs",
+        "src/Bifrost/Services/Compilation/RoleArtifacts.cs"
+      ]
+    },
+    {
+      "id": "BF103",
+      "meaning": "A declared value is invalid: an identifier that is not portable, or a policy, bound or member value out of its range.",
+      "sites": [
+        "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs",
+        "src/Bifrost/Services/Compilation/GraphValidator.cs",
+        "src/Bifrost/Services/Compilation/WorkflowValidator.cs"
+      ]
+    },
+    {
+      "id": "BF104",
+      "meaning": "A declaration refers to a pool, job, step, workflow, signal or binding that is not declared.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/GraphValidator.cs",
+        "src/Bifrost/Services/Compilation/WorkflowValidator.cs"
+      ]
+    },
+    {
+      "id": "BF105",
+      "meaning": "The type of a function position does not match its contract: a binding schema or an expression result that differs from the type that the position requires.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/GraphValidator.cs"
+      ]
+    },
+    {
+      "id": "BF106",
+      "meaning": "A step is unreachable from the workflow entry.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/WorkflowValidator.cs"
+      ]
+    },
+    {
+      "id": "BF107",
+      "meaning": "A cycle has no bounded loop or explicit suspension, or subworkflow calls recurse without a bound.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/WorkflowValidator.cs"
+      ]
+    },
+    {
+      "id": "BF108",
+      "meaning": "A step or route has members or routes that do not apply to its kind.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/WorkflowValidator.cs"
+      ]
+    },
+    {
+      "id": "BF110",
+      "meaning": "An imported module is unreadable, unavailable, cyclic or has a different digest.",
+      "sites": [
+        "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs",
+        "src/Bifrost/Services/Compilation/GraphValidator.cs",
+        "src/Bifrost/Services/Compilation/ServiceCompiler.cs"
+      ]
+    },
+    {
+      "id": "BF111",
+      "meaning": "A bindings class does not match the catalog that names it.",
+      "sites": [
+        "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.Bindings.cs"
+      ]
+    },
+    {
+      "id": "BF112",
+      "meaning": "A schedule targets a workflow that the service does not include, or its input does not match the target.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/GraphValidator.cs"
+      ]
+    },
+    {
+      "id": "BF113",
+      "meaning": "A workflow step of a C# declaration cannot be lowered.",
+      "sites": [
+        "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs"
+      ]
+    },
+    {
+      "id": "BF114",
+      "meaning": "An inline binding uses a construct that no inline binding allows.",
+      "sites": [
+        "src/Bifrost.Generators/Services/DeclarationInterpreter.InlineBindings.cs"
+      ]
+    },
+    {
+      "id": "BF115",
+      "meaning": "A dispatched job occurs more than once without a distinct explicit key.",
+      "sites": [
+        "src/Bifrost.Generators/Services/DeclarationInterpreter.InlineBindings.cs",
+        "src/Bifrost.Generators/Services/Imperative/DeclarationInterpreter.Imperative.cs"
+      ]
+    },
+    {
+      "id": "BF116",
+      "meaning": "A workflow fragment is declared wrongly.",
+      "sites": [
+        "src/Bifrost.Generators/Services/DeclarationInterpreter.Fragments.cs"
+      ]
+    },
+    {
+      "id": "BF117",
+      "meaning": "A related workflow declaration of a failed fragment.",
+      "sites": [
+        "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs"
+      ]
+    },
+    {
+      "id": "BF118",
+      "meaning": "A branch of a C# declaration is declared wrongly.",
+      "sites": [
+        "src/Bifrost.Generators/Services/DeclarationInterpreter.WorkflowRoutes.cs"
+      ]
+    },
+    {
+      "id": "BF119",
+      "meaning": "The serialized contract of a type cannot be proven.",
+      "sites": [
+        "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.Unions.cs",
+        "src/Bifrost/Services/Compilation/HostActivationPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF120",
+      "meaning": "User code calls or references a [DurableBody] workflow method directly.",
+      "sites": [
+        "src/Bifrost.Generators/Analyzers/DurableBodyInvocationAnalyzer.cs"
+      ]
+    },
+    {
+      "id": "BF121",
+      "meaning": "A batch policy is invalid, or a batch job is used where only independent producer submissions are allowed.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/GraphValidator.cs",
+        "src/Bifrost/Services/Compilation/WorkflowValidator.cs"
+      ]
+    },
+    {
+      "id": "BF122",
+      "meaning": "A first-child call has an invalid maximum of outstanding children.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/WorkflowValidator.cs"
+      ]
+    },
+    {
+      "id": "BF123",
+      "meaning": "A durable body overwrites or fails to write a state slot.",
+      "sites": [
+        "src/Bifrost.Generators/Services/Imperative/DeclarationInterpreter.Imperative.Parity.cs"
+      ]
+    },
+    {
+      "id": "BF124",
+      "meaning": "A durable body has a flow that cannot be lowered.",
+      "sites": [
+        "src/Bifrost.Generators/Services/Imperative/DeclarationInterpreter.Imperative.cs",
+        "src/Bifrost.Generators/Services/Imperative/ImperativeDiagnostics.cs"
+      ]
+    },
+    {
+      "id": "BF125",
+      "meaning": "A durable body uses a value that is not deterministic.",
+      "sites": [
+        "src/Bifrost.Generators/Services/Imperative/ImperativeDiagnostics.cs"
+      ]
+    },
+    {
+      "id": "BF126",
+      "meaning": "A durable body has control flow that is not explicit and finite.",
+      "sites": [
+        "src/Bifrost.Generators/Services/Imperative/ImperativeDiagnostics.cs"
+      ]
+    },
+    {
+      "id": "BF127",
+      "meaning": "Launch and operation dependencies are invalid: names that are not unique or portable, or an acquisition order with a cycle.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/GraphValidator.cs"
+      ]
+    },
+    {
+      "id": "BF128",
+      "meaning": "A [DurableBody] workflow class or method has the wrong signature or body.",
+      "sites": [
+        "src/Bifrost.Generators/Services/Imperative/ImperativeDiagnostics.cs"
+      ]
+    },
+    {
+      "id": "BF129",
+      "meaning": "A durable body uses a construct that is not an explicit workflow operation.",
+      "sites": [
+        "src/Bifrost.Generators/Services/Imperative/ImperativeDiagnostics.cs"
+      ]
+    },
+    {
+      "id": "BF130",
+      "meaning": "A comparable type can throw from its comparison.",
+      "sites": [
+        "src/Bifrost.Generators/Analyzers/NonThrowingComparableAnalyzer.cs"
+      ]
+    },
+    {
+      "id": "BF200",
+      "meaning": "The host does not register a valid required execution mode.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostActivationPreflight.cs",
+        "src/Bifrost/Services/Compilation/HostPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF201",
+      "meaning": "A required binding is missing from the host.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF202",
+      "meaning": "A binding has a conflicting or duplicate registration.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostActivationPreflight.cs",
+        "src/Bifrost/Services/Compilation/HostPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF203",
+      "meaning": "A required schema is missing from the host.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF204",
+      "meaning": "A required capability is missing from the host.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF205",
+      "meaning": "A required logical resource is missing from the host.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF206",
+      "meaning": "A logical resource has a different kind or more than one registration.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostActivationPreflight.cs",
+        "src/Bifrost/Services/Compilation/HostPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF207",
+      "meaning": "The durable continuation mode of the host differs from the activation.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostActivationPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF208",
+      "meaning": "The host role differs from the activation.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostActivationPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF209",
+      "meaning": "The role schema version of the host is not compatible.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostActivationPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF210",
+      "meaning": "The graph digest of the host is invalid or different.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostActivationPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF211",
+      "meaning": "A worker deployment registration is missing.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostActivationPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF212",
+      "meaning": "A worker deployment names a different service, digest or activation.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostActivationPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF213",
+      "meaning": "A worker deployment has a negative replica count.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostActivationPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF214",
+      "meaning": "A worker deployment has zero available replicas.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostActivationPreflight.cs"
+      ]
+    },
+    {
+      "id": "BF215",
+      "meaning": "Worker deployment sources conflict.",
+      "sites": [
+        "src/Bifrost/Execution/HostPreflightRegistration.cs"
+      ]
+    },
+    {
+      "id": "BF216",
+      "meaning": "The worker deployment observation is unavailable.",
+      "sites": [
+        "src/Bifrost/Execution/HostPreflightRegistration.cs"
+      ]
+    },
+    {
+      "id": "BF217",
+      "meaning": "The activation registration is missing or names a different service or digest.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/HostActivationPreflight.cs"
+      ]
+    }
+  ]
+}
