@@ -32,6 +32,9 @@ internal static class JsonDeclarationLocations
             ["roles"] = "/roleContracts",
         };
         var signatures = new Dictionary<string, BindingReference>(StringComparer.Ordinal);
+        var portable = graph.FormatVersion == CanonicalGraphJson.PortableFormatVersion;
+        var nodesMember = portable ? "steps" : "nodes";
+        var edgesMember = portable ? "routes" : "edges";
         Index(graph.Pools, "pools", pool => GraphValidator.DisplayId(pool.Key));
         Index(graph.Jobs, "jobs", job => Version(job.Key));
         Index(graph.Schedules, "schedules", schedule => $"{GraphValidator.DisplayId(schedule.Key)}:{schedule.Generation}");
@@ -60,7 +63,7 @@ internal static class JsonDeclarationLocations
 
             var basePath = $"workflows/{Version(workflow.Key)}";
             var pointer = $"/workflows/{index.ToString(CultureInfo.InvariantCulture)}";
-            Index(workflow.Nodes, $"{basePath}/nodes", node => GraphValidator.DisplayId(node.Key), $"{pointer}/nodes");
+            Index(workflow.Nodes, $"{basePath}/nodes", node => GraphValidator.DisplayId(node.Key), $"{pointer}/{nodesMember}");
             foreach (var (node, nodeIndex) in Items(workflow.Nodes).Select((node, index) => (node, index)))
             {
                 if (node?.Key is null)
@@ -69,8 +72,8 @@ internal static class JsonDeclarationLocations
                 }
 
                 var nodePath = $"{basePath}/nodes/{GraphValidator.DisplayId(node.Key)}";
-                var nodePointer = $"{pointer}/nodes/{nodeIndex.ToString(CultureInfo.InvariantCulture)}";
-                Index(node.Edges, $"{nodePath}/edges", edge => GraphValidator.DisplayId(edge.Label), $"{nodePointer}/edges");
+                var nodePointer = $"{pointer}/{nodesMember}/{nodeIndex.ToString(CultureInfo.InvariantCulture)}";
+                Index(node.Edges, $"{nodePath}/edges", edge => GraphValidator.DisplayId(edge.Label), $"{nodePointer}/{edgesMember}");
                 RegisterBinding("coordinator", node.Function, $"{nodePointer}/function");
                 RegisterBinding("coordinator", node.Subworkflow?.Input, $"{nodePointer}/subworkflow/input");
                 RegisterBinding("coordinator", node.Subworkflow?.Completion, $"{nodePointer}/subworkflow/completion");
@@ -100,7 +103,9 @@ internal static class JsonDeclarationLocations
             }
         }
 
-        return [.. diagnostics.Select(diagnostic => diagnostic with { Source = Find(diagnostic.Path) })];
+        return [.. diagnostics.Select(diagnostic => diagnostic.Source?.JsonPointer is { Length: > 0 }
+            ? diagnostic
+            : diagnostic with { Source = Find(diagnostic.Path) })];
 
         DeclarationSourceLocation Find(string logicalPath)
         {

@@ -1,0 +1,2327 @@
+{
+  "portable-forms": {
+    "digest": "afca5dbadbd84e45f5ecc969c20ff1ae02338163d9ebe508402d97bb4dcf4eef",
+    "document": {
+      "formatVersion": 4,
+      "imports": [],
+      "jobs": [
+        {
+          "handler": "send",
+          "inputSchema": "shop.request",
+          "key": {
+            "name": "send",
+            "version": 1
+          },
+          "pool": "pool",
+          "recovery": "Reconcile",
+          "resultSchema": "shop.receipt"
+        }
+      ],
+      "pools": [
+        {
+          "capacity": 64,
+          "key": "pool",
+          "maximumCapacity": 64,
+          "minimumCapacity": 1,
+          "ordering": "TenantRotation",
+          "perTenantConcurrency": 1
+        }
+      ],
+      "requiredCapabilities": [],
+      "roleContracts": [],
+      "schedules": [],
+      "schemas": [
+        {
+          "digest": "e4153ac60aef0a6ce7ff5e4e4c3915119f2324114a556901c62b55c4598417ca",
+          "id": "shop.receipt",
+          "shape": {
+            "closed": true,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "fee": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "code",
+              "fee"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "digest": "74e8b334941e5a6da03d1fddf8623e4eea52b0a1b1e2510174e156cc6d6c5e91",
+          "id": "shop.request",
+          "shape": {
+            "closed": true,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "units": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "tags",
+              "units"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "digest": "a4ac472f4e0b4c61e6fd01c42e9d37ebbd4576588f5d93e28c11fe4954fc2c6a",
+          "id": "shop.state",
+          "shape": {
+            "closed": true,
+            "properties": {
+              "big": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "count": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "due": {
+                "format": "instant",
+                "type": "string"
+              },
+              "ext_ref": {
+                "type": "string"
+              },
+              "flag": {
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "items": {
+                "items": {
+                  "maximum": 2147483647,
+                  "minimum": -2147483648,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "line": {
+                "closed": true,
+                "nullable": true,
+                "properties": {
+                  "qty": {
+                    "maximum": 2147483647,
+                    "minimum": -2147483648,
+                    "type": "integer"
+                  },
+                  "sku": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "qty",
+                  "sku"
+                ],
+                "type": "object"
+              },
+              "lines": {
+                "items": {
+                  "closed": true,
+                  "properties": {
+                    "qty": {
+                      "maximum": 2147483647,
+                      "minimum": -2147483648,
+                      "type": "integer"
+                    },
+                    "sku": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "qty",
+                    "sku"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "note": {
+                "nullable": true,
+                "type": "string"
+              },
+              "ratio": {
+                "type": "number"
+              },
+              "stage": {
+                "maximum": 2,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "total": {
+                "type": "number"
+              },
+              "wait": {
+                "format": "duration",
+                "type": "string"
+              }
+            },
+            "required": [
+              "big",
+              "count",
+              "due",
+              "ext_ref",
+              "flag",
+              "id",
+              "items",
+              "lines",
+              "ratio",
+              "stage",
+              "tags",
+              "total",
+              "wait"
+            ],
+            "type": "object"
+          }
+        }
+      ],
+      "serviceKey": "portable",
+      "workflows": [
+        {
+          "entry": "count",
+          "key": {
+            "name": "flow",
+            "version": 1
+          },
+          "stateSchema": "shop.state",
+          "steps": [
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "count"
+                    ],
+                    "value": {
+                      "kind": "binary",
+                      "left": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "count"
+                        ]
+                      },
+                      "op": "add",
+                      "right": {
+                        "kind": "unary",
+                        "op": "length",
+                        "operand": {
+                          "input": "state",
+                          "kind": "field",
+                          "path": [
+                            "items"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "advance",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "nested"
+                }
+              ]
+            },
+            {
+              "expression": {
+                "condition": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "flag"
+                  ]
+                },
+                "else": {
+                  "kind": "update",
+                  "set": [
+                    {
+                      "path": [
+                        "ext_ref"
+                      ],
+                      "value": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "string",
+                          "value": "x"
+                        }
+                      }
+                    }
+                  ],
+                  "target": {
+                    "input": "state",
+                    "kind": "field",
+                    "path": []
+                  }
+                },
+                "kind": "if",
+                "then": {
+                  "kind": "update",
+                  "set": [
+                    {
+                      "path": [
+                        "big"
+                      ],
+                      "value": {
+                        "kind": "binary",
+                        "left": {
+                          "input": "state",
+                          "kind": "field",
+                          "path": [
+                            "big"
+                          ]
+                        },
+                        "op": "subtract",
+                        "right": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "integer",
+                            "value": 7
+                          }
+                        }
+                      }
+                    }
+                  ],
+                  "target": {
+                    "input": "state",
+                    "kind": "field",
+                    "path": []
+                  }
+                }
+              },
+              "key": "choose",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "advance"
+                }
+              ]
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "flag"
+                    ],
+                    "value": {
+                      "kind": "all",
+                      "operands": [
+                        {
+                          "kind": "binary",
+                          "left": {
+                            "input": "state",
+                            "kind": "field",
+                            "path": [
+                              "wait"
+                            ]
+                          },
+                          "op": "greater-than-or-equal",
+                          "right": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "duration",
+                              "value": "PT60S"
+                            }
+                          }
+                        },
+                        {
+                          "kind": "binary",
+                          "left": {
+                            "input": "state",
+                            "kind": "field",
+                            "path": [
+                              "due"
+                            ]
+                          },
+                          "op": "not-equal",
+                          "right": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "instant",
+                              "value": "0001-01-01T00:00:00.000Z"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "path": [
+                      "big"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "integer",
+                        "value": -12
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "compare",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "reset"
+                }
+              ]
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "count"
+                    ],
+                    "value": {
+                      "kind": "binary",
+                      "left": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "count"
+                        ]
+                      },
+                      "op": "add",
+                      "right": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "integer",
+                          "value": 1
+                        }
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "count",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "total"
+                }
+              ]
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "count"
+                    ],
+                    "value": {
+                      "condition": {
+                        "kind": "binary",
+                        "left": {
+                          "kind": "unary",
+                          "op": "length",
+                          "operand": {
+                            "input": "state",
+                            "kind": "field",
+                            "path": [
+                              "lines"
+                            ]
+                          }
+                        },
+                        "op": "greater-than",
+                        "right": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "integer",
+                            "value": 0
+                          }
+                        }
+                      },
+                      "else": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "integer",
+                          "value": -1
+                        }
+                      },
+                      "kind": "if",
+                      "then": {
+                        "kind": "member",
+                        "operand": {
+                          "kind": "binary",
+                          "left": {
+                            "input": "state",
+                            "kind": "field",
+                            "path": [
+                              "lines"
+                            ]
+                          },
+                          "op": "index",
+                          "right": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "integer",
+                              "value": 0
+                            }
+                          }
+                        },
+                        "path": [
+                          "qty"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "path": [
+                      "note"
+                    ],
+                    "value": {
+                      "condition": {
+                        "kind": "binary",
+                        "left": {
+                          "kind": "unary",
+                          "op": "length",
+                          "operand": {
+                            "input": "state",
+                            "kind": "field",
+                            "path": [
+                              "lines"
+                            ]
+                          }
+                        },
+                        "op": "greater-than",
+                        "right": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "integer",
+                            "value": 0
+                          }
+                        }
+                      },
+                      "else": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "note"
+                        ]
+                      },
+                      "kind": "if",
+                      "then": {
+                        "kind": "member",
+                        "operand": {
+                          "kind": "binary",
+                          "left": {
+                            "input": "state",
+                            "kind": "field",
+                            "path": [
+                              "lines"
+                            ]
+                          },
+                          "op": "index",
+                          "right": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "integer",
+                              "value": 0
+                            }
+                          }
+                        },
+                        "path": [
+                          "sku"
+                        ]
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "element",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "stage"
+                }
+              ]
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "flag"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "boolean",
+                        "value": false
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "fewStep",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "lane"
+                }
+              ]
+            },
+            {
+              "key": "freshDone",
+              "kind": "End"
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "count"
+                    ],
+                    "value": {
+                      "kind": "binary",
+                      "left": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "items"
+                        ]
+                      },
+                      "op": "index",
+                      "right": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "integer",
+                          "value": 0
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "path": [
+                      "ext_ref"
+                    ],
+                    "value": {
+                      "kind": "binary",
+                      "left": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "tags"
+                        ]
+                      },
+                      "op": "index",
+                      "right": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "integer",
+                          "value": 1
+                        }
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "index",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "rest"
+                }
+              ]
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "note"
+                    ],
+                    "value": {
+                      "kind": "text",
+                      "parts": [
+                        {
+                          "input": "state",
+                          "kind": "field",
+                          "path": [
+                            "id"
+                          ]
+                        },
+                        {
+                          "kind": "literal",
+                          "value": {
+                            "type": "string",
+                            "value": "-"
+                          }
+                        },
+                        {
+                          "kind": "unary",
+                          "op": "integer-to-string",
+                          "operand": {
+                            "input": "state",
+                            "kind": "field",
+                            "path": [
+                              "count"
+                            ]
+                          }
+                        },
+                        {
+                          "kind": "literal",
+                          "value": {
+                            "type": "string",
+                            "value": ":"
+                          }
+                        },
+                        {
+                          "kind": "unary",
+                          "op": "integer-to-string",
+                          "operand": {
+                            "input": "state",
+                            "kind": "field",
+                            "path": [
+                              "big"
+                            ]
+                          }
+                        },
+                        {
+                          "kind": "literal",
+                          "value": {
+                            "type": "string",
+                            "value": "!"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "label",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "later"
+                }
+              ]
+            },
+            {
+              "key": "lane",
+              "kind": "Branch",
+              "routes": [
+                {
+                  "expression": {
+                    "kind": "binary",
+                    "left": {
+                      "condition": {
+                        "kind": "binary",
+                        "left": {
+                          "input": "state",
+                          "kind": "field",
+                          "path": [
+                            "count"
+                          ]
+                        },
+                        "op": "greater-than",
+                        "right": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "integer",
+                            "value": 100
+                          }
+                        }
+                      },
+                      "else": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "stage"
+                        ]
+                      },
+                      "kind": "if",
+                      "then": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "integer",
+                          "value": 2
+                        }
+                      }
+                    },
+                    "op": "equal",
+                    "right": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "integer",
+                        "value": 0
+                      }
+                    }
+                  },
+                  "kind": "Case",
+                  "label": "fresh",
+                  "target": "freshDone"
+                },
+                {
+                  "expression": {
+                    "kind": "binary",
+                    "left": {
+                      "condition": {
+                        "kind": "binary",
+                        "left": {
+                          "input": "state",
+                          "kind": "field",
+                          "path": [
+                            "count"
+                          ]
+                        },
+                        "op": "greater-than",
+                        "right": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "integer",
+                            "value": 100
+                          }
+                        }
+                      },
+                      "else": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "stage"
+                        ]
+                      },
+                      "kind": "if",
+                      "then": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "integer",
+                          "value": 2
+                        }
+                      }
+                    },
+                    "op": "equal",
+                    "right": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "integer",
+                        "value": 1
+                      }
+                    }
+                  },
+                  "kind": "Case",
+                  "label": "paid",
+                  "target": "paidDone"
+                },
+                {
+                  "kind": "Otherwise",
+                  "label": "sent",
+                  "target": "sentDone"
+                }
+              ]
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "due"
+                    ],
+                    "value": {
+                      "kind": "binary",
+                      "left": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "due"
+                        ]
+                      },
+                      "op": "add",
+                      "right": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "duration",
+                          "value": "PT7200S"
+                        }
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "later",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "order"
+                }
+              ]
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "note"
+                    ],
+                    "value": {
+                      "condition": {
+                        "kind": "binary",
+                        "left": {
+                          "input": "state",
+                          "kind": "field",
+                          "path": [
+                            "note"
+                          ]
+                        },
+                        "op": "equal",
+                        "right": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "null"
+                          }
+                        }
+                      },
+                      "else": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "note"
+                        ]
+                      },
+                      "kind": "if",
+                      "then": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "string",
+                          "value": "none"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "path": [
+                      "line"
+                    ],
+                    "value": {
+                      "kind": "object",
+                      "members": {
+                        "qty": {
+                          "kind": "binary",
+                          "left": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "integer",
+                              "value": 0
+                            }
+                          },
+                          "op": "subtract",
+                          "right": {
+                            "input": "state",
+                            "kind": "field",
+                            "path": [
+                              "count"
+                            ]
+                          }
+                        },
+                        "sku": {
+                          "kind": "text",
+                          "parts": [
+                            {
+                              "input": "state",
+                              "kind": "field",
+                              "path": [
+                                "id"
+                              ]
+                            },
+                            {
+                              "kind": "literal",
+                              "value": {
+                                "type": "string",
+                                "value": "!"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "make",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "test"
+                }
+              ]
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "flag"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "boolean",
+                        "value": true
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "manyStep",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "lane"
+                }
+              ]
+            },
+            {
+              "duration": {
+                "kind": "literal",
+                "value": {
+                  "type": "duration",
+                  "value": "PT2S"
+                }
+              },
+              "key": "nap",
+              "kind": "Sleep",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "make"
+                }
+              ]
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "line"
+                    ],
+                    "value": {
+                      "condition": {
+                        "kind": "binary",
+                        "left": {
+                          "input": "state",
+                          "kind": "field",
+                          "path": [
+                            "line"
+                          ]
+                        },
+                        "op": "equal",
+                        "right": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "null"
+                          }
+                        }
+                      },
+                      "else": {
+                        "kind": "update",
+                        "set": [
+                          {
+                            "path": [
+                              "qty"
+                            ],
+                            "value": {
+                              "kind": "binary",
+                              "left": {
+                                "input": "state",
+                                "kind": "field",
+                                "path": [
+                                  "line",
+                                  "qty"
+                                ]
+                              },
+                              "op": "add",
+                              "right": {
+                                "kind": "literal",
+                                "value": {
+                                  "type": "integer",
+                                  "value": 1
+                                }
+                              }
+                            }
+                          }
+                        ],
+                        "target": {
+                          "input": "state",
+                          "kind": "field",
+                          "path": [
+                            "line"
+                          ]
+                        }
+                      },
+                      "kind": "if",
+                      "then": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "null"
+                        }
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "nested",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "compare"
+                }
+              ]
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "flag"
+                    ],
+                    "value": {
+                      "kind": "all",
+                      "operands": [
+                        {
+                          "kind": "binary",
+                          "left": {
+                            "input": "state",
+                            "kind": "field",
+                            "path": [
+                              "due"
+                            ]
+                          },
+                          "op": "less-than",
+                          "right": {
+                            "kind": "binary",
+                            "left": {
+                              "input": "state",
+                              "kind": "field",
+                              "path": [
+                                "due"
+                              ]
+                            },
+                            "op": "add",
+                            "right": {
+                              "input": "state",
+                              "kind": "field",
+                              "path": [
+                                "wait"
+                              ]
+                            }
+                          }
+                        },
+                        {
+                          "kind": "binary",
+                          "left": {
+                            "kind": "unary",
+                            "op": "length",
+                            "operand": {
+                              "input": "state",
+                              "kind": "field",
+                              "path": [
+                                "items"
+                              ]
+                            }
+                          },
+                          "op": "greater-than",
+                          "right": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "integer",
+                              "value": 1
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "order",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "index"
+                }
+              ]
+            },
+            {
+              "key": "paidDone",
+              "kind": "End"
+            },
+            {
+              "duration": {
+                "condition": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "flag"
+                  ]
+                },
+                "else": {
+                  "kind": "literal",
+                  "value": {
+                    "type": "duration",
+                    "value": "PT30S"
+                  }
+                },
+                "kind": "if",
+                "then": {
+                  "kind": "literal",
+                  "value": {
+                    "type": "duration",
+                    "value": "PT300S"
+                  }
+                }
+              },
+              "key": "pause",
+              "kind": "Sleep",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "send"
+                }
+              ]
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "note"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "null"
+                      }
+                    }
+                  },
+                  {
+                    "path": [
+                      "big"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "integer",
+                        "value": 0
+                      }
+                    }
+                  },
+                  {
+                    "path": [
+                      "wait"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "duration",
+                        "value": "PT90S"
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "reset",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "pause"
+                }
+              ]
+            },
+            {
+              "duration": {
+                "kind": "literal",
+                "value": {
+                  "type": "duration",
+                  "value": "PT1S"
+                }
+              },
+              "key": "rest",
+              "kind": "Sleep",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "element"
+                }
+              ]
+            },
+            {
+              "key": "route",
+              "kind": "Branch",
+              "routes": [
+                {
+                  "expression": {
+                    "kind": "any",
+                    "operands": [
+                      {
+                        "kind": "binary",
+                        "left": {
+                          "input": "state",
+                          "kind": "field",
+                          "path": [
+                            "count"
+                          ]
+                        },
+                        "op": "greater-than-or-equal",
+                        "right": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "integer",
+                            "value": 10
+                          }
+                        }
+                      },
+                      {
+                        "kind": "binary",
+                        "left": {
+                          "kind": "unary",
+                          "op": "length",
+                          "operand": {
+                            "input": "state",
+                            "kind": "field",
+                            "path": [
+                              "tags"
+                            ]
+                          }
+                        },
+                        "op": "equal",
+                        "right": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "integer",
+                            "value": 0
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "kind": "Case",
+                  "label": "many",
+                  "target": "manyStep"
+                },
+                {
+                  "kind": "Otherwise",
+                  "label": "otherwise",
+                  "target": "fewStep"
+                }
+              ]
+            },
+            {
+              "dispatch": {
+                "deadline": {
+                  "kind": "binary",
+                  "left": {
+                    "input": "state",
+                    "kind": "field",
+                    "path": [
+                      "due"
+                    ]
+                  },
+                  "op": "subtract",
+                  "right": {
+                    "kind": "literal",
+                    "value": {
+                      "type": "duration",
+                      "value": "PT86400S"
+                    }
+                  }
+                },
+                "job": {
+                  "name": "send",
+                  "version": 1
+                },
+                "request": {
+                  "kind": "object",
+                  "members": {
+                    "id": {
+                      "input": "state",
+                      "kind": "field",
+                      "path": [
+                        "id"
+                      ]
+                    },
+                    "tags": {
+                      "input": "state",
+                      "kind": "field",
+                      "path": [
+                        "tags"
+                      ]
+                    },
+                    "units": {
+                      "kind": "binary",
+                      "left": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "count"
+                        ]
+                      },
+                      "op": "add",
+                      "right": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "integer",
+                          "value": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "key": "send",
+              "kind": "Dispatch",
+              "routes": [
+                {
+                  "expression": {
+                    "kind": "update",
+                    "set": [
+                      {
+                        "path": [
+                          "note"
+                        ],
+                        "value": {
+                          "input": "result",
+                          "kind": "field",
+                          "path": [
+                            "code"
+                          ]
+                        }
+                      },
+                      {
+                        "path": [
+                          "total"
+                        ],
+                        "value": {
+                          "kind": "binary",
+                          "left": {
+                            "input": "state",
+                            "kind": "field",
+                            "path": [
+                              "total"
+                            ]
+                          },
+                          "op": "subtract",
+                          "right": {
+                            "input": "result",
+                            "kind": "field",
+                            "path": [
+                              "fee"
+                            ]
+                          }
+                        }
+                      }
+                    ],
+                    "target": {
+                      "input": "state",
+                      "kind": "field",
+                      "path": []
+                    }
+                  },
+                  "kind": "Success",
+                  "label": "success",
+                  "target": "route"
+                },
+                {
+                  "expression": {
+                    "kind": "update",
+                    "set": [
+                      {
+                        "path": [
+                          "note"
+                        ],
+                        "value": {
+                          "input": "failure",
+                          "kind": "field",
+                          "path": [
+                            "code"
+                          ]
+                        }
+                      },
+                      {
+                        "path": [
+                          "flag"
+                        ],
+                        "value": {
+                          "kind": "binary",
+                          "left": {
+                            "input": "failure",
+                            "kind": "field",
+                            "path": [
+                              "detail"
+                            ]
+                          },
+                          "op": "not-equal",
+                          "right": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "null"
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "target": {
+                      "input": "state",
+                      "kind": "field",
+                      "path": []
+                    }
+                  },
+                  "kind": "Failure",
+                  "label": "failure"
+                },
+                {
+                  "kind": "Cancelled",
+                  "label": "cancelled"
+                },
+                {
+                  "kind": "Superseded",
+                  "label": "superseded"
+                },
+                {
+                  "kind": "ReviewRequired",
+                  "label": "review-required"
+                }
+              ]
+            },
+            {
+              "key": "sentDone",
+              "kind": "End"
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "stage"
+                    ],
+                    "value": {
+                      "condition": {
+                        "kind": "binary",
+                        "left": {
+                          "input": "state",
+                          "kind": "field",
+                          "path": [
+                            "stage"
+                          ]
+                        },
+                        "op": "equal",
+                        "right": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "integer",
+                            "value": 0
+                          }
+                        }
+                      },
+                      "else": {
+                        "condition": {
+                          "kind": "binary",
+                          "left": {
+                            "input": "state",
+                            "kind": "field",
+                            "path": [
+                              "stage"
+                            ]
+                          },
+                          "op": "equal",
+                          "right": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "integer",
+                              "value": 1
+                            }
+                          }
+                        },
+                        "else": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "integer",
+                            "value": 0
+                          }
+                        },
+                        "kind": "if",
+                        "then": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "integer",
+                            "value": 2
+                          }
+                        }
+                      },
+                      "kind": "if",
+                      "then": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "integer",
+                          "value": 1
+                        }
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "stage",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "nap"
+                }
+              ]
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "flag"
+                    ],
+                    "value": {
+                      "kind": "any",
+                      "operands": [
+                        {
+                          "kind": "unary",
+                          "op": "not",
+                          "operand": {
+                            "kind": "binary",
+                            "left": {
+                              "input": "state",
+                              "kind": "field",
+                              "path": [
+                                "count"
+                              ]
+                            },
+                            "op": "greater-than",
+                            "right": {
+                              "kind": "literal",
+                              "value": {
+                                "type": "integer",
+                                "value": 3
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "kind": "binary",
+                          "left": {
+                            "input": "state",
+                            "kind": "field",
+                            "path": [
+                              "note"
+                            ]
+                          },
+                          "op": "equal",
+                          "right": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "null"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "path": [
+                      "wait"
+                    ],
+                    "value": {
+                      "kind": "binary",
+                      "left": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "wait"
+                        ]
+                      },
+                      "op": "subtract",
+                      "right": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "duration",
+                          "value": "PT1S"
+                        }
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "test",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "choose"
+                }
+              ]
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "total"
+                    ],
+                    "value": {
+                      "kind": "binary",
+                      "left": {
+                        "kind": "binary",
+                        "left": {
+                          "input": "state",
+                          "kind": "field",
+                          "path": [
+                            "total"
+                          ]
+                        },
+                        "op": "add",
+                        "right": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "decimal",
+                            "value": "1.25"
+                          }
+                        }
+                      },
+                      "op": "subtract",
+                      "right": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "decimal",
+                          "value": "-0.5"
+                        }
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "key": "total",
+              "kind": "Step",
+              "routes": [
+                {
+                  "kind": "Next",
+                  "label": "next",
+                  "target": "label"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "assurance": {
+    "digest": "d714599c6729e51608b34694ae235a29f1c4dbe3f2af605520fe2e0277dd6bf2",
+    "document": {
+      "formatVersion": 4,
+      "imports": [],
+      "jobs": [
+        {
+          "handler": "assurance.repair.run",
+          "inputSchema": "assurance.repair-request.v1",
+          "key": {
+            "name": "prepare-patch",
+            "version": 1
+          },
+          "pool": "repairs",
+          "recovery": "Reconcile",
+          "resultSchema": "assurance.patch.v1"
+        },
+        {
+          "handler": "assurance.static-review",
+          "inputSchema": "assurance.review-request.v1",
+          "key": {
+            "name": "static-review",
+            "version": 1
+          },
+          "pool": "reviews",
+          "recovery": "Idempotent",
+          "resultSchema": "assurance.evidence-artifact.v1"
+        }
+      ],
+      "pools": [
+        {
+          "capacity": 8,
+          "key": "repairs",
+          "maximumCapacity": 32,
+          "minimumCapacity": 1,
+          "ordering": "TenantRotation",
+          "perTenantConcurrency": 1
+        },
+        {
+          "capacity": 16,
+          "key": "reviews",
+          "maximumCapacity": 64,
+          "minimumCapacity": 1,
+          "ordering": "TenantRotation",
+          "perTenantConcurrency": 1
+        }
+      ],
+      "requiredCapabilities": [],
+      "roleContracts": [],
+      "schedules": [],
+      "schemas": [
+        {
+          "digest": "a50c11be96cd3a6839f1d74cbf638f49d18d5254f5f6054bb911642ad88dcac7",
+          "id": "assurance.evaluation.v1",
+          "shape": {
+            "closed": true,
+            "properties": {
+              "deadline": {
+                "format": "instant",
+                "type": "string"
+              },
+              "evidence": {
+                "closed": true,
+                "nullable": true,
+                "properties": {
+                  "digest": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "digest"
+                ],
+                "type": "object"
+              },
+              "head": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadline",
+              "head"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "digest": "08c3e71dc09c6198d1e380ad35492f72368f8ede2cb5a8b163c4e9d18474e1cc",
+          "id": "assurance.evidence-artifact.v1",
+          "shape": {
+            "closed": true,
+            "properties": {
+              "digest": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "digest"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "digest": "08c3e71dc09c6198d1e380ad35492f72368f8ede2cb5a8b163c4e9d18474e1cc",
+          "id": "assurance.patch.v1",
+          "shape": {
+            "closed": true,
+            "properties": {
+              "digest": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "digest"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "digest": "8e898ab1480228990d08a0c44389f3b1b60647149f1899056677e47ddf1faa00",
+          "id": "assurance.repair-request.v1",
+          "shape": {
+            "closed": true,
+            "properties": {
+              "finding": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "finding"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "digest": "38a83fbaa1d0954985378cb8c185c6cd82922101014f475f32e3ffb4991621b3",
+          "id": "assurance.repair-state.v1",
+          "shape": {
+            "closed": true,
+            "properties": {
+              "candidate": {
+                "closed": true,
+                "nullable": true,
+                "properties": {
+                  "digest": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "digest"
+                ],
+                "type": "object"
+              },
+              "deadline": {
+                "format": "instant",
+                "type": "string"
+              },
+              "finding": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadline",
+              "finding"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "digest": "fac3be59a22289b304974491f717fd8cc7176e1951972c6c4675f556b756c6ff",
+          "id": "assurance.review-request.v1",
+          "shape": {
+            "closed": true,
+            "properties": {
+              "head": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "head"
+            ],
+            "type": "object"
+          }
+        }
+      ],
+      "serviceKey": "pr-assurance",
+      "workflows": [
+        {
+          "entry": "authorize-repair",
+          "key": {
+            "name": "repair-finding",
+            "version": 1
+          },
+          "stateSchema": "assurance.repair-state.v1",
+          "steps": [
+            {
+              "approvalGrant": "assurance.repair.apply",
+              "key": "approve-patch",
+              "kind": "Approval",
+              "routes": [
+                {
+                  "kind": "Approved",
+                  "label": "approved",
+                  "target": "publication-authorized"
+                },
+                {
+                  "kind": "Rejected",
+                  "label": "rejected",
+                  "target": "closed-without-change"
+                }
+              ],
+              "timeout": "PT86400S"
+            },
+            {
+              "approvalGrant": "assurance.repair.spend",
+              "key": "authorize-repair",
+              "kind": "Approval",
+              "routes": [
+                {
+                  "kind": "Approved",
+                  "label": "approved",
+                  "target": "prepare-patch"
+                },
+                {
+                  "kind": "Rejected",
+                  "label": "rejected",
+                  "target": "closed-without-change"
+                }
+              ],
+              "timeout": "PT86400S"
+            },
+            {
+              "key": "closed-without-change",
+              "kind": "End"
+            },
+            {
+              "dispatch": {
+                "deadline": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "deadline"
+                  ]
+                },
+                "job": {
+                  "name": "prepare-patch",
+                  "version": 1
+                },
+                "operation": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "finding"
+                  ]
+                },
+                "request": {
+                  "kind": "object",
+                  "members": {
+                    "finding": {
+                      "input": "state",
+                      "kind": "field",
+                      "path": [
+                        "finding"
+                      ]
+                    }
+                  }
+                }
+              },
+              "key": "prepare-patch",
+              "kind": "Dispatch",
+              "routes": [
+                {
+                  "expression": {
+                    "kind": "update",
+                    "set": [
+                      {
+                        "path": [
+                          "candidate"
+                        ],
+                        "value": {
+                          "input": "result",
+                          "kind": "field",
+                          "path": []
+                        }
+                      }
+                    ],
+                    "target": {
+                      "input": "state",
+                      "kind": "field",
+                      "path": []
+                    }
+                  },
+                  "kind": "Success",
+                  "label": "success",
+                  "target": "approve-patch"
+                },
+                {
+                  "kind": "Failure",
+                  "label": "failure"
+                },
+                {
+                  "kind": "Cancelled",
+                  "label": "cancelled"
+                },
+                {
+                  "kind": "Superseded",
+                  "label": "superseded"
+                },
+                {
+                  "kind": "ReviewRequired",
+                  "label": "review-required"
+                }
+              ]
+            },
+            {
+              "key": "publication-authorized",
+              "kind": "End"
+            }
+          ]
+        },
+        {
+          "entry": "review",
+          "key": {
+            "name": "review-generation",
+            "version": 1
+          },
+          "stateSchema": "assurance.evaluation.v1",
+          "steps": [
+            {
+              "key": "done",
+              "kind": "End"
+            },
+            {
+              "dispatch": {
+                "deadline": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "deadline"
+                  ]
+                },
+                "job": {
+                  "name": "static-review",
+                  "version": 1
+                },
+                "operation": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "head"
+                  ]
+                },
+                "request": {
+                  "kind": "object",
+                  "members": {
+                    "head": {
+                      "input": "state",
+                      "kind": "field",
+                      "path": [
+                        "head"
+                      ]
+                    }
+                  }
+                }
+              },
+              "key": "review",
+              "kind": "Dispatch",
+              "routes": [
+                {
+                  "expression": {
+                    "kind": "update",
+                    "set": [
+                      {
+                        "path": [
+                          "evidence"
+                        ],
+                        "value": {
+                          "input": "result",
+                          "kind": "field",
+                          "path": []
+                        }
+                      }
+                    ],
+                    "target": {
+                      "input": "state",
+                      "kind": "field",
+                      "path": []
+                    }
+                  },
+                  "kind": "Success",
+                  "label": "success",
+                  "target": "done"
+                },
+                {
+                  "kind": "Failure",
+                  "label": "failure"
+                },
+                {
+                  "kind": "Cancelled",
+                  "label": "cancelled"
+                },
+                {
+                  "kind": "Superseded",
+                  "label": "superseded"
+                },
+                {
+                  "kind": "ReviewRequired",
+                  "label": "review-required"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "catalog": {
+    "reasons": [
+      "AGWF054 Binding \u0027catalog.input\u0027 in workflow \u0027portable-catalog\u0027 uses C# that no binding allows at catalog.cs(101,80). The construct is legal C#, but the portable expression language has no form for it. Rewrite the binding with a supported form, or move the work into a job.",
+      "AGWF054 Binding \u0027catalog.tenant\u0027 in workflow \u0027portable-catalog\u0027 uses C# that no binding allows at catalog.cs(95,47). The construct is legal C#, but the portable expression language has no form for it. Rewrite the binding with a supported form, or move the work into a job."
+    ]
+  },
+  "compensation-dispatch": {
+    "reasons": [
+      "AGWF054 Binding \u0027reserve.comp.deadline\u0027 in workflow \u0027reserve-process\u0027 uses C# that no binding allows at compensation-dispatch.cs(116,96). The construct is legal C#, but the portable expression language has no form for it. Rewrite the binding with a supported form, or move the work into a job.",
+      "AGWF054 Binding \u0027reserve.deadline\u0027 in workflow \u0027reserve-process\u0027 uses C# that no binding allows at compensation-dispatch.cs(104,63). The construct is legal C#, but the portable expression language has no form for it. Rewrite the binding with a supported form, or move the work into a job.",
+      "AGWF055 Binding \u0027reserve.comp.on-success\u0027 in workflow \u0027reserve-process\u0027 does arithmetic at compensation-dispatch.cs(119,64) outside a checked expression. Write the operation as checked(...), so the C# path and the portable path both fail on overflow in the same way.",
+      "AGWF055 Binding \u0027reserve.on-success\u0027 in workflow \u0027reserve-process\u0027 does arithmetic at compensation-dispatch.cs(107,60) outside a checked expression. Write the operation as checked(...), so the C# path and the portable path both fail on overflow in the same way."
+    ]
+  },
+  "first-child": {
+    "reasons": [
+      "AGWF054 Binding \u0027select\u0027 in workflow \u0027parent\u0027 uses C# that no binding allows at first-child.cs(25,22). The construct is legal C#, but the portable expression language has no form for it. Rewrite the binding with a supported form, or move the work into a job.",
+      "AGWF055 Binding \u0027reduce\u0027 in workflow \u0027parent\u0027 does arithmetic at first-child.cs(28,76) outside a checked expression. Write the operation as checked(...), so the C# path and the portable path both fail on overflow in the same way."
+    ]
+  },
+  "order-export": {
+    "reasons": [
+      "AGWF054 Binding \u0027orders.export.scheduled-request\u0027 in workflow \u0027order-export\u0027 uses C# that no binding allows at order-export.cs(202,13). The construct is legal C#, but the portable expression language has no form for it. Rewrite the binding with a supported form, or move the work into a job.",
+      "AGWF055 Binding \u0027orders.export.consume-page\u0027 in workflow \u0027prepare-export\u0027 does arithmetic at order-export.cs(171,86) outside a checked expression. Write the operation as checked(...), so the C# path and the portable path both fail on overflow in the same way."
+    ]
+  },
+  "sleep-signal": {
+    "reasons": [
+      "AGWF054 Binding \u0027payment.deadline\u0027 in workflow \u0027settle-payment\u0027 uses C# that no binding allows at sleep-signal.cs(131,63). The construct is legal C#, but the portable expression language has no form for it. Rewrite the binding with a supported form, or move the work into a job.",
+      "AGWF055 Binding \u0027payment.apply\u0027 in workflow \u0027settle-payment\u0027 does arithmetic at sleep-signal.cs(134,59) outside a checked expression. Write the operation as checked(...), so the C# path and the portable path both fail on overflow in the same way.",
+      "AGWF055 Binding \u0027payment.on-signal\u0027 in workflow \u0027settle-payment\u0027 does arithmetic at sleep-signal.cs(137,67) outside a checked expression. Write the operation as checked(...), so the C# path and the portable path both fail on overflow in the same way."
+    ]
+  },
+  "workflow-policies": {
+    "reasons": [
+      "AGWF054 Binding \u0027count.deadline\u0027 in workflow \u0027process\u0027 uses C# that no binding allows at workflow-policies.cs(102,57). The construct is legal C#, but the portable expression language has no form for it. Rewrite the binding with a supported form, or move the work into a job.",
+      "AGWF055 Binding \u0027count.add\u0027 in workflow \u0027process\u0027 does arithmetic at workflow-policies.cs(105,53) outside a checked expression. Write the operation as checked(...), so the C# path and the portable path both fail on overflow in the same way.",
+      "AGWF055 Binding \u0027count.merge\u0027 in workflow \u0027process\u0027 does arithmetic at workflow-policies.cs(96,88) outside a checked expression. Write the operation as checked(...), so the C# path and the portable path both fail on overflow in the same way."
+    ]
+  }
+}

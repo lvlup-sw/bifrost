@@ -55,6 +55,27 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
     {
     }
 
+    /// <summary>
+    /// Tells whether a dispatcher and a worker belong to one compiled service. A legacy service gives both roles the digest
+    /// of its graph, so the two digests are equal. A format 4 program gives each role the digest of its own manifest
+    /// (task 2.5), so the two digests differ. When either header carries the digest of its own manifest, both must:
+    /// that proves that neither manifest was changed after it was compiled, and the job contracts of the two manifests
+    /// are then compared one by one. A format 4 role with a legacy role is a mismatch.
+    /// </summary>
+    private static bool SameService(DispatcherManifest dispatcher, WorkerManifest worker)
+    {
+        if (!StringComparer.Ordinal.Equals(dispatcher.Header.ServiceKey, worker.Header.ServiceKey))
+        {
+            return false;
+        }
+
+        bool ownDispatcher = RoleArtifacts.CarriesOwnDigest(dispatcher);
+        bool ownWorker = RoleArtifacts.CarriesOwnDigest(worker);
+        return ownDispatcher || ownWorker
+            ? ownDispatcher && ownWorker
+            : StringComparer.Ordinal.Equals(dispatcher.Header.GraphDigest, worker.Header.GraphDigest);
+    }
+
     internal LocalDispatcher(DispatcherManifest manifest, BoundWorker worker, string expectedDigest,
         IReadOnlyDictionary<string, LocalPoolLimits> limits, TimeProvider? clock, IReadOnlySet<string>? capabilities,
         LocalScheduleBindings? schedules, IEnumerable<LocalFairnessBinding> fairness, TimeSpan? receiptLifetime)
@@ -63,8 +84,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(worker);
         ArgumentNullException.ThrowIfNull(limits);
         ExecutionRole.Require(manifest.Header, ServiceRole.Dispatcher, expectedDigest, capabilities);
-        if (!StringComparer.Ordinal.Equals(manifest.Header.GraphDigest, worker.Manifest.Header.GraphDigest) ||
-            !StringComparer.Ordinal.Equals(manifest.Header.ServiceKey, worker.Manifest.Header.ServiceKey))
+        if (!SameService(manifest, worker.Manifest))
         {
             throw new InvalidOperationException("The dispatcher and worker must belong to the same compiled service.");
         }

@@ -23,6 +23,7 @@ internal static partial class GraphValidator
         WorkflowDefinition workflow,
         Dictionary<VersionedKey, JobDefinition> jobs,
         Dictionary<VersionedKey, WorkflowDefinition> workflows,
+        bool portable,
         List<CompilerDiagnostic> errors)
     {
         var wfPrefix = $"workflows/{workflow.Key.Name}:{workflow.Key.Version}";
@@ -101,7 +102,7 @@ internal static partial class GraphValidator
             }
 
             ValidateEdges(node, nodes, joinPredecessors, wfPrefix, errors);
-            ValidateNode(node, workflow.StateSchema, jobs, workflows, wfPrefix, errors);
+            ValidateNode(node, workflow.StateSchema, jobs, workflows, wfPrefix, portable, errors);
 
             if (node.Emit is { } emit)
             {
@@ -428,6 +429,7 @@ internal static partial class GraphValidator
         Dictionary<VersionedKey, JobDefinition> jobs,
         Dictionary<VersionedKey, WorkflowDefinition> workflows,
         string wfPrefix,
+        bool portable,
         List<CompilerDiagnostic> errors)
     {
         var rawEdges = Items(node.Edges);
@@ -491,7 +493,7 @@ internal static partial class GraphValidator
 
                 break;
             case NodeKind.Dispatch:
-                ValidateDispatch(node, edges, state, jobs, wfPrefix, errors);
+                ValidateDispatch(node, edges, state, jobs, wfPrefix, portable, errors);
                 break;
             case NodeKind.Branch:
             case NodeKind.Loop:
@@ -521,7 +523,7 @@ internal static partial class GraphValidator
 
                 break;
             case NodeKind.Signal:
-                ValidateSignal(node, edges, state, wfPrefix, errors);
+                ValidateSignal(node, edges, state, wfPrefix, portable, errors);
                 break;
             case NodeKind.Subworkflow:
                 if (node.Subworkflow is not { Workflow: { } key } link || !workflows.TryGetValue(key, out var child))
@@ -652,6 +654,7 @@ internal static partial class GraphValidator
         string state,
         Dictionary<VersionedKey, JobDefinition> jobs,
         string wfPrefix,
+        bool portable,
         List<CompilerDiagnostic> errors)
     {
         if (node.Dispatch is not { Job: { } key } dispatch || !jobs.TryGetValue(key, out var job))
@@ -690,7 +693,7 @@ internal static partial class GraphValidator
                 EdgeKind.ReviewRequired => PlatformSchemas.ReviewRequired,
                 _ => null,
             };
-            if (schema is not null && (edge.Kind == EdgeKind.Success || edge.Function is not null)
+            if (schema is not null && ((edge.Kind == EdgeKind.Success && !portable) || edge.Function is not null)
                 && !IsValidBinding2(edge.Function, state, state, schema))
             {
                 BindingSlow(edge.Function, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/edges/{DisplayId(edge.Label)}", state, errors, state, schema);
@@ -703,6 +706,7 @@ internal static partial class GraphValidator
         ImmutableArray<EdgeDefinition> edges,
         string state,
         string wfPrefix,
+        bool portable,
         List<CompilerDiagnostic> errors)
     {
         if (node.Signal is not { } signal)
@@ -721,7 +725,7 @@ internal static partial class GraphValidator
         for (var i = 0; i < edges.Length; i++)
         {
             var edge = edges[i];
-            if (edge.Kind == EdgeKind.Signaled)
+            if (edge.Kind == EdgeKind.Signaled && !(portable && edge.Function is null))
             {
                 if (!IsValidBinding2(edge.Function, state, state, signal.PayloadSchema))
                 {

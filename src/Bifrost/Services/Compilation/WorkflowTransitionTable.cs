@@ -239,27 +239,34 @@ public sealed class WorkflowTransitionTable
     }
 
 #if !BIFROST_ANALYZER
+    /// <summary>Selects the first branch case that holds for the state, or the fallback edge.</summary>
+    /// <param name="slot">The slot of the branch node.</param>
+    /// <param name="node">The index of the slot.</param>
+    /// <param name="functions">
+    /// The functions of the walk. They evaluate each guard for <paramref name="state"/>, with the delegates of the host
+    /// or with the flat plan of a format 4 program, and they keep what the next function of the same state can use again.
+    /// </param>
+    /// <param name="state">The state that each guard reads.</param>
+    /// <param name="targetIndex">The slot index of the target of the selected edge.</param>
+    /// <returns>The selected edge.</returns>
     internal EdgeDefinition SelectBranchSlot(
         in NodeSlot slot,
-        IContinuationBindings bindings,
+        int node,
+        ref WalkFunctions functions,
         in JsonElement state,
         out int targetIndex)
     {
         if (slot.IsBranchPrevalidated)
         {
             var cases = slot.BranchCaseEdges;
-            if (cases.Length > 0)
+            var targets = slot.BranchCaseTargets;
+            for (int i = 0; i < cases.Length; i++)
             {
-                ImmutableArray<JsonElement> arguments = [state];
-                var targets = slot.BranchCaseTargets;
-                for (int i = 0; i < cases.Length; i++)
+                var candidate = cases[i];
+                if (functions.Guard(candidate.Function!, node, i, in state))
                 {
-                    var candidate = cases[i];
-                    if (bindings.Invoke(candidate.Function!, arguments).GetBoolean())
-                    {
-                        targetIndex = targets[i];
-                        return candidate;
-                    }
+                    targetIndex = targets[i];
+                    return candidate;
                 }
             }
 
@@ -267,23 +274,30 @@ public sealed class WorkflowTransitionTable
             return slot.OtherwiseEdge!;
         }
 
-        ImmutableArray<JsonElement> fallbackArguments = [state];
-        var selected = SelectBranchSlow(slot.Definition, fn => bindings.Invoke(fn, fallbackArguments).GetBoolean());
+        var selected = SelectBranchUnvalidated(slot.Definition, node, ref functions, in state);
         targetIndex = this.ResolveTargetIndex(selected.Target);
         return selected;
     }
 
+    /// <summary>Selects the next iteration of a loop, or its exit when the guard is false or the loop is at its limit.</summary>
+    /// <param name="slot">The slot of the loop node.</param>
+    /// <param name="node">The index of the slot.</param>
+    /// <param name="completedIterations">The iterations that the run has completed in this loop.</param>
+    /// <param name="functions">The functions of the walk, which evaluate the guard for <paramref name="state"/>.</param>
+    /// <param name="state">The state that the guard reads.</param>
+    /// <param name="targetIndex">The slot index of the target of the selected edge.</param>
+    /// <returns>The selected edge.</returns>
     internal EdgeDefinition SelectLoopSlot(
         in NodeSlot slot,
+        int node,
         int completedIterations,
-        IContinuationBindings bindings,
+        ref WalkFunctions functions,
         in JsonElement state,
         out int targetIndex)
     {
         if (slot.IsLoopPrevalidated)
         {
-            if (completedIterations < slot.LoopMaxIterations
-                && bindings.Invoke(slot.IterateEdge!.Function!, [state]).GetBoolean())
+            if (completedIterations < slot.LoopMaxIterations && functions.Guard(slot.IterateEdge!.Function!, node, 0, in state))
             {
                 targetIndex = slot.IterateTarget;
                 return slot.IterateEdge!;
@@ -293,9 +307,35 @@ public sealed class WorkflowTransitionTable
             return slot.ExitEdge!;
         }
 
-        ImmutableArray<JsonElement> fallbackArguments = [state];
-        var selected = SelectLoopSlow(slot.Definition, completedIterations, fn => bindings.Invoke(fn, fallbackArguments).GetBoolean());
+        var selected = SelectLoopUnvalidated(slot.Definition, node, completedIterations, ref functions, in state);
         targetIndex = this.ResolveTargetIndex(selected.Target);
+        return selected;
+    }
+
+    /// <summary>
+    /// Selects a branch edge of a node that was not checked when the table was built.
+    /// It is a method of its own so that only this rare path makes the delegate that reads the functions of the walk.
+    /// </summary>
+    private static EdgeDefinition SelectBranchUnvalidated(NodeDefinition branch, int node, ref WalkFunctions functions, in JsonElement state)
+    {
+        var copy = functions;
+        var read = state;
+        var selected = SelectBranchSlow(branch, guard => copy.Guard(guard, node, -1, in read));
+        functions = copy;
+        return selected;
+    }
+
+    /// <summary>
+    /// Selects a loop edge of a node that was not checked when the table was built.
+    /// It is a method of its own so that only this rare path makes the delegate that reads the functions of the walk.
+    /// </summary>
+    private static EdgeDefinition SelectLoopUnvalidated(
+        NodeDefinition loop, int node, int completedIterations, ref WalkFunctions functions, in JsonElement state)
+    {
+        var copy = functions;
+        var read = state;
+        var selected = SelectLoopSlow(loop, completedIterations, guard => copy.Guard(guard, node, -1, in read));
+        functions = copy;
         return selected;
     }
 #endif
