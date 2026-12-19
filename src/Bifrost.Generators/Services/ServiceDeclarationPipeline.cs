@@ -229,7 +229,9 @@ internal static partial class ServiceDeclarationPipeline
                     out var bindings,
                     out var routeGuards,
                     out var outcomeCases,
-                    out var scheduleTargets);
+                    out var scheduleTargets,
+                    out var portable,
+                    out var portableDocument);
 
                 if (service is not null && ValidateUnionContracts(compilation, contractTypes, diagnostics, location) &&
                     EmitCompiled(sources, diagnostics, emitted, declaredKeys, service, role, schema, location, offsets.Count > 0))
@@ -244,6 +246,11 @@ internal static partial class ServiceDeclarationPipeline
                     if (compilation.GetTypeByMetadataName("Bifrost.Execution.Scheduling.LocalScheduleBinding") is not null)
                     {
                         EmitScheduleBindings(sources, catalog, service, scheduleTargets);
+                    }
+
+                    if (!portable.IsDefault)
+                    {
+                        EmitPortableExpressions(sources, catalog, portable, portableDocument!);
                     }
                 }
             }
@@ -370,8 +377,12 @@ internal static partial class ServiceDeclarationPipeline
         out IReadOnlyDictionary<(ServiceRole Role, string Id), BindingImplementation> bindings,
         out IReadOnlyDictionary<string, IFieldSymbol> routeGuards,
         out IReadOnlyDictionary<string, INamedTypeSymbol> outcomeCases,
-        out IReadOnlyList<ScheduleTargetEmission> scheduleTargets)
+        out IReadOnlyList<ScheduleTargetEmission> scheduleTargets,
+        out ImmutableArray<(string Id, string Expression)> portable,
+        out string? portableDocument)
     {
+        portable = default;
+        portableDocument = null;
         var binder = new DeclarationInterpreter(compilation, bindingSources.Select(source => source.ContainingAssembly), ct);
         bindings = binder.Bindings;
         routeGuards = binder.RouteGuards;
@@ -400,6 +411,21 @@ internal static partial class ServiceDeclarationPipeline
 
             if (result.Service is { } compiled)
             {
+                if (result.Diagnostics.IsEmpty && binder.IsPortable(catalog))
+                {
+                    var refused = diagnostics.Count;
+                    var lowered = binder.LowerPortable(compiled, diagnostics, location);
+                    portable = diagnostics.Count == refused ? lowered : default;
+                    if (!portable.IsDefault)
+                    {
+                        portableDocument = binder.WritePortableDocument(compiled, portable, diagnostics, location);
+                        if (portableDocument is null)
+                        {
+                            portable = default;
+                        }
+                    }
+                }
+
                 foreach (var wf in compiled.Graph.Workflows)
                 {
                     binder.WorkflowLocations.TryGetValue(wf.Key, out var wfLoc);

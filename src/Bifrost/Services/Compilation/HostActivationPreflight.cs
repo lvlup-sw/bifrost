@@ -79,6 +79,13 @@ public sealed record HostActivationCheck(
     // Typed hosts supply actual bound readers. Manifest-only checks have no CLR metadata.
     internal ImmutableArray<JsonTypeInfo> SerializerContracts { get; init; } = [];
 
+    // A host that runs a format 4 program sets this, so its readers must also follow the declared data profile.
+    internal bool PortableProfile { get; init; }
+
+    // A format 4 program gives each role the digest of its own manifest. A dispatcher check of such a program sets this
+    // to the digest of the worker manifest, which is what a compatible worker deployment advertises.
+    internal string? WorkerGraphDigest { get; init; }
+
     /// <summary>The exact activation that worker readiness must cover, when pinned.</summary>
     public string? ActivationId { get; init; }
 }
@@ -165,11 +172,17 @@ public static partial class HostPreflight
             try
             {
                 ValidateSerializerContract(reader);
+                if (activation.PortableProfile)
+                {
+                    ValidatePortableProfile(reader);
+                }
             }
             catch (Exception error) when (error is InvalidOperationException or NotSupportedException)
             {
                 (configuration ??= []).Add(Failure(activation, "BF119", "serializer", "unverified reader",
-                    "/registration/schemaIds", "Use verifiable JSON metadata and versioned workflow union converters."));
+                    "/registration/schemaIds", error.Message.Contains("data profile", StringComparison.Ordinal)
+                        ? "Register a serializer that follows the data profile of a portable program: JsonPropertyName or camel case names, integer enums, JSON numbers, and the portable instant and duration converters."
+                        : "Use verifiable JSON metadata and versioned workflow union converters."));
             }
         }
 
@@ -230,7 +243,7 @@ public static partial class HostPreflight
             (configuration ??= []).Add(Failure(activation, "BF212", "worker-deployment/service", "different service",
                 "/workerDeployment/serviceKey", "The worker must belong to the compiled service.", source));
         }
-        else if (!IsDigest(worker.GraphDigest) || !StringComparer.Ordinal.Equals(worker.GraphDigest, activation.GraphDigest))
+        else if (!IsDigest(worker.GraphDigest) || !StringComparer.Ordinal.Equals(worker.GraphDigest, activation.WorkerGraphDigest ?? activation.GraphDigest))
         {
             (configuration ??= []).Add(Failure(activation, "BF212", "worker-deployment/graph-digest", "invalid or different digest",
                 "/workerDeployment/graphDigest", "The worker must advertise the configured graph digest.", source));

@@ -3,7 +3,7 @@ using Bifrost.Services.Routes;
 
 namespace Bifrost.ManagedWork;
 
-[Service("managed-work")]
+[Service("managed-work", Portable = true)]
 internal static partial class ManagedWorkCatalog
 {
     internal const string DocumentTenant = "document.tenant";

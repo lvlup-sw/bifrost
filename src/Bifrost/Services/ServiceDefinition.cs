@@ -22,6 +22,13 @@ public sealed class ServiceAttribute : Attribute
 
     /// <summary>The stable service name.</summary>
     public string ServiceKey { get; }
+
+    /// <summary>Gets or sets a value indicating whether the catalog is a portable program.</summary>
+    /// <remarks>
+    /// A portable catalog opts in as a whole: the generator lowers the function of each position to a portable
+    /// expression, and a position that has no portable form fails the build at its span. The default is false.
+    /// </remarks>
+    public bool Portable { get; set; }
 }
 
 /// <summary>The immutable, portable input to service validation and lowering.</summary>
@@ -38,7 +45,29 @@ public sealed record ServiceDefinition(
 {
     /// <summary>The explicitly selected normalization. Absent or 1 reads the historical graph contract.</summary>
     public int? NormalizationVersion { get; init; }
+
+    /// <summary>The optional features that a reader must support. Only a format 4 declaration has them.</summary>
+    /// <remarks>The list is in document order. An absent list and an empty list mean the same: no feature.</remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<string> Features { get; init; }
+
+    /// <summary>The pinned schemas of states, jobs, signals and messages. Only a format 4 declaration has them.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<SchemaDefinition> Schemas { get; init; }
+
+    /// <summary>The RFC 8785 canonical text of the format 4 document that this declaration was read from.</summary>
+    /// <remarks>
+    /// The text is the identity of a format 4 declaration: its digest is the SHA-256 of these bytes. Only the
+    /// declaration reader sets it, and it is not part of the serialized graph.
+    /// </remarks>
+    internal string? PortableSource { get; init; }
 }
+
+/// <summary>A pinned schema of a format 4 declaration: its identifier, the digest of its shape and the shape.</summary>
+/// <param name="Id">The schema identifier.</param>
+/// <param name="Digest">The lowercase SHA-256 of the RFC 8785 bytes of the shape.</param>
+/// <param name="Shape">The RFC 8785 canonical text of the shape, in the closed schema profile.</param>
+public sealed record SchemaDefinition(string Id, string Digest, string Shape);
 
 /// <summary>A versioned dependency on a portable service module.</summary>
 public sealed record ModuleReference(VersionedKey Key, string Digest);
@@ -156,7 +185,16 @@ public enum JobRecovery
 }
 
 /// <summary>Names a function and the ordered portable schemas of its parameters and result.</summary>
-public sealed record BindingReference(string Id, ImmutableArray<string> InputSchemas, string OutputSchema);
+public sealed record BindingReference(string Id, ImmutableArray<string> InputSchemas, string OutputSchema)
+{
+    /// <summary>The RFC 8785 canonical text of the portable expression that this function position evaluates.</summary>
+    /// <remarks>
+    /// Only a format 4 declaration has expressions. The host evaluates the expression, so it registers no function
+    /// for the position. A null value names a function that the host registers under <see cref="Id"/>.
+    /// </remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Expression { get; init; }
+}
 
 /// <summary>Built-in schemas for platform-owned function parameters and results.</summary>
 public static class PlatformSchemas

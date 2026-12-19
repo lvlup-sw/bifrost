@@ -703,6 +703,29 @@ The flat plan keeps what revision 8 wanted from bytecode: no string hashing, no 
 
 The expired-dispatch fold can join up to 64 pure paths in one transition, and each hop is charged to the same limit. Before a hop that does not fit, the planner commits the current cursor with a due wake. The fold never causes a limit failure.
 
+**Measured limits (task 2.7).** The starting values stay. `PortableLimits` in `src/Bifrost/Services/Compilation/PortableCostModel.cs` holds them once, and publication and the evaluator both read them. A limit at publication is `BF131` with the JSON pointer of the position, or of the place where the transition starts.
+
+| Limit | Value | Publication | Run time |
+| --- | --- | --- | --- |
+| Nodes in one transition | 16,384 | The size of each program in operations, which equals what the evaluator compiles, and one node for each visit of the walk. A loop runs at most its maximum, from zero | `PortableBudget` charges the size of each program that runs and each visit |
+| Bytes in one transition | 4 MiB | An upper bound of what the evaluator writes and joins, linear in the state size. It counts the copies of the state at the end of each segment of 256 nodes, when 64 changed members fill the list, and when an expression reads an object above a changed member | Each frame stops before it writes past the bytes that are left |
+| Nesting and path length | 32 | The type checker refuses a deeper expression or a longer path | The plan compiler refuses them too |
+| State and other application inputs | 256 KiB | Each bound assumes inputs at this size | The one-pass check refuses a larger input at ingestion |
+| Fork arms | 32 | A fork with more arms is refused | None needed |
+| Hops of the expired-dispatch fold | 64 | Each hop has its own bound | `PortableBudget.Fits` with the bound of the next hop, before the hop starts |
+
+Measured on one machine (i9-13900K, .NET 10, Release build):
+
+- A loop of 1,800 iterations is 12,601 nodes, equal to its bound. One transition takes 254 µs.
+- A walk of six steps that copy two strings of 125,000 characters writes 2,500,419 bytes. Its bound is 3,444,152 bytes. One transition takes 2.5 ms.
+- Property test: 240 generated programs, run with a small state and with states of 256 KiB of long strings and of escaped control characters, and with up to 64 expired dispatches folded into one transition. Publication accepted 118 and refused 122. The 18,540 hops that ran stayed inside their bounds. The largest transition used 16,257 nodes and 2,282,975 bytes. The measured bytes were at most 0.304 of the bound.
+
+The byte bound is safe but not tight. It counts each read of a member of the state at the full state size, so a walk that copies members of a large state several times is refused. The 14-step differential test of the evaluator has a bound of 21 MB for a state of 256 KiB, so it runs as two walks. A member whose schema fixes its size, such as an integer, a Boolean, a decimal, a duration or an instant, has a fixed bound, and setting it again does not grow the state. A string length or an enum of a schema bounds nothing yet, because the evaluator does not check them when it writes. A join merge reads `arms`, which is at most 32 inputs, but one element of `arms` is at most one input. So an `index` of the whole `arms` input, and a `member` read of that element, are bounded by one input and not by 32.
+
+**Static rules (task 2.7).** The type checker types each position of DR-3 with the inputs and the result of its row, and refuses a fault with `BF105` at the position. Equality takes two values of one scalar type, and null only where the other side can be null. Order takes two integers, decimals, durations or instants. Addition takes two integers, two decimals, two durations, or an instant and a duration. Subtraction also takes two instants. Text joins only strings. A read is declared by the schema of its input, and it can be null when a member on the path is optional. An update sets only declared members. The two branches of a choice have one kind. For two objects the choice has the members of both, and a member is always present only when both branches have it. A schema id that the program does not pin is `BF104`. A run migration and a schema adapter are checked against the source program or the pinned schemas that the caller can read. Without that store the host that migrates or adapts must check them before it evaluates them.
+
+**One pass at ingestion (task 2.7).** `PortableInputCheck` reads an input once. It refuses a size over the limit, a repeated member name, U+0000 in a value or a name, a number with an exponent, and a value that does not fit its pinned schema, with the kind of the fault and its JSON pointer. A string length counts Unicode scalar values, and a number with a zero fraction is an integer, as JSON Schema and Zod read them.
+
 ### DR-5: A failed decision is a durable fact
 
 A deterministic failure returns the same answer on each retry. It must never discard a committed external result, and it must never cause another attempt.

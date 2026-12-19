@@ -4,7 +4,9 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 #if BIFROST_ANALYZER
@@ -35,16 +37,33 @@ public static class ServiceCompiler
 
     internal const int OrderedJoinNormalizationVersion = 2;
 
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     /// <summary>Compiles a portable JSON declaration with the same graph validation as C# authoring.</summary>
-    public static ServiceCompilation CompileJson(string json, IReadOnlyDictionary<VersionedKey, ServiceDefinition>? modules = null)
+    /// <remarks>
+    /// A format 4 declaration is identified by its RFC 8785 canonical bytes: its digest is their SHA-256, and the
+    /// compiled service keeps their text as <see cref="CompiledService.PortableJson"/>.
+    /// </remarks>
+    public static ServiceCompilation CompileJson(string json, IReadOnlyDictionary<VersionedKey, ServiceDefinition>? modules = null) =>
+        CompileJson(json, modules, null);
+
+    /// <summary>Compiles a portable JSON declaration, and checks each run migration of a format 4 declaration against its source.</summary>
+    /// <param name="json">The declaration.</param>
+    /// <param name="modules">The modules that the declaration imports.</param>
+    /// <param name="programs">Gives the canonical text of a program by its digest, or null when the caller has no store of programs.</param>
+    /// <returns>The compilation.</returns>
+    internal static ServiceCompilation CompileJson(
+        string json, IReadOnlyDictionary<VersionedKey, ServiceDefinition>? modules, Func<string, string?>? programs)
     {
-        var graph = ReadPortableJson(json, out var error);
+        var graph = ReadPortableJson(json, programs, out var error);
         if (graph is null)
         {
             return new(null, [error!]);
         }
 
-        var result = Compile(graph, modules);
+        var result = graph.FormatVersion == CanonicalGraphJson.PortableFormatVersion
+            ? CompilePortable(graph, modules)
+            : Compile(graph, modules);
         return result.IsSuccess ? result : result with
         {
             Diagnostics = JsonDeclarationLocations.Attach(graph, result.Diagnostics),
@@ -52,9 +71,28 @@ public static class ServiceCompiler
     }
 
     /// <summary>Parses a portable definition for use as a pinned module in the common validation pipeline.</summary>
-    public static ServiceDefinition? ReadPortableJson(string json, out CompilerDiagnostic? diagnostic)
+    /// <remarks>
+    /// The header is read first. A format version or a feature that this host does not support gives <c>BF102</c>
+    /// with the value that was found. A document that is not readable still gives <c>BF001</c>. A format 4 document
+    /// is read from its canonical bytes and checked against the closed contract, which reports the first fault with
+    /// its stable id and JSON pointer.
+    /// </remarks>
+    public static ServiceDefinition? ReadPortableJson(string json, out CompilerDiagnostic? diagnostic) => ReadPortableJson(json, null, out diagnostic);
+
+    /// <summary>Parses a portable definition, and checks each run migration of a format 4 definition against its source.</summary>
+    /// <param name="json">The declaration.</param>
+    /// <param name="programs">Gives the canonical text of a program by its digest, or null when the caller has no store of programs.</param>
+    /// <param name="diagnostic">The first fault, when the result is null.</param>
+    /// <returns>The definition, or null.</returns>
+    internal static ServiceDefinition? ReadPortableJson(string json, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
     {
         PortablePlatform.ThrowIfNull(json, nameof(json));
+        var portable = ProbeHeader(json, programs, out diagnostic);
+        if (diagnostic is not null || portable is not null)
+        {
+            return portable;
+        }
+
         try
         {
             var graph = JsonSerializer.Deserialize(json, CompilerJsonContext.Default.ServiceDefinition);
@@ -74,12 +112,94 @@ public static class ServiceCompiler
 
     private static int? OneBased(long? value) => value is >= 0 and < int.MaxValue ? (int)value + 1 : null;
 
+    /// <summary>Reads the header of a declaration, and reads the whole declaration when it is format 4.</summary>
+    /// <param name="json">The declaration text.</param>
+    /// <param name="diagnostic">
+    /// The <c>BF102</c> of a format version or a feature that this host does not support, or the first fault of a
+    /// format 4 declaration. Null when the declaration reader of format 1 and 2 must read the document.
+    /// </param>
+    /// <returns>The model of a valid format 4 declaration, or null.</returns>
+    /// <remarks>
+    /// A legacy declaration goes on to the declaration reader. So does a document with no readable header, and that
+    /// reader reports it as <c>BF001</c>, as before. The probe stops at the format version of a legacy declaration,
+    /// so it adds one copy of the text and no second parse.
+    /// </remarks>
+    private static ServiceDefinition? ProbeHeader(string json, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
+    {
+        diagnostic = null;
+        int length;
+        try
+        {
+            length = StrictUtf8.GetByteCount(json);
+        }
+        catch (EncoderFallbackException)
+        {
+            return null;
+        }
+
+        var buffer = ArrayPool<byte>.Shared.Rent(length);
+        try
+        {
+            StrictUtf8.GetBytes(json, 0, json.Length, buffer, 0);
+            var bytes = buffer.AsSpan(0, length);
+            var (fault, portable) = CanonicalGraphJson.Header.Probe(bytes).Match(
+                legacy: static _ => ((CompilerDiagnostic?)null, false),
+                portable: static _ => ((CompilerDiagnostic?)null, true),
+                unsupportedFormat: static (version, at) => ((CompilerDiagnostic?)new("BF102", "formatVersion", $"Unsupported service graph format version {version.ToString(CultureInfo.InvariantCulture)}.")
+                {
+                    Source = new(null, at.Line, at.Column, "/formatVersion"),
+                }, false),
+                unsupportedFeature: static (feature, index, at) => ((CompilerDiagnostic?)new("BF102", "features", $"Unsupported service graph feature '{GraphValidator.DisplayId(feature)}'.")
+                {
+                    Source = new(null, at.Line, at.Column, $"/features/{index.ToString(CultureInfo.InvariantCulture)}"),
+                }, false),
+                undetermined: static () => ((CompilerDiagnostic?)null, false));
+            diagnostic = fault;
+            return portable ? ReadPortableDocument(bytes, programs, out diagnostic) : null;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    /// <summary>Canonicalizes a format 4 declaration and reads its canonical text.</summary>
+    /// <remarks>A document with no canonical form, for example one with a repeated member name, gives <c>BF001</c> at its place.</remarks>
+    private static ServiceDefinition? ReadPortableDocument(ReadOnlySpan<byte> utf8Json, Func<string, string?>? programs, out CompilerDiagnostic? diagnostic)
+    {
+        if (!CanonicalGraphJson.TryCanonicalize(utf8Json, out var canonical, out var fault))
+        {
+            var reason = fault.Kind switch
+            {
+                CanonicalGraphJson.FaultKind.DuplicateName => "An object of the service declaration repeats a member name.",
+                CanonicalGraphJson.FaultKind.InvalidText => "The service declaration contains text that is not valid Unicode.",
+                CanonicalGraphJson.FaultKind.NumberOutOfRange => "The service declaration contains a number outside the range of the contract.",
+                _ => "The service declaration contains invalid JSON or values.",
+            };
+            diagnostic = new("BF001", "$", reason) { Source = new(null, fault.Line, fault.Column, string.Empty) };
+            return null;
+        }
+
+        return PortableServiceReader.Read(StrictUtf8.GetString(canonical), programs, out diagnostic);
+    }
+
     /// <summary>Compiles a declaration without evaluating or invoking any application bindings.</summary>
+    /// <remarks>
+    /// A format 4 declaration compiles only as <see cref="ReadPortableJson(string, out CompilerDiagnostic?)"/> read it, because its identity is the
+    /// canonical text of its document. A changed copy gives <c>BF102</c>.
+    /// </remarks>
     public static ServiceCompilation Compile(
         ServiceDefinition definition,
         IReadOnlyDictionary<VersionedKey, ServiceDefinition>? modules = null)
     {
         PortablePlatform.ThrowIfNull(definition, nameof(definition));
+        if (definition.FormatVersion == CanonicalGraphJson.PortableFormatVersion)
+        {
+            return IsReadFromItsSource(definition)
+                ? CompilePortable(definition, modules)
+                : Failed([new("BF102", "formatVersion", "A format 4 declaration compiles only as read from its canonical JSON document.")]);
+        }
+
         var diagnostics = new List<CompilerDiagnostic>();
         var graph = GraphValidator.Normalize(definition);
         GraphValidator.Validate(graph, diagnostics);
@@ -96,6 +216,56 @@ public static class ServiceCompiler
         }
 
         var (json, digest) = Serialize(graph);
+        return new(Emit(graph, digest, json, resolved), []);
+    }
+
+    /// <summary>Compiles a format 4 declaration that the reader built from canonical text.</summary>
+    /// <remarks>
+    /// The graph is not normalized: the host does not sort, fill in or strip anything. The digest is the SHA-256 of
+    /// the canonical text, so it is the hash of the input bytes when the input is canonical.
+    /// </remarks>
+    private static ServiceCompilation CompilePortable(
+        ServiceDefinition graph,
+        IReadOnlyDictionary<VersionedKey, ServiceDefinition>? modules)
+    {
+        var diagnostics = new List<CompilerDiagnostic>();
+        GraphValidator.Validate(graph, diagnostics);
+        if (diagnostics.Count != 0)
+        {
+            return Failed(diagnostics);
+        }
+
+        if (PortableCostModel.Check(graph) is { } limit)
+        {
+            return Failed([limit]);
+        }
+
+        var resolved = new Dictionary<VersionedKey, ResolvedModule>();
+        ResolveImports(graph, modules, resolved, [], diagnostics);
+        if (diagnostics.Count != 0)
+        {
+            return Failed(diagnostics);
+        }
+
+        var json = graph.PortableSource!;
+        return new(Emit(graph, PortableDigest(json), json, resolved), []);
+    }
+
+    /// <summary>Computes the digest of a format 4 declaration: the SHA-256 of its canonical text.</summary>
+    private static string PortableDigest(string canonical) => CanonicalGraphJson.ComputeDigest(StrictUtf8.GetBytes(canonical));
+
+    /// <summary>
+    /// Tells whether a format 4 model is the model that its canonical text gives. A copy that was changed after it was
+    /// read is not, and it cannot use the identity of the text.
+    /// </summary>
+    private static bool IsReadFromItsSource(ServiceDefinition graph) =>
+        graph.PortableSource is { } source
+        && PortableServiceReader.Read(source, out _) is { } read
+        && JsonSerializer.Serialize(read, CompilerJsonContext.Default.ServiceDefinition) ==
+            JsonSerializer.Serialize(graph, CompilerJsonContext.Default.ServiceDefinition);
+
+    private static CompiledService Emit(ServiceDefinition graph, string digest, string json, Dictionary<VersionedKey, ResolvedModule> resolved)
+    {
         var transitions = ImmutableArray.CreateBuilder<WorkflowTransitionTable>(graph.Workflows.Length);
         foreach (var workflow in graph.Workflows)
         {
@@ -119,14 +289,13 @@ public static class ServiceCompiler
             orderedModules = ImmutableArray.Create(moduleArray);
         }
 
-        var service = new CompiledService(
+        return new CompiledService(
             graph, digest, json,
             RoleArtifacts.Coordinator(graph, digest),
             RoleArtifacts.Dispatcher(graph, digest),
             RoleArtifacts.Worker(graph, digest),
             transitions.MoveToImmutable(),
             orderedModules);
-        return new(service, []);
     }
 
     private static ServiceCompilation Failed(List<CompilerDiagnostic> errors) => new(null,
@@ -172,9 +341,14 @@ public static class ServiceCompiler
             {
                 diagnostics.Add(new("BF110", path, "The versioned module is unavailable."));
             }
+            else if (module.FormatVersion == CanonicalGraphJson.PortableFormatVersion && !IsReadFromItsSource(module))
+            {
+                diagnostics.Add(new("BF110", path, "A format 4 module must be supplied as read from its canonical JSON document."));
+            }
             else
             {
-                var normalized = GraphValidator.Normalize(module);
+                var portable = module.FormatVersion == CanonicalGraphJson.PortableFormatVersion;
+                var normalized = portable ? module : GraphValidator.Normalize(module);
                 var moduleErrors = new List<CompilerDiagnostic>();
                 GraphValidator.Validate(normalized, moduleErrors);
                 if (moduleErrors.Count > 0)
@@ -183,7 +357,7 @@ public static class ServiceCompiler
                 }
                 else
                 {
-                    var digest = ComputeDigest(normalized);
+                    var digest = portable ? PortableDigest(normalized.PortableSource!) : ComputeDigest(normalized);
                     if (!StringComparer.Ordinal.Equals(reference.Key.Name, normalized.ServiceKey) ||
                         !StringComparer.Ordinal.Equals(reference.Digest, digest))
                     {

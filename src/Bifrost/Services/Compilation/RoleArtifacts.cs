@@ -319,7 +319,7 @@ public static class RoleArtifacts
                     || projection.InputSchemas.Length != 2
                     || !StringComparer.Ordinal.Equals(projection.InputSchemas[0], flow.StateSchema)
                     || !StringComparer.Ordinal.Equals(projection.InputSchemas[1], TerminalEmission.ReceiptSchema)
-                    || !HasMatchingBinding(manifest.Bindings, projection))
+                    || (projection.Expression is null && !HasMatchingBinding(manifest.Bindings, projection)))
                 {
                     return false;
                 }
@@ -475,12 +475,15 @@ public static class RoleArtifacts
             TryAddBinding(bindingMap, schedule.Input);
         }
 
-        return new DispatcherManifest(
+        var manifest = new DispatcherManifest(
             Header(graph, digest, ServiceRole.Dispatcher),
             graph.Pools,
             GraphValidator.WrapImmutable(jobs),
             graph.Schedules,
             ToSortedBindings(bindingMap));
+        return IsPortable(graph)
+            ? manifest with { Header = manifest.Header with { GraphDigest = ContractDigest(Write(manifest with { Header = manifest.Header with { GraphDigest = string.Empty } })) } }
+            : manifest;
     }
 
     internal static WorkerManifest Worker(ServiceDefinition graph, string digest)
@@ -496,14 +499,52 @@ public static class RoleArtifacts
             };
         }
 
-        return new WorkerManifest(
+        var manifest = new WorkerManifest(
             Header(graph, digest, ServiceRole.Worker),
             GraphValidator.WrapImmutable(jobs));
+        return IsPortable(graph)
+            ? manifest with { Header = manifest.Header with { GraphDigest = ContractDigest(Write(manifest with { Header = manifest.Header with { GraphDigest = string.Empty } })) } }
+            : manifest;
     }
 
+    /// <summary>Tells whether a declaration is format 4.</summary>
+    /// <remarks>
+    /// In format 4 only the coordinator binds to the program digest. The dispatcher and the worker bind to the job,
+    /// pool and schema contracts that their manifests hold: the digest in their header is the digest of the manifest
+    /// itself, with an empty digest in its header. A change to a guard or another workflow expression therefore
+    /// leaves both manifests equal, and it needs no new worker build.
+    /// </remarks>
+    private static bool IsPortable(ServiceDefinition graph) => graph.FormatVersion == CanonicalGraphJson.PortableFormatVersion;
+
+    /// <summary>
+    /// Tells whether the digest in the header of a dispatcher manifest is the digest of the manifest itself, as format 4 gives it.
+    /// A legacy manifest carries the digest of its whole graph instead, so the answer is false for it.
+    /// </summary>
+    /// <param name="manifest">The dispatcher manifest.</param>
+    /// <returns>True for the manifest of a format 4 program whose contracts are unchanged.</returns>
+    internal static bool CarriesOwnDigest(DispatcherManifest manifest) =>
+        StringComparer.Ordinal.Equals(manifest.Header.GraphDigest, ContractDigest(Write(manifest with { Header = manifest.Header with { GraphDigest = string.Empty } })));
+
+    /// <summary>
+    /// Tells whether the digest in the header of a worker manifest is the digest of the manifest itself, as format 4 gives it.
+    /// A legacy manifest carries the digest of its whole graph instead, so the answer is false for it.
+    /// </summary>
+    /// <param name="manifest">The worker manifest.</param>
+    /// <returns>True for the manifest of a format 4 program whose contracts are unchanged.</returns>
+    internal static bool CarriesOwnDigest(WorkerManifest manifest) =>
+        StringComparer.Ordinal.Equals(manifest.Header.GraphDigest, ContractDigest(Write(manifest with { Header = manifest.Header with { GraphDigest = string.Empty } })));
+
+    /// <summary>Computes the contract digest of a serialized role manifest: the SHA-256 of its RFC 8785 bytes.</summary>
+    private static string ContractDigest(string json)
+    {
+        CanonicalGraphJson.TryCanonicalize(System.Text.Encoding.UTF8.GetBytes(json), out var canonical, out _);
+        return CanonicalGraphJson.ComputeDigest(canonical);
+    }
+
+    /// <summary>Adds a binding that the host registers. A position with an expression is evaluated, so the host registers no function for it.</summary>
     private static void TryAddBinding(Dictionary<string, BindingReference> map, BindingReference? binding)
     {
-        if (binding is not null && !map.ContainsKey(binding.Id))
+        if (binding is not null && binding.Expression is null && !map.ContainsKey(binding.Id))
         {
             map.Add(binding.Id, binding);
         }
@@ -619,7 +660,8 @@ public static class RoleArtifacts
             }
         }
 
-        var schema = contract?.SchemaVersion ?? ServiceCompiler.FormatVersion;
+        var emitsPortable = role == ServiceRole.Coordinator && IsPortable(graph) && graph.Workflows.Any(w => w.Nodes.Any(n => n.Emit is not null));
+        var schema = contract?.SchemaVersion ?? (emitsPortable ? 2 : ServiceCompiler.FormatVersion);
         ImmutableArray<string> capabilities;
         if (contract is null || contract.RequiredCapabilities.IsDefaultOrEmpty)
         {
@@ -669,6 +711,11 @@ public static class RoleArtifacts
             !capabilities.Contains(SubworkflowDefinition.Capability))
         {
             capabilities = capabilities.Add(SubworkflowDefinition.Capability).Sort(StringComparer.Ordinal);
+        }
+
+        if (emitsPortable && !capabilities.Contains(TerminalEmission.Capability))
+        {
+            capabilities = capabilities.Add(TerminalEmission.Capability).Sort(StringComparer.Ordinal);
         }
 
         return new RoleManifestHeader(schema, schema, role, graph.ServiceKey, digest, capabilities, graph.Imports);
