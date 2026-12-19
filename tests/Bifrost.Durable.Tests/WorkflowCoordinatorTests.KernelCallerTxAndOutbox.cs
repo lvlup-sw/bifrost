@@ -388,7 +388,7 @@ public sealed partial class WorkflowCoordinatorTests
             var parked = (await fixture.ReadRunOrKernelAsync(approvalRun))!;
             var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "approver", true, PatchGrants);
 
-            foreach (string cut in new[] { "approval-decision", "terminal-receipt", "terminal-envelope", "documents" })
+            foreach (string cut in new[] { "approval-decision", "terminal-receipt", "documents" })
             {
                 fixture.Fault.Cut(ExecutionTransaction.Resume, cut);
                 await Assert.ThrowsAsync<FixtureFault>(() =>
@@ -420,6 +420,10 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(handledByScope[dispatchRun.Scope].LastWorkId).IsNotNull();
 
             await Assert.That(await SqlDeliveryAndEmissionStore.CountEmissionsAsync(fixture.Documents)).IsEqualTo(2);
+            long relayed = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+                "SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1 AND relay_state = 1",
+                fixture.Documents.Options.DatabaseSchemaName))!;
+            await Assert.That(relayed).IsEqualTo(2L);
             await using var query = fixture.Documents.QuerySession();
             await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(0);
             await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(0);

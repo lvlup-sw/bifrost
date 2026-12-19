@@ -822,7 +822,11 @@ public sealed partial class WorkflowCoordinatorTests
         IWorkerEffectPlan? effectPlan = null,
         bool enableEffectFreeReruns = false,
         bool proveAllCompensableVisits = false,
-        int? hostLimit = null)
+        int? hostLimit = null,
+        IDurableCompensationEvidence? evidence = null,
+        bool history = true,
+        Func<string, (string Pool, int Capacity)?>? jobPool = null,
+        TimeSpan? pollInterval = null)
     {
         var serializers = JsonSerializerOptions.Web;
         var schemas = new DurableWorkflowSchemas
@@ -858,8 +862,8 @@ public sealed partial class WorkflowCoordinatorTests
             [.. service.Dispatcher.Jobs.Select(job => new DurableJobRoute(
                 service.Digest,
                 job.Key,
-                poolName,
-                new() { Pool = maxInFlight, PerTenant = maxInFlight })
+                jobPool?.Invoke(job.Key.Name)?.Pool ?? poolName,
+                new() { Pool = jobPool?.Invoke(job.Key.Name)?.Capacity ?? maxInFlight, PerTenant = jobPool?.Invoke(job.Key.Name)?.Capacity ?? maxInFlight })
             {
                 Pending = new() { Pool = 64, PerTenant = 64 },
             })]);
@@ -873,8 +877,16 @@ public sealed partial class WorkflowCoordinatorTests
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
                 options.Services.AddSingleton<IRemoteWorkflowVisitAccess>(new RemoteVisitAccess());
                 options.Services.AddBifrostDurableRemoteJobAdmission();
-                options.Services.AddWorkflowHistory();
-                if (proveAllCompensableVisits)
+                if (history)
+                {
+                    options.Services.AddWorkflowHistory();
+                }
+
+                if (evidence is not null)
+                {
+                    options.Services.AddSingleton(evidence);
+                }
+                else if (proveAllCompensableVisits)
                 {
                     options.Services.AddSingleton<IDurableCompensationEvidence>(new AlwaysAppliedCompensationEvidence());
                 }
@@ -900,7 +912,7 @@ public sealed partial class WorkflowCoordinatorTests
                         deployment,
                         routes,
                         supLimits,
-                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = hostLimit ?? maxInFlight, ScanBatch = 16 },
+                        new() { Interval = pollInterval ?? TimeSpan.FromMilliseconds(20), MaxOwned = hostLimit ?? maxInFlight, ScanBatch = Math.Max(16, hostLimit ?? maxInFlight) },
                         configure: workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel);
 
                 foreach (var (jobName, handler) in jobHandlers)

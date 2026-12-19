@@ -1,5 +1,7 @@
 using System.Buffers;
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -38,6 +40,7 @@ public sealed partial class DurableCoordinator(
 {
     private const int MaxVerifiedResultCacheEntries = 256;
     private static readonly JsonDocumentOptions StrictOutcomeJsonOptions = new() { AllowDuplicateProperties = false };
+    private static readonly ConditionalWeakTable<WorkflowTransitionTable, string[]> LoopKeysByTable = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Digest, string Json), JsonElement> VerifiedResults = new();
 
     [ThreadStatic]
@@ -734,59 +737,106 @@ public sealed partial class DurableCoordinator(
             ? execution.Planner.Prepare(run, node, id, cursor.State)
             : null;
 
+    /// <summary>
+    /// Moves a cursor over the nodes that need no host work, with the one planner of the workflow
+    /// (<see cref="WorkflowPlanner.Walk"/>). This method only changes the form of the cursor: the node key becomes a slot
+    /// index, and the loop counters become an array by loop slot. It decides nothing itself.
+    /// </summary>
+    /// <remarks>
+    /// A node that is not a step, a branch or a loop is a boundary, so the planner is not called for it. The result has
+    /// its own copy of the state unless <paramref name="stateAlreadyCloned"/> is true and no step ran. A loop that the
+    /// walk left has no counter in the result, and a loop that the walk did not reach keeps its counter.
+    /// </remarks>
+    /// <exception cref="KeyNotFoundException">The node is not in the workflow.</exception>
     private static Cursor ResolveCursor(
         CoordinatorExecution execution, string? node, JsonElement state, ImmutableDictionary<string, int> iterations,
         bool stateAlreadyCloned = false)
     {
         var table = execution.Table;
-        var bindings = execution.Bindings;
-        bool needsClone = !stateAlreadyCloned;
-        ImmutableArray<JsonElement> stateArgument = default;
-        while (node is not null)
+        if (node is null)
         {
-            var definition = table.Nodes[node];
-            switch (definition.Kind)
+            return new Cursor(null, stateAlreadyCloned ? state : state.Clone(), iterations);
+        }
+
+        if (!table.TryGetNodeIndex(node, out int index))
+        {
+            _ = table.Nodes[node];
+            throw new KeyNotFoundException($"The node '{node}' is not in the workflow.");
+        }
+
+        var kind = table.SlotAt(index).Definition.Kind;
+        if (kind is not (NodeKind.Step or NodeKind.Branch or NodeKind.Loop))
+        {
+            return kind == NodeKind.End
+                ? new Cursor(null, stateAlreadyCloned ? state : state.Clone(), iterations, End: node)
+                : new Cursor(node, stateAlreadyCloned ? state : state.Clone(), iterations);
+        }
+
+        string[] loopKeys = LoopKeys(table);
+        int[] counters = loopKeys.Length == 0 ? [] : new int[loopKeys.Length];
+        if (!iterations.IsEmpty)
+        {
+            for (int slot = 0; slot < loopKeys.Length; slot++)
             {
-                case NodeKind.Step:
-                    if (stateArgument.IsDefault)
-                    {
-                        stateArgument = [state];
-                    }
-
-                    state = bindings.Invoke(definition.Function!, stateArgument);
-                    stateArgument = default;
-                    needsClone = true;
-                    node = table.FindEdge(node, EdgeKind.Next)?.Target;
-                    break;
-                case NodeKind.Branch:
-                    if (stateArgument.IsDefault)
-                    {
-                        stateArgument = [state];
-                    }
-
-                    var branchArgs = stateArgument;
-                    node = table.SelectBranch(node, guard => bindings.Invoke(guard, branchArgs).GetBoolean()).Target;
-                    break;
-                case NodeKind.Loop:
-                    if (stateArgument.IsDefault)
-                    {
-                        stateArgument = [state];
-                    }
-
-                    var loopArgs = stateArgument;
-                    int count = iterations.GetValueOrDefault(node);
-                    var edge = table.SelectLoop(node, count, guard => bindings.Invoke(guard, loopArgs).GetBoolean());
-                    iterations = edge.Kind == EdgeKind.Iterate ? iterations.SetItem(node, count + 1) : iterations.Remove(node);
-                    node = edge.Target;
-                    break;
-                case NodeKind.End:
-                    return new Cursor(null, needsClone ? state.Clone() : state, iterations, End: node);
-                default:
-                    return new Cursor(node, needsClone ? state.Clone() : state, iterations);
+                counters[slot] = iterations.GetValueOrDefault(loopKeys[slot]);
             }
         }
 
-        return new Cursor(null, needsClone ? state.Clone() : state, iterations);
+        var planner = execution.Walker;
+        var cursor = new PlanCursor(index, state, counters);
+        while (planner.Walk(ref cursor))
+        {
+        }
+
+        for (int slot = 0; slot < loopKeys.Length; slot++)
+        {
+            int count = counters[slot];
+            if (count != iterations.GetValueOrDefault(loopKeys[slot]))
+            {
+                iterations = count == 0 ? iterations.Remove(loopKeys[slot]) : iterations.SetItem(loopKeys[slot], count);
+            }
+        }
+
+        JsonElement resolved = stateAlreadyCloned || !SharesDocument(cursor.State, state) ? cursor.State : cursor.State.Clone();
+        if (cursor.Node < 0)
+        {
+            return new Cursor(null, resolved, iterations);
+        }
+
+        ref readonly var boundary = ref table.SlotAt(cursor.Node);
+        return boundary.Definition.Kind == NodeKind.End
+            ? new Cursor(null, resolved, iterations, End: boundary.Key)
+            : new Cursor(boundary.Key, resolved, iterations);
+    }
+
+    /// <summary>Gives the key of the loop node of each loop slot of a workflow. The array is built once for each table.</summary>
+    private static string[] LoopKeys(WorkflowTransitionTable table) =>
+        LoopKeysByTable.GetValue(table, static source =>
+        {
+            if (source.LoopCount == 0)
+            {
+                return [];
+            }
+
+            string[] keys = new string[source.LoopCount];
+            for (int index = 0; index < source.NodeCount; index++)
+            {
+                ref readonly var slot = ref source.SlotAt(index);
+                if (slot.Definition.Kind == NodeKind.Loop && (uint)slot.LoopSlotIndex < (uint)keys.Length)
+                {
+                    keys[slot.LoopSlotIndex] = slot.Key;
+                }
+            }
+
+            return keys;
+        });
+
+    /// <summary>Tells whether two elements read the same bytes, so that no step made a new state between them.</summary>
+    private static bool SharesDocument(JsonElement left, JsonElement right)
+    {
+        var a = JsonMarshal.GetRawUtf8Value(left);
+        var b = JsonMarshal.GetRawUtf8Value(right);
+        return a.Length == b.Length && Unsafe.AreSame(ref MemoryMarshal.GetReference(a), ref MemoryMarshal.GetReference(b));
     }
 
     internal static JsonElement ParseSingleJsonValue(ReadOnlySpan<byte> utf8Json)
@@ -831,7 +881,13 @@ public sealed partial class DurableCoordinator(
         WorkflowActivation Activation,
         WorkflowActivationInputs Inputs,
         string? IngressActor,
-        WorkflowWorkClass? WorkClass = null);
+        WorkflowWorkClass? WorkClass = null)
+    {
+        private WorkflowPlanner? walker;
+
+        /// <summary>Gets the one planner of the workflow, on the functions of this run. It is made at the first walk.</summary>
+        internal WorkflowPlanner Walker => this.walker ??= new WorkflowPlanner(this.Table, this.Bindings);
+    }
 
     private sealed record Cursor(string? Node, JsonElement State, ImmutableDictionary<string, int> Iterations, string? End = null);
 }

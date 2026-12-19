@@ -43,6 +43,14 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     internal bool IsActiveAndQueuedBelowRoundCoupling() =>
         this.IsActiveAndQueuedBelowThreshold(this.EffectiveRoundCouplingMinimumStarts, out _);
 
+    /// <summary>
+    /// The depth test of lane pacing: true when the host has free direct places, and its active leases plus the items
+    /// that wait in the four lanes are fewer than <paramref name="roundMin"/>.
+    /// </summary>
+    /// <remarks>
+    /// The test reads the one atomic counter <see cref="laneDepth"/> and takes no lane lock, so a lane that holds its
+    /// lock for a flush selection never delays the depth test of another lane.
+    /// </remarks>
     private bool IsActiveAndQueuedBelowThreshold(int roundMin, out int activeLeases)
     {
         activeLeases = 0;
@@ -69,35 +77,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             return false;
         }
 
-        int slotQueued;
-        lock (this.workflowPoolSlotGate)
-        {
-            slotQueued = this.workflowStartQueue.Count + this.fusedTerminalQueue.Count;
-        }
-
-        if (activeLeases + slotQueued >= roundMin)
-        {
-            return false;
-        }
-
-        int handoffQueued;
-        lock (this.fusedHandoffGate)
-        {
-            handoffQueued = this.fusedHandoffQueue.Count;
-        }
-
-        if (activeLeases + slotQueued + handoffQueued >= roundMin)
-        {
-            return false;
-        }
-
-        int continuationQueued;
-        lock (this.continuationGate)
-        {
-            continuationQueued = this.continuationQueue.Count;
-        }
-
-        return activeLeases + slotQueued + handoffQueued + continuationQueued < roundMin;
+        return activeLeases + Volatile.Read(ref this.laneDepth) < roundMin;
     }
 
     /// <summary>
@@ -220,6 +200,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             cancellationToken);
         bool spawnWorker = false;
         TaskCompletionSource<bool>? wake = null;
+        Interlocked.Increment(ref this.laneDepth);
         lock (this.workflowPoolSlotGate)
         {
             this.workflowStartQueue.Enqueue(item);
@@ -238,7 +219,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         wake?.TrySetResult(true);
         if (spawnWorker)
         {
-            _ = this.DrainWorkflowPoolSlotCommitsAsync();
+            this.TrackDetached(this.DrainWorkflowPoolSlotCommitsAsync());
         }
 
         return tcs.Task.WaitAsync(cancellationToken);
@@ -268,6 +249,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             settledAttempt);
         bool spawnWorker = false;
         TaskCompletionSource<bool>? wake = null;
+        Interlocked.Increment(ref this.laneDepth);
         lock (this.workflowPoolSlotGate)
         {
             this.fusedTerminalQueue.Enqueue(item);
@@ -286,7 +268,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         wake?.TrySetResult(true);
         if (spawnWorker)
         {
-            _ = this.DrainWorkflowPoolSlotCommitsAsync();
+            this.TrackDetached(this.DrainWorkflowPoolSlotCommitsAsync());
         }
 
         return tcs.Task.WaitAsync(cancellationToken);
@@ -311,6 +293,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 while (this.workflowStartQueue.TryPeek(out var canceledHead) && canceledHead.CancellationToken.IsCancellationRequested)
                 {
                     _ = this.workflowStartQueue.Dequeue();
+                    Interlocked.Decrement(ref this.laneDepth);
                     canceledHead.Tcs.TrySetCanceled(canceledHead.CancellationToken);
                 }
 
@@ -343,6 +326,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         while (this.workflowStartQueue.TryPeek(out var canceledHead) && canceledHead.CancellationToken.IsCancellationRequested)
                         {
                             _ = this.workflowStartQueue.Dequeue();
+                            Interlocked.Decrement(ref this.laneDepth);
                             canceledHead.Tcs.TrySetCanceled(canceledHead.CancellationToken);
                         }
 
@@ -440,6 +424,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     if (candidateStart.CancellationToken.IsCancellationRequested)
                     {
                         _ = this.workflowStartQueue.Dequeue();
+                        Interlocked.Decrement(ref this.laneDepth);
                         candidateStart.Tcs.TrySetCanceled(candidateStart.CancellationToken);
                         continue;
                     }
@@ -481,6 +466,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     this.workflowStartQueue.Enqueue(deferredStarts[i]);
                 }
 
+                Interlocked.Add(ref this.laneDepth, -(terminalBatch.Count + startBatch.Count));
+
                 if (terminalBatch.Count == 0 && startBatch.Count == 0)
                 {
                     if (this.fusedTerminalQueue.Count == 0 && this.workflowStartQueue.Count == 0)
@@ -511,7 +498,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             {
                 for (int i = 0; i < terminalBatch.Count; i++)
                 {
-                    terminalBatch[i].Tcs.TrySetException(error);
+                    if (!terminalBatch[i].BusyPending)
+                    {
+                        terminalBatch[i].Tcs.TrySetException(error);
+                    }
                 }
 
                 for (int i = 0; i < startBatch.Count; i++)
@@ -611,7 +601,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         string[] nextNodes,
         string[] stateJsons,
         string[] loopsJsons,
-        string[] visitedJsons,
         string[] opKeys,
         string[] effectScopes,
         string[] stagedJsons,
@@ -634,7 +623,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = nextNodes });
         parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stateJsons });
         parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = loopsJsons });
-        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = visitedJsons });
         parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = opKeys });
         parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = effectScopes });
         parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stagedJsons });
@@ -680,7 +668,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         string[] statusTexts,
         string[] stateJsons,
         string[] loopsJsons,
-        bool[] applied)
+        bool[] applied,
+        bool[] busy,
+        KernelSideArrays? sideRecords,
+        bool skipHeld)
     {
         var invocationIds = new Guid[indexes.Count];
         for (int i = 0; i < indexes.Count; i++)
@@ -688,7 +679,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             invocationIds[i] = terminalBatch[indexes[i]].CurrentGrant.InvocationId;
         }
 
-        await using var cmd = new NpgsqlCommand(FinishCarriersCallSql, connection);
+        await using var cmd = new NpgsqlCommand { Connection = connection };
         PopulateTerminalBatchParameters(
             cmd.Parameters,
             [.. indexes],
@@ -705,7 +696,37 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             Pick(stateJsons, indexes),
             Pick(loopsJsons, indexes));
         cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocationIds });
-        await using var tx = await LockCarriersAsync(cmd);
+        cmd.CommandText = sideRecords is not null && sideRecords.TryAddParameters(cmd.Parameters, indexes)
+            ? FinishCarriersWithSideRecordsCallSql
+            : FinishCarriersCallSql;
+        var (tx, held) = await LockCarriersAsync(cmd, FinishCarriersInvocationsIndex, skipHeld);
+        await using var carrierTransaction = tx;
+        if (held.Count > 0)
+        {
+            await tx.RollbackAsync();
+            List<int> free = [];
+            foreach (int index in indexes)
+            {
+                if (held.Contains(index))
+                {
+                    busy[index] = true;
+                }
+                else
+                {
+                    free.Add(index);
+                }
+            }
+
+            if (free.Count > 0)
+            {
+                await FinishCarriersAsync(
+                    connection, terminalBatch, free, tenants, wfNames, wfVers, scopes, expectedGens, expectedRevs, workIds, prevLeaseIds,
+                    prevResults, statusTexts, stateJsons, loopsJsons, applied, busy, sideRecords, skipHeld);
+            }
+
+            return;
+        }
+
         var stagedApplied = new List<int>(indexes.Count);
         await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
         while (await reader.ReadAsync(CancellationToken.None))
@@ -818,6 +839,17 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     /// A kernel finish that is not applied is sent once more as a carrier finish with the same ids. An effect permit
     /// gives a run a carrier lease, and another host can answer the permit, so only the store knows the form.
     /// </para>
+    /// <para>
+    /// The call does not wait for a run that another session holds. Such a finish is busy: nothing is written for it,
+    /// it is not sent as a carrier finish, and its waiter gets no result. The lane sends it again alone
+    /// (<see cref="RetryBusyTerminal"/>), so one held run does not delay the other finishes and the starts of the flush.
+    /// </para>
+    /// <para>
+    /// The side records of a finish (<see cref="Transition.SideRecords"/>: the settlement of a child or a fork arm, a
+    /// ledger entry) go with the call that applies it. The store writes them in the commit of the finish, and it counts
+    /// the arms of one barrier that settle in one flush one time. A flush that has no record sends the call without the
+    /// side arrays, with the 43 parameters of the plain call.
+    /// </para>
     /// </remarks>
     private async Task FlushWorkflowPoolSlotBatchAsync(
         List<PendingFusedTerminalStep> terminalBatch,
@@ -854,6 +886,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var termLoopsJsons = termCount > 0 ? new string[termCount] : [];
         var termApplied = termCount > 0 ? new bool[termCount] : [];
         var termEvaluated = termCount > 0 ? new bool[termCount] : [];
+        var termBusy = termCount > 0 ? new bool[termCount] : [];
+        KernelSideArrays? sideRecords = null;
         List<int>? carrierTerminals = null;
         List<int>? kernelTerminals = null;
         int transferableTerminalCount = 0;
@@ -861,6 +895,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         for (int j = 0; j < termCount; j++)
         {
             var entry = terminalBatch[j];
+            entry.BusyPending = false;
+            if (entry.Continuation.SideRecords is { Count: > 0 } entrySideRecords)
+            {
+                (sideRecords ??= new KernelSideArrays()).Add(j, entrySideRecords);
+            }
+
             termOrds[j] = j;
             termTenants[j] = entry.CurrentGrant.Tenant;
             termWfNames[j] = entry.Run.WorkflowName;
@@ -911,7 +951,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var nextNodes = startCount > 0 ? new string[startCount] : [];
         var stateJsons = startCount > 0 ? new string[startCount] : [];
         var loopsJsons = startCount > 0 ? new string[startCount] : [];
-        var visitedJsons = startCount > 0 ? new string[startCount] : [];
         var opKeys = startCount > 0 ? new string[startCount] : [];
         var effectScopes = startCount > 0 ? new string[startCount] : [];
         var stagedJsons = startCount > 0 ? new string[startCount] : [];
@@ -942,7 +981,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             nextNodes[i] = entry.Continuation.NextNode ?? string.Empty;
             stateJsons[i] = entry.Continuation.StateJson;
             loopsJsons[i] = entry.Continuation.LoopsJson;
-            visitedJsons[i] = string.Empty;
             opKeys[i] = entry.OperationKey ?? string.Empty;
             if (originJsons is not null)
             {
@@ -1113,7 +1151,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     object? dispatchToken = AcquireDispatchToken();
                     if (dispatchToken is not null)
                     {
-                        qStep.Grant.ResidentPayload = this.TryHydrateQueuedStepPayload(qStep);
+                        qStep.Grant.ResidentPayload = this.HydrateQueuedGrant(qStep);
                         directGrants[directGrantCount++] = (dispatchToken, qStep.Grant);
                     }
                 }
@@ -1137,6 +1175,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         termEntry.Run.WorkflowVersion,
                         termEntry.Run.Scope);
                     termEntry.Tcs.TrySetResult(true);
+                }
+                else if (termBusy[j])
+                {
+                    this.RetryBusyTerminal(termEntry);
                 }
                 else if (termEvaluated[j])
                 {
@@ -1217,7 +1259,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         termStatusTexts,
                         termStateJsons,
                         termLoopsJsons,
-                        termApplied);
+                        termApplied,
+                        termBusy,
+                        sideRecords,
+                        this.LanesSkipHeldRuns);
                     for (int c = 0; c < carrierTerminals.Count; c++)
                     {
                         termEvaluated[carrierTerminals[c]] = true;
@@ -1246,8 +1291,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         ? await connection.BeginTransactionAsync(CancellationToken.None)
                         : null;
                     await using var cmd = advanceTx is null
-                        ? new NpgsqlCommand(AdvanceLeasesCallSql, connection)
-                        : new NpgsqlCommand(AdvanceLeasesCallSql, connection, advanceTx);
+                        ? new NpgsqlCommand { Connection = connection }
+                        : new NpgsqlCommand { Connection = connection, Transaction = advanceTx };
                     PopulateTerminalBatchParameters(
                         cmd.Parameters,
                         allKernel ? termOrds : [.. kernelTerminals!],
@@ -1277,7 +1322,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         nextNodes,
                         stateJsons,
                         loopsJsons,
-                        visitedJsons,
                         opKeys,
                         effectScopes,
                         stagedJsons,
@@ -1287,8 +1331,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         step1LeaseIds,
                         maxDirectLeaseCount,
                         originJsons);
+                    cmd.CommandText = sideRecords is not null && sideRecords.TryAddParameters(cmd.Parameters, kernelTerminals)
+                        ? AdvanceLeasesWithSideRecordsCallSql
+                        : AdvanceLeasesCallSql;
 
                     var accepted = new List<int>(kernelCount);
+                    List<int>? held = null;
                     int queuedStarts = 0;
                     List<int>? appliedWithAttempts = needsSettledAttemptTx ? new List<int>(kernelCount) : null;
                     await using (var reader = await cmd.ExecuteReaderAsync(CancellationToken.None))
@@ -1306,6 +1354,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                                     appliedWithAttempts.Add(ord);
                                 }
 
+                                continue;
+                            }
+
+                            if (resultKind == SlotResultFinishBusy)
+                            {
+                                (held ??= []).Add(ord);
                                 continue;
                             }
 
@@ -1364,6 +1418,14 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         termEvaluated[ord] = true;
                     }
 
+                    if (held is not null)
+                    {
+                        foreach (int ord in held)
+                        {
+                            termBusy[ord] = true;
+                        }
+                    }
+
                     Interlocked.Add(ref this.pendingQueuedStarts, queuedStarts);
 
                     if (startCount > 0)
@@ -1388,7 +1450,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     List<int>? retry = null;
                     for (int j = 0; j < termCount; j++)
                     {
-                        if (!termApplied[j] && terminalBatch[j].CurrentGrant.KernelLease)
+                        if (!termApplied[j] && !termBusy[j] && terminalBatch[j].CurrentGrant.KernelLease)
                         {
                             (retry ??= []).Add(j);
                         }
@@ -1414,7 +1476,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                                 termStatusTexts,
                                 termStateJsons,
                                 termLoopsJsons,
-                                termApplied);
+                                termApplied,
+                                termBusy,
+                                sideRecords,
+                                this.LanesSkipHeldRuns);
                             for (int r = 0; r < retry.Count; r++)
                             {
                                 termEvaluated[retry[r]] = true;
@@ -1572,7 +1637,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             {
                 for (int j = 0; j < termCount; j++)
                 {
-                    if (!termEvaluated[j])
+                    if (!termEvaluated[j] && !termBusy[j])
                     {
                         terminalBatch[j].Tcs.TrySetException(phase3Error);
                     }
@@ -1582,6 +1647,40 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         finally
         {
             DeliverCommittedTransitions();
+        }
+    }
+
+    /// <summary>
+    /// Sends a finish again, alone, after another session held its run. The finish keeps its decision, its state and its
+    /// direct place, and its waiter gets a result only when the store applies it or finds its claim stale.
+    /// </summary>
+    private void RetryBusyTerminal(PendingFusedTerminalStep item)
+    {
+        item.BusyPending = true;
+        item.BusyAttempts++;
+        Interlocked.Increment(ref this.busyRetryCount);
+        this.TrackDetached(RetryAsync());
+
+        async Task RetryAsync()
+        {
+            if (!await this.AwaitBusyRetryAsync(item.BusyAttempts))
+            {
+                item.BusyPending = false;
+                item.Tcs.TrySetCanceled(this.LifetimeToken);
+                return;
+            }
+
+            try
+            {
+                await this.FlushWorkflowPoolSlotBatchAsync([item], []);
+            }
+            catch (Exception error)
+            {
+                if (!item.BusyPending)
+                {
+                    item.Tcs.TrySetException(error);
+                }
+            }
         }
     }
 

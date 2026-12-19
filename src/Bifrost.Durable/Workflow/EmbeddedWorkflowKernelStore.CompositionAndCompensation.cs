@@ -14,6 +14,7 @@ using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -225,6 +226,11 @@ internal static partial class EmbeddedWorkflowKernelStore
         return rows;
     }
 
+    /// <summary>
+    /// Starts a kernel run whose first position needs more than the start lane: a wait, a composition, an end with a
+    /// message, or a start with history. The host plans the position, the children and the terminal message before its
+    /// transaction. The transaction seeds the run at revision 0 and commits the first transition as one kernel call.
+    /// </summary>
     internal static async Task<KernelAppliedTransitionOutcome> TryInsertWaitingOrComposedKernelStartAsync(
         WorkflowTransactions transactions,
         WorkflowActivationCatalog activations,
@@ -240,23 +246,14 @@ internal static partial class EmbeddedWorkflowKernelStore
         string? initialStateJsonOverride = null,
         Guid? deliveryIdForHistory = null)
     {
-        if (!transactions.RecordHistoryEnabled &&
-            transition.TerminalEndNode is null &&
-            transition.WaitKind is KernelWaitKind.Signal or KernelWaitKind.Approval)
+        Guid runId = transition.DeterministicRunId ?? Guid.CreateVersion7();
+        var nowUtc = transactions.Clock.GetUtcNow();
+        var planned = PlanKernelStart(transactions, activations, routes, poolName, transition, nowUtc);
+        if (planned is null)
         {
-            bool inserted = await TryInsertWaitingKernelStartAsync(
-                dataSource,
-                serviceSchema,
-                poolName,
-                tenant,
-                run,
-                operationKey,
-                transition,
-                cancellationToken);
-            return new KernelAppliedTransitionOutcome(inserted, null, poolName, inserted ? transition.WakeAtUtc : null, false);
+            return NotApplied;
         }
 
-        Guid runId = transition.DeterministicRunId ?? Guid.CreateVersion7();
         await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
 
@@ -275,59 +272,42 @@ internal static partial class EmbeddedWorkflowKernelStore
         if (!seeded)
         {
             await tx.RollbackAsync(cancellationToken);
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
+            return NotApplied;
         }
 
-        var nowUtc = transactions.Clock.GetUtcNow();
         if (transactions.RecordHistoryEnabled)
         {
             await AppendKernelHistoryInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                runId,
-                tenant,
-                run.Scope,
-                run.Generation,
-                "WorkflowStarted",
-                run.WorkflowName,
-                nowUtc,
-                deliveryIdForHistory ?? runId,
-                attempt: null,
-                detail: null,
-                cancellationToken);
+                conn, tx, serviceSchema, runId, tenant, run.Scope, run.Generation, "WorkflowStarted", run.WorkflowName, nowUtc,
+                deliveryIdForHistory ?? runId, attempt: null, detail: null, cancellationToken);
         }
 
-        var emissionCtx = KernelEmissionContext.Create(transactions);
-        var applied = await ApplyResolvedKernelTransitionInTxAsync(
-            conn,
-            tx,
-            serviceSchema,
-            poolName,
-            tenant,
-            run,
-            expectedRevision: 0,
-            sourceWorkId: Guid.Empty,
-            sourceLeaseId: Guid.Empty,
-            transition.RunOriginJson,
-            transition,
-            activations,
-            routes,
-            nowUtc,
-            cancellationToken,
-            emissionCtx);
+        var applied = await CommitKernelTransitionAsync(
+            ControlKernelFor(null, serviceSchema, poolName), poolName, tenant, run, 0, null, transition, planned.Records, tx, cancellationToken,
+            plannedComposition: planned.Composition);
         if (!applied.Applied)
         {
             await tx.RollbackAsync(cancellationToken);
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
+            return NotApplied;
+        }
+
+        if (transactions.RecordHistoryEnabled && planned.Message is { } message)
+        {
+            await RecordKernelTerminalEmittedAsync(
+                dataSource, tx, serviceSchema, transition.RunIdentity, message.End, message.EmissionId, message.Schema, nowUtc, cancellationToken);
         }
 
         await tx.CommitAsync(cancellationToken);
-        await emissionCtx.FlushAllAsync();
+        await FlushRelayWakesAsync(planned.Wakes, null);
         return applied;
     }
 
-    internal static async Task<(KernelAppliedTransitionOutcome Outcome, KernelEmissionContext EmissionContext)> TryStageKernelStartOnExistingTransactionAsync(
+    /// <summary>
+    /// Stages the start of a kernel run in the transaction of a caller. The host plans the first position, the children
+    /// and the terminal message before it writes, so no binding runs once the run row exists in that transaction.
+    /// </summary>
+    /// <returns>The outcome, and the relay wakes to flush after the caller commits.</returns>
+    internal static async Task<(KernelAppliedTransitionOutcome Outcome, IReadOnlyList<IOutboxFlushHandle> Wakes)> TryStageKernelStartOnExistingTransactionAsync(
         WorkflowTransactions transactions,
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
@@ -345,15 +325,11 @@ internal static partial class EmbeddedWorkflowKernelStore
         CancellationToken cancellationToken)
     {
         Guid runId = transition.DeterministicRunId ?? Guid.CreateVersion7();
-        string invocationHex = deliveryId.ToString("N");
-        var observer = transactions.Observer;
-        var emissionCtx = KernelEmissionContext.Create(
-            transactions,
-            observer is null
-                ? null
-                : write => observer.ReachAsync(
-                    new TransactionCheckpoint(ExecutionTransaction.Request, TransactionMoment.AfterWrite, invocationHex, write),
-                    cancellationToken));
+        var planned = PlanKernelStart(transactions, activations, routes, poolName, transition, nowUtc);
+        if (planned is null)
+        {
+            return (NotApplied, []);
+        }
 
         bool seeded = await SeedZeroRevisionKernelRunInTxAsync(
             conn,
@@ -370,47 +346,97 @@ internal static partial class EmbeddedWorkflowKernelStore
             generationAlreadyInserted: true);
         if (!seeded)
         {
-            return (new KernelAppliedTransitionOutcome(false, null, null, null, false), emissionCtx);
+            return (NotApplied, []);
         }
 
         if (transactions.RecordHistoryEnabled)
         {
             await AppendKernelHistoryInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                runId,
-                tenant,
-                run.Scope,
-                run.Generation,
-                "WorkflowStarted",
-                run.WorkflowName,
-                nowUtc,
-                deliveryId,
-                attempt: null,
-                detail: null,
+                conn, tx, serviceSchema, runId, tenant, run.Scope, run.Generation, "WorkflowStarted", run.WorkflowName, nowUtc, deliveryId,
+                attempt: null, detail: null, cancellationToken);
+        }
+
+        if (planned.Message is not null && transactions.Observer is { } observer)
+        {
+            await observer.ReachAsync(
+                new TransactionCheckpoint(ExecutionTransaction.Request, TransactionMoment.AfterWrite, deliveryId.ToString("N"), "terminal-receipt"),
                 cancellationToken);
         }
 
-        var applied = await ApplyResolvedKernelTransitionInTxAsync(
-            conn,
-            tx,
-            serviceSchema,
-            poolName,
-            tenant,
-            run,
-            expectedRevision: 0,
-            sourceWorkId: Guid.Empty,
-            sourceLeaseId: Guid.Empty,
-            transition.RunOriginJson,
-            transition,
-            activations,
-            routes,
-            nowUtc,
-            cancellationToken,
-            emissionCtx);
-        return (applied, emissionCtx);
+        var applied = await CommitKernelTransitionAsync(
+            ControlKernelFor(null, serviceSchema, poolName), poolName, tenant, run, 0, null, transition, planned.Records, tx, cancellationToken,
+            plannedComposition: planned.Composition);
+        if (applied.Applied && transactions.RecordHistoryEnabled && planned.Message is { } message)
+        {
+            await RecordKernelTerminalEmittedAsync(
+                transactions.DataSource, tx, serviceSchema, transition.RunIdentity, message.End, message.EmissionId, message.Schema, nowUtc,
+                cancellationToken);
+        }
+
+        return (applied, applied.Applied ? planned.Wakes : []);
     }
+
+    /// <summary>
+    /// Plans the first transition of a start before any write: the composition that it enters, and the terminal message of
+    /// an end with an emission. It runs the functions of the program and sends nothing to the store.
+    /// </summary>
+    /// <returns>The plan, or null when the composition cannot be planned.</returns>
+    private static KernelStartPlan? PlanKernelStart(
+        WorkflowTransactions transactions,
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        string poolName,
+        DurableCoordinator.EmbeddedKernelTransition transition,
+        DateTimeOffset nowUtc)
+    {
+        KernelCompositionPlan? composition = null;
+        var effective = transition;
+        var wakes = new List<IOutboxFlushHandle>();
+        if (EntersComposition(transition))
+        {
+            composition = PlanKernelComposition(activations, routes, transactions.TerminalMessages, poolName, 0, transition.RunOriginJson, transition, nowUtc);
+            switch (composition)
+            {
+                case KernelCompositionPlan.Start started:
+                    wakes.AddRange(started.Wakes);
+                    return new KernelStartPlan(composition, [], null, wakes);
+                case KernelCompositionPlan.Folded folded:
+                    wakes.AddRange(folded.Wakes);
+                    effective = folded.Transition;
+                    break;
+                default:
+                    return null;
+            }
+        }
+
+        var projected = ProjectKernelTerminalMessage(transactions.TerminalMessages, activations, effective, transition.RunOriginJson, 1);
+        if (projected is not { } message)
+        {
+            return new KernelStartPlan(composition, [], null, wakes);
+        }
+
+        if (composition is KernelCompositionPlan.Folded carrying)
+        {
+            carrying.Transition.Carry([message.Record]);
+            wakes.Add(message.Wake);
+            return new KernelStartPlan(composition, [], new KernelStartMessage(effective.TerminalEndNode!, message.EmissionId, message.Schema), wakes);
+        }
+
+        wakes.Add(message.Wake);
+        return new KernelStartPlan(
+            composition, [message.Record], new KernelStartMessage(effective.TerminalEndNode!, message.EmissionId, message.Schema), wakes);
+    }
+
+    /// <summary>The plan of the first transition of a start.</summary>
+    /// <param name="Composition">The planned composition, or null.</param>
+    /// <param name="Records">The rows that commit with the transition.</param>
+    /// <param name="Message">The terminal message of an end with an emission, or null.</param>
+    /// <param name="Wakes">The relay wakes to flush after the commit.</param>
+    private sealed record KernelStartPlan(
+        KernelCompositionPlan? Composition, IReadOnlyList<WorkflowKernel.KernelSideRecord> Records, KernelStartMessage? Message, IReadOnlyList<IOutboxFlushHandle> Wakes);
+
+    /// <summary>The terminal message of a start that ends: its end node, emission id and message schema.</summary>
+    private sealed record KernelStartMessage(string End, Guid EmissionId, string Schema);
 
     private static async Task<bool> SeedZeroRevisionKernelRunInTxAsync(
         NpgsqlConnection conn,
@@ -489,1817 +515,6 @@ internal static partial class EmbeddedWorkflowKernelStore
         insCmd.Parameters.AddWithValue(initialStateJson);
         insCmd.Parameters.AddWithValue(initialLoopsJson);
         return Convert.ToInt32(await insCmd.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) > 0;
-    }
-
-    internal static async Task<KernelAppliedTransitionOutcome> EnterKernelSubworkflowInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string serviceSchema,
-        string defaultPool,
-        string tenant,
-        WorkflowKernel.Run parentKernelRun,
-        int expectedRevision,
-        Guid sourceWorkId,
-        Guid sourceLeaseId,
-        string? runOriginJson,
-        DurableCoordinator.EmbeddedKernelTransition transition,
-        WorkflowActivationCatalog activations,
-        DurableDispatchRoutes? routes,
-        DateTimeOffset nowUtc,
-        CancellationToken cancellationToken,
-        KernelEmissionContext? emissionContext = null)
-    {
-        if (transition.NextNode is not { } nodeKey)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        var parentExecution = DurableCoordinator.CreateKernelExecutionStatic(
-            activations,
-            transition.RunIdentity,
-            runOriginJson,
-            nowUtc);
-        if (parentExecution is null ||
-            !parentExecution.Table.Nodes.TryGetValue(nodeKey, out var nodeDef) ||
-            nodeDef.Subworkflow is not { } link)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        if (sourceWorkId != Guid.Empty)
-        {
-            int released = await ReleaseKernelSlotInTxAsync(conn, tx, tenant, sourceWorkId, sourceLeaseId, cancellationToken);
-            if (released <= 0)
-            {
-                return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-            }
-        }
-
-        await EnsureKernelActivationRecordedAsync(null, conn, tx, serviceSchema, parentExecution.Activation.Manifest, cancellationToken);
-
-        Guid? lockedParentRunId = await ReadAndLockParentRunIdInTxAsync(
-            conn,
-            tx,
-            tenant,
-            parentKernelRun,
-            expectedRevision,
-            cancellationToken);
-        if (lockedParentRunId is not { } parentRunId)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        int nextParentRevision = checked(expectedRevision + 1);
-        var extraNotifications = new List<KernelPoolNotification>();
-
-        if (link.MaxOutstanding is { } maxOutstanding)
-        {
-            return await RegisterKernelFirstChildSetInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                defaultPool,
-                tenant,
-                parentRunId,
-                parentKernelRun,
-                expectedRevision,
-                nextParentRevision,
-                nodeKey,
-                link,
-                maxOutstanding,
-                transition.RunIdentity,
-                transition.StateElement,
-                transition.LoopIterations,
-                runOriginJson,
-                retainedMembers: [],
-                draining: false,
-                parentExecution,
-                activations,
-                routes,
-                nowUtc,
-                extraNotifications,
-                cancellationToken,
-                emissionContext);
-        }
-
-        Guid callId = DurableCoordinator.ChildCallId(transition.RunIdentity, nextParentRevision, nodeKey);
-        JsonElement childInput = parentExecution.Bindings.Invoke(link.Input, [transition.StateElement]).Clone();
-        if (childInput.ValueKind == JsonValueKind.Undefined)
-        {
-            throw new InvalidOperationException("The subworkflow input must be valid state for the pinned schema.");
-        }
-
-        bool parkedParent = await ParkKernelRunAtCompositionNodeInTxAsync(
-            conn,
-            tx,
-            tenant,
-            parentKernelRun,
-            expectedRevision,
-            nextParentRevision,
-            nodeKey,
-            callId,
-            transition.StateJson,
-            transition.LoopsJson,
-            cancellationToken);
-        if (!parkedParent)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        var spawned = await SpawnKernelChildRunInTxAsync(
-            conn,
-            tx,
-            serviceSchema,
-            defaultPool,
-            tenant,
-            parentRunId,
-            transition.RunIdentity,
-            nextParentRevision,
-            nodeKey,
-            callId,
-            waitId: null,
-            itemKey: null,
-            link.Workflow,
-            childInput,
-            runOriginJson,
-            activations,
-            routes,
-            nowUtc,
-            cancellationToken,
-            emissionContext);
-        if (!spawned.Applied)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        AppendNotifications(extraNotifications, spawned);
-        return new KernelAppliedTransitionOutcome(true, spawned.FirstIntent, defaultPool, null, false, extraNotifications);
-    }
-
-    private static async Task<KernelAppliedTransitionOutcome> RegisterKernelFirstChildSetInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string serviceSchema,
-        string defaultPool,
-        string tenant,
-        Guid parentRunId,
-        WorkflowKernel.Run parentKernelRun,
-        int expectedParentRevision,
-        int nextParentRevision,
-        string nodeKey,
-        SubworkflowDefinition link,
-        int maxOutstanding,
-        WorkflowRunIdentity parentIdentity,
-        JsonElement parentState,
-        ImmutableDictionary<string, int> parentLoops,
-        string? runOriginJson,
-        IReadOnlyList<KernelChildMemberRecord> retainedMembers,
-        bool draining,
-        DurableCoordinator.CoordinatorExecution parentExecution,
-        WorkflowActivationCatalog activations,
-        DurableDispatchRoutes? routes,
-        DateTimeOffset nowUtc,
-        List<KernelPoolNotification> extraNotifications,
-        CancellationToken cancellationToken,
-        KernelEmissionContext? emissionContext = null)
-    {
-        await LockChildOrderInTxAsync(conn, tx, parentRunId, cancellationToken);
-
-        var selection = draining
-            ? new ChildSelection<JsonElement>([], [.. retainedMembers.Select(m => m.Key)], retainedMembers.Count == 0)
-            : ChildSelectionRules.Read(
-                parentExecution.Bindings.Invoke(link.Input, [parentState]),
-                retainedMembers.Select(m => m.Key),
-                maxOutstanding);
-
-        if (selection.Complete)
-        {
-            if (draining)
-            {
-                return await AdvanceKernelRollbackInTxAsync(
-                    conn,
-                    tx,
-                    serviceSchema,
-                    defaultPool,
-                    tenant,
-                    parentRunId,
-                    parentKernelRun,
-                    parentIdentity,
-                    expectedParentRevision,
-                    parentState,
-                    parentLoops,
-                    runOriginJson,
-                    activations,
-                    routes,
-                    nowUtc,
-                    cancellationToken);
-            }
-
-            string? afterSetTarget = parentExecution.Table.FindEdge(nodeKey, EdgeKind.Next)?.Target;
-            var resolved = DurableCoordinator.ResolveKernelCursorStatic(
-                parentExecution,
-                afterSetTarget,
-                parentState,
-                parentLoops,
-                stateAlreadyCloned: true);
-            var afterSetTransition = DurableCoordinator.PlanResolvedKernelCursorStatic(
-                parentExecution,
-                routes,
-                expectedParentRevision,
-                parentIdentity,
-                resolved.Node,
-                resolved.State,
-                resolved.Iterations,
-                nowUtc,
-                terminalEndNode: resolved.End);
-            if (afterSetTransition is null)
-            {
-                return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-            }
-
-            var advanced = await ApplyResolvedKernelTransitionInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                defaultPool,
-                tenant,
-                parentKernelRun,
-                expectedParentRevision,
-                Guid.Empty,
-                Guid.Empty,
-                runOriginJson,
-                afterSetTransition,
-                activations,
-                routes,
-                nowUtc,
-                cancellationToken,
-                emissionContext);
-            AppendNotifications(extraNotifications, advanced);
-            return advanced with { ExtraNotifications = extraNotifications };
-        }
-
-        Guid waitId = DurableCoordinator.ChildCallId(parentIdentity, nextParentRevision, nodeKey);
-        var members = new List<KernelChildMemberRecord>(retainedMembers.Count + selection.Starts.Length);
-        members.AddRange(retainedMembers);
-
-        foreach (var start in selection.Starts)
-        {
-            Guid callId = ChildSelectionRules.Id(waitId, start.Key);
-            members.Add(new KernelChildMemberRecord(start.Key, callId));
-        }
-
-        var eligibleKeys = selection.Eligible.ToHashSet(StringComparer.Ordinal);
-        Guid[] eligibleCallIds = [.. members.Where(m => eligibleKeys.Contains(m.Key)).Select(m => m.CallId)];
-        string membersJson = JsonSerializer.Serialize([.. members], DurableDefaultJsonContext.Default.KernelChildMemberRecordArray);
-
-        bool parked = await ParkKernelRunAtCompositionNodeInTxAsync(
-            conn,
-            tx,
-            tenant,
-            parentKernelRun,
-            expectedParentRevision,
-            nextParentRevision,
-            nodeKey,
-            waitId,
-            parentState.GetRawText(),
-            parentLoops.IsEmpty
-                ? "{}"
-                : JsonSerializer.Serialize(parentLoops, DurableDefaultJsonContext.Default.ImmutableDictionaryStringInt32),
-            cancellationToken);
-        if (!parked)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        await using (var waitCmd = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_server.workflow_child_wait
-                (wait_id, service_schema, parent_run_id, parent_tenant, parent_workflow_name, parent_workflow_version,
-                 parent_scope, parent_generation, parent_node, parent_revision, members_json, eligible_ids, draining, opened_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, clock_timestamp())
-            """,
-            conn,
-            tx))
-        {
-            waitCmd.Parameters.AddWithValue(waitId);
-            waitCmd.Parameters.AddWithValue(serviceSchema);
-            waitCmd.Parameters.AddWithValue(parentRunId);
-            waitCmd.Parameters.AddWithValue(tenant);
-            waitCmd.Parameters.AddWithValue(parentKernelRun.WorkflowName);
-            waitCmd.Parameters.AddWithValue(parentKernelRun.WorkflowVersion);
-            waitCmd.Parameters.AddWithValue(parentKernelRun.Scope);
-            waitCmd.Parameters.AddWithValue(parentKernelRun.Generation);
-            waitCmd.Parameters.AddWithValue(nodeKey);
-            waitCmd.Parameters.AddWithValue(nextParentRevision);
-            waitCmd.Parameters.AddWithValue(membersJson);
-            waitCmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = eligibleCallIds });
-            waitCmd.Parameters.AddWithValue(draining);
-            await waitCmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        DispatchIntent? firstIntent = null;
-        foreach (var start in selection.Starts)
-        {
-            Guid callId = ChildSelectionRules.Id(waitId, start.Key);
-            var spawned = await SpawnKernelChildRunInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                defaultPool,
-                tenant,
-                parentRunId,
-                parentIdentity,
-                nextParentRevision,
-                nodeKey,
-                callId,
-                waitId,
-                start.Key,
-                link.Workflow,
-                start.Input.Clone(),
-                runOriginJson,
-                activations,
-                routes,
-                nowUtc,
-                cancellationToken,
-                emissionContext);
-            if (!spawned.Applied)
-            {
-                return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-            }
-
-            firstIntent ??= spawned.FirstIntent;
-            AppendNotifications(extraNotifications, spawned);
-        }
-
-        if (retainedMembers.Count > 0 && eligibleCallIds.Length > 0)
-        {
-            var readyWinner = await TryAdvanceKernelFirstChildSetInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                defaultPool,
-                parentRunId,
-                waitId,
-                activations,
-                routes,
-                nowUtc,
-                cancellationToken,
-                emissionContext);
-            if (readyWinner is { Count: > 0 })
-            {
-                extraNotifications.AddRange(readyWinner);
-            }
-        }
-
-        return new KernelAppliedTransitionOutcome(true, firstIntent, defaultPool, null, false, extraNotifications);
-    }
-
-    private static async Task<KernelAppliedTransitionOutcome> SpawnKernelChildRunInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string serviceSchema,
-        string defaultPool,
-        string tenant,
-        Guid parentRunId,
-        WorkflowRunIdentity parentIdentity,
-        int parentRevision,
-        string parentNodeKey,
-        Guid callId,
-        Guid? waitId,
-        string? itemKey,
-        VersionedKey childWorkflowKey,
-        JsonElement childInput,
-        string? runOriginJson,
-        WorkflowActivationCatalog activations,
-        DurableDispatchRoutes? routes,
-        DateTimeOffset nowUtc,
-        CancellationToken cancellationToken,
-        KernelEmissionContext? emissionContext = null)
-    {
-        string childScope = $"{DurableCoordinator.ChildScopePrefix}{callId:N}";
-        var childIdentity = parentIdentity with
-        {
-            Scope = childScope,
-            Generation = 1,
-            Workflow = childWorkflowKey,
-        };
-        var childExecution = DurableCoordinator.CreateKernelExecutionStatic(
-            activations,
-            childIdentity,
-            runOriginJson,
-            nowUtc);
-        if (childExecution is null)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        Guid childRunId = WorkflowRunDocument.Key(childIdentity);
-        var childKernelRun = new WorkflowKernel.Run(
-            childWorkflowKey.Name,
-            childWorkflowKey.Version,
-            childScope,
-            childIdentity.ActivationId ?? string.Empty,
-            childIdentity.GraphDigest,
-            1);
-
-        await using (var linkCmd = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_server.workflow_child_link
-                (call_id, service_schema, parent_run_id, parent_tenant, parent_workflow_name, parent_workflow_version,
-                 parent_scope, parent_generation, parent_revision, parent_node, wait_id, item_key,
-                 child_workflow_name, child_workflow_version, child_scope, child_generation, child_state_schema, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 1, $16, clock_timestamp())
-            """,
-            conn,
-            tx))
-        {
-            linkCmd.Parameters.AddWithValue(callId);
-            linkCmd.Parameters.AddWithValue(serviceSchema);
-            linkCmd.Parameters.AddWithValue(parentRunId);
-            linkCmd.Parameters.AddWithValue(tenant);
-            linkCmd.Parameters.AddWithValue(parentIdentity.Workflow.Name);
-            linkCmd.Parameters.AddWithValue(parentIdentity.Workflow.Version);
-            linkCmd.Parameters.AddWithValue(parentIdentity.Scope);
-            linkCmd.Parameters.AddWithValue(parentIdentity.Generation);
-            linkCmd.Parameters.AddWithValue(parentRevision);
-            linkCmd.Parameters.AddWithValue(parentNodeKey);
-            linkCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = waitId is { } wId ? wId : DBNull.Value });
-            linkCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)itemKey ?? DBNull.Value });
-            linkCmd.Parameters.AddWithValue(childWorkflowKey.Name);
-            linkCmd.Parameters.AddWithValue(childWorkflowKey.Version);
-            linkCmd.Parameters.AddWithValue(childScope);
-            linkCmd.Parameters.AddWithValue(childExecution.Table.StateSchema);
-            await linkCmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        bool seeded = await SeedZeroRevisionKernelRunInTxAsync(
-            conn,
-            tx,
-            serviceSchema,
-            tenant,
-            childKernelRun,
-            childRunId,
-            operationKey: null,
-            runOriginJson,
-            childInput.GetRawText(),
-            "{}",
-            cancellationToken);
-        if (!seeded)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        var initialResolved = DurableCoordinator.ResolveKernelCursorStatic(
-            childExecution,
-            childExecution.Table.Entry,
-            childInput,
-            ImmutableDictionary<string, int>.Empty,
-            stateAlreadyCloned: true);
-        var childStartTransition = DurableCoordinator.PlanResolvedKernelCursorStatic(
-            childExecution,
-            routes,
-            expectedRunRevision: 0,
-            childIdentity,
-            initialResolved.Node,
-            initialResolved.State,
-            initialResolved.Iterations,
-            nowUtc,
-            terminalEndNode: initialResolved.End,
-            terminalChildCall: callId);
-        if (childStartTransition is null)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        return await ApplyResolvedKernelTransitionInTxAsync(
-            conn,
-            tx,
-            serviceSchema,
-            defaultPool,
-            tenant,
-            childKernelRun,
-            expectedRevision: 0,
-            sourceWorkId: Guid.Empty,
-            sourceLeaseId: Guid.Empty,
-            runOriginJson,
-            childStartTransition,
-            activations,
-            routes,
-            nowUtc,
-            cancellationToken,
-            emissionContext);
-    }
-
-    internal static async Task<KernelAppliedTransitionOutcome> EnterKernelForkInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string serviceSchema,
-        string defaultPool,
-        string tenant,
-        WorkflowKernel.Run parentKernelRun,
-        int expectedRevision,
-        Guid sourceWorkId,
-        Guid sourceLeaseId,
-        string? runOriginJson,
-        DurableCoordinator.EmbeddedKernelTransition transition,
-        WorkflowActivationCatalog activations,
-        DurableDispatchRoutes? routes,
-        DateTimeOffset nowUtc,
-        CancellationToken cancellationToken,
-        KernelEmissionContext? emissionContext = null)
-    {
-        if (transition.NextNode is not { } forkNodeKey)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        var parentExecution = DurableCoordinator.CreateKernelExecutionStatic(
-            activations,
-            transition.RunIdentity,
-            runOriginJson,
-            nowUtc);
-        if (parentExecution is null)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        var forkPlan = DurableCoordinator.FindCachedFork(parentExecution.Table, forkNodeKey)
-            ?? throw new InvalidOperationException("The fork does not have a compiled all-terminal join.");
-        if (forkPlan.Arms.Length > 32)
-        {
-            throw new InvalidOperationException("A durable fork supports at most 32 declared arms.");
-        }
-
-        var armRecords = new KernelForkArmRecord[forkPlan.Arms.Length];
-        var pendingArmTransitions = new List<(int Index, WorkflowRunIdentity ArmIdentity, WorkflowKernel.Run ArmKernelRun, DurableCoordinator.EmbeddedKernelTransition ArmTransition)>();
-        for (int i = 0; i < forkPlan.Arms.Length; i++)
-        {
-            var armDef = forkPlan.Arms[i];
-            var resolved = DurableCoordinator.ResolveKernelCursorStatic(
-                parentExecution,
-                armDef.Entry,
-                transition.StateElement,
-                transition.LoopIterations);
-            string armLoopsJson = resolved.Iterations.IsEmpty
-                ? "{}"
-                : JsonSerializer.Serialize(resolved.Iterations, DurableDefaultJsonContext.Default.ImmutableDictionaryStringInt32);
-            if (resolved.Node is null || string.Equals(resolved.Node, forkPlan.Join, StringComparison.Ordinal))
-            {
-                armRecords[i] = new KernelForkArmRecord(
-                    i,
-                    armDef.Label,
-                    resolved.State.GetRawText(),
-                    armLoopsJson,
-                    Node: resolved.Node,
-                    Terminal: "succeeded",
-                    EndNode: resolved.End);
-            }
-            else
-            {
-                armRecords[i] = new KernelForkArmRecord(
-                    i,
-                    armDef.Label,
-                    resolved.State.GetRawText(),
-                    armLoopsJson,
-                    Node: resolved.Node,
-                    Terminal: null,
-                    EndNode: null);
-                pendingArmTransitions.Add((i, default!, default!, default!));
-            }
-        }
-
-        if (pendingArmTransitions.Count == 0)
-        {
-            var immArms = BuildForkArmStatesFromRecords(armRecords);
-            var mergeFn = parentExecution.Table.Nodes[forkPlan.Join].Function!;
-            JsonElement mergedState = DurableCoordinator.InvokeJoinMerge(
-                parentExecution.Bindings,
-                mergeFn,
-                transition.StateElement,
-                immArms);
-            string? postJoinTarget = parentExecution.Table.FindEdge(forkPlan.Join, EdgeKind.Next)?.Target;
-            var postJoinResolved = DurableCoordinator.ResolveKernelCursorStatic(
-                parentExecution,
-                postJoinTarget,
-                mergedState,
-                transition.LoopIterations,
-                stateAlreadyCloned: true);
-            var postJoinTransition = DurableCoordinator.PlanResolvedKernelCursorStatic(
-                parentExecution,
-                routes,
-                expectedRevision,
-                transition.RunIdentity,
-                postJoinResolved.Node,
-                postJoinResolved.State,
-                postJoinResolved.Iterations,
-                nowUtc,
-                terminalEndNode: postJoinResolved.End);
-            if (postJoinTransition is null)
-            {
-                return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-            }
-
-            for (int armIdx = 0; armIdx < armRecords.Length; armIdx++)
-            {
-                if (armRecords[armIdx].EndNode is { } syncArmEnd &&
-                    parentExecution.Table.Nodes.TryGetValue(syncArmEnd, out var syncEndDef) &&
-                    syncEndDef.Emit is not null)
-                {
-                    using var syncArmDoc = JsonDocument.Parse(armRecords[armIdx].StateJson);
-                    await StageKernelTerminalEmissionIfNeededInTxAsync(
-                        conn,
-                        tx,
-                        serviceSchema,
-                        transition.RunIdentity,
-                        runOriginJson,
-                        expectedRevision + 1,
-                        syncArmDoc.RootElement.Clone(),
-                        transition.LoopIterations,
-                        syncArmEnd,
-                        terminalApproval: null,
-                        terminalApprovalGrant: null,
-                        terminalDispatch: null,
-                        terminalChildCall: null,
-                        activations,
-                        nowUtc,
-                        emissionContext,
-                        cancellationToken);
-                }
-            }
-
-            return await ApplyResolvedKernelTransitionInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                defaultPool,
-                tenant,
-                parentKernelRun,
-                expectedRevision,
-                sourceWorkId,
-                sourceLeaseId,
-                runOriginJson,
-                postJoinTransition,
-                activations,
-                routes,
-                nowUtc,
-                cancellationToken,
-                emissionContext);
-        }
-
-        if (sourceWorkId != Guid.Empty)
-        {
-            int released = await ReleaseKernelSlotInTxAsync(conn, tx, tenant, sourceWorkId, sourceLeaseId, cancellationToken);
-            if (released <= 0)
-            {
-                return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-            }
-        }
-
-        Guid? lockedParentId = await ReadAndLockParentRunIdInTxAsync(
-            conn,
-            tx,
-            tenant,
-            parentKernelRun,
-            expectedRevision,
-            cancellationToken);
-        if (lockedParentId is not { } parentRunId)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        int nextParentRevision = checked(expectedRevision + 1);
-        Guid barrierId = transition.PreparedInvocationId ?? Guid.CreateVersion7();
-
-        bool parked = await ParkKernelRunAtCompositionNodeInTxAsync(
-            conn,
-            tx,
-            tenant,
-            parentKernelRun,
-            expectedRevision,
-            nextParentRevision,
-            forkNodeKey,
-            barrierId,
-            transition.StateJson,
-            transition.LoopsJson,
-            cancellationToken);
-        if (!parked)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        string armStatesJson = JsonSerializer.Serialize(armRecords, DurableDefaultJsonContext.Default.KernelForkArmRecordArray);
-        await using (var barCmd = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_server.workflow_join_barrier
-                (barrier_id, service_schema, parent_run_id, tenant, workflow_name, workflow_version, scope, generation,
-                 parent_revision, fork_node, join_node, seed_state, loop_iterations, total_arms, remaining_arms, arm_states, opened_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, $14, $15, $16::jsonb, clock_timestamp())
-            """,
-            conn,
-            tx))
-        {
-            barCmd.Parameters.AddWithValue(barrierId);
-            barCmd.Parameters.AddWithValue(serviceSchema);
-            barCmd.Parameters.AddWithValue(parentRunId);
-            barCmd.Parameters.AddWithValue(tenant);
-            barCmd.Parameters.AddWithValue(parentKernelRun.WorkflowName);
-            barCmd.Parameters.AddWithValue(parentKernelRun.WorkflowVersion);
-            barCmd.Parameters.AddWithValue(parentKernelRun.Scope);
-            barCmd.Parameters.AddWithValue(parentKernelRun.Generation);
-            barCmd.Parameters.AddWithValue(nextParentRevision);
-            barCmd.Parameters.AddWithValue(forkNodeKey);
-            barCmd.Parameters.AddWithValue(forkPlan.Join);
-            barCmd.Parameters.AddWithValue(transition.StateJson);
-            barCmd.Parameters.AddWithValue(transition.LoopsJson);
-            barCmd.Parameters.AddWithValue(forkPlan.Arms.Length);
-            barCmd.Parameters.AddWithValue(pendingArmTransitions.Count);
-            barCmd.Parameters.AddWithValue(armStatesJson);
-            await barCmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        var extraNotifications = new List<KernelPoolNotification>(pendingArmTransitions.Count);
-        DispatchIntent? firstIntent = null;
-
-        for (int syncIdx = 0; syncIdx < armRecords.Length; syncIdx++)
-        {
-            if (armRecords[syncIdx].Terminal is not null &&
-                armRecords[syncIdx].EndNode is { } syncArmEnd &&
-                parentExecution.Table.Nodes.TryGetValue(syncArmEnd, out var syncEndDef) &&
-                syncEndDef.Emit is not null)
-            {
-                using var syncArmDoc = JsonDocument.Parse(armRecords[syncIdx].StateJson);
-                await StageKernelTerminalEmissionIfNeededInTxAsync(
-                    conn,
-                    tx,
-                    serviceSchema,
-                    transition.RunIdentity,
-                    runOriginJson,
-                    nextParentRevision,
-                    syncArmDoc.RootElement.Clone(),
-                    transition.LoopIterations,
-                    syncArmEnd,
-                    terminalApproval: null,
-                    terminalApprovalGrant: null,
-                    terminalDispatch: null,
-                    terminalChildCall: null,
-                    activations,
-                    nowUtc,
-                    emissionContext,
-                    cancellationToken);
-            }
-        }
-
-        for (int p = 0; p < pendingArmTransitions.Count; p++)
-        {
-            int armIdx = pendingArmTransitions[p].Index;
-            var armRec = armRecords[armIdx];
-            string armScope = string.Create(
-                CultureInfo.InvariantCulture,
-                $"{parentKernelRun.Scope}{ForkScopeMarker}{barrierId:N}:{armIdx}");
-            var armIdentity = transition.RunIdentity with
-            {
-                Scope = armScope,
-                Generation = 1,
-            };
-            var armKernelRun = new WorkflowKernel.Run(
-                parentKernelRun.WorkflowName,
-                parentKernelRun.WorkflowVersion,
-                armScope,
-                parentKernelRun.DeploymentId,
-                parentKernelRun.GraphDigest,
-                1);
-            Guid armRunId = WorkflowRunDocument.Key(armIdentity);
-
-            bool armSeeded = await SeedZeroRevisionKernelRunInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                tenant,
-                armKernelRun,
-                armRunId,
-                operationKey: null,
-                runOriginJson,
-                armRec.StateJson,
-                armRec.LoopsJson,
-                cancellationToken);
-            if (!armSeeded)
-            {
-                return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-            }
-
-            using var armStateDoc = JsonDocument.Parse(armRec.StateJson);
-            var armLoops = string.IsNullOrWhiteSpace(armRec.LoopsJson) || armRec.LoopsJson == "{}"
-                ? ImmutableDictionary<string, int>.Empty
-                : JsonSerializer.Deserialize(armRec.LoopsJson, DurableDefaultJsonContext.Default.ImmutableDictionaryStringInt32)
-                    ?? ImmutableDictionary<string, int>.Empty;
-            var armExec = DurableCoordinator.CreateKernelExecutionStatic(
-                activations,
-                armIdentity,
-                runOriginJson,
-                nowUtc)!;
-            var armStartTransition = DurableCoordinator.PlanResolvedKernelCursorStatic(
-                armExec,
-                routes,
-                expectedRunRevision: 0,
-                armIdentity,
-                armRec.Node,
-                armStateDoc.RootElement.Clone(),
-                armLoops,
-                nowUtc);
-            if (armStartTransition is null)
-            {
-                return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-            }
-
-            var armApplied = await ApplyResolvedKernelTransitionInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                defaultPool,
-                tenant,
-                armKernelRun,
-                expectedRevision: 0,
-                sourceWorkId: Guid.Empty,
-                sourceLeaseId: Guid.Empty,
-                runOriginJson,
-                armStartTransition,
-                activations,
-                routes,
-                nowUtc,
-                cancellationToken,
-                emissionContext);
-            if (!armApplied.Applied)
-            {
-                return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-            }
-
-            firstIntent ??= armApplied.FirstIntent;
-            AppendNotifications(extraNotifications, armApplied);
-        }
-
-        return new KernelAppliedTransitionOutcome(true, firstIntent, defaultPool, null, false, extraNotifications);
-    }
-
-    internal static async Task OnKernelChildOrForkArmSettledAsync(
-        EmbeddedWorkflowKernelService kernelService,
-        NpgsqlDataSource dataSource,
-        string serviceSchema,
-        string defaultPool,
-        string tenant,
-        WorkflowKernel.Run settledRun,
-        string terminalStatus,
-        string terminalStateJson,
-        WorkflowActivationCatalog activations,
-        DurableDispatchRoutes? routes,
-        DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
-    {
-        if (!IsCascadingChildOrForkArmScope(settledRun.Scope))
-        {
-            return;
-        }
-
-        var emissionCtx = kernelService.CreateEmissionContext();
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        var notifications = await CascadeTerminalChildOrForkArmInTxAsync(
-            conn,
-            tx,
-            serviceSchema,
-            defaultPool,
-            tenant,
-            settledRun,
-            terminalStatus,
-            terminalStateJson,
-            activations,
-            routes,
-            nowUtc,
-            cancellationToken,
-            emissionCtx);
-        await tx.CommitAsync(cancellationToken);
-        await emissionCtx.FlushAllAsync();
-
-        if (notifications.Count > 0)
-        {
-            NotifyKernelAfterTransitionCommit(
-                kernelService,
-                new KernelAppliedTransitionOutcome(true, null, null, null, false, notifications));
-        }
-    }
-
-    internal static async Task<List<KernelPoolNotification>> CascadeTerminalChildOrForkArmInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string serviceSchema,
-        string defaultPool,
-        string tenant,
-        WorkflowKernel.Run settledRun,
-        string terminalStatus,
-        string terminalStateJson,
-        WorkflowActivationCatalog activations,
-        DurableDispatchRoutes? routes,
-        DateTimeOffset nowUtc,
-        CancellationToken cancellationToken,
-        KernelEmissionContext? emissionContext = null)
-    {
-        if (TryParseForkArmScope(settledRun.Scope, out _, out Guid barrierId, out int armIndex))
-        {
-            return await CascadeTerminalForkArmInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                defaultPool,
-                tenant,
-                barrierId,
-                armIndex,
-                terminalStatus,
-                terminalStateJson,
-                activations,
-                routes,
-                nowUtc,
-                cancellationToken,
-                emissionContext);
-        }
-
-        if (settledRun.Scope.StartsWith(DurableCoordinator.ChildScopePrefix, StringComparison.Ordinal) &&
-            !settledRun.Scope.StartsWith(RerunChildScopePrefix, StringComparison.Ordinal))
-        {
-            return await CascadeTerminalChildInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                defaultPool,
-                tenant,
-                settledRun,
-                terminalStatus,
-                terminalStateJson,
-                activations,
-                routes,
-                nowUtc,
-                cancellationToken,
-                emissionContext);
-        }
-
-        return [];
-    }
-
-    private static async Task<List<KernelPoolNotification>> CascadeTerminalChildInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string serviceSchema,
-        string defaultPool,
-        string tenant,
-        WorkflowKernel.Run childRun,
-        string terminalStatus,
-        string terminalStateJson,
-        WorkflowActivationCatalog activations,
-        DurableDispatchRoutes? routes,
-        DateTimeOffset nowUtc,
-        CancellationToken cancellationToken,
-        KernelEmissionContext? emissionContext = null)
-    {
-        var notifications = new List<KernelPoolNotification>();
-        Guid callId;
-        Guid parentRunId;
-        string parentWfName;
-        int parentWfVer;
-        string parentScope;
-        long parentGen;
-        int parentRevAtCall;
-        string parentNode;
-        Guid? waitId;
-        string? itemKey;
-        string? existingTerminal;
-
-        await using (var linkCmd = new NpgsqlCommand(
-            """
-            SELECT call_id, parent_run_id, parent_workflow_name, parent_workflow_version, parent_scope,
-                   parent_generation, parent_revision, parent_node, wait_id, item_key, terminal_outcome
-            FROM bifrost_server.workflow_child_link
-            WHERE parent_tenant = $1
-              AND child_workflow_name = $2
-              AND child_workflow_version = $3
-              AND child_scope = $4
-              AND child_generation = $5
-            FOR UPDATE
-            """,
-            conn,
-            tx))
-        {
-            linkCmd.Parameters.AddWithValue(tenant);
-            linkCmd.Parameters.AddWithValue(childRun.WorkflowName);
-            linkCmd.Parameters.AddWithValue(childRun.WorkflowVersion);
-            linkCmd.Parameters.AddWithValue(childRun.Scope);
-            linkCmd.Parameters.AddWithValue(childRun.Generation);
-            await using var reader = await linkCmd.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
-            {
-                return notifications;
-            }
-
-            callId = reader.GetGuid(0);
-            parentRunId = reader.GetGuid(1);
-            parentWfName = reader.GetString(2);
-            parentWfVer = reader.GetInt32(3);
-            parentScope = reader.GetString(4);
-            parentGen = reader.GetInt64(5);
-            parentRevAtCall = reader.GetInt32(6);
-            parentNode = reader.GetString(7);
-            waitId = await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetGuid(8);
-            itemKey = await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9);
-            existingTerminal = await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10);
-        }
-
-        EdgeKind childOutcome = MapTerminalStatus(terminalStatus) ?? EdgeKind.Success;
-        string outcomeName = childOutcome.ToString();
-
-        if (existingTerminal is null)
-        {
-            long seq = 0;
-            if (itemKey is not null)
-            {
-                await LockChildOrderInTxAsync(conn, tx, parentRunId, cancellationToken);
-                await using var seqCmd = new NpgsqlCommand(
-                    "SELECT COALESCE(MAX(terminal_sequence), 0) + 1 FROM bifrost_server.workflow_child_link WHERE parent_run_id = $1",
-                    conn,
-                    tx);
-                seqCmd.Parameters.AddWithValue(parentRunId);
-                seq = Convert.ToInt64(await seqCmd.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
-            }
-
-            await using var updCmd = new NpgsqlCommand(
-                """
-                UPDATE bifrost_server.workflow_child_link
-                SET terminal_outcome = $2,
-                    terminal_state = $3::jsonb,
-                    terminal_sequence = $4,
-                    completed_at = clock_timestamp()
-                WHERE call_id = $1
-                """,
-                conn,
-                tx);
-            updCmd.Parameters.AddWithValue(callId);
-            updCmd.Parameters.AddWithValue(outcomeName);
-            updCmd.Parameters.AddWithValue(terminalStateJson);
-            updCmd.Parameters.AddWithValue(seq);
-            await updCmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        if (itemKey is not null)
-        {
-            var setNotifs = await TryAdvanceKernelFirstChildSetInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                defaultPool,
-                parentRunId,
-                waitId,
-                activations,
-                routes,
-                nowUtc,
-                cancellationToken,
-                emissionContext);
-            if (setNotifs is { Count: > 0 })
-            {
-                notifications.AddRange(setNotifs);
-            }
-
-            return notifications;
-        }
-
-        var parentSnapshot = await TryLockWaitingParentRunInTxAsync(
-            conn,
-            tx,
-            tenant,
-            parentWfName,
-            parentWfVer,
-            parentScope,
-            parentGen,
-            parentNode,
-            expectedCursorId: callId,
-            cancellationToken);
-        if (parentSnapshot is null)
-        {
-            return notifications;
-        }
-
-        var parentIdentity = new WorkflowRunIdentity(
-            tenant,
-            parentScope,
-            parentGen,
-            new VersionedKey(parentWfName, parentWfVer),
-            parentSnapshot.Value.GraphDigest)
-        {
-            ActivationId = parentSnapshot.Value.DeploymentId,
-        };
-        var parentExec = DurableCoordinator.CreateKernelExecutionStatic(
-            activations,
-            parentIdentity,
-            parentSnapshot.Value.OriginJson,
-            nowUtc);
-        if (parentExec is null ||
-            !parentExec.Table.Nodes.TryGetValue(parentNode, out var pNodeDef) ||
-            pNodeDef.Subworkflow is not { } subLink)
-        {
-            return notifications;
-        }
-
-        using var pStateDoc = JsonDocument.Parse(parentSnapshot.Value.StateJson);
-        using var cStateDoc = JsonDocument.Parse(terminalStateJson);
-        var pLoops = ParseLoopsJson(parentSnapshot.Value.LoopsJson);
-
-        var parentKernelRun = new WorkflowKernel.Run(
-            parentWfName,
-            parentWfVer,
-            parentScope,
-            parentSnapshot.Value.DeploymentId,
-            parentSnapshot.Value.GraphDigest,
-            parentGen);
-
-        DurableCoordinator.EmbeddedKernelTransition? nextParentTransition;
-        if (childOutcome == EdgeKind.Success)
-        {
-            JsonElement folded = parentExec.Bindings.Invoke(
-                subLink.Completion,
-                [pStateDoc.RootElement, cStateDoc.RootElement]).Clone();
-            string? afterTarget = parentExec.Table.FindEdge(parentNode, EdgeKind.Next)?.Target;
-            var resolved = DurableCoordinator.ResolveKernelCursorStatic(
-                parentExec,
-                afterTarget,
-                folded,
-                pLoops,
-                stateAlreadyCloned: true);
-            nextParentTransition = DurableCoordinator.PlanResolvedKernelCursorStatic(
-                parentExec,
-                routes,
-                parentSnapshot.Value.Revision,
-                parentIdentity,
-                resolved.Node,
-                resolved.State,
-                resolved.Iterations,
-                nowUtc,
-                terminalEndNode: resolved.End,
-                terminalChildCall: callId);
-        }
-        else
-        {
-            string parentFailStatus = childOutcome == EdgeKind.Cancelled ? "Cancelled" : "Failed";
-            if (childOutcome == EdgeKind.Failure &&
-                await HasUncompensatedKernelLedgerEntriesInTxAsync(conn, tx, parentRunId, cancellationToken))
-            {
-                var unwound = await BeginAndAdvanceKernelRollbackInTxAsync(
-                    conn,
-                    tx,
-                    serviceSchema,
-                    defaultPool,
-                    tenant,
-                    parentRunId,
-                    parentKernelRun,
-                    parentIdentity,
-                    parentSnapshot.Value.Revision,
-                    pStateDoc.RootElement.Clone(),
-                    pLoops,
-                    parentSnapshot.Value.OriginJson,
-                    Guid.CreateVersion7(),
-                    actor: null,
-                    reason: "subworkflow-failed",
-                    finalOutcome: "Failed",
-                    quiescingForkId: null,
-                    activations,
-                    routes,
-                    nowUtc,
-                    cancellationToken);
-                AppendNotifications(notifications, unwound);
-                return notifications;
-            }
-
-            nextParentTransition = DurableCoordinator.PlanResolvedKernelCursorStatic(
-                parentExec,
-                routes,
-                parentSnapshot.Value.Revision,
-                parentIdentity,
-                nodeKey: null,
-                pStateDoc.RootElement.Clone(),
-                pLoops,
-                nowUtc,
-                terminalStatusWhenNull: parentFailStatus);
-        }
-
-        if (nextParentTransition is null)
-        {
-            return notifications;
-        }
-
-        var parentApplied = await ApplyResolvedKernelTransitionInTxAsync(
-            conn,
-            tx,
-            serviceSchema,
-            defaultPool,
-            tenant,
-            parentKernelRun,
-            parentSnapshot.Value.Revision,
-            Guid.Empty,
-            Guid.Empty,
-            parentSnapshot.Value.OriginJson,
-            nextParentTransition,
-            activations,
-            routes,
-            nowUtc,
-            cancellationToken,
-            emissionContext);
-        AppendNotifications(notifications, parentApplied);
-        return notifications;
-    }
-
-    private static async Task<List<KernelPoolNotification>> TryAdvanceKernelFirstChildSetInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string serviceSchema,
-        string defaultPool,
-        Guid parentRunId,
-        Guid? hintWaitId,
-        WorkflowActivationCatalog activations,
-        DurableDispatchRoutes? routes,
-        DateTimeOffset nowUtc,
-        CancellationToken cancellationToken,
-        KernelEmissionContext? emissionContext = null)
-    {
-        var notifications = new List<KernelPoolNotification>();
-        await LockChildOrderInTxAsync(conn, tx, parentRunId, cancellationToken);
-
-        string tenant;
-        string wfName;
-        int wfVer;
-        string scope;
-        long gen;
-        int parentRev;
-        string? currentNode;
-        string depId;
-        string graphDigest;
-        string? originJson;
-        string? stagedJson;
-        string stateJson;
-        string loopsJson;
-
-        await using (var pCmd = new NpgsqlCommand(
-            """
-            SELECT wr.tenant, wr.workflow_name, wr.workflow_version, wr.scope, wr.generation, wr.revision,
-                   wr.current_node, wr.deployment_id, wr.graph_digest, wr.run_origin::text, wr.staged_dispatch::text,
-                   COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}')
-            FROM bifrost_server.workflow_run AS wr
-            LEFT JOIN LATERAL (
-                SELECT wc.state_envelope, wc.loop_iterations
-                FROM bifrost_server.workflow_checkpoint AS wc
-                WHERE wc.run_id = wr.run_id
-                ORDER BY wc.revision DESC
-                LIMIT 1
-            ) AS cp ON TRUE
-            WHERE wr.run_id = $1
-              AND wr.status = 'Waiting'
-            FOR UPDATE OF wr
-            """,
-            conn,
-            tx))
-        {
-            pCmd.Parameters.AddWithValue(parentRunId);
-            await using var reader = await pCmd.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
-            {
-                return notifications;
-            }
-
-            tenant = reader.GetString(0);
-            wfName = reader.GetString(1);
-            wfVer = reader.GetInt32(2);
-            scope = reader.GetString(3);
-            gen = reader.GetInt64(4);
-            parentRev = reader.GetInt32(5);
-            currentNode = await reader.IsDBNullAsync(6, cancellationToken) ? null : reader.GetString(6);
-            depId = reader.GetString(7);
-            graphDigest = reader.GetString(8);
-            originJson = await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9);
-            stagedJson = await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10);
-            stateJson = reader.GetString(11);
-            loopsJson = reader.GetString(12);
-        }
-
-        if (currentNode is null)
-        {
-            return notifications;
-        }
-
-        var staged = string.IsNullOrWhiteSpace(stagedJson)
-            ? null
-            : JsonSerializer.Deserialize(stagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
-        Guid activeWaitId = staged?.CursorId ?? hintWaitId ?? Guid.Empty;
-        if (activeWaitId == Guid.Empty)
-        {
-            return notifications;
-        }
-
-        string membersJson;
-        Guid[] eligibleIds;
-        bool draining;
-        await using (var wCmd = new NpgsqlCommand(
-            """
-            SELECT members_json::text, eligible_ids, draining
-            FROM bifrost_server.workflow_child_wait
-            WHERE wait_id = $1
-              AND parent_run_id = $2
-              AND parent_revision = $3
-              AND winner_call_id IS NULL
-            FOR UPDATE
-            """,
-            conn,
-            tx))
-        {
-            wCmd.Parameters.AddWithValue(activeWaitId);
-            wCmd.Parameters.AddWithValue(parentRunId);
-            wCmd.Parameters.AddWithValue(parentRev);
-            await using var reader = await wCmd.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
-            {
-                return notifications;
-            }
-
-            membersJson = reader.GetString(0);
-            eligibleIds = await reader.GetFieldValueAsync<Guid[]>(1, cancellationToken);
-            draining = reader.GetBoolean(2);
-        }
-
-        if (eligibleIds.Length == 0)
-        {
-            return notifications;
-        }
-
-        Guid winnerCallId;
-        string winnerKey;
-        string winnerOutcomeText;
-        string winnerStateJson;
-        long winnerSeq;
-        await using (var winCmd = new NpgsqlCommand(
-            """
-            SELECT call_id, item_key, terminal_outcome, terminal_state::text, terminal_sequence
-            FROM bifrost_server.workflow_child_link
-            WHERE parent_run_id = $1
-              AND call_id = ANY($2::uuid[])
-              AND terminal_outcome IS NOT NULL
-              AND consumed_by_wait_id IS NULL
-            ORDER BY terminal_sequence ASC, call_id ASC
-            LIMIT 1
-            FOR UPDATE
-            """,
-            conn,
-            tx))
-        {
-            winCmd.Parameters.AddWithValue(parentRunId);
-            winCmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = eligibleIds });
-            await using var reader = await winCmd.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
-            {
-                return notifications;
-            }
-
-            winnerCallId = reader.GetGuid(0);
-            winnerKey = reader.GetString(1);
-            winnerOutcomeText = reader.GetString(2);
-            winnerStateJson = reader.GetString(3);
-            winnerSeq = reader.GetInt64(4);
-        }
-
-        EdgeKind winnerOutcome = Enum.TryParse<EdgeKind>(winnerOutcomeText, out var parsedEdge)
-            ? parsedEdge
-            : EdgeKind.Success;
-
-        var parentIdentity = new WorkflowRunIdentity(
-            tenant,
-            scope,
-            gen,
-            new VersionedKey(wfName, wfVer),
-            graphDigest)
-        {
-            ActivationId = depId,
-        };
-        var parentExec = DurableCoordinator.CreateKernelExecutionStatic(
-            activations,
-            parentIdentity,
-            originJson,
-            nowUtc);
-        if (parentExec is null ||
-            !parentExec.Table.Nodes.TryGetValue(currentNode, out var nodeDef) ||
-            nodeDef.Subworkflow is not { MaxOutstanding: { } maxOut } link)
-        {
-            return notifications;
-        }
-
-        var members = JsonSerializer.Deserialize(membersJson, DurableDefaultJsonContext.Default.KernelChildMemberRecordArray) ?? [];
-        var remainingMembers = members.Where(m => m.CallId != winnerCallId).ToArray();
-
-        using var pStateDoc = JsonDocument.Parse(stateJson);
-        using var wStateDoc = JsonDocument.Parse(winnerStateJson);
-        JsonElement nextState = draining
-            ? pStateDoc.RootElement.Clone()
-            : ChildSelectionRules.Fold(
-                parentExec.Bindings,
-                link,
-                pStateDoc.RootElement,
-                new(winnerKey, winnerCallId, winnerOutcome, wStateDoc.RootElement)).Clone();
-
-        const string firstChildAdvSavepoint = "bf_first_child_adv";
-        await tx.SaveAsync(firstChildAdvSavepoint, cancellationToken);
-        KernelAppliedTransitionOutcome refillOutcome;
-        try
-        {
-            await using (var consumeCmd = new NpgsqlCommand(
-                """
-                UPDATE bifrost_server.workflow_child_link
-                SET consumed_by_wait_id = $2
-                WHERE call_id = $1
-                """,
-                conn,
-                tx))
-            {
-                consumeCmd.Parameters.AddWithValue(winnerCallId);
-                consumeCmd.Parameters.AddWithValue(activeWaitId);
-                await consumeCmd.ExecuteNonQueryAsync(cancellationToken);
-            }
-
-            var parentKernelRun = new WorkflowKernel.Run(wfName, wfVer, scope, depId, graphDigest, gen);
-            int nextParentRev = checked(parentRev + 1);
-            refillOutcome = await RegisterKernelFirstChildSetInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                defaultPool,
-                tenant,
-                parentRunId,
-                parentKernelRun,
-                parentRev,
-                nextParentRev,
-                currentNode,
-                link,
-                maxOut,
-                parentIdentity,
-                nextState,
-                ParseLoopsJson(loopsJson),
-                originJson,
-                remainingMembers,
-                draining,
-                parentExec,
-                activations,
-                routes,
-                nowUtc,
-                notifications,
-                cancellationToken,
-                emissionContext);
-            if (!refillOutcome.Applied)
-            {
-                await tx.RollbackAsync(firstChildAdvSavepoint, CancellationToken.None);
-                await tx.ReleaseAsync(firstChildAdvSavepoint, CancellationToken.None);
-                return notifications;
-            }
-
-            Guid? successorCursorId = await ReadParentStagedCursorIdInTxAsync(conn, tx, parentRunId, cancellationToken);
-            await using (var resolveWaitCmd = new NpgsqlCommand(
-                """
-                UPDATE bifrost_server.workflow_child_wait
-                SET winner_call_id = $2,
-                    winner_sequence = $3,
-                    winner_outcome = $4,
-                    successor_cursor_id = $5,
-                    resolved_at = clock_timestamp()
-                WHERE wait_id = $1
-                """,
-                conn,
-                tx))
-            {
-                resolveWaitCmd.Parameters.AddWithValue(activeWaitId);
-                resolveWaitCmd.Parameters.AddWithValue(winnerCallId);
-                resolveWaitCmd.Parameters.AddWithValue(winnerSeq);
-                resolveWaitCmd.Parameters.AddWithValue(winnerOutcome.ToString());
-                resolveWaitCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = successorCursorId is { } sCid ? sCid : DBNull.Value });
-                await resolveWaitCmd.ExecuteNonQueryAsync(cancellationToken);
-            }
-
-            await tx.ReleaseAsync(firstChildAdvSavepoint, CancellationToken.None);
-        }
-        catch (Exception primary) when (tx.Connection is not null)
-        {
-            try
-            {
-                await tx.RollbackAsync(firstChildAdvSavepoint, CancellationToken.None);
-                await tx.ReleaseAsync(firstChildAdvSavepoint, CancellationToken.None);
-            }
-            catch (Exception cleanup)
-            {
-                throw new AggregateException(primary, cleanup);
-            }
-
-            throw;
-        }
-
-        AppendNotifications(notifications, refillOutcome);
-        return notifications;
-    }
-
-    private static async Task<List<KernelPoolNotification>> CascadeTerminalForkArmInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string serviceSchema,
-        string defaultPool,
-        string tenant,
-        Guid barrierId,
-        int armIndex,
-        string armTerminalStatus,
-        string armStateJson,
-        WorkflowActivationCatalog activations,
-        DurableDispatchRoutes? routes,
-        DateTimeOffset nowUtc,
-        CancellationToken cancellationToken,
-        KernelEmissionContext? emissionContext = null)
-    {
-        var notifications = new List<KernelPoolNotification>();
-        Guid parentRunId;
-        string wfName;
-        int wfVer;
-        string parentScope;
-        long parentGen;
-        int parentRevAtFork;
-        string forkNode;
-        string joinNode;
-        string seedStateJson;
-        string loopsJson;
-        int remainingArms;
-        string armStatesJson;
-        bool quiescing;
-        string? failedReason;
-        bool alreadyJoined;
-
-        await using (var peekBarrier = new NpgsqlCommand(
-            """
-            SELECT workflow_name, workflow_version, scope, joined
-            FROM bifrost_server.workflow_join_barrier
-            WHERE barrier_id = $1
-              AND tenant = $2
-            """,
-            conn,
-            tx))
-        {
-            peekBarrier.Parameters.AddWithValue(barrierId);
-            peekBarrier.Parameters.AddWithValue(tenant);
-            await using var peekReader = await peekBarrier.ExecuteReaderAsync(cancellationToken);
-            if (!await peekReader.ReadAsync(cancellationToken) || peekReader.GetBoolean(3))
-            {
-                return notifications;
-            }
-
-            wfName = peekReader.GetString(0);
-            wfVer = peekReader.GetInt32(1);
-            parentScope = peekReader.GetString(2);
-        }
-
-        await using (var preLockParent = new NpgsqlCommand(
-            """
-            SELECT run_id
-            FROM bifrost_server.workflow_run
-            WHERE tenant = $1
-              AND workflow_name = $2
-              AND workflow_version = $3
-              AND scope >= $4
-              AND scope <= $4
-            ORDER BY tenant COLLATE "C", workflow_name COLLATE "C", workflow_version, scope COLLATE "C"
-            LIMIT 1
-            FOR UPDATE
-            """,
-            conn,
-            tx))
-        {
-            preLockParent.Parameters.AddWithValue(tenant);
-            preLockParent.Parameters.AddWithValue(wfName);
-            preLockParent.Parameters.AddWithValue(wfVer);
-            preLockParent.Parameters.AddWithValue(parentScope);
-            _ = await preLockParent.ExecuteScalarAsync(cancellationToken);
-        }
-
-        await using (var lockBarrier = new NpgsqlCommand(
-            """
-            SELECT parent_run_id, workflow_name, workflow_version, scope, generation, parent_revision,
-                   fork_node, join_node, seed_state::text, loop_iterations::text, remaining_arms,
-                   arm_states::text, quiescing, failed_reason, joined
-            FROM bifrost_server.workflow_join_barrier
-            WHERE barrier_id = $1
-              AND tenant = $2
-            FOR UPDATE
-            """,
-            conn,
-            tx))
-        {
-            lockBarrier.Parameters.AddWithValue(barrierId);
-            lockBarrier.Parameters.AddWithValue(tenant);
-            await using var reader = await lockBarrier.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
-            {
-                return notifications;
-            }
-
-            parentRunId = reader.GetGuid(0);
-            wfName = reader.GetString(1);
-            wfVer = reader.GetInt32(2);
-            parentScope = reader.GetString(3);
-            parentGen = reader.GetInt64(4);
-            parentRevAtFork = reader.GetInt32(5);
-            forkNode = reader.GetString(6);
-            joinNode = reader.GetString(7);
-            seedStateJson = reader.GetString(8);
-            loopsJson = reader.GetString(9);
-            remainingArms = reader.GetInt32(10);
-            armStatesJson = reader.GetString(11);
-            quiescing = reader.GetBoolean(12);
-            failedReason = await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13);
-            alreadyJoined = reader.GetBoolean(14);
-        }
-
-        if (alreadyJoined)
-        {
-            return notifications;
-        }
-
-        var arms = JsonSerializer.Deserialize(armStatesJson, DurableDefaultJsonContext.Default.KernelForkArmRecordArray) ?? [];
-        if (armIndex < 0 || armIndex >= arms.Length || arms[armIndex].Terminal is not null)
-        {
-            return notifications;
-        }
-
-        EdgeKind armOutcomeEdge = MapTerminalStatus(armTerminalStatus) ?? EdgeKind.Success;
-        string armOutcomeLabel = DurableCoordinator.OutcomeName(armOutcomeEdge);
-        arms[armIndex] = arms[armIndex] with
-        {
-            StateJson = armStateJson,
-            Node = null,
-            Terminal = armOutcomeLabel,
-        };
-        int newRemaining = Math.Max(0, remainingArms - 1);
-
-        if (!quiescing &&
-            armOutcomeEdge == EdgeKind.Failure &&
-            await HasUncompensatedKernelLedgerEntriesInTxAsync(conn, tx, parentRunId, cancellationToken))
-        {
-            quiescing = true;
-            failedReason ??= "unhandled-fork-arm-failure";
-        }
-
-        string updatedArmsJson = JsonSerializer.Serialize(arms, DurableDefaultJsonContext.Default.KernelForkArmRecordArray);
-        bool joinNow = newRemaining == 0;
-
-        await using (var updBarrier = new NpgsqlCommand(
-            """
-            UPDATE bifrost_server.workflow_join_barrier
-            SET remaining_arms = $2,
-                arm_states = $3::jsonb,
-                quiescing = $4,
-                failed_reason = $5,
-                joined = $6,
-                joined_at = CASE WHEN $6 THEN clock_timestamp() ELSE joined_at END
-            WHERE barrier_id = $1
-            """,
-            conn,
-            tx))
-        {
-            updBarrier.Parameters.AddWithValue(barrierId);
-            updBarrier.Parameters.AddWithValue(newRemaining);
-            updBarrier.Parameters.AddWithValue(updatedArmsJson);
-            updBarrier.Parameters.AddWithValue(quiescing);
-            updBarrier.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)failedReason ?? DBNull.Value });
-            updBarrier.Parameters.AddWithValue(joinNow);
-            await updBarrier.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        if (!joinNow)
-        {
-            return notifications;
-        }
-
-        var parentSnap = await TryLockWaitingParentRunInTxAsync(
-            conn,
-            tx,
-            tenant,
-            wfName,
-            wfVer,
-            parentScope,
-            parentGen,
-            forkNode,
-            expectedCursorId: barrierId,
-            cancellationToken);
-        if (parentSnap is null)
-        {
-            return notifications;
-        }
-
-        var parentIdentity = new WorkflowRunIdentity(
-            tenant,
-            parentScope,
-            parentGen,
-            new VersionedKey(wfName, wfVer),
-            parentSnap.Value.GraphDigest)
-        {
-            ActivationId = parentSnap.Value.DeploymentId,
-        };
-        var parentKernelRun = new WorkflowKernel.Run(
-            wfName,
-            wfVer,
-            parentScope,
-            parentSnap.Value.DeploymentId,
-            parentSnap.Value.GraphDigest,
-            parentGen);
-        using var seedDoc = JsonDocument.Parse(seedStateJson);
-        var pLoops = ParseLoopsJson(loopsJson);
-
-        if (quiescing || await HasActiveKernelRollbackInTxAsync(conn, tx, parentRunId, cancellationToken))
-        {
-            var unwound = await BeginAndAdvanceKernelRollbackInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                defaultPool,
-                tenant,
-                parentRunId,
-                parentKernelRun,
-                parentIdentity,
-                parentSnap.Value.Revision,
-                seedDoc.RootElement.Clone(),
-                pLoops,
-                parentSnap.Value.OriginJson,
-                Guid.CreateVersion7(),
-                actor: null,
-                reason: failedReason ?? "fork-quiesced-rollback",
-                finalOutcome: quiescing && failedReason is not null ? "Failed" : "Cancelled",
-                quiescingForkId: null,
-                activations,
-                routes,
-                nowUtc,
-                cancellationToken);
-            AppendNotifications(notifications, unwound);
-            return notifications;
-        }
-
-        var parentExec = DurableCoordinator.CreateKernelExecutionStatic(
-            activations,
-            parentIdentity,
-            parentSnap.Value.OriginJson,
-            nowUtc);
-        if (parentExec is null)
-        {
-            return notifications;
-        }
-
-        var immArms = BuildForkArmStatesFromRecords(arms);
-        var mergeFn = parentExec.Table.Nodes[joinNode].Function!;
-        JsonElement mergedState = DurableCoordinator.InvokeJoinMerge(
-            parentExec.Bindings,
-            mergeFn,
-            seedDoc.RootElement,
-            immArms);
-        string? afterJoinTarget = parentExec.Table.FindEdge(joinNode, EdgeKind.Next)?.Target;
-        var resolvedAfterJoin = DurableCoordinator.ResolveKernelCursorStatic(
-            parentExec,
-            afterJoinTarget,
-            mergedState,
-            pLoops,
-            stateAlreadyCloned: true);
-        var afterJoinTransition = DurableCoordinator.PlanResolvedKernelCursorStatic(
-            parentExec,
-            routes,
-            parentSnap.Value.Revision,
-            parentIdentity,
-            resolvedAfterJoin.Node,
-            resolvedAfterJoin.State,
-            resolvedAfterJoin.Iterations,
-            nowUtc,
-            terminalEndNode: resolvedAfterJoin.End);
-        if (afterJoinTransition is null)
-        {
-            return notifications;
-        }
-
-        var appliedJoin = await ApplyResolvedKernelTransitionInTxAsync(
-            conn,
-            tx,
-            serviceSchema,
-            defaultPool,
-            tenant,
-            parentKernelRun,
-            parentSnap.Value.Revision,
-            Guid.Empty,
-            Guid.Empty,
-            parentSnap.Value.OriginJson,
-            afterJoinTransition,
-            activations,
-            routes,
-            nowUtc,
-            cancellationToken,
-            emissionContext);
-        AppendNotifications(notifications, appliedJoin);
-        return notifications;
     }
 
     internal static async Task<WorkflowChildSelection?> TryReadKernelChildSelectionAsync(
@@ -2420,7 +635,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 Guid cid = reader.GetGuid(0);
                 long seq = reader.GetInt64(1);
                 string outStr = reader.GetString(2);
-                EdgeKind? parsedOut = Enum.TryParse<EdgeKind>(outStr, out var ek) ? ek : null;
+                EdgeKind? parsedOut = OutcomeEdge(outStr);
                 terminals[cid] = (seq > 0 ? seq : null, parsedOut);
             }
         }
@@ -2442,11 +657,19 @@ internal static partial class EmbeddedWorkflowKernelStore
         return new WorkflowChildSelection(targetWaitId, nodeKey, rev, children.MoveToImmutable(), winner, successor);
     }
 
-    internal static async Task RecordKernelCompensableVisitSuccessInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string serviceSchema,
-        IDurableCompensationEvidence? compensationEvidence,
+    /// <summary>
+    /// Builds the ledger entry of a compensable job that succeeded, as a side record that commits with the transition of
+    /// that job under its lease check (defect B-10). The entry belongs to the run that did the job: a fork arm writes it
+    /// on its own run, with its fork and arm index.
+    /// </summary>
+    /// <remarks>
+    /// The evidence binding runs here, before the kernel call, in a read transaction of its own. When evidence is
+    /// registered and it does not confirm the effect, the job gets no entry.
+    /// </remarks>
+    /// <returns>The entry, or null when the evidence does not confirm the effect.</returns>
+    internal static async Task<WorkflowKernel.KernelSideRecord?> ReadKernelLedgerEntryAsync(
+        NpgsqlDataSource dataSource,
+        ScopedCompensationEvidenceProvider compensationEvidence,
         WorkflowRunIdentity stepRunIdentity,
         string nodeKey,
         Guid invocationId,
@@ -2456,105 +679,230 @@ internal static partial class EmbeddedWorkflowKernelStore
     {
         string effectId = effectGuid.ToString("N");
         var notice = new OutcomeNotification(new DispatchAddress(stepRunIdentity.Tenant, stepRunIdentity.Scope, stepRunIdentity.Generation, invocationId), workId, 1);
-        if (compensationEvidence is ScopedCompensationEvidenceProvider scopedEvidence)
+        var (registered, verified) = await compensationEvidence.FindOutsideKernelTransactionAsync(dataSource, notice, cancellationToken);
+        if (registered)
         {
-            var (registered, verified) = await scopedEvidence.ResolveAndFindAsync(tx, notice, cancellationToken);
-            if (registered)
-            {
-                if (string.IsNullOrWhiteSpace(verified))
-                {
-                    return;
-                }
-
-                effectId = verified;
-            }
-        }
-        else if (compensationEvidence is not null)
-        {
-            string? verified = await compensationEvidence.FindAppliedEffectAsync(tx, notice, cancellationToken);
             if (string.IsNullOrWhiteSpace(verified))
             {
-                return;
+                return null;
             }
 
             effectId = verified;
         }
 
-        string ownerScope = stepRunIdentity.Scope;
-        long ownerGen = stepRunIdentity.Generation;
-        Guid? forkId = null;
-        int? armIdx = null;
-
-        if (TryParseForkArmScope(stepRunIdentity.Scope, out string parsedParentScope, out Guid parsedBarrierId, out int parsedArmIndex))
+        Guid? fork = null;
+        int? armIndex = null;
+        if (TryParseForkArmScope(stepRunIdentity.Scope, out _, out Guid barrier, out int arm))
         {
-            ownerScope = parsedParentScope;
-            forkId = parsedBarrierId;
-            armIdx = parsedArmIndex;
+            fork = barrier;
+            armIndex = arm;
         }
 
-        Guid? ownerRunId;
-        await using (var ownerCmd = new NpgsqlCommand(
-            """
-            SELECT run_id, generation
-            FROM bifrost_server.workflow_run
-            WHERE service_schema = $1
-              AND tenant = $2
-              AND workflow_name = $3
-              AND workflow_version = $4
-              AND scope = $5
-            FOR UPDATE
-            """,
-            conn,
-            tx))
-        {
-            ownerCmd.Parameters.AddWithValue(serviceSchema);
-            ownerCmd.Parameters.AddWithValue(stepRunIdentity.Tenant);
-            ownerCmd.Parameters.AddWithValue(stepRunIdentity.Workflow.Name);
-            ownerCmd.Parameters.AddWithValue(stepRunIdentity.Workflow.Version);
-            ownerCmd.Parameters.AddWithValue(ownerScope);
-            await using var reader = await ownerCmd.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
-            {
-                return;
-            }
-
-            ownerRunId = reader.GetGuid(0);
-            ownerGen = reader.GetInt64(1);
-        }
-
-        await using var insCmd = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_server.workflow_compensation_ledger
-                (run_id, step_ord, service_schema, tenant, workflow_name, workflow_version, scope, generation,
-                 node_key, invocation_id, work_id, outcome_revision, effect_id, fork_id, arm_index, rolled_back, recorded_at)
-            VALUES (
-                $1,
-                COALESCE((SELECT MAX(step_ord) FROM bifrost_server.workflow_compensation_ledger WHERE run_id = $1), 0) + 1,
-                $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11, $12, $13, false, clock_timestamp())
-            ON CONFLICT (run_id, invocation_id) DO NOTHING
-            """,
-            conn,
-            tx);
-        insCmd.Parameters.AddWithValue(ownerRunId.Value);
-        insCmd.Parameters.AddWithValue(serviceSchema);
-        insCmd.Parameters.AddWithValue(stepRunIdentity.Tenant);
-        insCmd.Parameters.AddWithValue(stepRunIdentity.Workflow.Name);
-        insCmd.Parameters.AddWithValue(stepRunIdentity.Workflow.Version);
-        insCmd.Parameters.AddWithValue(ownerScope);
-        insCmd.Parameters.AddWithValue(ownerGen);
-        insCmd.Parameters.AddWithValue(nodeKey);
-        insCmd.Parameters.AddWithValue(invocationId);
-        insCmd.Parameters.AddWithValue(workId);
-        insCmd.Parameters.AddWithValue(effectId);
-        insCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = forkId is { } f ? f : DBNull.Value });
-        insCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = armIdx is { } ai ? ai : DBNull.Value });
-        await insCmd.ExecuteNonQueryAsync(cancellationToken);
+        return WorkflowKernel.KernelSideRecord.LedgerEntry(
+            WorkflowKernel.InvocationId.From(invocationId), WorkflowKernel.WorkId.From(workId), nodeKey, effectId, outcomeRevision: 1, fork, armIndex);
     }
 
+    /// <summary>One ledger entry that a rollback has not compensated yet, in the order in which the rollback takes it.</summary>
+    /// <param name="StepOrd">The step ordinal of the entry on its run.</param>
+    /// <param name="NodeKey">The node of the job.</param>
+    /// <param name="InvocationId">The invocation of the job.</param>
+    /// <param name="EffectId">The effect id of the job.</param>
+    /// <param name="EntryRun">The run that holds the entry: the run itself or one of its fork arms.</param>
+    internal sealed record KernelLedgerItem(long StepOrd, string NodeKey, Guid InvocationId, string EffectId, Guid EntryRun);
+
+    /// <summary>The identity of a rollback: its id, actor, reason and the status of the run when it ends.</summary>
+    internal sealed record KernelRollbackIdentity(Guid RollbackId, string? Actor, string Reason, string FinalOutcome);
+
+    /// <summary>One planned rollback step: the transition, the ledger marks that commit with it, the rollback row and the retry delay.</summary>
+    internal sealed record KernelRollbackStep(
+        DurableCoordinator.EmbeddedKernelTransition Transition,
+        IReadOnlyList<WorkflowKernel.KernelSideRecord> Marks,
+        WorkflowKernel.RollbackRecord Row,
+        TimeSpan? RetryDelay);
+
+    /// <summary>
+    /// Reads the ledger entries of a run and of its fork arms that are not rolled back, newest first, with no lock. The
+    /// commit of the rollback step checks the revision of the run, and a mark changes only an entry that is not rolled back.
+    /// </summary>
+    internal static async Task<IReadOnlyList<KernelLedgerItem>> ReadPendingKernelLedgerAsync(
+        NpgsqlDataSource dataSource,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            """
+            WITH RECURSIVE owners(run_id) AS (
+                SELECT wr.run_id
+                FROM bifrost_server.workflow_run AS wr
+                WHERE wr.tenant = $1 AND wr.workflow_name = $2 AND wr.workflow_version = $3 AND wr.scope = $4
+                UNION
+                SELECT a.run_id
+                FROM owners AS o
+                JOIN bifrost_server.workflow_join_barrier AS b ON b.parent_run_id = o.run_id
+                JOIN bifrost_server.workflow_arm_outcome AS a ON a.barrier_id = b.barrier_id
+            )
+            SELECT l.step_ord, l.node_key, l.invocation_id, l.effect_id, l.run_id
+            FROM bifrost_server.workflow_compensation_ledger AS l
+            JOIN owners AS o ON o.run_id = l.run_id
+            WHERE NOT l.rolled_back
+            ORDER BY l.recorded_at DESC, l.arm_index DESC NULLS LAST, l.step_ord DESC
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(workflowName);
+        cmd.Parameters.AddWithValue(workflowVersion);
+        cmd.Parameters.AddWithValue(scope);
+        var items = new List<KernelLedgerItem>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            items.Add(new KernelLedgerItem(reader.GetInt64(0), reader.GetString(1), reader.GetGuid(2), reader.GetString(3), reader.GetGuid(4)));
+        }
+
+        return items;
+    }
+
+    /// <summary>
+    /// Plans the next step of a rollback from the state of the run and its pending ledger entries. It runs the
+    /// compensation functions of the program and sends nothing to the store, so the caller holds no transaction while it
+    /// runs (DR-8).
+    /// </summary>
+    /// <remarks>
+    /// Synchronous compensations run one after the other on the state, and each one adds the mark of its entry. The first
+    /// compensation that is a dispatch ends the plan: the run dispatches it, and its completion plans the next step. When
+    /// no entry is left, the run ends with the final status of the rollback.
+    /// </remarks>
+    internal static KernelRollbackStep PlanKernelRollbackStep(
+        DurableCoordinator.CoordinatorExecution execution,
+        DurableDispatchRoutes? routes,
+        string defaultPool,
+        WorkflowRunIdentity runIdentity,
+        int expectedRevision,
+        JsonElement state,
+        ImmutableDictionary<string, int> loops,
+        IReadOnlyList<KernelLedgerItem> pending,
+        KernelRollbackIdentity rollback,
+        DateTimeOffset now,
+        IReadOnlyList<WorkflowKernel.KernelSideRecord>? marks = null,
+        int nextAttempt = 1,
+        TimeSpan? retryDelay = null)
+    {
+        var marked = new List<WorkflowKernel.KernelSideRecord>(marks ?? []);
+        foreach (var entry in pending)
+        {
+            var compContext = new CompensationContext(
+                entry.InvocationId.ToString("N"), entry.EffectId, rollback.RollbackId, entry.StepOrd, entry.NodeKey);
+            var compDef = execution.Table.FindCompensation(entry.NodeKey, compContext)
+                ?? throw new InvalidOperationException($"Node '{entry.NodeKey}' no longer declares its recorded compensation.");
+            if (compDef.Dispatch is not null)
+            {
+                Guid cursorId = Guid.CreateVersion7();
+                DateTimeOffset deadline = now.AddHours(1);
+                var compIntent = execution.Planner.PrepareCompensation(runIdentity, entry.NodeKey, cursorId, state, compContext, deadline, nextAttempt);
+                string compPool = routes?.Find(runIdentity.GraphDigest, compIntent.Job)?.Pool ?? defaultPool;
+                TimeSpan? delay = retryDelay is { Ticks: > 0 } positive ? positive : null;
+                string compStagedJson = JsonSerializer.Serialize(
+                    new EmbeddedKernelStagedDispatch(
+                        cursorId,
+                        compIntent.InvocationId,
+                        EmbeddedKernelStagedDispatch.CompactKey(compIntent.InvocationId, compIntent.OperationKey),
+                        deadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                        WakeAtUtc: delay is { } d ? (now + d).UtcDateTime.ToString("O", CultureInfo.InvariantCulture) : null,
+                        RollbackId: rollback.RollbackId,
+                        CompensationStepOrd: entry.StepOrd,
+                        CompensationEntryRunId: entry.EntryRun,
+                        CompensationOriginalInvocationId: entry.InvocationId,
+                        CompensationEffectId: entry.EffectId,
+                        CompensationKey: compDef.Compensation,
+                        CompensationAttempt: nextAttempt,
+                        RollbackFinalOutcome: rollback.FinalOutcome,
+                        RollbackActor: rollback.Actor,
+                        RollbackReason: rollback.Reason,
+                        RollbackCompleted: false),
+                    DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
+                var dispatch = new DurableCoordinator.EmbeddedKernelTransition(
+                    expectedRevision,
+                    runIdentity,
+                    execution.Inputs,
+                    execution.IngressActor,
+                    execution.WorkClass,
+                    "Running",
+                    state,
+                    loops,
+                    cursorId,
+                    compIntent,
+                    deterministicRunId: null,
+                    originJson: null,
+                    targetPool: compPool,
+                    customStagedJson: compStagedJson);
+                return new KernelRollbackStep(
+                    dispatch,
+                    marked,
+                    new WorkflowKernel.RollbackRecord(
+                        rollback.RollbackId, rollback.Actor, rollback.Reason, rollback.FinalOutcome, entry.StepOrd,
+                        WorkflowKernel.InvocationId.From(compIntent.InvocationId), nextAttempt, Completed: false),
+                    delay);
+            }
+
+            var syncFn = compDef.Function
+                ?? throw new InvalidOperationException($"Node '{entry.NodeKey}' declares neither a synchronous nor an asynchronous compensation.");
+            var ctxElem = JsonSerializer.SerializeToElement(compContext, DurableWebJsonContext.Default.CompensationContext);
+            JsonElement reduced = execution.Bindings.Invoke(syncFn, [state, ctxElem]).Clone();
+            if (reduced.ValueKind == JsonValueKind.Undefined)
+            {
+                throw new InvalidOperationException("The compensation binding did not return a valid workflow state.");
+            }
+
+            state = reduced;
+            marked.Add(WorkflowKernel.KernelSideRecord.LedgerRolledBack(entry.StepOrd, entry.EntryRun));
+            nextAttempt = 1;
+            retryDelay = null;
+        }
+
+        string settledJson = JsonSerializer.Serialize(
+            new EmbeddedKernelStagedDispatch(
+                Guid.Empty,
+                RollbackId: rollback.RollbackId,
+                RollbackFinalOutcome: rollback.FinalOutcome,
+                RollbackActor: rollback.Actor,
+                RollbackReason: rollback.Reason,
+                RollbackCompleted: true),
+            DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
+        var end = new DurableCoordinator.EmbeddedKernelTransition(
+            expectedRevision,
+            runIdentity,
+            execution.Inputs,
+            execution.IngressActor,
+            execution.WorkClass,
+            rollback.FinalOutcome,
+            state,
+            loops,
+            nextCursorId: null,
+            nextIntent: null,
+            deterministicRunId: null,
+            originJson: null,
+            customStagedJson: settledJson);
+        return new KernelRollbackStep(
+            end,
+            marked,
+            new WorkflowKernel.RollbackRecord(rollback.RollbackId, rollback.Actor, rollback.Reason, rollback.FinalOutcome, null, null, 0, Completed: true),
+            null);
+    }
+
+    /// <summary>
+    /// Begins the rollback of a run whose step failed with no handler while the run has ledger entries that are not
+    /// rolled back. The step lease of the failed step is the claim: the first rollback step commits under it, as one call
+    /// of <c>commit_transition_v1</c> with the marks of its synchronous compensations.
+    /// </summary>
+    /// <returns>True when the rollback began. False when the run has no pending entry or the claim did not hold.</returns>
     internal static async Task<bool> TryStartUnhandledKernelFailureRollbackAsync(
         EmbeddedWorkflowKernelService kernelService,
+        WorkflowKernel kernel,
         NpgsqlDataSource dataSource,
-        string serviceSchema,
         string defaultPool,
         string tenant,
         WorkflowKernel.Run kernelRun,
@@ -2576,61 +924,48 @@ internal static partial class EmbeddedWorkflowKernelStore
             return false;
         }
 
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-
-        Guid? lockedId = await ReadAndLockParentRunIdInTxAsync(conn, tx, tenant, kernelRun, expectedRevision, cancellationToken);
-        if (lockedId is not { } runId ||
-            !await HasUncompensatedKernelLedgerEntriesInTxAsync(conn, tx, runId, cancellationToken))
+        var pending = await ReadPendingKernelLedgerAsync(
+            dataSource, tenant, kernelRun.WorkflowName, kernelRun.WorkflowVersion, kernelRun.Scope, cancellationToken);
+        var execution = pending.Count == 0 ? null : DurableCoordinator.CreateKernelExecutionStatic(activations, runIdentity, runOriginJson, nowUtc);
+        if (execution is null)
         {
-            await tx.RollbackAsync(cancellationToken);
             return false;
         }
 
-        int released = await ReleaseKernelSlotInTxAsync(conn, tx, tenant, sourceWorkId, sourceLeaseId, cancellationToken);
-        if (released <= 0)
-        {
-            await tx.RollbackAsync(cancellationToken);
-            return false;
-        }
-
-        var unwound = await BeginAndAdvanceKernelRollbackInTxAsync(
-            conn,
-            tx,
-            serviceSchema,
+        var step = PlanKernelRollbackStep(
+            execution, routes, defaultPool, runIdentity, expectedRevision, currentState, currentLoops, pending,
+            new KernelRollbackIdentity(Guid.CreateVersion7(), null, failureReason ?? "unhandled-step-failure", "Failed"), nowUtc);
+        var unwound = await CommitKernelTransitionAsync(
+            kernel,
             defaultPool,
             tenant,
-            runId,
             kernelRun,
-            runIdentity,
             expectedRevision,
-            currentState,
-            currentLoops,
-            runOriginJson,
-            Guid.CreateVersion7(),
-            actor: null,
-            reason: failureReason ?? "unhandled-step-failure",
-            finalOutcome: "Failed",
-            quiescingForkId: null,
-            activations,
-            routes,
-            nowUtc,
-            cancellationToken);
+            new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(sourceWorkId), WorkflowKernel.LeaseId.From(sourceLeaseId)),
+            step.Transition,
+            step.Marks,
+            callerTransaction: null,
+            cancellationToken,
+            rollback: step.Row,
+            retryDelay: step.RetryDelay);
         if (!unwound.Applied)
         {
-            await tx.RollbackAsync(cancellationToken);
             return false;
         }
 
-        await tx.CommitAsync(cancellationToken);
         NotifyKernelAfterTransitionCommit(kernelService, unwound);
         return true;
     }
 
+    /// <summary>
+    /// Commits the outcome of a compensation step under its step lease. A success runs the reducer of the compensation
+    /// before the call, marks its entry and plans the next rollback step. A failure with attempts left dispatches the same
+    /// compensation again after its delay. Any other failure ends the run, and the rollback stays open.
+    /// </summary>
     internal static async Task<bool> CompleteKernelCompensationStepAsync(
         EmbeddedWorkflowKernelService kernelService,
+        WorkflowKernel kernel,
         NpgsqlDataSource dataSource,
-        string serviceSchema,
         string defaultPool,
         string tenant,
         WorkflowKernel.Run kernelRun,
@@ -2646,23 +981,6 @@ internal static partial class EmbeddedWorkflowKernelStore
         DateTimeOffset nowUtc,
         CancellationToken cancellationToken)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-
-        Guid? lockedId = await ReadAndLockParentRunIdInTxAsync(conn, tx, tenant, kernelRun, expectedRevision, cancellationToken);
-        if (lockedId is not { } runId)
-        {
-            await tx.RollbackAsync(cancellationToken);
-            return false;
-        }
-
-        int released = await ReleaseKernelSlotInTxAsync(conn, tx, tenant, sourceWorkId, sourceLeaseId, cancellationToken);
-        if (released <= 0)
-        {
-            await tx.RollbackAsync(cancellationToken);
-            return false;
-        }
-
         string originJson = JsonSerializer.Serialize(
             new EmbeddedKernelRunOrigin(
                 payload.Inputs.CapturedAt,
@@ -2670,149 +988,86 @@ internal static partial class EmbeddedWorkflowKernelStore
                 payload.IngressActor,
                 payload.WorkClass is { } wc ? (int)wc : null),
             DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
-        var execution = DurableCoordinator.CreateKernelExecutionStatic(
-            activations,
-            payload.RunIdentity,
-            originJson,
-            nowUtc);
+        var execution = DurableCoordinator.CreateKernelExecutionStatic(activations, payload.RunIdentity, originJson, nowUtc);
         if (execution is null ||
             !execution.Table.Nodes.TryGetValue(payload.Intent.Node, out var nodeDef) ||
-            nodeDef.Compensation?.Dispatch is not { } compDispatch)
+            nodeDef.Compensation?.Dispatch is not { } compDispatch ||
+            compStaged.RollbackId is not { } rollbackId)
         {
-            await tx.RollbackAsync(cancellationToken);
             return false;
         }
 
+        var rollback = new KernelRollbackIdentity(
+            rollbackId, compStaged.RollbackActor, compStaged.RollbackReason ?? string.Empty, compStaged.RollbackFinalOutcome ?? "Failed");
+        var claim = new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(sourceWorkId), WorkflowKernel.LeaseId.From(sourceLeaseId));
+        KernelRollbackStep step;
+        int currentAttempt = compStaged.CompensationAttempt ?? 1;
         if (outcome.Kind == AllocationOutcomeKind.Succeeded)
         {
             JsonElement nextState = compDispatch.OnSuccess is { } reducer && typedResult is not null
                 ? execution.Bindings.Invoke(reducer, [payload.State, typedResult.Value]).Clone()
                 : payload.State.Clone();
-
-            await using (var markCmd = new NpgsqlCommand(
-                """
-                UPDATE bifrost_server.workflow_compensation_ledger
-                SET rolled_back = true,
-                    rolled_back_at = clock_timestamp()
-                WHERE run_id = $1 AND step_ord = $2
-                """,
-                conn,
-                tx))
-            {
-                markCmd.Parameters.AddWithValue(runId);
-                markCmd.Parameters.AddWithValue(compStaged.CompensationStepOrd!.Value);
-                await markCmd.ExecuteNonQueryAsync(cancellationToken);
-            }
-
-            var unwound = await AdvanceKernelRollbackInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                defaultPool,
-                tenant,
-                runId,
-                kernelRun,
-                payload.RunIdentity,
-                expectedRevision,
-                nextState,
-                payload.LoopIterations,
-                originJson,
-                activations,
-                routes,
-                nowUtc,
-                cancellationToken);
-            if (!unwound.Applied)
-            {
-                await tx.RollbackAsync(cancellationToken);
-                return false;
-            }
-
-            await tx.CommitAsync(cancellationToken);
-            NotifyKernelAfterTransitionCommit(kernelService, unwound);
-            return true;
+            var pending = await ReadPendingKernelLedgerAsync(
+                dataSource, tenant, kernelRun.WorkflowName, kernelRun.WorkflowVersion, kernelRun.Scope, cancellationToken);
+            Guid? entryRun = compStaged.CompensationEntryRunId;
+            long? entryStep = compStaged.CompensationStepOrd;
+            var rest = pending.Where(item => !(item.StepOrd == entryStep && (entryRun is null || item.EntryRun == entryRun))).ToArray();
+            step = PlanKernelRollbackStep(
+                execution, routes, defaultPool, payload.RunIdentity, expectedRevision, nextState, payload.LoopIterations, rest, rollback, nowUtc,
+                marks: entryStep is { } done ? [WorkflowKernel.KernelSideRecord.LedgerRolledBack(done, entryRun)] : null);
         }
-
-        int currentAttempt = compStaged.CompensationAttempt ?? 1;
-        int maxCompAttempts = compDispatch.Retry?.MaxAttempts ?? 1;
-        if (outcome.Kind == AllocationOutcomeKind.Failed && currentAttempt < maxCompAttempts)
+        else if (outcome.Kind == AllocationOutcomeKind.Failed && currentAttempt < (compDispatch.Retry?.MaxAttempts ?? 1))
         {
-            var retried = await AdvanceKernelRollbackInTxAsync(
-                conn,
-                tx,
-                serviceSchema,
-                defaultPool,
-                tenant,
-                runId,
-                kernelRun,
-                payload.RunIdentity,
+            var pending = await ReadPendingKernelLedgerAsync(
+                dataSource, tenant, kernelRun.WorkflowName, kernelRun.WorkflowVersion, kernelRun.Scope, cancellationToken);
+            step = PlanKernelRollbackStep(
+                execution, routes, defaultPool, payload.RunIdentity, expectedRevision, payload.State, payload.LoopIterations, pending, rollback, nowUtc,
+                nextAttempt: currentAttempt + 1, retryDelay: compDispatch.Retry?.Delay);
+        }
+        else
+        {
+            string failedStatus = outcome.Kind == AllocationOutcomeKind.ReviewRequired ? "ReviewRequired" : "Failed";
+            string failedStagedJson = JsonSerializer.Serialize(
+                compStaged with
+                {
+                    CompensationStepOrd = outcome.Kind == AllocationOutcomeKind.ReviewRequired ? compStaged.CompensationStepOrd : null,
+                    RollbackCompleted = false,
+                },
+                DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
+            var failTransition = new DurableCoordinator.EmbeddedKernelTransition(
                 expectedRevision,
+                payload.RunIdentity,
+                payload.Inputs,
+                payload.IngressActor,
+                payload.WorkClass,
+                failedStatus,
                 payload.State,
                 payload.LoopIterations,
-                originJson,
-                activations,
-                routes,
-                nowUtc,
-                cancellationToken,
-                nextAttemptOverride: currentAttempt + 1,
-                retryDelayOverride: compDispatch.Retry?.Delay);
-            if (!retried.Applied)
+                nextCursorId: null,
+                nextIntent: null,
+                deterministicRunId: null,
+                originJson: null,
+                customStagedJson: failedStagedJson);
+            var failed = await CommitKernelTransitionAsync(
+                kernel, defaultPool, tenant, kernelRun, expectedRevision, claim, failTransition, [], callerTransaction: null, cancellationToken);
+            if (!failed.Applied)
             {
-                await tx.RollbackAsync(cancellationToken);
                 return false;
             }
 
-            await tx.CommitAsync(cancellationToken);
-            NotifyKernelAfterTransitionCommit(kernelService, retried);
+            NotifyKernelAfterTransitionCommit(kernelService, failed);
             return true;
         }
 
-        string failedStatus = outcome.Kind == AllocationOutcomeKind.ReviewRequired ? "ReviewRequired" : "Failed";
-        string failedStagedJson = JsonSerializer.Serialize(
-            compStaged with
-            {
-                CompensationStepOrd = outcome.Kind == AllocationOutcomeKind.ReviewRequired ? compStaged.CompensationStepOrd : null,
-                RollbackCompleted = false,
-            },
-            DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
-        var failTransition = new DurableCoordinator.EmbeddedKernelTransition(
-            expectedRevision,
-            payload.RunIdentity,
-            payload.Inputs,
-            payload.IngressActor,
-            payload.WorkClass,
-            failedStatus,
-            payload.State,
-            payload.LoopIterations,
-            nextCursorId: null,
-            nextIntent: null,
-            deterministicRunId: null,
-            originJson: null,
-            customStagedJson: failedStagedJson);
-
-        var appliedFail = await ApplyResolvedKernelTransitionInTxAsync(
-            conn,
-            tx,
-            serviceSchema,
-            defaultPool,
-            tenant,
-            kernelRun,
-            expectedRevision,
-            Guid.Empty,
-            Guid.Empty,
-            originJson,
-            failTransition,
-            activations,
-            routes,
-            nowUtc,
-            cancellationToken);
-        if (!appliedFail.Applied)
+        var unwound = await CommitKernelTransitionAsync(
+            kernel, defaultPool, tenant, kernelRun, expectedRevision, claim, step.Transition, step.Marks, callerTransaction: null, cancellationToken,
+            rollback: step.Row, retryDelay: step.RetryDelay);
+        if (!unwound.Applied)
         {
-            await tx.RollbackAsync(cancellationToken);
             return false;
         }
 
-        await tx.CommitAsync(cancellationToken);
-        NotifyKernelAfterTransitionCommit(kernelService, appliedFail);
+        NotifyKernelAfterTransitionCommit(kernelService, unwound);
         return true;
     }
 
@@ -2935,7 +1190,6 @@ internal static partial class EmbeddedWorkflowKernelStore
               AND wr.workflow_version = $4
               AND wr.scope = $5
               AND wr.generation = $6
-            FOR UPDATE OF wr
             """,
             conn,
             tx))
@@ -2991,6 +1245,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         string? verifiedEffect = await compensationEvidence.FindAppliedEffectAsync(tx, notice, cancellationToken);
+        await tx.RollbackAsync(cancellationToken);
         var pinnedRun = run with { ActivationId = depId };
         var execution = DurableCoordinator.CreateKernelExecutionStatic(activations, pinnedRun, originJson, transactions.Clock.GetUtcNow());
         if (ledgerNode is null ||
@@ -2999,7 +1254,6 @@ internal static partial class EmbeddedWorkflowKernelStore
             execution.Table.FindCompensation(ledgerNode, new CompensationContext(address.InvocationId.ToString("N"), verifiedEffect))
                 is not { Function: { } compFn } compensation)
         {
-            await tx.RollbackAsync(cancellationToken);
             return new DurableCompensationResult(false, Reason: "No authored compensation has verified applied effect evidence.");
         }
 
@@ -3014,6 +1268,21 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         DateTimeOffset recordedAt = transactions.Clock.GetUtcNow();
+        await using var writeTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await using (var lockRun = new NpgsqlCommand(
+            "SELECT 1 FROM bifrost_server.workflow_run WHERE run_id = $1 AND revision = $2 AND status = 'Succeeded' FOR UPDATE",
+            conn,
+            writeTx))
+        {
+            lockRun.Parameters.AddWithValue(runId);
+            lockRun.Parameters.AddWithValue(currentRev);
+            if (await lockRun.ExecuteScalarAsync(cancellationToken) is null)
+            {
+                await writeTx.RollbackAsync(cancellationToken);
+                return new DurableCompensationResult(false, Reason: "The workflow moved while its compensation was planned.");
+            }
+        }
+
         await using (var insRec = new NpgsqlCommand(
             """
             INSERT INTO bifrost_server.workflow_compensation_receipt
@@ -3022,7 +1291,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17)
             """,
             conn,
-            tx))
+            writeTx))
         {
             insRec.Parameters.AddWithValue(compId);
             insRec.Parameters.AddWithValue(decDocId);
@@ -3062,7 +1331,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             FROM upd
             """,
             conn,
-            tx))
+            writeTx))
         {
             updRun.Parameters.AddWithValue(runId);
             updRun.Parameters.AddWithValue(currentRev);
@@ -3073,7 +1342,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             await updRun.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await tx.CommitAsync(cancellationToken);
+        await writeTx.CommitAsync(cancellationToken);
         var savedReceipt = new WorkflowCompensationDocument(
             compId,
             request.DecisionId,
@@ -3087,6 +1356,12 @@ internal static partial class EmbeddedWorkflowKernelStore
         return new DurableCompensationResult(true, savedReceipt);
     }
 
+    /// <summary>
+    /// Rolls back a kernel run for an operator. The host reads the run and its pending ledger entries with no lock,
+    /// plans the first rollback step with no transaction open, and commits it as one call of
+    /// <c>commit_transition_v1</c>. A run that waits at a fork whose arms still run is marked for quiescing instead; its
+    /// join wake begins the rollback.
+    /// </summary>
     internal static async Task<DurableRollbackResult?> TryRollbackKernelWorkflowAsync(
         WorkflowTransactions transactions,
         WorkflowActivationCatalog activations,
@@ -3103,24 +1378,21 @@ internal static partial class EmbeddedWorkflowKernelStore
             return null;
         }
 
-        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         Guid runId;
         int currentRev;
         string status;
         string? currentNode;
-        Guid? activeWorkId;
-        Guid? activeLeaseId;
-        DateTimeOffset? leaseExpiresAt;
+        bool leaseLive;
         string depId;
         string graphDigest;
         string? originJson;
         string? stagedJson;
         string stateJson;
         string loopsJson;
-
         await using (var rCmd = new NpgsqlCommand(
             """
-            SELECT wr.run_id, wr.revision, wr.status, wr.current_node, wr.active_work_id, wr.lease_id, wr.lease_expires_at,
+            SELECT wr.run_id, wr.revision, wr.status, wr.current_node,
+                   (wr.active_work_id IS NOT NULL AND wr.lease_id IS NOT NULL AND wr.lease_expires_at > clock_timestamp()),
                    wr.deployment_id, wr.graph_digest, wr.run_origin::text, wr.staged_dispatch::text,
                    COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}')
             FROM bifrost_server.workflow_run AS wr
@@ -3137,10 +1409,8 @@ internal static partial class EmbeddedWorkflowKernelStore
               AND wr.workflow_version = $4
               AND wr.scope = $5
               AND wr.generation = $6
-            FOR UPDATE OF wr
             """,
-            conn,
-            tx))
+            conn))
         {
             rCmd.Parameters.AddWithValue(serviceSchema);
             rCmd.Parameters.AddWithValue(run.Tenant);
@@ -3151,8 +1421,6 @@ internal static partial class EmbeddedWorkflowKernelStore
             await using var reader = await rCmd.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
             {
-                await reader.CloseAsync();
-                await tx.RollbackAsync(cancellationToken);
                 return null;
             }
 
@@ -3160,28 +1428,23 @@ internal static partial class EmbeddedWorkflowKernelStore
             currentRev = reader.GetInt32(1);
             status = reader.GetString(2);
             currentNode = await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3);
-            activeWorkId = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetGuid(4);
-            activeLeaseId = await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetGuid(5);
-            leaseExpiresAt = await reader.IsDBNullAsync(6, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken);
-            depId = reader.GetString(7);
-            graphDigest = reader.GetString(8);
-            originJson = await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9);
-            stagedJson = await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10);
-            stateJson = reader.GetString(11);
-            loopsJson = reader.GetString(12);
+            leaseLive = reader.GetBoolean(4);
+            depId = reader.GetString(5);
+            graphDigest = reader.GetString(6);
+            originJson = await reader.IsDBNullAsync(7, cancellationToken) ? null : reader.GetString(7);
+            stagedJson = await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8);
+            stateJson = reader.GetString(9);
+            loopsJson = reader.GetString(10);
         }
 
         if (run.Scope.StartsWith(DurableCoordinator.ChildScopePrefix, StringComparison.Ordinal) &&
             !run.Scope.StartsWith(RerunChildScopePrefix, StringComparison.Ordinal))
         {
-            await tx.RollbackAsync(cancellationToken);
             return new DurableRollbackResult(false, Reason: "Child workflow generations are owned by their parent run.");
         }
 
-        var existingRb = await TryReadKernelRollbackStateInTxAsync(conn, tx, runId, cancellationToken);
-        if (existingRb is not null)
+        if (await TryReadKernelRollbackStateInTxAsync(conn, null, runId, cancellationToken) is { } existingRb)
         {
-            await tx.RollbackAsync(cancellationToken);
             return existingRb.RollbackId == request.DecisionId &&
                 existingRb.Actor == request.Actor &&
                 existingRb.Reason == request.Reason
@@ -3189,482 +1452,130 @@ internal static partial class EmbeddedWorkflowKernelStore
                     : new DurableRollbackResult(false, existingRb, Reason: "A rollback is already recorded for this workflow generation.");
         }
 
-        if (!await HasUncompensatedKernelLedgerEntriesInTxAsync(conn, tx, runId, cancellationToken))
+        var pending = await ReadPendingKernelLedgerAsync(dataSource, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken);
+        if (pending.Count == 0)
         {
-            await tx.RollbackAsync(cancellationToken);
             return new DurableRollbackResult(false, Reason: "The workflow has no completed compensable visits to roll back.");
         }
 
         if (status == "ReviewRequired")
         {
-            await tx.RollbackAsync(cancellationToken);
             return new DurableRollbackResult(false, Reason: "The active forward visit cannot be rolled back while awaiting operator review.");
+        }
+
+        if (status == "Running" && leaseLive)
+        {
+            return new DurableRollbackResult(false, Reason: "The active forward visit is claimed and has not yet reached a terminal boundary.");
         }
 
         DateTimeOffset rawNow = transactions.Clock.GetUtcNow();
         DateTimeOffset nowUtc = new(rawNow.UtcTicks - (rawNow.UtcTicks % TimeSpan.TicksPerMicrosecond), TimeSpan.Zero);
-        if (status == "Running" && activeWorkId is not null && activeLeaseId is not null && leaseExpiresAt is { } exp && exp > nowUtc)
-        {
-            await tx.RollbackAsync(cancellationToken);
-            return new DurableRollbackResult(false, Reason: "The active forward visit is claimed and has not yet reached a terminal boundary.");
-        }
-
-        if (status == "Running")
-        {
-            if (activeWorkId is { } wId && activeLeaseId is { } lId)
-            {
-                _ = await ReleaseKernelSlotInTxAsync(conn, tx, run.Tenant, wId, lId, cancellationToken);
-            }
-
-            await using var delQ = new NpgsqlCommand(
-                "DELETE FROM bifrost_server.workflow_queue WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4",
-                conn,
-                tx);
-            delQ.Parameters.AddWithValue(run.Tenant);
-            delQ.Parameters.AddWithValue(run.Workflow.Name);
-            delQ.Parameters.AddWithValue(run.Workflow.Version);
-            delQ.Parameters.AddWithValue(run.Scope);
-            await delQ.ExecuteNonQueryAsync(cancellationToken);
-        }
-
         var pinnedRun = run with { ActivationId = depId };
         var execution = DurableCoordinator.CreateKernelExecutionStatic(activations, pinnedRun, originJson, nowUtc);
         if (execution is null)
         {
-            await tx.RollbackAsync(cancellationToken);
             return new DurableRollbackResult(false, Reason: "The workflow activation is unavailable.");
+        }
+
+        if (status == "Waiting" && currentNode is not null && execution.Table.Nodes.TryGetValue(currentNode, out var curDef)
+            && curDef.Kind == NodeKind.Fork
+            && (string.IsNullOrWhiteSpace(stagedJson) ? null : JsonSerializer.Deserialize(stagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch))
+                is { CursorId: var forkId }
+            && await TryQuiesceKernelForkAsync(conn, serviceSchema, runId, pinnedRun, currentRev, forkId, request, cancellationToken) is { } quiesced)
+        {
+            return quiesced;
         }
 
         string defaultPool = ResolveDefaultKernelPool(transactions, activations, pinnedRun);
         var kernelRun = new WorkflowKernel.Run(run.Workflow.Name, run.Workflow.Version, run.Scope, depId, graphDigest, run.Generation);
-        using var stDoc = JsonDocument.Parse(stateJson);
-        var pLoops = ParseLoopsJson(loopsJson);
-
-        if (status == "Waiting" && currentNode is not null && execution.Table.Nodes.TryGetValue(currentNode, out var curDef))
-        {
-            var staged = string.IsNullOrWhiteSpace(stagedJson)
-                ? null
-                : JsonSerializer.Deserialize(stagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
-            if (curDef.Kind == NodeKind.Fork && staged?.CursorId is { } forkId)
-            {
-                await using var qForkCmd = new NpgsqlCommand(
-                    "UPDATE bifrost_server.workflow_join_barrier SET quiescing = true WHERE barrier_id = $1 AND NOT joined RETURNING remaining_arms",
-                    conn,
-                    tx);
-                qForkCmd.Parameters.AddWithValue(forkId);
-                if (await qForkCmd.ExecuteScalarAsync(cancellationToken) is int rem && rem > 0)
-                {
-                    await UpsertKernelRollbackRowInTxAsync(
-                        conn,
-                        tx,
-                        serviceSchema,
-                        runId,
-                        pinnedRun,
-                        request.DecisionId,
-                        request.Actor,
-                        request.Reason,
-                        "Cancelled",
-                        quiescingForkId: forkId,
-                        activeStepOrd: null,
-                        activeCompInv: null,
-                        activeAttempt: 0,
-                        completed: false,
-                        cancellationToken);
-                    var rbQuiesce = new WorkflowRollbackState(request.DecisionId, request.Reason, request.Actor, EdgeKind.Cancelled, forkId);
-                    await tx.CommitAsync(cancellationToken);
-                    return new DurableRollbackResult(true, rbQuiesce);
-                }
-            }
-        }
-
-        var unwound = await BeginAndAdvanceKernelRollbackInTxAsync(
-            conn,
-            tx,
-            serviceSchema,
+        var step = PlanKernelRollbackStep(
+            execution, routes, defaultPool, pinnedRun, currentRev, ParseState(stateJson), ParseLoopsJson(loopsJson), pending,
+            new KernelRollbackIdentity(request.DecisionId, request.Actor, request.Reason, "Cancelled"), nowUtc);
+        var unwound = await CommitKernelTransitionAsync(
+            ControlKernelFor(dataSource, serviceSchema, defaultPool),
             defaultPool,
             run.Tenant,
-            runId,
             kernelRun,
-            pinnedRun,
             currentRev,
-            stDoc.RootElement.Clone(),
-            pLoops,
-            originJson,
-            request.DecisionId,
-            request.Actor,
-            request.Reason,
-            "Cancelled",
-            quiescingForkId: null,
-            activations,
-            routes,
-            nowUtc,
-            cancellationToken);
+            claim: null,
+            step.Transition,
+            step.Marks,
+            callerTransaction: null,
+            cancellationToken,
+            rollback: step.Row,
+            retryDelay: step.RetryDelay,
+            fromSucceeded: true);
         if (!unwound.Applied)
         {
-            await tx.RollbackAsync(cancellationToken);
             return new DurableRollbackResult(false, Reason: "Unable to advance workflow rollback.");
         }
 
-        var finalRb = await TryReadKernelRollbackStateInTxAsync(conn, tx, runId, cancellationToken);
-        await tx.CommitAsync(cancellationToken);
+        var finalRb = await TryReadKernelRollbackStateInTxAsync(conn, null, runId, cancellationToken);
         NotifyKernelAfterTransitionCommit(transactions, unwound);
         return new DurableRollbackResult(true, finalRb, unwound.FirstIntent);
     }
 
-    private static async Task<KernelAppliedTransitionOutcome> BeginAndAdvanceKernelRollbackInTxAsync(
+    /// <summary>
+    /// Marks the open fork of a waiting run for quiescing and records the rollback, when arms of the fork still run. The
+    /// run does not move: the join wake of the fork begins the rollback when the last arm settles. No binding runs here.
+    /// </summary>
+    /// <returns>The accepted result, or null when the fork has no running arm and the rollback can begin now.</returns>
+    private static async Task<DurableRollbackResult?> TryQuiesceKernelForkAsync(
         NpgsqlConnection conn,
-        NpgsqlTransaction tx,
         string serviceSchema,
-        string defaultPool,
-        string tenant,
         Guid runId,
-        WorkflowKernel.Run kernelRun,
-        WorkflowRunIdentity runIdentity,
+        WorkflowRunIdentity pinnedRun,
         int expectedRevision,
-        JsonElement currentState,
-        ImmutableDictionary<string, int> currentLoops,
-        string? originJson,
-        Guid rollbackId,
-        string? actor,
-        string reason,
-        string finalOutcome,
-        Guid? quiescingForkId,
-        WorkflowActivationCatalog activations,
-        DurableDispatchRoutes? routes,
-        DateTimeOffset nowUtc,
+        Guid forkId,
+        DurableRollbackRequest request,
         CancellationToken cancellationToken)
     {
+        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await using (var lockRun = new NpgsqlCommand(
+            "SELECT 1 FROM bifrost_server.workflow_run WHERE run_id = $1 AND revision = $2 AND status = 'Waiting' FOR NO KEY UPDATE",
+            conn,
+            tx))
+        {
+            lockRun.Parameters.AddWithValue(runId);
+            lockRun.Parameters.AddWithValue(expectedRevision);
+            if (await lockRun.ExecuteScalarAsync(cancellationToken) is null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return new DurableRollbackResult(false, Reason: "Unable to advance workflow rollback.");
+            }
+        }
+
+        await using (var quiesce = new NpgsqlCommand(
+            "UPDATE bifrost_server.workflow_join_barrier SET quiescing = true WHERE barrier_id = $1 AND NOT joined AND remaining_arms > 0 RETURNING remaining_arms",
+            conn,
+            tx))
+        {
+            quiesce.Parameters.AddWithValue(forkId);
+            if (await quiesce.ExecuteScalarAsync(cancellationToken) is not int)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return null;
+            }
+        }
+
         await UpsertKernelRollbackRowInTxAsync(
             conn,
             tx,
             serviceSchema,
             runId,
-            runIdentity,
-            rollbackId,
-            actor,
-            reason,
-            finalOutcome,
-            quiescingForkId,
+            pinnedRun,
+            request.DecisionId,
+            request.Actor,
+            request.Reason,
+            "Cancelled",
+            quiescingForkId: forkId,
             activeStepOrd: null,
             activeCompInv: null,
             activeAttempt: 0,
             completed: false,
             cancellationToken);
-
-        return await AdvanceKernelRollbackInTxAsync(
-            conn,
-            tx,
-            serviceSchema,
-            defaultPool,
-            tenant,
-            runId,
-            kernelRun,
-            runIdentity,
-            expectedRevision,
-            currentState,
-            currentLoops,
-            originJson,
-            activations,
-            routes,
-            nowUtc,
-            cancellationToken);
-    }
-
-    private static async Task<KernelAppliedTransitionOutcome> AdvanceKernelRollbackInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string serviceSchema,
-        string defaultPool,
-        string tenant,
-        Guid runId,
-        WorkflowKernel.Run kernelRun,
-        WorkflowRunIdentity runIdentity,
-        int expectedRevision,
-        JsonElement currentState,
-        ImmutableDictionary<string, int> currentLoops,
-        string? originJson,
-        WorkflowActivationCatalog activations,
-        DurableDispatchRoutes? routes,
-        DateTimeOffset nowUtc,
-        CancellationToken cancellationToken,
-        int nextAttemptOverride = 1,
-        TimeSpan? retryDelayOverride = null)
-    {
-        var rbRow = await ReadKernelRollbackRowInTxAsync(conn, tx, runId, cancellationToken);
-        if (rbRow is null)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        var execution = DurableCoordinator.CreateKernelExecutionStatic(activations, runIdentity, originJson, nowUtc);
-        if (execution is null)
-        {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, false);
-        }
-
-        JsonElement state = currentState;
-        var pendingEntries = new List<(long StepOrd, string NodeKey, Guid InvocationId, string EffectId)>(64);
-        while (true)
-        {
-            pendingEntries.Clear();
-            await using (var listCmd = new NpgsqlCommand(
-                """
-                SELECT step_ord, node_key, invocation_id, effect_id
-                FROM bifrost_server.workflow_compensation_ledger
-                WHERE run_id = $1 AND NOT rolled_back
-                ORDER BY step_ord DESC
-                LIMIT 64
-                FOR UPDATE
-                """,
-                conn,
-                tx))
-            {
-                listCmd.Parameters.AddWithValue(runId);
-                await using var reader = await listCmd.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    pendingEntries.Add((
-                        reader.GetInt64(0),
-                        reader.GetString(1),
-                        reader.GetGuid(2),
-                        reader.GetString(3)));
-                }
-            }
-
-            if (pendingEntries.Count == 0)
-            {
-                break;
-            }
-
-            foreach (var entry in pendingEntries)
-            {
-                var compContext = new CompensationContext(
-                    entry.InvocationId.ToString("N"),
-                    entry.EffectId,
-                    rbRow.Value.RollbackId,
-                    entry.StepOrd,
-                    entry.NodeKey);
-                var compDef = execution.Table.FindCompensation(entry.NodeKey, compContext)
-                    ?? throw new InvalidOperationException($"Node '{entry.NodeKey}' no longer declares its recorded compensation.");
-
-                if (compDef.Dispatch is not null)
-                {
-                    int attempt = nextAttemptOverride;
-                    Guid cursorId = Guid.CreateVersion7();
-                    DateTimeOffset deadline = nowUtc.AddHours(1);
-                    var compIntent = execution.Planner.PrepareCompensation(
-                        runIdentity,
-                        entry.NodeKey,
-                        cursorId,
-                        state,
-                        compContext,
-                        deadline,
-                        attempt);
-                    string compPool = routes?.Find(runIdentity.GraphDigest, compIntent.Job)?.Pool ?? defaultPool;
-                    DateTimeOffset? retryWakeAt = retryDelayOverride is { Ticks: > 0 } delay
-                        ? nowUtc + delay
-                        : null;
-
-                    string compStagedJson = JsonSerializer.Serialize(
-                        new EmbeddedKernelStagedDispatch(
-                            cursorId,
-                            compIntent.InvocationId,
-                            compIntent.OperationKey,
-                            deadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
-                            WakeAtUtc: retryWakeAt?.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
-                            RollbackId: rbRow.Value.RollbackId,
-                            CompensationStepOrd: entry.StepOrd,
-                            CompensationOriginalInvocationId: entry.InvocationId,
-                            CompensationEffectId: entry.EffectId,
-                            CompensationKey: compDef.Compensation,
-                            CompensationAttempt: attempt,
-                            RollbackFinalOutcome: rbRow.Value.FinalOutcome,
-                            RollbackActor: rbRow.Value.Actor,
-                            RollbackReason: rbRow.Value.Reason,
-                            RollbackCompleted: false),
-                        DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
-
-                    await UpdateKernelRollbackActiveStepInTxAsync(
-                        conn,
-                        tx,
-                        runId,
-                        entry.StepOrd,
-                        compIntent.InvocationId,
-                        attempt,
-                        completed: false,
-                        cancellationToken);
-
-                    if (retryWakeAt is { } dueRetry)
-                    {
-                        var backoffTransition = new DurableCoordinator.EmbeddedKernelTransition(
-                            expectedRevision,
-                            runIdentity,
-                            execution.Inputs,
-                            execution.IngressActor,
-                            execution.WorkClass,
-                            "Running",
-                            state,
-                            currentLoops,
-                            cursorId,
-                            compIntent,
-                            deterministicRunId: null,
-                            originJson: null,
-                            targetPool: compPool,
-                            customStagedJson: compStagedJson);
-                        var appliedCompRetry = await ApplyResolvedKernelTransitionInTxAsync(
-                            conn,
-                            tx,
-                            serviceSchema,
-                            defaultPool,
-                            tenant,
-                            kernelRun,
-                            expectedRevision,
-                            Guid.Empty,
-                            Guid.Empty,
-                            originJson,
-                            backoffTransition,
-                            activations,
-                            routes,
-                            nowUtc,
-                            cancellationToken,
-                            allowFromSucceededRollback: true);
-                        if (appliedCompRetry.Applied)
-                        {
-                            await using var setNotBefore = new NpgsqlCommand(
-                                """
-                                UPDATE bifrost_server.workflow_queue
-                                SET not_before = $5
-                                WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
-                                """,
-                                conn,
-                                tx);
-                            setNotBefore.Parameters.AddWithValue(tenant);
-                            setNotBefore.Parameters.AddWithValue(kernelRun.WorkflowName);
-                            setNotBefore.Parameters.AddWithValue(kernelRun.WorkflowVersion);
-                            setNotBefore.Parameters.AddWithValue(kernelRun.Scope);
-                            setNotBefore.Parameters.AddWithValue(dueRetry);
-                            await setNotBefore.ExecuteNonQueryAsync(cancellationToken);
-                            return new KernelAppliedTransitionOutcome(true, compIntent, compPool, dueRetry, false, appliedCompRetry.ExtraNotifications);
-                        }
-
-                        return appliedCompRetry;
-                    }
-
-                    var compTransition = new DurableCoordinator.EmbeddedKernelTransition(
-                        expectedRevision,
-                        runIdentity,
-                        execution.Inputs,
-                        execution.IngressActor,
-                        execution.WorkClass,
-                        "Running",
-                        state,
-                        currentLoops,
-                        cursorId,
-                        compIntent,
-                        deterministicRunId: null,
-                        originJson: null,
-                        targetPool: compPool,
-                        customStagedJson: compStagedJson);
-                    return await ApplyResolvedKernelTransitionInTxAsync(
-                        conn,
-                        tx,
-                        serviceSchema,
-                        defaultPool,
-                        tenant,
-                        kernelRun,
-                        expectedRevision,
-                        Guid.Empty,
-                        Guid.Empty,
-                        originJson,
-                        compTransition,
-                        activations,
-                        routes,
-                        nowUtc,
-                        cancellationToken,
-                        allowFromSucceededRollback: true);
-                }
-
-                var syncFn = compDef.Function
-                    ?? throw new InvalidOperationException($"Node '{entry.NodeKey}' declares neither a synchronous nor an asynchronous compensation.");
-                var ctxElem = JsonSerializer.SerializeToElement(compContext, DurableWebJsonContext.Default.CompensationContext);
-                JsonElement reduced = execution.Bindings.Invoke(syncFn, [state, ctxElem]).Clone();
-                if (reduced.ValueKind == JsonValueKind.Undefined)
-                {
-                    throw new InvalidOperationException("The compensation binding did not return a valid workflow state.");
-                }
-
-                state = reduced;
-                await using (var markSyncCmd = new NpgsqlCommand(
-                    """
-                    UPDATE bifrost_server.workflow_compensation_ledger
-                    SET rolled_back = true,
-                        rolled_back_at = clock_timestamp()
-                    WHERE run_id = $1 AND step_ord = $2
-                    """,
-                    conn,
-                    tx))
-                {
-                    markSyncCmd.Parameters.AddWithValue(runId);
-                    markSyncCmd.Parameters.AddWithValue(entry.StepOrd);
-                    await markSyncCmd.ExecuteNonQueryAsync(cancellationToken);
-                }
-
-                nextAttemptOverride = 1;
-                retryDelayOverride = null;
-            }
-        }
-
-        await UpdateKernelRollbackActiveStepInTxAsync(
-            conn,
-            tx,
-            runId,
-            activeStepOrd: null,
-            activeCompInv: null,
-            activeAttempt: 0,
-            completed: true,
-            cancellationToken);
-
-        string settledRbStagedJson = JsonSerializer.Serialize(
-            new EmbeddedKernelStagedDispatch(
-                Guid.Empty,
-                RollbackId: rbRow.Value.RollbackId,
-                RollbackFinalOutcome: rbRow.Value.FinalOutcome,
-                RollbackActor: rbRow.Value.Actor,
-                RollbackReason: rbRow.Value.Reason,
-                RollbackCompleted: true),
-            DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
-
-        var terminalRbTransition = new DurableCoordinator.EmbeddedKernelTransition(
-            expectedRevision,
-            runIdentity,
-            execution.Inputs,
-            execution.IngressActor,
-            execution.WorkClass,
-            rbRow.Value.FinalOutcome,
-            state,
-            currentLoops,
-            nextCursorId: null,
-            nextIntent: null,
-            deterministicRunId: null,
-            originJson: null,
-            customStagedJson: settledRbStagedJson);
-        return await ApplyResolvedKernelTransitionInTxAsync(
-            conn,
-            tx,
-            serviceSchema,
-            defaultPool,
-            tenant,
-            kernelRun,
-            expectedRevision,
-            Guid.Empty,
-            Guid.Empty,
-            originJson,
-            terminalRbTransition,
-            activations,
-            routes,
-            nowUtc,
-            cancellationToken,
-            allowFromSucceededRollback: true);
+        await tx.CommitAsync(cancellationToken);
+        return new DurableRollbackResult(true, new WorkflowRollbackState(request.DecisionId, request.Reason, request.Actor, EdgeKind.Cancelled, forkId));
     }
 
     internal static async Task<WorkflowWorkRerunResult> IssueKernelWorkRerunInTxAsync(
@@ -3807,7 +1718,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         var row = kernelWork.RunRow;
         if (originalIntent.Executable is null ||
-            activations.Find(row.ActivationId) is not { } activation ||
+            WorkflowProgramResolver.For(activations).FindPinnedActivation(row.Tenant, row.ActivationId, row.GraphDigest) is not { } activation ||
             !activation.Manifest.Workers.Contains(originalIntent.Executable) ||
             routes.Find(row.GraphDigest, originalIntent.Job) is not { } route)
         {
@@ -3936,7 +1847,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             new EmbeddedKernelStagedDispatch(
                 childCursorId,
                 childInvocationId,
-                replacementIntent.OperationKey,
+                EmbeddedKernelStagedDispatch.CompactKey(childInvocationId, replacementIntent.OperationKey),
                 replacementIntent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
                 InheritedEffectId: inheritedEffectId,
                 EffectTransfer: transfer),
@@ -4114,13 +2025,12 @@ internal static partial class EmbeddedWorkflowKernelStore
             kernelSvc.TryGetPoolKernel(route.Pool, out var poolKernel))
         {
             poolKernel.RecordQueuedWaiterAdded();
-            _ = Task.Run(
-                async () =>
-                {
-                    await Task.Delay(15, CancellationToken.None);
-                    kernelSvc.TriggerTimedPoolSweep(route.Pool);
-                },
-                CancellationToken.None);
+            var owner = poolKernel.Generation;
+            _ = owner.Run(async () =>
+            {
+                await Task.Delay(15, owner.Token);
+                _ = kernelSvc.TriggerTimedPoolSweep(route.Pool, owner);
+            });
         }
 
         var issuedReceipt = new WorkflowWorkRerunReceipt(
@@ -4129,266 +2039,6 @@ internal static partial class EmbeddedWorkflowKernelStore
             new AllocationReceipt(childInvocationId, childWorkId, nowUtc),
             parentOutcomeRev);
         return new WorkflowWorkRerunResult(WorkflowWorkRerunStatus.Issued, issuedReceipt);
-    }
-
-    private static async Task<int> ReleaseKernelSlotInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string tenant,
-        Guid workId,
-        Guid leaseId,
-        CancellationToken cancellationToken)
-    {
-        await using var releaseCmd = new NpgsqlCommand("SELECT bifrost_server.release_slot_v1($1, $2, $3, false)", conn, tx);
-        releaseCmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = [tenant] });
-        releaseCmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [workId] });
-        releaseCmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [leaseId] });
-        return Convert.ToInt32(await releaseCmd.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
-    }
-
-    private static async Task<Guid?> ReadAndLockParentRunIdInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string tenant,
-        WorkflowKernel.Run run,
-        int expectedRevision,
-        CancellationToken cancellationToken)
-    {
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT run_id
-            FROM bifrost_server.workflow_run
-            WHERE tenant = $1
-              AND workflow_name = $2
-              AND workflow_version = $3
-              AND scope = $4
-              AND generation = $5
-              AND revision = $6
-              AND status IN ('Running', 'Waiting')
-            FOR UPDATE
-            """,
-            conn,
-            tx);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(run.WorkflowName);
-        cmd.Parameters.AddWithValue(run.WorkflowVersion);
-        cmd.Parameters.AddWithValue(run.Scope);
-        cmd.Parameters.AddWithValue(run.Generation);
-        cmd.Parameters.AddWithValue(expectedRevision);
-        return await cmd.ExecuteScalarAsync(cancellationToken) is Guid id ? id : null;
-    }
-
-    private static async Task<bool> ParkKernelRunAtCompositionNodeInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string tenant,
-        WorkflowKernel.Run run,
-        int expectedRevision,
-        int nextRevision,
-        string nodeKey,
-        Guid cursorId,
-        string stateJson,
-        string loopsJson,
-        CancellationToken cancellationToken)
-    {
-        string stagedJson = JsonSerializer.Serialize(
-            new EmbeddedKernelStagedDispatch(cursorId),
-            DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
-        string effectScope = cursorId.ToString("N");
-
-        await using var cmd = new NpgsqlCommand(
-            """
-            WITH timing AS (
-                SELECT clock_timestamp() AS now
-            ),
-            updated AS (
-                UPDATE bifrost_server.workflow_run AS wr
-                SET revision = $7,
-                    status = 'Waiting',
-                    current_node = $8,
-                    current_effect_scope = $9,
-                    staged_dispatch = $10::jsonb,
-                    active_work_id = NULL,
-                    lease_id = NULL,
-                    lease_expires_at = NULL,
-                    attempt = 0,
-                    updated_at = t.now
-                FROM timing AS t
-                WHERE wr.tenant = $1
-                  AND wr.workflow_name = $2
-                  AND wr.workflow_version = $3
-                  AND wr.scope = $4
-                  AND wr.generation = $5
-                  AND wr.revision = $6
-                  AND wr.status IN ('Running', 'Waiting')
-                RETURNING wr.run_id, t.now AS committed_at
-            ),
-            del_q AS (
-                DELETE FROM bifrost_server.workflow_queue
-                WHERE tenant = $1
-                  AND workflow_name = $2
-                  AND workflow_version = $3
-                  AND scope = $4
-            ),
-            cp AS (
-                INSERT INTO bifrost_server.workflow_checkpoint
-                    (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-                SELECT u.run_id, $7, $5, $8, $9, $11::jsonb,
-                       CASE WHEN $12 = '{}' THEN '{}'::jsonb ELSE $12::jsonb END,
-                       $10::jsonb, u.committed_at
-                FROM updated AS u
-            )
-            SELECT count(*)::int FROM updated
-            """,
-            conn,
-            tx);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(run.WorkflowName);
-        cmd.Parameters.AddWithValue(run.WorkflowVersion);
-        cmd.Parameters.AddWithValue(run.Scope);
-        cmd.Parameters.AddWithValue(run.Generation);
-        cmd.Parameters.AddWithValue(expectedRevision);
-        cmd.Parameters.AddWithValue(nextRevision);
-        cmd.Parameters.AddWithValue(nodeKey);
-        cmd.Parameters.AddWithValue(effectScope);
-        cmd.Parameters.AddWithValue(stagedJson);
-        cmd.Parameters.AddWithValue(stateJson);
-        cmd.Parameters.AddWithValue(loopsJson);
-        return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) > 0;
-    }
-
-    private static async Task<(Guid RunId, int Revision, string DeploymentId, string GraphDigest, string? OriginJson, string StateJson, string LoopsJson)?> TryLockWaitingParentRunInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string tenant,
-        string wfName,
-        int wfVersion,
-        string scope,
-        long generation,
-        string expectedNode,
-        Guid expectedCursorId,
-        CancellationToken cancellationToken)
-    {
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT wr.run_id, wr.revision, wr.deployment_id, wr.graph_digest, wr.run_origin::text, wr.staged_dispatch::text,
-                   COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}')
-            FROM bifrost_server.workflow_run AS wr
-            LEFT JOIN LATERAL (
-                SELECT wc.state_envelope, wc.loop_iterations
-                FROM bifrost_server.workflow_checkpoint AS wc
-                WHERE wc.run_id = wr.run_id
-                ORDER BY wc.revision DESC
-                LIMIT 1
-            ) AS cp ON TRUE
-            WHERE wr.tenant = $1
-              AND wr.workflow_name = $2
-              AND wr.workflow_version = $3
-              AND wr.scope = $4
-              AND wr.generation = $5
-              AND wr.status = 'Waiting'
-              AND wr.current_node = $6
-            FOR UPDATE OF wr
-            """,
-            conn,
-            tx);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(wfName);
-        cmd.Parameters.AddWithValue(wfVersion);
-        cmd.Parameters.AddWithValue(scope);
-        cmd.Parameters.AddWithValue(generation);
-        cmd.Parameters.AddWithValue(expectedNode);
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            return null;
-        }
-
-        Guid runId = reader.GetGuid(0);
-        int rev = reader.GetInt32(1);
-        string depId = reader.GetString(2);
-        string digest = reader.GetString(3);
-        string? originJson = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4);
-        string? stagedJson = await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetString(5);
-        string stateJson = reader.GetString(6);
-        string loopsJson = reader.GetString(7);
-
-        if (!string.IsNullOrWhiteSpace(stagedJson))
-        {
-            var staged = JsonSerializer.Deserialize(stagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
-            if (staged is not null && staged.CursorId != Guid.Empty && staged.CursorId != expectedCursorId)
-            {
-                return null;
-            }
-        }
-
-        return (runId, rev, depId, digest, originJson, stateJson, loopsJson);
-    }
-
-    private static async Task<Guid?> ReadParentStagedCursorIdInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        Guid parentRunId,
-        CancellationToken cancellationToken)
-    {
-        await using var cmd = new NpgsqlCommand(
-            "SELECT staged_dispatch::text FROM bifrost_server.workflow_run WHERE run_id = $1",
-            conn,
-            tx);
-        cmd.Parameters.AddWithValue(parentRunId);
-        if (await cmd.ExecuteScalarAsync(cancellationToken) is string json && !string.IsNullOrWhiteSpace(json))
-        {
-            var staged = JsonSerializer.Deserialize(json, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
-            if (staged is not null && staged.CursorId != Guid.Empty)
-            {
-                return staged.CursorId;
-            }
-        }
-
-        return null;
-    }
-
-    private static async Task LockChildOrderInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        Guid parentRunId,
-        CancellationToken cancellationToken)
-    {
-        await using var cmd = new NpgsqlCommand(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 93648))",
-            conn,
-            tx);
-        cmd.Parameters.AddWithValue(parentRunId.ToString("N"));
-        await cmd.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    private static async Task<bool> HasUncompensatedKernelLedgerEntriesInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        Guid runId,
-        CancellationToken cancellationToken)
-    {
-        await using var cmd = new NpgsqlCommand(
-            "SELECT EXISTS (SELECT 1 FROM bifrost_server.workflow_compensation_ledger WHERE run_id = $1 AND NOT rolled_back)",
-            conn,
-            tx);
-        cmd.Parameters.AddWithValue(runId);
-        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
-    }
-
-    private static async Task<bool> HasActiveKernelRollbackInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        Guid runId,
-        CancellationToken cancellationToken)
-    {
-        await using var cmd = new NpgsqlCommand(
-            "SELECT EXISTS (SELECT 1 FROM bifrost_server.workflow_rollback WHERE run_id = $1 AND NOT completed)",
-            conn,
-            tx);
-        cmd.Parameters.AddWithValue(runId);
-        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     private static async Task UpsertKernelRollbackRowInTxAsync(
@@ -4444,64 +2094,9 @@ internal static partial class EmbeddedWorkflowKernelStore
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static async Task UpdateKernelRollbackActiveStepInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        Guid runId,
-        long? activeStepOrd,
-        Guid? activeCompInv,
-        int activeAttempt,
-        bool completed,
-        CancellationToken cancellationToken)
-    {
-        await using var cmd = new NpgsqlCommand(
-            """
-            UPDATE bifrost_server.workflow_rollback
-            SET quiescing_fork_id = NULL,
-                active_step_ord = $2,
-                active_comp_invocation_id = $3,
-                active_attempt = $4,
-                completed = $5,
-                completed_at = CASE WHEN $5 THEN clock_timestamp() ELSE completed_at END
-            WHERE run_id = $1
-            """,
-            conn,
-            tx);
-        cmd.Parameters.AddWithValue(runId);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = activeStepOrd is { } ord ? ord : DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = activeCompInv is { } inv ? inv : DBNull.Value });
-        cmd.Parameters.AddWithValue(activeAttempt);
-        cmd.Parameters.AddWithValue(completed);
-        await cmd.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    private static async Task<(Guid RollbackId, string? Actor, string Reason, string FinalOutcome)?> ReadKernelRollbackRowInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        Guid runId,
-        CancellationToken cancellationToken)
-    {
-        await using var cmd = new NpgsqlCommand(
-            "SELECT rollback_id, actor, reason, final_outcome FROM bifrost_server.workflow_rollback WHERE run_id = $1 FOR UPDATE",
-            conn,
-            tx);
-        cmd.Parameters.AddWithValue(runId);
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            return null;
-        }
-
-        return (
-            reader.GetGuid(0),
-            await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1),
-            reader.GetString(2),
-            reader.GetString(3));
-    }
-
     private static async Task<WorkflowRollbackState?> TryReadKernelRollbackStateInTxAsync(
         NpgsqlConnection conn,
-        NpgsqlTransaction tx,
+        NpgsqlTransaction? tx,
         Guid runId,
         CancellationToken cancellationToken)
     {
@@ -4539,52 +2134,18 @@ internal static partial class EmbeddedWorkflowKernelStore
             reader.GetBoolean(8));
     }
 
-    private static ImmutableArray<WorkflowForkArmState> BuildForkArmStatesFromRecords(KernelForkArmRecord[] records)
-    {
-        var builder = ImmutableArray.CreateBuilder<WorkflowForkArmState>(records.Length);
-        foreach (var rec in records)
-        {
-            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(rec.StateJson) ? "{}" : rec.StateJson);
-            builder.Add(new WorkflowForkArmState(
-                rec.Label,
-                doc.RootElement.Clone(),
-                ParseLoopsJson(rec.LoopsJson),
-                rec.Node,
-                Cursor: null,
-                Invocation: null,
-                rec.Terminal,
-                rec.EndNode));
-        }
-
-        return builder.MoveToImmutable();
-    }
-
     private static ImmutableDictionary<string, int> ParseLoopsJson(string? loopsJson) =>
         string.IsNullOrWhiteSpace(loopsJson) || loopsJson == "{}"
             ? ImmutableDictionary<string, int>.Empty
             : JsonSerializer.Deserialize(loopsJson, DurableDefaultJsonContext.Default.ImmutableDictionaryStringInt32)
                 ?? ImmutableDictionary<string, int>.Empty;
 
-    private static void AppendNotifications(
-        List<KernelPoolNotification> list,
-        KernelAppliedTransitionOutcome outcome)
-    {
-        if (!outcome.Applied)
-        {
-            return;
-        }
-
-        if (!string.IsNullOrEmpty(outcome.TargetPool) && (outcome.QueuedDispatch || outcome.ScheduledWakeAtUtc.HasValue))
-        {
-            list.Add(new KernelPoolNotification(outcome.TargetPool, outcome.QueuedDispatch, outcome.ScheduledWakeAtUtc));
-        }
-
-        if (outcome.ExtraNotifications is { Count: > 0 } extras)
-        {
-            list.AddRange(extras);
-        }
-    }
-
+    /// <summary>
+    /// Decides whether a kernel visit owns the carrier lease of an effect claim (defect B-16). The caller already holds
+    /// the generation row. The first statement locks the run row of the claim and returns its lease expiry, so a writer
+    /// of the lease makes the decision wait. The second statement samples the clock once, after the lock. An expiry
+    /// equal to the sample is stale, and the decision takes no time from the caller.
+    /// </summary>
     internal static async Task<(bool Owned, WorkflowEffectTransfer? EffectTransfer)> TryObserveOwnedKernelVisitInTxAsync(
         WorkflowTransactionContext context,
         WorkflowEffectClaim claim,
@@ -4596,9 +2157,10 @@ internal static partial class EmbeddedWorkflowKernelStore
             return (false, null);
         }
 
-        await using var cmd = new NpgsqlCommand(
+        await using var batch = new NpgsqlBatch(conn, context.Transaction);
+        var cmd = new NpgsqlBatchCommand(
             """
-            SELECT wr.staged_dispatch::text
+            SELECT wr.staged_dispatch::text, wr.lease_expires_at
             FROM bifrost_server.workflow_slot AS ws
             JOIN bifrost_server.workflow_run AS wr
               ON wr.tenant = ws.tenant
@@ -4613,7 +2175,6 @@ internal static partial class EmbeddedWorkflowKernelStore
               AND wr.status = 'Running'
               AND wr.active_work_id = $4
               AND wr.lease_id = $6
-              AND wr.lease_expires_at > clock_timestamp()
               AND EXISTS (
                   SELECT 1
                   FROM bifrost_allocation.generation AS g
@@ -4621,23 +2182,36 @@ internal static partial class EmbeddedWorkflowKernelStore
                     AND g.scope = wr.scope
                     AND g.generation = $3)
             LIMIT 1
-            """,
-            conn,
-            context.Transaction);
-        cmd.Parameters.AddWithValue(claim.Address.Tenant);
-        cmd.Parameters.AddWithValue(claim.Address.Scope);
-        cmd.Parameters.AddWithValue(claim.Address.Generation);
-        cmd.Parameters.AddWithValue(claim.WorkId);
-        cmd.Parameters.AddWithValue(claim.Address.InvocationId);
-        cmd.Parameters.AddWithValue(claim.LeaseId);
+            FOR NO KEY UPDATE OF wr
+            """);
+        cmd.Parameters.Add(new NpgsqlParameter { Value = claim.Address.Tenant });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = claim.Address.Scope });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = claim.Address.Generation });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = claim.WorkId });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = claim.Address.InvocationId });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = claim.LeaseId });
+        batch.BatchCommands.Add(cmd);
+        batch.BatchCommands.Add(new NpgsqlBatchCommand("SELECT clock_timestamp()"));
 
-        object? raw = await cmd.ExecuteScalarAsync(cancellationToken);
-        if (raw is null)
+        string? stagedJson = null;
+        DateTime? expiry = null;
+        await using (var reader = await batch.ExecuteReaderAsync(cancellationToken))
         {
-            return (false, null);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                stagedJson = await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetString(0);
+                expiry = await reader.IsDBNullAsync(1, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTime>(1, cancellationToken);
+            }
+
+            _ = await reader.NextResultAsync(cancellationToken);
+            _ = await reader.ReadAsync(cancellationToken);
+            var now = await reader.GetFieldValueAsync<DateTime>(0, cancellationToken);
+            if (expiry is not { } value || value <= now)
+            {
+                return (false, null);
+            }
         }
 
-        string? stagedJson = raw as string;
         WorkflowEffectTransfer? transfer = !string.IsNullOrWhiteSpace(stagedJson)
             ? JsonSerializer.Deserialize(stagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)?.EffectTransfer
             : null;

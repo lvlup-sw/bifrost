@@ -52,6 +52,9 @@ public sealed class ServerRecoveryAndSoakTests
     /// <summary>
     /// Hold the permit writer after it locks or materializes the carrier but before it can insert the
     /// permit. The first lane snapshot cannot yet see the permit. The carrier transition must see it.
+    /// A carrier lease takes its run row and then waits for the intent row of the permit writer in its lock statement. A
+    /// kernel lease does not wait: the lane
+    /// finds the run busy, sends the item again, and the test continues when it saw that busy result.
     /// </summary>
     [Test]
     [Arguments(false, false, false)]
@@ -140,9 +143,17 @@ public sealed class ServerRecoveryAndSoakTests
         if (!invalidState)
         {
             finish.SetResult();
-            await WaitForBlockedStatementAsync(carrier
-                ? "WITH locked AS MATERIALIZED"
-                : terminal ? "bifrost_server.advance_leases_v1" : "bifrost_server.hand_off_lease_v1");
+            if (carrier)
+            {
+                await WaitForBlockedStatementAsync("WITH input AS MATERIALIZED");
+            }
+            else
+            {
+                while (runtime.KernelLaneBusyRetryCount == 0)
+                {
+                    await Task.Delay(10, token);
+                }
+            }
         }
 
         await tx.CommitAsync(token);
@@ -583,6 +594,7 @@ public sealed class ServerRecoveryAndSoakTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    [RecoveryCase(RecoveryCases.StaleCallback, CountHost.Server)]
     public async Task DelayedZombieLeaseCallbacksFailClosedWithConflictAcrossMemosEffectsAndAwakeablesAfterLeaseRotation(bool carrierLeases)
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
@@ -913,9 +925,145 @@ public sealed class ServerRecoveryAndSoakTests
         await Assert.That(finalBtree).IsLessThanOrEqualTo(allowedBtreeMax).Because($"index pages by window: {string.Join(',', btreePagesByWindow)}");
     }
 
+    /// <summary>
+    /// A pool with room for one run holds a step of one run, and a second start is queued. The host stops. A fresh host with
+    /// empty queues takes back the expired lease of the held run, finishes it, and claims and finishes the queued start from
+    /// its queue row.
+    /// </summary>
+    /// <remarks>
+    /// Before the fresh host starts, no run is finished and both queue rows are in the store, so only the fresh host can
+    /// finish them. A third queued start has its queue row removed. The server still finds that run with its scan of runs
+    /// that no lease or row admits, which is its second discovery of a start, and finishes it too. That differs from the
+    /// embedded host, whose case shows that a start without its row is not found.
+    /// </remarks>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [RecoveryCase("Queued", CountHost.Server)]
+    public async Task AFreshServerHostClaimsAQueuedStartThatItsStoppedHostLeft()
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        await using var db = await PrivateDatabase.CreateAsync(GetBaseConnectionString()!);
+        const string tenant = "tenant-queued-restart";
+        var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int held = 0;
+        await using var workerApp = await StartSdkWorkerAsync(
+            opts => opts.DeploymentName = "queued-restart-worker",
+            null,
+            (registry, _) => registry.AddJobHandler<StepValue, StepValue>("qr-step", 1, async (ctx, input, ct) =>
+            {
+                if (string.Equals(ctx.ContinuationContext?.Scope, "hold", StringComparison.Ordinal) && Interlocked.Exchange(ref held, 1) == 0)
+                {
+                    holding.TrySetResult();
+                    await release.Task.WaitAsync(ct);
+                }
+
+                ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                {
+                    ExpectedRunRevision = ctx.ContinuationContext?.ExpectedRunRevision ?? 1,
+                    NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = input.Value + 1 }, WireOptions)),
+                    NextNode = null,
+                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                });
+                return new StepValue(input.Value + 1);
+            }));
+
+        var hostOne = await StartServerHostWithPoolCapacityAsync(db.ConnectionString, workerApp.BaseUri, 1, TimeSpan.FromMinutes(1));
+        try
+        {
+            workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = hostOne.BaseUri;
+            var runtimeOne = Prepare(hostOne);
+            await StartAsync(runtimeOne, "hold");
+            await holding.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await StartAsync(runtimeOne, "queued");
+            await StartAsync(runtimeOne, "control");
+            await Assert.That(await ScalarAsync("SELECT count(*)::int FROM bifrost_server.workflow_queue WHERE tenant = $1 AND queue_kind = 0")).IsEqualTo(2);
+
+            using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2)))
+            {
+                await hostOne.App.StopAsync(stop.Token);
+            }
+
+            await Assert.That(await ScalarAsync("SELECT count(*)::int FROM bifrost_server.workflow_run WHERE tenant = $1 AND status = 'Succeeded'")).IsEqualTo(0);
+            await Assert.That(await ScalarAsync("DELETE FROM bifrost_server.workflow_queue WHERE tenant = $1 AND scope = 'control' AND queue_kind = 0 RETURNING 1")).IsEqualTo(1);
+            await ScalarAsync("UPDATE bifrost_server.workflow_run SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = $1 AND lease_id IS NOT NULL RETURNING 1");
+            release.TrySetResult();
+
+            await using var hostTwo = await StartServerHostWithPoolCapacityAsync(db.ConnectionString, workerApp.BaseUri, 1, TimeSpan.FromMinutes(1));
+            workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = hostTwo.BaseUri;
+            var runtimeTwo = Prepare(hostTwo);
+            foreach (string scope in new[] { "hold", "queued", "control" })
+            {
+                var settled = await runtimeTwo.AttachWorkflowAsync(tenant, "qr-flow", 1, scope).AsTask().WaitAsync(TimeSpan.FromSeconds(30));
+                await Assert.That(settled?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+            }
+
+            await Assert.That(await ScalarAsync("SELECT count(*)::int FROM bifrost_server.workflow_queue WHERE tenant = $1")).IsEqualTo(0);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await hostOne.DisposeAsync();
+        }
+
+        ServerWorkflowRuntime Prepare(RunningApp host)
+        {
+            var runtime = host.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+            runtime.QueueDeniedStarts = true;
+            runtime.RegisterKernelPool(
+                "default",
+                new WorkflowPendingLimits { Pool = 131_072, PerTenant = 131_072 },
+                new AllocationLimits { Pool = 1, PerTenant = 1, FirstInFirstOut = true });
+            runtime.RegisterWorkflowRoute("dep-qr", ServerWorkflowRuntime.EmptyGraphDigest, "qr-flow", 1);
+            return runtime;
+        }
+
+        Task StartAsync(ServerWorkflowRuntime runtime, string scope)
+        {
+            var initial = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 0 }, WireOptions));
+            return runtime.StartWorkflowAsync(
+                tenant,
+                new ServerWorkflowStartRequest
+                {
+                    WorkflowName = "qr-flow",
+                    WorkflowVersion = 1,
+                    Scope = scope,
+                    DeploymentId = "dep-qr",
+                    InitialState = initial,
+                    PrecomputedStart = new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = 0,
+                        NextState = initial,
+                        NextNode = "step1",
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        NextDispatch = new StagedDispatchIntentV1
+                        {
+                            JobName = "qr-step",
+                            JobVersion = 1,
+                            Request = new StepValue(0),
+                            RequestSchemaId = "q.req",
+                            OperationKey = "step1",
+                            DeadlineUtc = DateTimeOffset.UtcNow.AddHours(1).ToString("O", CultureInfo.InvariantCulture),
+                        },
+                    },
+                }).AsTask();
+        }
+
+        async Task<int> ScalarAsync(string sql)
+        {
+            await using var connection = new NpgsqlConnection(db.ConnectionString);
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand(sql, connection);
+            command.Parameters.AddWithValue(tenant);
+            return Convert.ToInt32(await command.ExecuteScalarAsync() ?? 0, CultureInfo.InvariantCulture);
+        }
+    }
+
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    [RecoveryCase("Executing", CountHost.Server)]
+    [RecoveryCase("CarrierWork", CountHost.Server)]
     public async Task ExpiredInFlightWorkflowLeaseRecoversAcrossServerRestartWithInlineMemoReplay(bool carrierLeases)
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");

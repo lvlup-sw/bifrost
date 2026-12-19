@@ -9,8 +9,10 @@ using System.Data.Common;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 using Bifrost.Schema;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -203,6 +205,13 @@ public static class DurableWorkflowRegistration
             provider.GetService<DurableWorkflowOptions>()));
         services.TryAddSingleton(provider => new DurableCompletionBatch(provider.GetService<DurableCompletionBatchOptions>()));
         services.TryAddSingleton<DurableStartBatch>();
+        services.TryAddSingleton(provider => new ProgramRegistry(
+            DataSource(provider), provider.GetService<AuthorizeProgramOperation>(), provider.GetService<ProgramPublicationLimits>()));
+        services.TryAddSingleton(provider => WorkflowProgramResolver.Attach(
+            provider.GetService<WorkflowActivationCatalog>(), provider.GetRequiredService<ProgramRegistry>(), provider.GetService<TimeProvider>()));
+        services.TryAddSingleton(provider => new WorkflowCatalogChangeListener(provider.GetRequiredService<WorkflowProgramResolver>(), DataSource(provider)));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, WorkflowCatalogChangeListener>(
+            static provider => provider.GetRequiredService<WorkflowCatalogChangeListener>()));
 
         foreach (var role in roles)
         {

@@ -479,6 +479,11 @@ internal sealed class FluentStartAtApprovalWorkflow : Workflow<KernelSignalAppro
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    /// <summary>
+    /// Three early signals are buffered and consumed in arrival order, with the same result on both paths.
+    /// The kernel run can have more revisions than the document run: the kernel protocol commits each wait registration
+    /// and each consumed signal as its own transition (DR-7), so the revisions are compared with "at least".
+    /// </summary>
     [Test]
     [Arguments(true)]
     [Arguments(false)]
@@ -497,7 +502,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(kernelObs.Snapshot.State.OrderScore).IsEqualTo(102030L);
         await Assert.That(kernelObs.Snapshot.State.Value).IsEqualTo(175);
         await Assert.That(kernelObs.Snapshot.State.Status).IsEqualTo("settled");
-        await Assert.That(kernelObs.Revision).IsEqualTo(martenObs.Revision);
+        await Assert.That(kernelObs.Revision).IsGreaterThanOrEqualTo(martenObs.Revision);
         await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(martenObs.TerminalOutcome);
         await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);

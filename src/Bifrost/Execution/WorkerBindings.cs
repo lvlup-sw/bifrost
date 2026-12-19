@@ -180,13 +180,18 @@ public sealed class WorkerBindings
     }
 
     /// <summary>Requires the worker's deployed executable digests to match the selected graph activation.</summary>
+    /// <remarks>
+    /// A legacy worker manifest carries the digest of the graph of the activation. A format 4 worker manifest carries the
+    /// digest of its own contracts (task 2.5), which the activation manifest checked when it was made, so it serves each
+    /// activation whose executables are its jobs.
+    /// </remarks>
     public WorkerBindings(WorkerManifest manifest, string expectedDigest, ActivationManifest activation,
         IEnumerable<ActivatedJobExecutable> deployed, IReadOnlySet<string>? capabilities = null) : this(manifest, expectedDigest, capabilities)
     {
         ArgumentNullException.ThrowIfNull(activation);
         ArgumentNullException.ThrowIfNull(deployed);
         var implementations = deployed.ToArray();
-        if (activation.GraphDigest != manifest.Header.GraphDigest || activation.Service != manifest.Header.ServiceKey
+        if ((activation.GraphDigest != manifest.Header.GraphDigest && !RoleArtifacts.CarriesOwnDigest(manifest)) || activation.Service != manifest.Header.ServiceKey
             || implementations.Length != contracts.Count
             || implementations.Select(item => item.Job).Distinct().Count() != contracts.Count
             || implementations.Any(item => !contracts.ContainsKey(item.Job) || item != activation.GetExecutable(item.Job)))

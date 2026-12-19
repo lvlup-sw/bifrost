@@ -117,7 +117,7 @@ public sealed class ActivationManifest
         RequireDigest(coordinatorArtifact);
         RequireDigest(graph);
         if (!RoleArtifacts.SupportsCoordinator(coordinator) || RoleArtifacts.CheckCompatibility(coordinator.Header, ServiceRole.Coordinator, coordinator.Header.RoleSchemaVersion, graph) is not null ||
-            RoleArtifacts.CheckCompatibility(worker.Header, ServiceRole.Worker, ServiceCompiler.FormatVersion, graph) is not null ||
+            !SameWorker(coordinator, worker) ||
             !StringComparer.Ordinal.Equals(coordinator.Header.ServiceKey, worker.Header.ServiceKey))
         {
             throw new ArgumentException("Activation roles must agree on service and graph identity.");
@@ -158,6 +158,32 @@ public sealed class ActivationManifest
     /// <summary>Gets the immutable executable registered for the exact versioned job identity.</summary>
     public ActivatedJobExecutable GetExecutable(VersionedKey job) =>
         workers.GetValueOrDefault(job) ?? throw new InvalidOperationException("The activation does not contain the requested job.");
+
+    /// <summary>
+    /// Tells whether a worker manifest belongs to the program of a coordinator. A legacy worker carries the digest of the
+    /// whole graph, so it must equal the digest of the coordinator. A format 4 worker carries the digest of its own
+    /// manifest (task 2.5), so a changed guard needs no new worker build: its digest must be the digest of its own
+    /// manifest, which proves the manifest unchanged, and each job that the coordinator dispatches must be a job of the
+    /// worker with the same two schemas.
+    /// </summary>
+    private static bool SameWorker(CoordinatorManifest coordinator, WorkerManifest worker)
+    {
+        if (!RoleArtifacts.CarriesOwnDigest(worker))
+        {
+            return RoleArtifacts.CheckCompatibility(worker.Header, ServiceRole.Worker, ServiceCompiler.FormatVersion, coordinator.Header.GraphDigest) is null;
+        }
+
+        if (RoleArtifacts.CheckCompatibility(worker.Header, ServiceRole.Worker, ServiceCompiler.FormatVersion, worker.Header.GraphDigest) is not null)
+        {
+            return false;
+        }
+
+        var jobs = worker.Jobs.ToDictionary(job => job.Key);
+        return (coordinator.Jobs.IsDefault ? [] : coordinator.Jobs).All(job =>
+            jobs.TryGetValue(job.Key, out var contract)
+            && StringComparer.Ordinal.Equals(contract.InputSchema, job.InputSchema)
+            && StringComparer.Ordinal.Equals(contract.ResultSchema, job.ResultSchema));
+    }
 
     private static void RequireDigest(string digest)
     {

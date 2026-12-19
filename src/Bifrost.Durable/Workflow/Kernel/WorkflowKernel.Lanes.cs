@@ -4,10 +4,22 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Conventions;
 using Bifrost.Durable.Allocation;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow.Kernel;
+
+/// <summary>
+/// The pool that takes the successor of a cross-pool step: its name, its limits, and whether the host holds a
+/// reserved place there. Only with a reserved place can the store grant the lease of the successor in the same commit.
+/// </summary>
+internal readonly record struct CrossPoolTarget(
+    string Pool,
+    WorkflowPendingLimits PendingLimits,
+    AllocationLimits AllocationLimits,
+    bool Reserved);
 
 internal interface IKernelWorkerPool
 {
@@ -115,6 +127,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     protected virtual TPayload? TryHydrateQueuedStepPayload(RecoveredStep step) => null;
 
     /// <summary>
+    /// Gives the resident payload of a run that the lane claimed from the queue: the payload of its step, or what the
+    /// host needs to plan a run that rests at a position that is not a dispatch.
+    /// </summary>
+    protected virtual object? HydrateQueuedGrant(RecoveredStep step) => this.TryHydrateQueuedStepPayload(step);
+
+    /// <summary>
     /// Project host state at flush time. The lanes bind JSON to SQL and return the host's typed payload with its grant.
     /// </summary>
     internal abstract class Transition
@@ -152,6 +170,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         internal virtual DateTimeOffset? WakeAtUtc => null;
 
+        /// <summary>
+        /// Gets the rows that must commit with this transition: the ledger entry of the job that it finishes, or the
+        /// settlement of the child or the fork arm that it ends. Null when the transition has none.
+        /// </summary>
+        internal virtual IReadOnlyList<KernelSideRecord>? SideRecords => null;
+
         internal abstract TPayload CreatePayload(Run run, int revision, Guid invocationId, Guid effectId, string effectScope);
 
         internal abstract AllocationRequest BuildAllocation(string tenant, Run run, int revision, string effectScope);
@@ -176,6 +200,13 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     /// </summary>
     internal bool QueueDeniedStarts { get; set; }
 
+    /// <summary>
+    /// The continuation lane commits a batch of continuations, each under its expected generation and revision. It takes
+    /// its run rows in key order with <c>SKIP LOCKED</c>, so one run that another session holds never delays the other
+    /// items of the batch (DR-7 rule 3). Each row of the result is an item ord and a code: 1 for applied, and 7 (Busy)
+    /// for an item whose run still matches its claim in the snapshot of the statement but is held by another session.
+    /// The lane sends a busy item again alone. An item with no row is not applied: its claim is stale.
+    /// </summary>
     private const string BatchUpdateContinuationsUnnestSql = """
         WITH input AS MATERIALIZED (
             SELECT ord,
@@ -203,7 +234,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
               AND wr.revision = inp.expected_rev
               AND wr.status IN ('Running', 'Waiting')
             ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
-            FOR NO KEY UPDATE OF wr
+            FOR NO KEY UPDATE OF wr SKIP LOCKED
         ),
         updated AS MATERIALIZED (
             UPDATE bifrost_server.workflow_run AS wr
@@ -259,8 +290,29 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 staged_dispatch = EXCLUDED.staged_dispatch,
                 recorded_at = EXCLUDED.recorded_at
         )
-        SELECT upd.ord FROM updated AS upd
+        SELECT upd.ord, 1::smallint FROM updated AS upd
+        UNION ALL
+        SELECT inp.ord, 7::smallint
+        FROM input AS inp
+        WHERE NOT EXISTS (SELECT 1 FROM locked_runs AS lr WHERE lr.ord = inp.ord)
+          AND EXISTS (
+              SELECT 1
+              FROM bifrost_server.workflow_run AS wr
+              WHERE wr.tenant = inp.tenant
+                AND wr.workflow_name = inp.wf_name
+                AND wr.workflow_version = inp.wf_ver
+                AND wr.scope = inp.scope
+                AND wr.generation = inp.expected_gen
+                AND wr.revision = inp.expected_rev
+                AND wr.status IN ('Running', 'Waiting'))
         """;
+
+    /// <summary>
+    /// The continuation-lane statement in wait mode: it waits for each held run. Only the broken control of a test uses
+    /// it, through <see cref="LanesSkipHeldRuns"/>.
+    /// </summary>
+    private static readonly string WaitingContinuationsSql =
+        BatchUpdateContinuationsUnnestSql.Replace(" SKIP LOCKED", string.Empty, StringComparison.Ordinal);
 
     private readonly Lock workflowPoolSlotGate = new();
     private readonly Queue<PendingWorkflowStart> workflowStartQueue = new();
@@ -276,6 +328,141 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     private readonly Queue<PendingFusedStepHandoff> fusedHandoffQueue = new();
     private bool fusedHandoffActive;
 
+    private readonly Lock crossPoolGate = new();
+    private readonly Queue<PendingCrossPoolHandoff> crossPoolQueue = new();
+    private bool crossPoolActive;
+
+    /// <summary>
+    /// The number of items that wait in the queues of the four lanes (slot, step, cross-pool and continuation). An
+    /// enqueue adds one and a flush subtracts the items that it takes, so the depth test reads one number and takes no
+    /// lane lock.
+    /// </summary>
+    private int laneDepth;
+
+    private long busyRetryCount;
+
+    /// <summary>
+    /// Gets a value indicating whether the continuation lane and the carrier calls of the step and slot lanes skip a run
+    /// that another session holds and send that item again alone. The product always skips. A test turns it off only to
+    /// run the broken control, in which one held run stops the whole batch.
+    /// </summary>
+    protected internal virtual bool LanesSkipHeldRuns => true;
+
+    /// <summary>Gets the number of items that wait in the queues of the four lanes.</summary>
+    internal int QueuedLaneDepth => Volatile.Read(ref this.laneDepth);
+
+    /// <summary>Gets the number of times a lane sent an item again because another session held its run.</summary>
+    internal long BusyRetryCount => Interlocked.Read(ref this.busyRetryCount);
+
+    /// <summary>
+    /// Gets the token that ends the life of this kernel. A busy retry that waits when it is cancelled sends nothing: its
+    /// waiter is cancelled, so no callback of a stopped host commits for the host that replaces it.
+    /// </summary>
+    protected virtual CancellationToken LifetimeToken => CancellationToken.None;
+
+    /// <summary>
+    /// Gives a detached task of this kernel (a lane drain or a busy retry) to the owner of the kernel, which waits for it
+    /// when it stops. The default owns nothing.
+    /// </summary>
+    /// <param name="task">The detached task.</param>
+    protected virtual void TrackDetached(Task task)
+    {
+    }
+
+    /// <summary>
+    /// Waits the busy delay of <paramref name="attempt"/>, unless the life of the kernel ends first.
+    /// </summary>
+    /// <returns>False when the life of the kernel ended. The caller then sends nothing and cancels the waiter.</returns>
+    private async Task<bool> AwaitBusyRetryAsync(int attempt)
+    {
+        CancellationToken lifetime = this.LifetimeToken;
+        if (lifetime.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        try
+        {
+            await Task.Delay(BusyRetryDelay(attempt), lifetime);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        return !lifetime.IsCancellationRequested;
+    }
+
+    /// <summary>
+    /// The wait before a lane sends a busy item again: 2 ms after the first busy result, then twice as long each time,
+    /// to at most 128 ms.
+    /// </summary>
+    private static TimeSpan BusyRetryDelay(int attempt) => TimeSpan.FromMilliseconds(1 << Math.Clamp(attempt, 1, 7));
+
+    /// <summary>
+    /// The result of one cross-pool step. The set is closed: a caller handles each case through
+    /// <see cref="Match{TResult}"/>.
+    /// </summary>
+    [ClosedOutcome]
+    internal abstract class CrossPoolHandoffOutcome
+    {
+        private CrossPoolHandoffOutcome()
+        {
+        }
+
+        /// <summary>The successor has the lease of the target pool. It was granted in the commit of the step.</summary>
+        internal static CrossPoolHandoffOutcome Admitted(FusedNextStepGrant next) => new AdmittedOutcome(next);
+
+        /// <summary>The step is committed and the successor has a queue row in the target pool.</summary>
+        internal static CrossPoolHandoffOutcome Queued { get; } = new QueuedOutcome();
+
+        /// <summary>The claim of the caller is not the current one. Nothing is written.</summary>
+        internal static CrossPoolHandoffOutcome NotApplied { get; } = new NotAppliedOutcome();
+
+        internal abstract TResult Match<TResult>(
+            Func<FusedNextStepGrant, TResult> admitted,
+            Func<TResult> queued,
+            Func<TResult> notApplied);
+
+        private sealed class AdmittedOutcome(FusedNextStepGrant next) : CrossPoolHandoffOutcome
+        {
+            internal override TResult Match<TResult>(
+                Func<FusedNextStepGrant, TResult> admitted,
+                Func<TResult> queued,
+                Func<TResult> notApplied) => admitted(next);
+        }
+
+        private sealed class QueuedOutcome : CrossPoolHandoffOutcome
+        {
+            internal override TResult Match<TResult>(
+                Func<FusedNextStepGrant, TResult> admitted,
+                Func<TResult> queued,
+                Func<TResult> notApplied) => queued();
+        }
+
+        private sealed class NotAppliedOutcome : CrossPoolHandoffOutcome
+        {
+            internal override TResult Match<TResult>(
+                Func<FusedNextStepGrant, TResult> admitted,
+                Func<TResult> queued,
+                Func<TResult> notApplied) => notApplied();
+        }
+    }
+
+    private sealed record PendingCrossPoolHandoff(
+        AllocatedWorkGrant CurrentGrant,
+        AllocationLease CurrentLease,
+        Run Run,
+        Transition Continuation,
+        CrossPoolTarget Target,
+        object? DirectRunToken,
+        TaskCompletionSource<CrossPoolHandoffOutcome> Tcs)
+    {
+        internal int BusyAttempts { get; set; }
+
+        internal bool BusyPending { get; set; }
+    }
+
     private sealed record PendingWorkflowStart(
         string Tenant,
         Run Run,
@@ -289,7 +476,17 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         AllocationLease CurrentLease,
         Run Run,
         Transition Continuation,
-        TaskCompletionSource<FusedNextStepGrant?> Tcs);
+        TaskCompletionSource<FusedNextStepGrant?> Tcs)
+    {
+        /// <summary>Gets or sets the number of busy results that this hand-off had.</summary>
+        internal int BusyAttempts { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether the lane sends this hand-off again. Such an item is not yet
+        /// committed, and a failure of the flush that found it busy is not its result.
+        /// </summary>
+        internal bool BusyPending { get; set; }
+    }
 
     private sealed record PendingFusedTerminalStep(
         AllocatedWorkGrant RootGrant,
@@ -300,7 +497,17 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         Transition Continuation,
         bool FromDispatcherWorker,
         TaskCompletionSource<bool> Tcs,
-        int SettledAttempt = 0);
+        int SettledAttempt = 0)
+    {
+        /// <summary>Gets or sets the number of busy results that this finish had.</summary>
+        internal int BusyAttempts { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether the lane sends this finish again. Such an item is not yet committed,
+        /// and a failure of the flush that found it busy is not its result.
+        /// </summary>
+        internal bool BusyPending { get; set; }
+    }
 
     internal sealed record FusedNextStepGrant(
         AllocatedWorkGrant NextGrant,
@@ -314,5 +521,15 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         Guid? RequiredWorkId,
         Guid? RequiredLeaseId,
         Transition Continuation,
-        TaskCompletionSource<bool> Tcs);
+        TaskCompletionSource<bool> Tcs)
+    {
+        /// <summary>Gets or sets the number of busy results that this continuation had.</summary>
+        internal int BusyAttempts { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether the lane sends this continuation again. Such an item is not yet
+        /// committed, and a failure of the flush that found it busy is not its result.
+        /// </summary>
+        internal bool BusyPending { get; set; }
+    }
 }

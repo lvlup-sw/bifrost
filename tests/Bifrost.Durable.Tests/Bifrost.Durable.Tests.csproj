@@ -8,6 +8,8 @@
     <Compile Include="../../verification/benchmarks/postgres-grant-next/HostedGrantExperiment.cs" Link="HostedGrantExperiment.cs" />
     <Compile Include="../Shared/BifrostOperatorParity.cs" Link="BifrostOperatorParity.cs" />
     <Compile Include="../Shared/TestTiming.cs" Link="TestTiming.cs" />
+    <Compile Include="../Shared/ExchangeCounter.cs" Link="ExchangeCounter.cs" />
+    <Compile Include="../Shared/PortableDeclarationFixtures.cs" Link="PortableDeclarationFixtures.cs" />
     <Compile Include="../Shared/LockWaitHarness.cs" Link="LockWaitHarness.cs" />
     <Compile Include="../Shared/LockWaitFollower.cs" Link="LockWaitFollower.cs" />
     <Compile Include="../Shared/LockWaitWorkloadRole.cs" Link="LockWaitWorkloadRole.cs" />

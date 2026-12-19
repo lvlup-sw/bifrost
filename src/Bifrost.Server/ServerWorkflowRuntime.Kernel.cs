@@ -45,6 +45,12 @@ public sealed partial class ServerWorkflowRuntime
         set => this.kernel.QueueDeniedStarts = value;
     }
 
+    /// <summary>
+    /// Gets the number of times a kernel lane sent an item again because another session held its run. A lane does not
+    /// wait for such a run: the item is busy and the other items of the flush commit.
+    /// </summary>
+    internal long KernelLaneBusyRetryCount => this.kernel.BusyRetryCount;
+
     internal void RegisterKernelPool(
         string pool,
         WorkflowPendingLimits? pendingLimits = null,
@@ -143,6 +149,11 @@ public sealed partial class ServerWorkflowRuntime
         }
     }
 
+    /// <summary>
+    /// The transition of a server run for the kernel lanes. A lane commits a dispatch or the end of a run. A wait never
+    /// goes through a lane: it commits with its visit through <c>register_wait_v1</c> or <c>apply_wait_inputs_v1</c>,
+    /// so this type gives a lane no wake time and no sleep ticket.
+    /// </summary>
     private sealed class ServerTransition : ServerKernel.Transition
     {
         private readonly ServerWorkflowRuntime runtime;
@@ -150,9 +161,6 @@ public sealed partial class ServerWorkflowRuntime
         private readonly ValidatedStateEnvelope validatedState;
         private readonly ServerWorkflowRunStatus resolvedStatus;
         private readonly IReadOnlyDictionary<string, int> snappedLoops;
-        private readonly TimeSpan? sleepDuration;
-        private readonly DateTimeOffset? resolvedWakeAtUtc;
-        private readonly Guid? preparedSleepCursorId;
         private string? cachedStateJson;
         private string? cachedLoopsJson;
         private string? cachedStagedJson;
@@ -167,16 +175,6 @@ public sealed partial class ServerWorkflowRuntime
             this.validatedState = validatedState;
             this.resolvedStatus = DetermineStatusFromContinuation(continuation);
             this.snappedLoops = SnapshotLoopIterations(continuation.LoopIterations);
-            if (continuation.NextDispatch is null &&
-                !string.IsNullOrWhiteSpace(continuation.NextNode) &&
-                continuation.SleepDurationMs is { } sleepMs)
-            {
-                DateTimeOffset now = runtime.clock.GetUtcNow();
-                TimeSpan dur = TimeSpan.FromMilliseconds(Math.Max(0, sleepMs));
-                this.sleepDuration = dur;
-                this.resolvedWakeAtUtc = dur < DateTimeOffset.MaxValue - now ? now + dur : DateTimeOffset.MaxValue;
-                this.preparedSleepCursorId = Guid.CreateVersion7();
-            }
         }
 
         internal override int ExpectedRunRevision => this.continuation.ExpectedRunRevision;
@@ -188,10 +186,6 @@ public sealed partial class ServerWorkflowRuntime
         internal override bool CanDirect => this.continuation.NextDispatch is { } staged && string.IsNullOrEmpty(staged.FairnessKey);
 
         internal override string? DeadlineUtc => this.continuation.NextDispatch?.DeadlineUtc;
-
-        internal override DateTimeOffset? WakeAtUtc => this.resolvedWakeAtUtc;
-
-        internal override Guid? PreparedInvocationId => this.preparedSleepCursorId;
 
         internal override string Status => this.resolvedStatus switch
         {
@@ -223,9 +217,7 @@ public sealed partial class ServerWorkflowRuntime
 
         internal override string StagedJson => this.cachedStagedJson ??= this.continuation.NextDispatch is { } staged
             ? SerializeStoredStagedDispatch(staged)
-            : (this.resolvedWakeAtUtc is { } wakeAt && this.preparedSleepCursorId is { } scid
-                ? SerializeStoredSleepTicket(scid, wakeAt, this.sleepDuration ?? TimeSpan.Zero)
-                : string.Empty);
+            : string.Empty;
 
         internal override ServerWorkflowSnapshot Started(string tenant, WorkflowKernel.Run run, Guid runId, DateTimeOffset startedAt) =>
             new()
