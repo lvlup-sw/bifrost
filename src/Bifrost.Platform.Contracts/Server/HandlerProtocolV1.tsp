@@ -1173,6 +1173,52 @@ model HandlerWorkflowStartDescriptorV1 {
 }
 
 /**
+ * One job contract that a worker repeats in `HandlerDiscoveryManifestV1.jobContracts`.
+ * The worker states the contract that it was built against: the job key and version,
+ * and the id and digest of the request schema and of the result schema. The server
+ * compares each digest with the published contract. A mismatch fails registration.
+ *
+ * A schema digest here is the same value as `ServiceSchemaV4.digest` and
+ * `ServiceSchemaReferenceV4.digest` of format 4: the lowercase SHA-256, as 64 hex
+ * characters without a prefix, of the RFC 8785 bytes of the pinned schema shape
+ * (`ServiceSchemaV4.shape`). The router compares the two strings with plain equality.
+ */
+@jsonSchema
+@extension("additionalProperties", true)
+model HandlerJobContractV1 {
+  /** Job key, as in the catalog job name. */
+  @minLength(1)
+  @pattern("\\S")
+  jobName: string;
+
+  /** Job version (`>= 1`). */
+  @minValue(1)
+  jobVersion: int32;
+
+  /** Identifier of the request schema. */
+  @minLength(1)
+  @pattern("\\S")
+  requestSchemaId: string;
+
+  /** Digest of the request schema: 64 lowercase hex characters, equal to `ServiceSchemaV4.digest` of the pinned schema. */
+  @minLength(64)
+  @maxLength(64)
+  @pattern("^[0-9a-f]{64}$")
+  requestSchemaDigest: string;
+
+  /** Identifier of the result schema. */
+  @minLength(1)
+  @pattern("\\S")
+  resultSchemaId: string;
+
+  /** Digest of the result schema: 64 lowercase hex characters, equal to `ServiceSchemaV4.digest` of the pinned schema. */
+  @minLength(64)
+  @maxLength(64)
+  @pattern("^[0-9a-f]{64}$")
+  resultSchemaDigest: string;
+}
+
+/**
  * Discovery manifest returned by a Handler SDK worker (`GET /bifrost/v1/discovery`)
  * when an immutable deployment is registered with `Bifrost.Server` (`B3`).
  */
@@ -1191,8 +1237,11 @@ model HandlerDiscoveryManifestV1 {
   @pattern("\\S")
   deploymentName: string;
 
-  /** Portable `ServiceDefinition` JSON documents compiled via `ServiceCompiler.CompileJson` at registration. */
-  @minItems(1)
+  /**
+   * Portable `ServiceDefinition` JSON documents compiled via `ServiceCompiler.CompileJson` at registration.
+   * A worker that lists the capability `portable-jobs.v1` and states `jobContracts` may send an empty list.
+   * A worker without that capability sends at least one document. The server enforces this rule at registration.
+   */
   serviceDefinitionsJson: string[];
 
   /** Registered `name@version` catalog job handlers hosted by this worker. */
@@ -1204,9 +1253,15 @@ model HandlerDiscoveryManifestV1 {
   /** Registered `IWorkflowStateUpcaster` steps available for `resume --deployment` migrations. */
   upcasters: HandlerUpcasterDescriptorV1[];
 
-  /** Optional additive `1.0` transport capabilities supported by this worker (for example, `"fused-step-session.v1"`). */
+  /** Optional additive `1.0` transport capabilities supported by this worker (for example, `"fused-step-session.v1"` or `"portable-jobs.v1"`). */
   capabilities?: string[];
 
   /** Optional zero-hop `B3-lite` initial workflow entry descriptors. */
   workflowStarts?: HandlerWorkflowStartDescriptorV1[];
+
+  /**
+   * Optional job contracts that this worker was built against, one per job. The field is
+   * used with the capability `portable-jobs.v1`. A manifest without it stays valid.
+   */
+  jobContracts?: HandlerJobContractV1[];
 }

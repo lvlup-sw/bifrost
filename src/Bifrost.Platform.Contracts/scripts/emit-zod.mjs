@@ -5,9 +5,10 @@
 // target on the `scripts/contracts-codegen.sh` path, alongside JSON Schema, the
 // C# records and the AGWF reference: TypeSpec is compiled to JSON Schema, and
 // this reads that JSON Schema and writes one Zod module per document into
-// Generated/zod/. The output is committed, and the codegen guard regenerates it
-// and diffs it, so a hand-edit or a stale artifact fails CI like every other
-// emitted target.
+// Generated/zod/. A contract family document (scripts/bundle-families.mjs)
+// gives one module that holds all of its members. The output is committed,
+// and the codegen guard regenerates it and diffs it, so a hand-edit or a stale
+// artifact fails CI like every other emitted target.
 //
 // Two properties this emitter holds deliberately:
 //
@@ -26,7 +27,8 @@
 // scripts/published-data.mjs): a constant typed by its root model, emitted from
 // a JSON file that must satisfy that model's schema.
 //
-// Usage:  node scripts/emit-zod.mjs [out-dir]      (default: ../Generated/zod)
+// Usage:  node scripts/emit-zod.mjs [out-dir] [schema-dir]
+//         (defaults: ../Generated/zod and ../schemas/json-schema)
 // =============================================================================
 
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -34,12 +36,15 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const schemaDir = path.join(projectRoot, "schemas", "json-schema");
 const outDir = process.argv[2]
   ? path.resolve(process.argv[2])
   : path.join(projectRoot, "Generated", "zod");
+const schemaDir = process.argv[3]
+  ? path.resolve(process.argv[3])
+  : path.join(projectRoot, "schemas", "json-schema");
 
 const REFERENCE_KEY = "x-bifrost-references-v1";
+const FAMILY_KEY = "x-bifrost-family-v1";
 
 /**
  * Keywords this emitter reads and lowers. A keyword outside this set stops the
@@ -51,7 +56,7 @@ const LOWERED = new Set([
   "type", "const", "enum", "$ref", "anyOf", "oneOf", "additionalProperties",
   "properties", "required", "items",
   "minLength", "maxLength", "pattern",
-  "minimum", "maximum", "minItems", "maxItems", "minProperties",
+  "minimum", "maximum", "minItems", "maxItems", "uniqueItems", "minProperties",
   "unevaluatedProperties", "if", "then", "else",
 ]);
 const ANNOTATIONS = new Set(["$schema", "$id", "description", "format", "default", "title"]);
@@ -66,6 +71,17 @@ function fail(message) {
 // Load
 // -----------------------------------------------------------------------------
 
+/**
+ * Reads every emitted schema. A family document (scripts/bundle-families.mjs)
+ * gives one document for each member under `$defs`. A family with a root type
+ * refers to it with `$ref`, and a family without one has no `$ref`. Each reference into a
+ * family (`#/$defs/M` or `F.json#/$defs/M`) is made plain again (`M.json`), so
+ * the rest of the emitter reads a member as it reads any other document.
+ *
+ * `modules` maps each document to the module that holds it: its own name, or
+ * the name of its family. `files` keeps the documents as they are on disk,
+ * for the data-module validator.
+ */
 async function loadDocuments() {
   const files = (await readdir(schemaDir)).filter((file) => file.endsWith(".json")).sort();
   if (files.length === 0) {
@@ -73,11 +89,66 @@ async function loadDocuments() {
   }
 
   const documents = new Map();
+  const modules = new Map();
+  const onDisk = new Map();
+  const add = (name, document, module) => {
+    if (documents.has(name)) {
+      fail(`${module}.json: '${name}' is declared twice`);
+    }
+    documents.set(name, document);
+    modules.set(name, module);
+  };
+
   for (const file of files) {
     const name = path.basename(file, ".json");
-    documents.set(name, JSON.parse(await readFile(path.join(schemaDir, file), "utf8")));
+    const document = JSON.parse(await readFile(path.join(schemaDir, file), "utf8"));
+    onDisk.set(name, document);
+    if (!(FAMILY_KEY in document)) {
+      add(name, plainRefs(document, name), name);
+      continue;
+    }
+
+    const family = document[FAMILY_KEY];
+    if (family !== name) {
+      fail(`${name}.json: ${FAMILY_KEY} must name the family of the file, ${name}`);
+    }
+    if (document.$defs === null || typeof document.$defs !== "object" || Array.isArray(document.$defs)) {
+      fail(`${name}.json: family ${name} has no $defs; run scripts/bundle-families.mjs after tsp compile`);
+    }
+    if (name in document.$defs ? document.$ref !== `#/$defs/${name}` : "$ref" in document) {
+      fail(name in document.$defs
+        ? `${name}.json: family ${name} must refer to its root type with "$ref": "#/$defs/${name}"`
+        : `${name}.json: family ${name} has no root type, so it must not have a $ref`);
+    }
+    for (const [member, body] of Object.entries(document.$defs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+      add(member, plainRefs(body, name), name);
+    }
   }
-  return documents;
+  return { documents, modules, files: onDisk };
+}
+
+/** A copy of `node` with `#/$defs/M` and `F.json#/$defs/M` references changed to `M.json`. */
+function plainRefs(node, where) {
+  if (Array.isArray(node)) {
+    return node.map((item) => plainRefs(item, where));
+  }
+  if (node === null || typeof node !== "object") {
+    return node;
+  }
+
+  const out = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (key !== "$ref" || typeof value !== "string" || !value.includes("#")) {
+      out[key] = plainRefs(value, where);
+      continue;
+    }
+    const member = /^(?:[A-Za-z_][A-Za-z0-9_]*\.json)?#\/\$defs\/([A-Za-z_][A-Za-z0-9_]*)$/.exec(value);
+    if (member === null) {
+      fail(`${where}: unsupported $ref '${value}': only '<Name>.json', '#/$defs/<Name>' and '<Family>.json#/$defs/<Name>' are emitted`);
+    }
+    out[key] = `${member[1]}.json`;
+  }
+  return out;
 }
 
 /** Every document name reached by a `$ref` anywhere inside `node`. */
@@ -521,7 +592,7 @@ function compile(node, context) {
       ]);
       return objectExpression(node, context);
     case "array":
-      requireConsumed(node, context, ["type", "items", "minItems", "maxItems"]);
+      requireConsumed(node, context, ["type", "items", "minItems", "maxItems", "uniqueItems"]);
       return arrayExpression(node, context);
     case "string":
       requireConsumed(node, context, ["type", "minLength", "maxLength", "pattern"]);
@@ -793,7 +864,27 @@ function arrayExpression(node, context) {
   if ("maxItems" in node) {
     expression = `${expression}.max(${node.maxItems})`;
   }
+  if (node.uniqueItems === true) {
+    expression = `${expression}${uniqueItemsRefinement(node, context)}`;
+  }
   return expression;
+}
+
+const UNIQUE_ITEM_TYPES = new Set(["string", "integer", "number", "boolean"]);
+
+/**
+ * Lowers `uniqueItems: true`. A `Set` compares primitive values exactly as
+ * JSON Schema does, so the emitter lowers the keyword only when the item
+ * schema, or the document that it refers to, is a string, a number or a
+ * Boolean. Any other item schema stops the emit.
+ */
+function uniqueItemsRefinement(node, context) {
+  const reference = typeof node.items.$ref === "string" ? /^([A-Za-z_][A-Za-z0-9_]*)\.json$/.exec(node.items.$ref) : null;
+  const item = reference === null ? node.items : context.documents.get(reference[1]);
+  if (item === undefined || !UNIQUE_ITEM_TYPES.has(item.type)) {
+    fail(`${context.where}: 'uniqueItems' is lowered only for string, number and Boolean items`);
+  }
+  return `.refine((items) => new Set(items).size === items.length, { message: "items must be unique" })`;
 }
 
 // JSON Schema `pattern` is an unanchored search, which is what RegExp.test
@@ -907,7 +998,7 @@ function typeDeclaration(name, document, context) {
 // An object or discriminated union keeps an object input and `propValues` in
 // its annotation, so a cyclic schema can still be an arm of a
 // `z.discriminatedUnion`; `z.ZodType` alone declares neither.
-function moduleSource(name, document, context, rules) {
+function memberSource(name, document, context, rules) {
   const expression = compile(document, { ...context, self: name, where: name });
 
   const cyclic = context.cycles.get(name) !== undefined;
@@ -915,31 +1006,13 @@ function moduleSource(name, document, context, rules) {
     ? typeDeclaration(name, document, context)
     : null;
 
-  const imports = [...context.imports].filter((target) => target !== name).sort();
-  const importLines = imports.map((target) => `import { ${target}Schema } from "./${target}.js";`);
-  if (cyclic) {
-    const typeTargets = [...context.typeImports].filter((target) => target !== name).sort();
-    for (const target of typeTargets.reverse()) {
-      importLines.unshift(`import type { ${target} } from "./${target}.js";`);
-    }
-  }
-
-  if (rules.length > 0) {
-    importLines.unshift(`import { referenceRules } from "./_references.js";`);
-  }
-
-  const lines = [BANNER, `import { z } from "zod";`];
-  if (importLines.length > 0) {
-    lines.push("", ...importLines);
-  }
-  lines.push("");
-
   const body = rules.length > 0
     ? `${expression}.superRefine(referenceRules(${JSON.stringify(rules, null, 2)
         .split("\n")
         .join("\n")}))`
     : expression;
 
+  const lines = [];
   if (cyclic) {
     const discriminable = expression.startsWith("z.discriminatedUnion(") ||
       (document.type === "object" && !("unevaluatedProperties" in document) && !("$ref" in document));
@@ -957,7 +1030,97 @@ function moduleSource(name, document, context, rules) {
     lines.push(`export type ${name} = z.infer<typeof ${name}Schema>;`);
   }
 
+  return {
+    name,
+    lines,
+    imports: [...context.imports],
+    typeImports: cyclic ? [...context.typeImports] : [],
+    usesReferences: rules.length > 0,
+  };
+}
+
+/**
+ * Groups `targets` by the module that holds each one, leaving out the
+ * members of `own`. Returns `[module, sorted names]` pairs sorted by module.
+ */
+function importsByModule(targets, own, modules) {
+  const grouped = new Map();
+  for (const target of new Set(targets)) {
+    const module = modules.get(target);
+    if (module === own) {
+      continue;
+    }
+    if (!grouped.has(module)) {
+      grouped.set(module, []);
+    }
+    grouped.get(module).push(target);
+  }
+  return [...grouped.keys()].sort().map((module) => [module, grouped.get(module).sort()]);
+}
+
+/**
+ * Renders one module from the sources of its members. A module for one
+ * schema has the same text as before families existed. A family module
+ * imports each outside module once and puts one blank line between two
+ * members.
+ */
+function renderModule(module, members, modules) {
+  const valueImports = importsByModule(members.flatMap((member) => member.imports), module, modules);
+  const typeImports = importsByModule(members.flatMap((member) => member.typeImports), module, modules);
+
+  const importLines = [];
+  if (members.some((member) => member.usesReferences)) {
+    importLines.push(`import { referenceRules } from "./_references.js";`);
+  }
+  for (const [target, names] of typeImports) {
+    importLines.push(`import type { ${names.join(", ")} } from "./${target}.js";`);
+  }
+  for (const [target, names] of valueImports) {
+    importLines.push(`import { ${names.map((name) => `${name}Schema`).join(", ")} } from "./${target}.js";`);
+  }
+
+  const lines = [BANNER, `import { z } from "zod";`];
+  if (importLines.length > 0) {
+    lines.push("", ...importLines);
+  }
+  lines.push("");
+  members.forEach((member, i) => {
+    if (i > 0) {
+      lines.push("");
+    }
+    lines.push(...member.lines);
+  });
+
   return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Orders the members of one module so that each schema comes after every
+ * schema it reads directly. A reference inside a reference cycle is read
+ * through `z.lazy`, at parse time, so it puts no order on the members.
+ */
+function declarationOrder(names, graph, cycles) {
+  const members = new Set(names);
+  const done = new Set();
+  const order = [];
+  const visit = (name) => {
+    if (done.has(name)) {
+      return;
+    }
+    done.add(name);
+    const group = cycles.get(name);
+    for (const target of [...(graph.get(name) ?? [])].sort()) {
+      const lazy = group !== undefined && cycles.get(target) === group;
+      if (members.has(target) && !lazy) {
+        visit(target);
+      }
+    }
+    order.push(name);
+  };
+  for (const name of [...names].sort()) {
+    visit(name);
+  }
+  return order;
 }
 
 const REFERENCE_RUNTIME = `${BANNER}
@@ -1087,24 +1250,26 @@ export function referenceRules(
  * that exports one constant typed by its root model. The source must satisfy
  * the JSON Schema of that model, or the emit stops.
  */
-async function emitDataModules(documents) {
+async function emitDataModules(documents, holders, files) {
   const { DATA_MODULES } = await import("./published-data.mjs");
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const ajv = new Ajv2020({ strict: false, allErrors: true, validateFormats: false });
-  for (const document of documents.values()) {
+  for (const document of files.values()) {
     ajv.addSchema(document);
   }
 
   const modules = [];
   for (const data of DATA_MODULES) {
-    if (documents.has(data.module) || data.module.startsWith("_") || data.module === "index") {
+    if (documents.has(data.module) || files.has(data.module) || data.module.startsWith("_") || data.module === "index") {
       fail(`data module '${data.module}' collides with an emitted module`);
     }
     if (!documents.has(data.model)) {
       fail(`data module '${data.module}': '${data.model}' is not an emitted schema`);
     }
     const value = JSON.parse(await readFile(path.join(projectRoot, data.source), "utf8"));
-    const validate = ajv.getSchema(`${data.model}.json`);
+    const holder = holders.get(data.model);
+    const validate = ajv.getSchema(
+      holder === data.model ? `${data.model}.json` : `${holder}.json#/$defs/${data.model}`);
     if (!validate(value)) {
       fail(`${data.source} does not satisfy ${data.model}: ${JSON.stringify(validate.errors)}`);
     }
@@ -1117,7 +1282,7 @@ async function emitDataModules(documents) {
       "//   difference.",
       "// </auto-generated>",
       "",
-      `import type { ${data.model} } from "./${data.model}.js";`,
+      `import type { ${data.model} } from "./${holder}.js";`,
       "",
       "/** A value of `T` that its readers cannot change: each object member and each array is read-only. */",
       "type ReadonlyData<T> = T extends readonly (infer E)[]",
@@ -1154,7 +1319,7 @@ async function emitDataModules(documents) {
 // Stale-clean, for the same reason the schema emit does it: a removed or
 // renamed model must not linger as an orphan module the guard never notices.
 async function main() {
-  const documents = await loadDocuments();
+  const { documents, modules, files } = await loadDocuments();
 
   const graph = new Map();
   for (const [name, document] of documents) {
@@ -1182,16 +1347,27 @@ async function main() {
   await rm(outDir, { recursive: true, force: true });
   await mkdir(outDir, { recursive: true });
 
-  const names = [...documents.keys()].sort();
-  for (const name of names) {
-    const context = { documents, cycles, imports: new Set(), typeImports: new Set() };
-    const source = moduleSource(name, documents.get(name), context, rulesByRoot.get(name) ?? []);
-    await writeFile(path.join(outDir, `${name}.ts`), source, "utf8");
+  const membersOf = new Map();
+  for (const name of [...documents.keys()].sort()) {
+    const module = modules.get(name);
+    if (!membersOf.has(module)) {
+      membersOf.set(module, []);
+    }
+    membersOf.get(module).push(name);
+  }
+
+  const names = [...membersOf.keys()].sort();
+  for (const module of names) {
+    const members = declarationOrder(membersOf.get(module), graph, cycles).map((name) => {
+      const context = { documents, cycles, imports: new Set(), typeImports: new Set() };
+      return memberSource(name, documents.get(name), context, rulesByRoot.get(name) ?? []);
+    });
+    await writeFile(path.join(outDir, `${module}.ts`), renderModule(module, members, modules), "utf8");
   }
 
   await writeFile(path.join(outDir, "_references.ts"), REFERENCE_RUNTIME, "utf8");
 
-  const dataModules = await emitDataModules(documents);
+  const dataModules = await emitDataModules(documents, modules, files);
 
   const barrel = [
     BANNER,

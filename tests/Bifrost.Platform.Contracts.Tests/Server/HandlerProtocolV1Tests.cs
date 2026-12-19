@@ -288,4 +288,163 @@ public sealed class HandlerProtocolV1Tests
         var parsed = JsonSerializer.Deserialize<BindingEvaluateKindV1>(json, ContractsJson.Options);
         await Assert.That(parsed).IsEqualTo(BindingEvaluateKindV1.SupervisedDispatchPolicy);
     }
+
+    /// <summary>
+    /// Verifies that a manifest with job contracts and a manifest without a service document
+    /// read through the generated records, and that the old manifest still reads with no contracts.
+    /// </summary>
+    [Test]
+    public async Task DiscoveryManifest_JobContracts_ReadThroughGeneratedRecords()
+    {
+        var root = JsonNode.Parse(await File.ReadAllTextAsync(FixturePath))!;
+        var options = ContractsJson.Options;
+
+        var old = root["discoveryManifest"].Deserialize<HandlerDiscoveryManifestV1>(options);
+        await Assert.That(old).IsNotNull();
+        await Assert.That(old!.JobContracts).IsNull();
+
+        var withContracts = root["discoveryManifestWithJobContracts"].Deserialize<HandlerDiscoveryManifestV1>(options);
+        await Assert.That(withContracts).IsNotNull();
+        await Assert.That(withContracts!.Capabilities!).Contains("portable-jobs.v1");
+        await Assert.That(withContracts.JobContracts!.Count).IsEqualTo(2);
+        await Assert.That(withContracts.JobContracts[1].JobName).IsEqualTo("reserve-shipment");
+        await Assert.That(withContracts.JobContracts[1].JobVersion).IsEqualTo(2);
+        await Assert.That(withContracts.JobContracts[0].RequestSchemaDigest).IsEqualTo(new string('a', 64));
+
+        var portableOnly = root["discoveryManifestPortableOnly"].Deserialize<HandlerDiscoveryManifestV1>(options);
+        await Assert.That(portableOnly).IsNotNull();
+        await Assert.That(portableOnly!.ServiceDefinitionsJson.Count).IsEqualTo(0);
+        await Assert.That(portableOnly.JobContracts!.Count).IsEqualTo(1);
+    }
+
+    /// <summary>
+    /// A job contract and a format 4 program state the digest of one schema in
+    /// one notation (DR-11): the job contract of the portable-only manifest
+    /// names the job <c>charge</c> of the format 4 fixtures, and each of its
+    /// schema digests equals, by plain string equality, the <c>digest</c> of
+    /// the schema that the program pins for that job. A digest in another
+    /// notation, such as the <c>sha256:</c> prefix, is not equal.
+    /// </summary>
+    [Test]
+    public async Task JobContract_DigestEqualsThePinnedSchemaDigestOfAFormat4Program()
+    {
+        var manifest = JsonNode.Parse(await File.ReadAllTextAsync(FixturePath))!["discoveryManifestPortableOnly"]!;
+        var programs = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(
+                RepoLayout.ContractsProjectDir, "fixtures", "service-definition-v4", "cases.json")))!
+            .AsArray()
+            .Where(e => (bool)e!["valid"]! && (string)e["root"]! == "ServiceDefinitionV4")
+            .Select(e => e!["document"]!)
+            .ToArray();
+
+        var contracts = manifest["jobContracts"]!.AsArray();
+        await Assert.That(contracts.Count).IsEqualTo(1);
+        foreach (var contract in contracts)
+        {
+            await Assert.That(PinnedFault(contract!, programs)).IsNull();
+        }
+
+        var prefixed = contracts[0]!.DeepClone();
+        prefixed["requestSchemaDigest"] = "sha256:" + (string)prefixed["requestSchemaDigest"]!;
+        await Assert.That(PinnedFault(prefixed, programs)).IsNotNull().Because("a digest in another notation is not equal.");
+    }
+
+    /// <summary>
+    /// Verifies that JSON Schema (Ajv) and the emitted Zod schemas accept the old manifest and the
+    /// manifests with job contracts, and reject every invalid job contract case.
+    /// </summary>
+    [Test]
+    public async Task DiscoveryManifest_JobContracts_ValidateIdenticallyAcrossJsonSchemaAndZod()
+    {
+        var build = await Cli.RunAsync("npm", "run build:package", RepoLayout.ContractsProjectDir);
+        await Assert.That(build.ExitCode).IsEqualTo(0).Because(build.Output);
+
+        const string script = """
+            import fs from "node:fs";
+            import path from "node:path";
+            import Ajv2020 from "ajv/dist/2020.js";
+            import * as zodContracts from "./dist/index.js";
+
+            const fixtures = JSON.parse(fs.readFileSync("./fixtures/handler-protocol-v1/cases.json", "utf8"));
+            const schemaDir = "./schemas/json-schema";
+            const ajv = new Ajv2020({ strict: false, allErrors: true });
+            for (const file of fs.readdirSync(schemaDir).filter((f) => f.endsWith(".json"))) {
+              ajv.addSchema(JSON.parse(fs.readFileSync(path.join(schemaDir, file), "utf8")), file);
+            }
+
+            const both = (name, value) => {
+              const validate = ajv.getSchema(`${name}.json`);
+              const zod = zodContracts[`${name}Schema`];
+              if (!validate || !zod) throw new Error(`Missing schema ${name}`);
+              return [validate(value), zod.safeParse(value).success];
+            };
+
+            const valid = [
+              ["HandlerDiscoveryManifestV1", fixtures.discoveryManifest],
+              ["HandlerDiscoveryManifestV1", fixtures.discoveryManifestWithJobContracts],
+              ["HandlerDiscoveryManifestV1", fixtures.discoveryManifestPortableOnly],
+              ["HandlerJobContractV1", fixtures.discoveryManifestWithJobContracts.jobContracts[0]],
+            ];
+            for (const [name, value] of valid) {
+              const [ajvOk, zodOk] = both(name, value);
+              if (!ajvOk || !zodOk) throw new Error(`Rejected valid ${name}: ajv=${ajvOk} zod=${zodOk}`);
+            }
+
+            if (fixtures.invalidJobContracts.length < 6) throw new Error("Too few invalid job contract cases");
+            for (const entry of fixtures.invalidJobContracts) {
+              const [ajvOk, zodOk] = both("HandlerJobContractV1", entry.value);
+              if (ajvOk || zodOk) throw new Error(`Accepted invalid job contract ${entry.case}: ajv=${ajvOk} zod=${zodOk}`);
+            }
+            for (const entry of fixtures.invalidDiscoveryManifests) {
+              const [ajvOk, zodOk] = both("HandlerDiscoveryManifestV1", entry.value);
+              if (ajvOk || zodOk) throw new Error(`Accepted invalid manifest ${entry.case}: ajv=${ajvOk} zod=${zodOk}`);
+            }
+
+            const newer = { ...fixtures.discoveryManifestWithJobContracts.jobContracts[0], resultNotes: "x" };
+            const [ajvNewer, zodNewer] = both("HandlerJobContractV1", newer);
+            if (!ajvNewer || !zodNewer) throw new Error("Rejected an unknown optional job contract field");
+            """;
+
+        var tempScript = Path.Combine(RepoLayout.ContractsProjectDir, $".verify-job-contracts-{Guid.NewGuid():N}.mjs");
+        try
+        {
+            await File.WriteAllTextAsync(tempScript, script);
+            var verify = await Cli.RunAsync("node", Path.GetFileName(tempScript), RepoLayout.ContractsProjectDir);
+            await Assert.That(verify.ExitCode).IsEqualTo(0).Because(verify.Output);
+        }
+        finally
+        {
+            if (File.Exists(tempScript))
+            {
+                File.Delete(tempScript);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gives why no format 4 program pins the schemas of a job contract with
+    /// the digests that the contract states, or null.
+    /// </summary>
+    private static string? PinnedFault(JsonNode contract, IReadOnlyList<JsonNode> programs)
+    {
+        foreach (var program in programs)
+        {
+            var job = program["jobs"]!.AsArray().FirstOrDefault(j =>
+                (string)j!["key"]!["name"]! == (string)contract["jobName"]! && (int)j["key"]!["version"]! == (int)contract["jobVersion"]!);
+            if (job is null)
+            {
+                continue;
+            }
+
+            var pinned = program["schemas"]!.AsArray().ToDictionary(s => (string)s!["id"]!, s => (string)s!["digest"]!, StringComparer.Ordinal);
+            if ((string)job["inputSchema"]! == (string)contract["requestSchemaId"]!
+                && (string)job["resultSchema"]! == (string)contract["resultSchemaId"]!
+                && pinned.GetValueOrDefault((string)contract["requestSchemaId"]!) == (string)contract["requestSchemaDigest"]!
+                && pinned.GetValueOrDefault((string)contract["resultSchemaId"]!) == (string)contract["resultSchemaDigest"]!)
+            {
+                return null;
+            }
+        }
+
+        return $"no format 4 program pins the schemas of {(string)contract["jobName"]!}@{(int)contract["jobVersion"]!} with the stated digests";
+    }
 }

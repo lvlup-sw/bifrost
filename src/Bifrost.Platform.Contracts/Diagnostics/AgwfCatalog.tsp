@@ -11,7 +11,7 @@ namespace LevelUp.Bifrost.Contracts;
  * generated `AgwfCode` C# enum, and the codegen pipeline emits the canonical
  * `agwf-catalog.json` data artifact + `docs/diagnostics/agwf.md` reference.
  *
- * Ground truth = exactly **47 defined codes** with gaps preserved as gaps
+ * Ground truth = exactly **49 defined codes** with gaps preserved as gaps
  * (INV-5: never renumber). Member NAMES are the wire identity: the enum
  * round-trips by name and never by ordinal, so a member may be added but never
  * renamed or reordered without a major bump.
@@ -69,6 +69,8 @@ enum AgwfCode {
   InvalidStepIdentifier: "AGWF051",
   RetryMaxAttemptsAboveLimit: "AGWF052",
   DuplicateAttemptStepKey: "AGWF053",
+  BindingNotPortable: "AGWF054",
+  PortableArithmeticNotChecked: "AGWF055",
 }
 
 /** AGWF001 — Empty workflow name. */
@@ -539,4 +541,24 @@ model AgwfEntryDuplicateAttemptStepKey {
   summary: "Duplicate literal attempt stepKey in handler";
   remediation: "Handler '{0}' calls JobAttemptContext.RunAsync with duplicate literal stepKey '{1}'. Give each memoized sub-step in a handler a distinct stepKey so retry replay cannot collide.";
   since: "0.24.0";
+}
+
+/** AGWF054 — A legal C# construct in a binding has no portable form. */
+@jsonSchema
+model AgwfEntryBindingNotPortable {
+  id: "AGWF054";
+  severity: "error";
+  summary: "Binding uses C# that has no portable form";
+  remediation: "Binding '{0}' in workflow '{1}' uses {2} at {3}. The construct is legal C#, but the portable expression language has no form for it. Rewrite the binding with a supported form, or move the work into a job.";
+  since: "0.32.0";
+}
+
+/** AGWF055 — Arithmetic in a portable binding is not written as a checked expression. */
+@jsonSchema
+model AgwfEntryPortableArithmeticNotChecked {
+  id: "AGWF055";
+  severity: "error";
+  summary: "Portable arithmetic is not a checked expression";
+  remediation: "Binding '{0}' in workflow '{1}' does arithmetic at {2} outside a checked expression. Write the operation as checked(...), so the C# path and the portable path both fail on overflow in the same way.";
+  since: "0.32.0";
 }

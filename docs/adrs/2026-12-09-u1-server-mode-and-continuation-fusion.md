@@ -30,11 +30,13 @@ A portable declaration that passes `CompileJson` at deployment registration prod
 
 ### 2. Remote handlers sit behind the single `DurableCoordinator`
 
+> **Superseded in part.** [The 2026-12-17 decision record](2026-12-17-portable-workflows-expression-language.md) limits `B1` and `B2` to catalogs that are not portable (R-3), reverses the pointer-only rule for portable catalogs (R-4) and corrects the statement that the server runs through `DurableCoordinator` (R-5).
+
 Out-of-process handlers do not run a parallel coordinator. `Bifrost.Server` drives runtime-registered `ServiceDefinition` graphs through `DurableCoordinator` and `ContinuationPlanner` by supplying remote implementations of the existing binding seams:
 
 - **Speculative step-completion continuations (`B1`):** On `POST /bifrost/v1/steps:execute`, the Handler SDK evaluates `ContinuationPlanner` and `DurableFairnessBinding` in-process immediately after `IJobHandler<TRequest, TResult>` completes and tags the precomputed continuation with `ExpectedRunRevision`.
 - **Batched pure binding callbacks (`B2`):** For the eight workflow transition classes without a preceding step response (workflow start, external signal delivery or timeout, approval decision or timeout, sleep wake, subworkflow completion, fork-join final arrival, server-synthesized failure or compensation, and standalone submission policies) and for `B1` cursor-revision misses, `Bifrost.Server` invokes a remote `IContinuationBindings` / `DurableFairnessBinding` adapter over `POST /bifrost/v1/bindings:evaluate` outside any open PostgreSQL transaction, then commits under `(Generation, Revision)` compare-and-swap.
-- **Compiler-emitted JSON Pointers (`B3-lite`):** Optional RFC 6901 pointers on `BindingReference` allow zero-hop extraction of single-property fairness or operation keys without introducing a user-authored wire expression language (`U-4`, `U-5`).
+- **Compiler-emitted JSON Pointers (`B3-lite`):** Optional RFC 6901 pointers on `BindingReference` allow zero-hop extraction of single-property fairness or operation keys without introducing a user-authored wire expression language (`U-4`, `U-5`). Reversed for portable catalogs by [the 2026-12-17 decision record](2026-12-17-portable-workflows-expression-language.md) (R-4).
 
 ### 3. Co-located `Outcome -> Continuation` fusion satisfies `U-1`
 

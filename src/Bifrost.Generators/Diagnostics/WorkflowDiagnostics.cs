@@ -856,4 +856,36 @@ internal static class WorkflowDiagnostics
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: "Reusing the same literal stepKey across multiple RunAsync calls in one handler causes the second sub-step to replay the first sub-step's memoized output instead of executing.");
+
+    /// <summary>
+    /// A legal C# construct in a binding that has no portable form.
+    /// </summary>
+    /// <remarks>
+    /// Defined for the portable lowering. No reporting site exists yet.
+    /// </remarks>
+    public static readonly DiagnosticDescriptor BindingNotPortable = new(
+        id: AgwfCodes.BindingNotPortable,
+        title: "Binding uses C# that has no portable form",
+        messageFormat: "Binding '{0}' in workflow '{1}' uses {2} at {3}. The construct is legal C#, but the portable expression language has no form for it. Rewrite the binding with a supported form, or move the work into a job.",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "The portable expression language is a closed set of forms. A binding that uses another C# construct cannot be lowered into the program document.",
+        customTags: WellKnownDiagnosticTags.NotConfigurable);
+
+    /// <summary>
+    /// Arithmetic in a portable binding that is not a checked expression.
+    /// </summary>
+    /// <remarks>
+    /// Defined for the portable lowering. No reporting site exists yet.
+    /// </remarks>
+    public static readonly DiagnosticDescriptor PortableArithmeticNotChecked = new(
+        id: AgwfCodes.PortableArithmeticNotChecked,
+        title: "Portable arithmetic is not a checked expression",
+        messageFormat: "Binding '{0}' in workflow '{1}' does arithmetic at {2} outside a checked expression. Write the operation as checked(...), so the C# path and the portable path both fail on overflow in the same way.",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Unchecked arithmetic can wrap in C# and fail in the portable evaluator. An explicit checked expression makes both paths agree.",
+        customTags: WellKnownDiagnosticTags.NotConfigurable);
 }

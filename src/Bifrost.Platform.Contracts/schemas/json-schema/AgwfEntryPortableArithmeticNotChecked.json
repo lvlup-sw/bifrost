@@ -1,0 +1,35 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "AgwfEntryPortableArithmeticNotChecked.json",
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "string",
+            "const": "AGWF055"
+        },
+        "severity": {
+            "type": "string",
+            "const": "error"
+        },
+        "summary": {
+            "type": "string",
+            "const": "Portable arithmetic is not a checked expression"
+        },
+        "remediation": {
+            "type": "string",
+            "const": "Binding '{0}' in workflow '{1}' does arithmetic at {2} outside a checked expression. Write the operation as checked(...), so the C# path and the portable path both fail on overflow in the same way."
+        },
+        "since": {
+            "type": "string",
+            "const": "0.32.0"
+        }
+    },
+    "required": [
+        "id",
+        "severity",
+        "summary",
+        "remediation",
+        "since"
+    ],
+    "description": "AGWF055 — Arithmetic in a portable binding is not written as a checked expression."
+}

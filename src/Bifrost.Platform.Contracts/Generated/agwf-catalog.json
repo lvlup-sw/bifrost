@@ -1,6 +1,6 @@
 {
   "catalog_version": "0.2.0",
-  "count": 47,
+  "count": 49,
   "entries": [
     {
       "name": "EmptyWorkflowName",
@@ -377,6 +377,22 @@
       "summary": "Duplicate literal attempt stepKey in handler",
       "remediation": "Handler '{0}' calls JobAttemptContext.RunAsync with duplicate literal stepKey '{1}'. Give each memoized sub-step in a handler a distinct stepKey so retry replay cannot collide.",
       "since": "0.24.0"
+    },
+    {
+      "name": "BindingNotPortable",
+      "id": "AGWF054",
+      "severity": "error",
+      "summary": "Binding uses C# that has no portable form",
+      "remediation": "Binding '{0}' in workflow '{1}' uses {2} at {3}. The construct is legal C#, but the portable expression language has no form for it. Rewrite the binding with a supported form, or move the work into a job.",
+      "since": "0.32.0"
+    },
+    {
+      "name": "PortableArithmeticNotChecked",
+      "id": "AGWF055",
+      "severity": "error",
+      "summary": "Portable arithmetic is not a checked expression",
+      "remediation": "Binding '{0}' in workflow '{1}' does arithmetic at {2} outside a checked expression. Write the operation as checked(...), so the C# path and the portable path both fail on overflow in the same way.",
+      "since": "0.32.0"
     }
   ]
 }

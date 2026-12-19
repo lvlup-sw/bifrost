@@ -1,0 +1,164 @@
+{
+  "note": "Canonical program bytes (DR-2). Each accepted case states its RFC 8785 text and the lowercase SHA-256 of its UTF-8 bytes. Each refused case states its refusal. Written by oracle.py, which shares no code with the SDK.",
+  "cases": [
+    {
+      "id": "member-order",
+      "source": "{\"b\":1,\"a\":2}",
+      "canonical": "{\"a\":2,\"b\":1}",
+      "digest": "d3626ac30a87e6f7a6428233b3c68299976865fa5508e4267c5415c76af7a772"
+    },
+    {
+      "id": "white-space-and-nesting",
+      "source": " { \"z\" : [ 1 , { \"y\" : true , \"x\" : null } ] ,\r\n\t\"a\" : \"s\" } ",
+      "canonical": "{\"a\":\"s\",\"z\":[1,{\"x\":null,\"y\":true}]}",
+      "digest": "dc6bd0dd399a68e381987479dac592db72fa8774999d490e196c8b019be3486e"
+    },
+    {
+      "id": "string-escapes",
+      "source": "\"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\\b\\f\\r\\t\"",
+      "canonical": "\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\\b\\f\\r\\t\"",
+      "digest": "3f70858b398b3bff0e5dd84fe670f8df1f48e3b8f557db4c13c772510670a566"
+    },
+    {
+      "id": "utf16-member-order",
+      "source": "{\"\\u20ac\":\"Euro Sign\",\"\\r\":\"Carriage Return\",\"\\ufb33\":\"Hebrew Letter Dalet With Dagesh\",\"1\":\"One\",\"\\ud83d\\ude00\":\"Emoji: Grinning Face\",\"\\u0080\":\"Control\",\"\\u00f6\":\"Latin Small Letter O With Diaeresis\"}",
+      "canonical": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\":\"Control\",\"ö\":\"Latin Small Letter O With Diaeresis\",\"€\":\"Euro Sign\",\"😀\":\"Emoji: Grinning Face\",\"דּ\":\"Hebrew Letter Dalet With Dagesh\"}",
+      "digest": "5e321556d22018a9656991a9e94f77ec175fa193e52a2429d312f8419ec8b08c"
+    },
+    {
+      "id": "raw-non-ascii",
+      "source": "{\"é\":\"ö€😀\",\" \":\"line separator\"}",
+      "canonical": "{\"é\":\"ö€😀\",\" \":\"line separator\"}",
+      "digest": "c7a03820b03b27eb5ec905a49c14ede30770ec911bcecb30e232a73ae7d6dbf4"
+    },
+    {
+      "id": "integer-bounds",
+      "source": "[9007199254740991,-9007199254740991,0,-1,10]",
+      "canonical": "[9007199254740991,-9007199254740991,0,-1,10]",
+      "digest": "9d6890cffee76f0d1307b44297cea761a9dbc6d58e366c4687c855690e90779b"
+    },
+    {
+      "id": "empty-containers",
+      "source": "{\"a\":{},\"b\":[],\"c\":[[]],\"d\":\"\"}",
+      "canonical": "{\"a\":{},\"b\":[],\"c\":[[]],\"d\":\"\"}",
+      "digest": "e79089c1eb59d391aab05ef2ffa5d43ed75cbac8e6a16f6dce729daa5c701ec4"
+    },
+    {
+      "id": "proto-member",
+      "source": "{\"__proto__\":{\"x\":1},\"constructor\":2}",
+      "canonical": "{\"__proto__\":{\"x\":1},\"constructor\":2}",
+      "digest": "e60a56211596fcee44c6b87d771fd1c3d2ebdb176e14f1d67a0f4ce5a90a5fd5"
+    },
+    {
+      "id": "literal-words",
+      "source": "[null,true,false]",
+      "canonical": "[null,true,false]",
+      "digest": "37257214f22b92121c5ff4d7e29ed2d31b3f1129ee698e96e581ec05cb2e3cf7"
+    },
+    {
+      "id": "duplicate-member",
+      "source": "{\"a\":1,\"a\":2}",
+      "refusal": "duplicate-member"
+    },
+    {
+      "id": "duplicate-member-by-escape",
+      "source": "{\"a\":1,\"\\u0061\":2}",
+      "refusal": "duplicate-member"
+    },
+    {
+      "id": "duplicate-member-nested",
+      "source": "[{\"k\":{\"x\":1,\"x\":1}}]",
+      "refusal": "duplicate-member"
+    },
+    {
+      "id": "number-fraction",
+      "source": "1.0",
+      "refusal": "number-form"
+    },
+    {
+      "id": "number-decimal",
+      "source": "{\"a\":1.5}",
+      "refusal": "number-form"
+    },
+    {
+      "id": "number-exponent",
+      "source": "1e2",
+      "refusal": "number-form"
+    },
+    {
+      "id": "number-minus-zero",
+      "source": "-0",
+      "refusal": "number-form"
+    },
+    {
+      "id": "number-above-range",
+      "source": "9007199254740992",
+      "refusal": "number-range"
+    },
+    {
+      "id": "number-below-range",
+      "source": "-9007199254740992",
+      "refusal": "number-range"
+    },
+    {
+      "id": "string-nul",
+      "source": "\"a\\u0000b\"",
+      "refusal": "nul"
+    },
+    {
+      "id": "member-nul",
+      "source": "{\"\\u0000\":1}",
+      "refusal": "nul"
+    },
+    {
+      "id": "unpaired-high-surrogate",
+      "source": "\"\\ud800\"",
+      "refusal": "unpaired-surrogate"
+    },
+    {
+      "id": "unpaired-low-surrogate",
+      "source": "[\"\\udc00x\"]",
+      "refusal": "unpaired-surrogate"
+    },
+    {
+      "id": "invalid-utf8",
+      "sourceHex": "22ff22",
+      "refusal": "encoding"
+    },
+    {
+      "id": "byte-order-mark",
+      "sourceHex": "efbbbf7b7d",
+      "refusal": "syntax"
+    },
+    {
+      "id": "trailing-comma",
+      "source": "[1,]",
+      "refusal": "syntax"
+    },
+    {
+      "id": "trailing-text",
+      "source": "{} {}",
+      "refusal": "syntax"
+    },
+    {
+      "id": "single-quotes",
+      "source": "{'a':1}",
+      "refusal": "syntax"
+    },
+    {
+      "id": "raw-control-character",
+      "source": "\"a\tb\"",
+      "refusal": "syntax"
+    },
+    {
+      "id": "leading-zero",
+      "source": "01",
+      "refusal": "syntax"
+    },
+    {
+      "id": "empty-text",
+      "source": "",
+      "refusal": "syntax"
+    }
+  ]
+}
