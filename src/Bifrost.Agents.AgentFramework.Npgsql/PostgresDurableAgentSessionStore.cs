@@ -165,18 +165,39 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
             (SELECT payload FROM claimed)
         """;
 
+    /// <summary>
+    /// Ends a turn: it stores the payload and clears the lease. The statement follows the ownership protocol of
+    /// U-10. The first step locks the session row by its identity, revision and token. The second step samples
+    /// <c>clock_timestamp()</c> once, after the lock. The update applies only when the expiry is later than that
+    /// sample, so an expiry equal to the sample is stale, and a lease that expires during the lock wait writes
+    /// nothing. A check of the expiry in the scan that finds the row runs before the lock and is not enough. The
+    /// lock is the one that the update takes, so the statement holds no stronger lock than before.
+    /// </summary>
     private const string CommitSql = """
+        WITH locked AS MATERIALIZED (
+            SELECT s.tenant, s.session_id, s.revision, s.lease_token, s.lease_expires_at
+            FROM bifrost_effects.agent_session AS s
+            WHERE s.tenant = $1
+              AND s.session_id = $2
+              AND s.revision = $3
+              AND s.lease_token = $4
+            FOR NO KEY UPDATE
+        ),
+        checked AS MATERIALIZED (
+            SELECT locked.*, clock_timestamp() AS observed_at FROM locked
+        )
         UPDATE bifrost_effects.agent_session AS s
         SET payload = $5::json,
-            revision = s.revision + 1,
+            revision = c.revision + 1,
             lease_token = NULL,
             lease_expires_at = NULL,
-            updated_at = clock_timestamp()
-        WHERE s.tenant = $1
-          AND s.session_id = $2
-          AND s.revision = $3
-          AND s.lease_token = $4
-          AND s.lease_expires_at > clock_timestamp()
+            updated_at = c.observed_at
+        FROM checked AS c
+        WHERE s.tenant = c.tenant
+          AND s.session_id = c.session_id
+          AND s.revision = c.revision
+          AND s.lease_token = c.lease_token
+          AND c.lease_expires_at > c.observed_at
         """;
 
     private const string ReleaseSql = """
@@ -189,15 +210,34 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
           AND s.lease_token = $3
         """;
 
+    /// <summary>
+    /// Extends a live lease and never shortens it. The statement follows the same ownership protocol as
+    /// <see cref="CommitSql"/>: it locks the session row, then samples <c>clock_timestamp()</c> once, and derives
+    /// the new expiry from that same sample. A lease that expired before the sample, also during the lock wait,
+    /// is stale and stays as it is.
+    /// </summary>
     private const string RenewSql = """
+        WITH locked AS MATERIALIZED (
+            SELECT s.tenant, s.session_id, s.revision, s.lease_token, s.lease_expires_at
+            FROM bifrost_effects.agent_session AS s
+            WHERE s.tenant = $1
+              AND s.session_id = $2
+              AND s.revision = $3
+              AND s.lease_token = $4
+            FOR NO KEY UPDATE
+        ),
+        checked AS MATERIALIZED (
+            SELECT locked.*, clock_timestamp() AS observed_at FROM locked
+        )
         UPDATE bifrost_effects.agent_session AS s
-        SET lease_expires_at = GREATEST(s.lease_expires_at, clock_timestamp() + $5),
-            updated_at = clock_timestamp()
-        WHERE s.tenant = $1
-          AND s.session_id = $2
-          AND s.revision = $3
-          AND s.lease_token = $4
-          AND s.lease_expires_at > clock_timestamp()
+        SET lease_expires_at = GREATEST(c.lease_expires_at, c.observed_at + $5),
+            updated_at = c.observed_at
+        FROM checked AS c
+        WHERE s.tenant = c.tenant
+          AND s.session_id = c.session_id
+          AND s.revision = c.revision
+          AND s.lease_token = c.lease_token
+          AND c.lease_expires_at > c.observed_at
         """;
 
     private const string ReadSnapshotSql = """

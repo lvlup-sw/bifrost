@@ -1,0 +1,85 @@
+{
+  "exceptions": [
+    {
+      "id": "EX-001",
+      "boundary": "src/Bifrost.Agents.AgentFramework.Npgsql",
+      "invariants": ["U-10"],
+      "rules": ["BFI001"],
+      "module": "Bifrost.Agents.AgentFramework.PostgresDurableAgentSessionStore",
+      "reason": "The agent session store is outside the workflow path, so its commit and renew writes stay outside BFI001 until the second stack converts the agent boundary.",
+      "compensatingCheck": "The lease cases of plan task 0.3 for session commit and session renew (live lease, expired at entry, lock-wait expiry, replaced owner, wrong revision), run in tests/Bifrost.Agents.AgentFramework.Npgsql.Tests.",
+      "expires": "4.3.0"
+    },
+    {
+      "id": "EX-002",
+      "boundary": "src/Bifrost.Durable.EntityFrameworkCore",
+      "invariants": ["U-11", "U-14"],
+      "rules": ["BFI002", "BFI006"],
+      "module": "Bifrost.Durable.EntityFrameworkCore.ProducerAdmission",
+      "reason": "The Entity Framework Core provider enlists in caller transactions and admits producers, which belong to the second stack with the other providers.",
+      "compensatingCheck": "The Entity Framework Core cases in tests/Bifrost.Durable.Tests, which exercise the enlisted and batched transaction cases.",
+      "expires": "4.3.0"
+    },
+    {
+      "id": "EX-003",
+      "boundary": "src/Bifrost.Ontology.Npgsql",
+      "invariants": ["U-10", "U-11"],
+      "rules": ["BFI001", "BFI002"],
+      "module": "Bifrost.Ontology.Npgsql.PostgresScopedOntologyActionDispatcher",
+      "reason": "Scoped actions, grants and query cursors are converted in the second stack, after the workflow path.",
+      "compensatingCheck": "The existing tests/Bifrost.Ontology.Npgsql.Tests project, which covers scoped action binding and grants.",
+      "expires": "4.3.0"
+    },
+    {
+      "id": "EX-004",
+      "boundary": "src/Bifrost.Schema",
+      "invariants": ["U-10"],
+      "rules": ["BFI001"],
+      "module": "Bifrost.Schema",
+      "reason": "Bifrost.Schema holds versioned DDL and adoption code. It is converted with the second stack, because its runtime writers are the same store operations that the workflow path owns.",
+      "compensatingCheck": "The installed-function parity tests in tests/Bifrost.Durable.Tests/InlineAllocatorSqlParityTests.cs and the shape digest checks, which fail when an installed function drifts.",
+      "expires": "4.3.0"
+    }
+,
+    {
+      "id": "EX-005",
+      "boundary": "src/Bifrost.Quartz",
+      "invariants": ["U-10", "U-12", "U-16"],
+      "rules": ["BFI001", "BFI005", "BFI007"],
+      "module": "Bifrost.Quartz.PostgresQuartzRecoveryFence",
+      "reason": "The Quartz schedule provider fences recovery and reads schedule handovers with its own SQL. Schedule providers are converted in the second stack.",
+      "compensatingCheck": "The existing tests/Bifrost.Quartz.Tests project, which covers the recovery fence, the wake registration and the portable schedule handover.",
+      "expires": "4.3.0"
+    },
+    {
+      "id": "EX-006",
+      "boundary": "src/Bifrost.Durable.Wolverine",
+      "invariants": ["U-10", "U-11"],
+      "rules": ["BFI001", "BFI002"],
+      "module": "Bifrost.Durable.Wolverine.WolverineTransactionOutbox",
+      "reason": "The opt-in Wolverine outbox and inbox adapter enlists in the Npgsql transaction of the host. Delivery providers are converted in the second stack.",
+      "compensatingCheck": "The existing tests/Bifrost.Durable.Wolverine.Tests project, which covers the terminal outbox emitter and the durable inbox transaction.",
+      "expires": "4.3.0"
+    },
+    {
+      "id": "EX-007",
+      "boundary": "src/Bifrost.Durable.RabbitMQ",
+      "invariants": ["U-10", "U-11"],
+      "rules": ["BFI001", "BFI002"],
+      "module": "Bifrost.Durable.RabbitMQ.DeliveryWorker",
+      "reason": "The RabbitMQ delivery worker claims and settles deliveries with its own SQL. Delivery providers are converted in the second stack.",
+      "compensatingCheck": "The producer delivery cases in tests/Bifrost.Durable.Tests (ProducerTests.Delivery.cs and the other ProducerTests files), which run the delivery worker on PostgreSQL.",
+      "expires": "4.3.0"
+    },
+    {
+      "id": "EX-008",
+      "boundary": "src/Bifrost.Schema.Tool",
+      "invariants": ["U-10"],
+      "rules": ["BFI001"],
+      "module": "Bifrost.Schema.Tool",
+      "reason": "The schema tool runs migrations and the legacy approval and dependency drains. Tooling that mutates real state is converted with Bifrost.Schema in the second stack.",
+      "compensatingCheck": "The schema tool steps of scripts/ci/durable-validation.sh and the drain check in tests/legacy-approval-drain/verify.sh.",
+      "expires": "4.3.0"
+    }
+  ]
+}

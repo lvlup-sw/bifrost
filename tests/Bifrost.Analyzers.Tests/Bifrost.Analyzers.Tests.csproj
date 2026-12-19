@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+  </ItemGroup>
+
+  <!-- The tests drive the analyzer in memory, so they reference its assembly instead of loading it as an analyzer. -->
+  <ItemGroup>
+    <ProjectReference Include="../../eng/Bifrost.Analyzers/Bifrost.Analyzers.csproj" />
+  </ItemGroup>
+
+</Project>

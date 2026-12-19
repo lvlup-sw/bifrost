@@ -52,6 +52,19 @@ finish() {
   fi
 }
 
+# Run the lock-wait cases of the durable and server test projects. Fail when the database is missing or
+# when a project has no case that saw its write blocked.
+verify_lock_wait_cases() {
+  local ledger="$work/lock-wait-ledger.tsv" project
+  [[ -n "${BIFROST_ALLOCATION_TEST_CONN:-}" ]] || die 'The lock-wait cases need BIFROST_ALLOCATION_TEST_CONN'
+  : >"$ledger"
+  for project in Durable Server; do
+    BIFROST_LOCK_WAIT_LEDGER="$ledger" dotnet "tests/Bifrost.$project.Tests/bin/Release/net10.0/Bifrost.$project.Tests.dll" \
+      --treenode-filter '/*/*/*LockWait*/*'
+    require_lock_wait_cases "$ledger" "Bifrost.$project.Tests"
+  done
+}
+
 dotnet_ef_tool() {
   local tools_dir=$1
   if [[ -x /tools/dotnet-ef ]]; then
@@ -200,6 +213,9 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     dotnet tests/Bifrost.Durable.Tests/bin/Release/net11.0/Bifrost.Durable.Tests.dll \
       --treenode-filter '/*/*/*/(Authoring*|PublicWorkflowSymbols*|CompiledExtensions*)'
   fi
+
+  echo "--- Verifying the lock-wait cases"
+  verify_lock_wait_cases
 
   echo "--- Verifying PostgreSQL runtimes"
   if [[ "$mode" == source ]]; then

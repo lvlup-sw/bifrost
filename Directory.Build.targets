@@ -1,4 +1,7 @@
 <Project>
+  <!-- DR-18: every product project under src/ loads the internal BFI analyzer (eng/Bifrost.Analyzers). -->
+  <Import Project="$(MSBuildThisFileDirectory)eng/Bifrost.Analyzers/Bifrost.Analyzers.targets"
+          Condition="$(_BifrostProjectPath.StartsWith('src/'))" />
   <!-- Reconcile two-ring package licensing (BSL LICENSE file or Apache-2.0 expression) after project-level properties (e.g. PackageLicenseExpression,
        PackageLicenseFile, or IsPackable) are evaluated in the individual .csproj. -->
   <PropertyGroup Condition="'$(_BifrostDefaultedPackageLicenseFile)' == 'true' and ('$(PackageLicenseExpression)' != '' or '$(IsPackable)' == 'false')">

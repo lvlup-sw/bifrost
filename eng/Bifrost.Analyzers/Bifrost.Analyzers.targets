@@ -1,0 +1,22 @@
+<Project>
+  <!-- DR-18: every product project under src/ loads the internal BFI analyzer. Directory.Build.targets
+       imports this file. The analyzer is a build-time reference only: ReferenceOutputAssembly=false keeps it
+       out of the compile references and of lib/, and PrivateAssets=all keeps it out of the package dependencies,
+       so no nupkg carries it. Which rule is active for which project is decided by scopes.json alone. -->
+  <PropertyGroup>
+    <BifrostInternalAnalyzerProject Condition="'$(BifrostInternalAnalyzerProject)' == ''">$(MSBuildThisFileDirectory)Bifrost.Analyzers.csproj</BifrostInternalAnalyzerProject>
+    <!-- A failed analyzer load must fail the build: CS8032 (an analyzer cannot be created), CS8034 (the
+         analyzer assembly cannot be loaded) and AD0001 (an analyzer threw) are errors even where
+         TreatWarningsAsErrors is off. -->
+    <WarningsAsErrors>$(WarningsAsErrors);AD0001;CS8032;CS8034</WarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(BifrostInternalAnalyzerProject)"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false"
+                      PrivateAssets="all"
+                      Private="false" />
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)scopes.json" Visible="false" />
+    <AdditionalFiles Include="$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)../conventions/exceptions.json'))" Visible="false" />
+  </ItemGroup>
+</Project>

@@ -7,6 +7,16 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/TestTiming.cs" Link="TestTiming.cs" />
+    <Compile Include="../Shared/LockWaitHarness.cs" Link="LockWaitHarness.cs" />
+    <Compile Include="../Shared/LockWaitFollower.cs" Link="LockWaitFollower.cs" />
+    <Compile Include="../Shared/LockWaitWorkloadRole.cs" Link="LockWaitWorkloadRole.cs" />
+    <Compile Include="../Shared/LockWaitScratchTable.cs" Link="LockWaitScratchTable.cs" />
+    <Compile Include="../Shared/LockWaitHarnessTests.cs" Link="LockWaitHarnessTests.cs" />
+    <Using Include="Bifrost.Tests.Shared" />
+  </ItemGroup>
+
+  <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="TUnit" />
     <PackageReference Include="NSubstitute" />

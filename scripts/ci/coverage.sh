@@ -184,11 +184,21 @@ run_project() {
     */Bifrost.Generators.Tests.csproj) parallel=(--maximum-parallel-tests "$GENERATOR_PARALLELISM") ;;
     */Bifrost.Generators.Behavioral.Tests.csproj|*/Bifrost.Ontology.Generators.Tests.csproj) parallel=(--maximum-parallel-tests "$BEHAVIORAL_PARALLELISM") ;;
   esac
-  dotnet "$assembly" \
+  local environment=()
+  case "$project" in
+    */Bifrost.Agents.AgentFramework.Npgsql.Tests.csproj)
+      [[ -n "${BIFROST_ALLOCATION_TEST_CONN:-}" ]] || die 'The agent session lock-wait cases need BIFROST_ALLOCATION_TEST_CONN'
+      environment=("BIFROST_LOCK_WAIT_LEDGER=$output/lock-wait-ledger.tsv")
+      ;;
+  esac
+  env "${environment[@]}" dotnet "$assembly" \
     --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
     --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml" \
     --report-trx --report-trx-filename tests.trx --results-directory "$output" \
-    --timeout "$PROJECT_TIMEOUT" --fail-fast "${parallel[@]}"
+    --timeout "$PROJECT_TIMEOUT" --fail-fast "${parallel[@]}" || return
+  if (( ${#environment[@]} > 0 )); then
+    require_lock_wait_cases "$output/lock-wait-ledger.tsv" "$(basename "$project" .csproj)"
+  fi
 }
 
 # Each lane runs its projects in order and stops at the first failure. Lanes

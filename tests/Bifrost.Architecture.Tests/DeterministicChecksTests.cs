@@ -77,7 +77,7 @@ public class DeterministicChecksTests
     private static readonly Regex CallToolResult = new(@"CallToolResult", RegexOptions.CultureInvariant);
     private static readonly Regex ResultType = new(@"ResultType", RegexOptions.CultureInvariant);
     private static readonly Regex GraphTheoryTerm = new(@"\b(graph|node|edge|vertex)\w*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-    private static readonly Regex DiagnosticIdLiteral = new(@"""(AGWF|AONT)[0-9]{3,}""", RegexOptions.CultureInvariant);
+    private static readonly Regex DiagnosticIdLiteral = new(@"""(AGWF|AONT|BFI)[0-9]{3,}""", RegexOptions.CultureInvariant);
     private static readonly Regex AgwfLiteral = new(@"""AGWF[0-9]{3,}""", RegexOptions.CultureInvariant);
     private static readonly Regex PublicClass = new(@"^\s*public\s+(?:\w+\s+)*class\s+\w", RegexOptions.CultureInvariant);
     private static readonly Regex AllowedClassModifier = new(@"\b(sealed|static|abstract|partial)\b", RegexOptions.CultureInvariant);
@@ -324,6 +324,7 @@ public class DeterministicChecksTests
         {
             RepoTree.RequireFile("src/Bifrost.Platform.Contracts/Generated/AgwfCodes.g.cs"),
             RepoTree.RequireFile("src/Bifrost.Ontology.Generators/Diagnostics/OntologyDiagnosticIds.cs"),
+            RepoTree.RequireFile("eng/Bifrost.Analyzers/BfiCatalog.cs"),
         };
         var ids = catalogs
             .SelectMany(file => DiagnosticIdLiteral.Matches(File.ReadAllText(file)))
@@ -331,7 +332,7 @@ public class DeterministicChecksTests
             .ToList();
 
         await Assert.That(ids).IsNotEmpty()
-            .Because("Check 5.1: no \"AGWF###\"/\"AONT###\" literal found in the catalogs; the check has lost its subject");
+            .Because("Check 5.1: no \"AGWF###\"/\"AONT###\"/\"BFI###\" literal found in the catalogs; the check has lost its subject");
 
         var duplicates = ids.GroupBy(id => id, StringComparer.Ordinal)
             .Where(g => g.Count() > 1)

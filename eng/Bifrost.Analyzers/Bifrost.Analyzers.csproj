@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The internal BFI analyzer (DR-18). Product projects under src/ load it through
+       Bifrost.Analyzers.targets; no package carries it, and nothing references its output assembly. -->
+  <PropertyGroup>
+    <TargetFrameworks></TargetFrameworks>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+    <IncludeSymbols>false</IncludeSymbols>
+    <RootNamespace>Bifrost.Analyzers</RootNamespace>
+    <Description>Repository-only Roslyn rules (BFI) that enforce the engineering convention U-10 to U-19. Never packed.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!-- The marker attributes are source that a later product project links in; the analyzer keys on their names only. -->
+  <ItemGroup>
+    <Compile Remove="Markers/**" />
+    <None Include="Markers/**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Bifrost.Analyzers.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,33 @@
+# The lock-wait cases that each test assembly must record in the ledger of tests/Shared/LockWaitHarness.cs.
+# One line for each case: the assembly name, a tab, and the exact case name. require_lock_wait_cases in lib.sh
+# fails a job when one of these lines is missing from the ledger. Lines that start with # are comments.
+Bifrost.Durable.Tests	carrier rotate
+Bifrost.Durable.Tests	carrier rotate, expired at entry
+Bifrost.Durable.Tests	carrier rotate, replaced owner
+Bifrost.Durable.Tests	carrier rotate, wrong generation
+Bifrost.Durable.Tests	carrier park
+Bifrost.Durable.Tests	carrier park, expired at entry
+Bifrost.Durable.Tests	carrier park, replaced owner
+Bifrost.Durable.Tests	carrier park, wrong generation
+Bifrost.Durable.Tests	direct rotate
+Bifrost.Durable.Tests	direct rotate, expired at entry
+Bifrost.Durable.Tests	direct rotate, replaced owner
+Bifrost.Durable.Tests	direct rotate, wrong generation
+Bifrost.Durable.Tests	direct park
+Bifrost.Durable.Tests	direct park, expired at entry
+Bifrost.Durable.Tests	direct park, replaced owner
+Bifrost.Durable.Tests	direct park, wrong generation
+Bifrost.Durable.Tests	carrier rotate, SQL from before the fix
+Bifrost.Durable.Tests	carrier park, SQL from before the fix
+Bifrost.Server.Tests	server memo, carrier lease
+Bifrost.Server.Tests	server memo, carrier lease, SQL from before the fix
+Bifrost.Server.Tests	server memo, kernel lease
+Bifrost.Server.Tests	server memo, kernel lease, SQL from before the fix
+Bifrost.Server.Tests	server effect authorization, carrier lease
+Bifrost.Server.Tests	server effect authorization, carrier lease, SQL from before the fix
+Bifrost.Server.Tests	server effect observation, carrier lease
+Bifrost.Server.Tests	server effect observation, carrier lease, SQL from before the fix
+Bifrost.Agents.AgentFramework.Npgsql.Tests	agent session commit
+Bifrost.Agents.AgentFramework.Npgsql.Tests	agent session commit, SQL from before the fix
+Bifrost.Agents.AgentFramework.Npgsql.Tests	agent session renewal
+Bifrost.Agents.AgentFramework.Npgsql.Tests	agent session renewal, SQL from before the fix

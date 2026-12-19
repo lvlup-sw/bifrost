@@ -36,7 +36,7 @@ bifrost/
 ├── samples/                      # runnable examples building against src/ by ProjectReference
 ├── scripts/                      # codegen, schema diff, packed-artifact probes, drift checks
 ├── docs/                         # Astro + Starlight site (src/content/docs/) + the repo documents indexed below
-├── .exarchos/invariants.md       # machine-readable invariants catalog (U-1..U-9), registered in .exarchos.yml
+├── .exarchos/invariants.md       # machine-readable invariants catalog (U-1..U-19), registered in .exarchos.yml
 └── .agents/skills/               # agent skills; design-invariants wraps docs/architecture/invariants/
 ```
 
@@ -102,7 +102,7 @@ Quick orientation only: the DSL produces *definitions*; `Bifrost.Generators` com
 
 ## Architectural Constraints (enforced)
 
-The invariants catalog is `docs/architecture/invariants/` (U-1..U-9, one file each, with the deterministic checks) and its machine-readable twin `.exarchos/invariants.md`. `tests/Bifrost.Architecture.Tests` keeps the two paired and runs the mechanical checks in CI.
+The invariants catalog is `docs/architecture/invariants/` (U-1..U-19, one file each, with the deterministic checks) and its machine-readable twin `.exarchos/invariants.md`. `tests/Bifrost.Architecture.Tests` keeps the two paired and runs the mechanical checks in CI.
 
 1. **U-1** Workflows lower through the source generator into portable service graphs and role manifests, and run durably only through `Bifrost.Durable` (PostgreSQL, Marten, Wolverine outbox); no hand-written or generated `Saga`, and no Wolverine/Marten dependency in `src/Bifrost`.
 2. **U-2** The ontology is analyzers + descriptors, self-contained; no Wolverine/Marten dependency, no source generator.
@@ -113,6 +113,18 @@ The invariants catalog is `docs/architecture/invariants/` (U-1..U-9, one file ea
 7. **U-7** Immutable record state; steps return a new state, never mutate their input.
 8. **U-8** Descriptor identity is `ClrType` or `SymbolKey`, both first-class; no unconditional `ClrType` dereference.
 9. **U-9** Public API follows .NET conventions (FDG, Microsoft.Extensions DI/options/hosting/logging); every packable project tracks its whole public surface in PublicAPI baselines, no tracking rule is silenced, generated code stays internal, and convention fixes are clean breaks with no `[Obsolete]` shims. `eng/analyzers/api-conventions.globalconfig` makes the stock CA API rules errors in packable libraries; review new surface with `docs/architecture/api-review-checklist.md`.
+10. **U-10** Only a current owner mutates protected state: one store operation takes the lock, checks the expected claim and samples storage time once; a stale claim writes nothing.
+11. **U-11** Only committed changes escape: enlisted participants stage, only the commit owner issues the receipt a publisher accepts, and an unknown commit is reconciled by the original identity.
+12. **U-12** Every durable nonterminal state has a recovery path: each position is committed with the evidence a fresh host needs to resume it.
+13. **U-13** Identities describe one lifetime and one scope: distinct types for distinct identifiers, and a history result never drives an active command.
+14. **U-14** Admission conserves resources: one admission owner per physical budget, and every reservation is transferred, queued or released exactly once.
+15. **U-15** Providers conform to the capabilities they advertise: narrow capability interfaces, no silent fallback, and an oracle independent of the engines.
+16. **U-16** Each time decision has one source: storage clock for leases, recorded instant for replay, injected `TimeProvider` for local timeouts; no ambient clock or entropy in deterministic code.
+17. **U-17** Replays preserve intent: identity-only and content-checked requests are distinct, an exact replay returns the original decision and changed content conflicts.
+18. **U-18** Lifecycle owners control background work: only the running view admits work, and a stale callback cannot act on a replacement generation.
+19. **U-19** State determines available operations: closed outcomes with a required match, and contradictory wire values rejected at the adapter.
+
+U-10..U-19 name an owner, a construction, compilation and conformance answer and a v4.2.0 scope each. v4.2.0 enforces them on the workflow path (`Bifrost`, `Bifrost.Durable`, `Bifrost.Server`); every other Npgsql boundary is a recorded exception in `eng/conventions/exceptions.json` that expires at 4.3.0.
 
 ## Releases
 
@@ -125,7 +137,9 @@ Two tag trains, contracts first: `contracts-vX.Y.Z` publishes `LevelUp.Bifrost.C
 | System component map, glossary, diagnostics, release trains | `docs/adrs/system-index.md` |
 | System design page (diagrams) | `docs/system-design.html` |
 | The design, integrations, package inventory, theory | `docs/adrs/` |
-| Architectural invariants (U-1..U-9) + deterministic checks | `docs/architecture/invariants/` and `.exarchos/invariants.md` |
+| Architectural invariants (U-1..U-19) + deterministic checks | `docs/architecture/invariants/` and `.exarchos/invariants.md` |
+| Boundaries that v4.2.0 does not convert to U-10..U-19 (each expires at 4.3.0) | `eng/conventions/exceptions.json` |
+| Engineering convention design (Part I) and plan | `docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md`, `docs/plans/2026-12-17-portable-workflows-dotnet-runtime.md` |
 | Workflow-definition kernel v1 (reserved kinds, carried-not-proved slots) | `docs/architecture/kernel-v1.md` |
 | Cross-assembly binding proof (the portable proof catalog, its refusals, adoption) | `docs/architecture/cross-assembly-proof.md` |
 | Performance targets and baselines | `docs/architecture/benchmarks/` |
