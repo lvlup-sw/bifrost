@@ -1,0 +1,210 @@
+// =============================================================================
+// <copyright file="WorkflowStoreUpgradeTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Data;
+using Bifrost.Durable.Allocation;
+using Bifrost.Schema;
+using Npgsql;
+
+namespace Bifrost.Server.Tests;
+
+/// <summary>
+/// Task 3.2: a populated workflow store of v4.1.0 (migrations 1 to 3) keeps its runs, signals, checkpoints and
+/// deployments through the upgrade to the current store, and the exchange gate fails a code path that sends one more
+/// query than it is allowed.
+/// </summary>
+public sealed class WorkflowStoreUpgradeTests
+{
+    private const string LastReleasedMigration = "20261204000003_IndexPinnedWorkflowRunPlans";
+
+    /// <summary>The upgrade keeps each row that a v4.1.0 store holds, and a second start changes nothing.</summary>
+    [Test]
+    public async Task PopulatedV410StoreKeepsItsRunsAndSignalsThroughTheUpgrade()
+    {
+        await using var db = await UpgradeDatabase.CreateAsync();
+        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await InstallReleasedStoreAsync(source);
+
+        var released = await PlanAsync(source);
+        await Assert.That(released.State).IsEqualTo("pending");
+        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(3L);
+        await ExecuteAsync(source, Seed);
+
+        await ServerWorkflowRuntime.InitializeStorageAsync(source);
+        await ServerWorkflowRuntime.InitializeStorageAsync(source);
+
+        var current = await PlanAsync(source);
+        await Assert.That(current.State).IsEqualTo("current");
+        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(8L);
+        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_run")).IsEqualTo(2L);
+        await Assert.That(await ScalarAsync<bool>(
+            source,
+            """
+            SELECT bool_and(run.format = 0)
+                AND count(*) FILTER (WHERE run.status = 'Waiting' AND run.revision = 4 AND run.current_node = 'approve'
+                    AND run.generation = 3) = 1
+                AND count(*) FILTER (WHERE run.status = 'Running' AND run.lease_id IS NOT NULL) = 1
+            FROM bifrost_server.workflow_run run
+            """)).IsTrue();
+        await Assert.That(await ScalarAsync<bool>(
+            source,
+            """
+            SELECT count(*) = 2
+                AND count(*) FILTER (WHERE deduplication_id = 'sig-1' AND signal_name = 'paid' AND NOT consumed
+                    AND payload = '{"amount":12}'::jsonb) = 1
+                AND count(*) FILTER (WHERE deduplication_id = 'sig-2' AND consumed) = 1
+            FROM bifrost_server.workflow_signal
+            """)).IsTrue();
+        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_checkpoint WHERE state_envelope = '{\"order\":7}'::jsonb AND revision = 4")).IsEqualTo(1L);
+        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_operator_event")).IsEqualTo(1L);
+        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_slot")).IsEqualTo(1L);
+        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.deployment WHERE deployment_id = 'dep-1'")).IsEqualTo(1L);
+    }
+
+    /// <summary>
+    /// The helper counts exchanges. A code path that sends one query passes a gate of one and fails a gate of one when
+    /// it sends a second query: this is the broken control of the gate.
+    /// </summary>
+    [Test]
+    public async Task TheExchangeGateFailsWhenOneQueryIsAdded()
+    {
+        await using var db = await UpgradeDatabase.CreateAsync();
+        await using var counted = Bifrost.Tests.Shared.ExchangeCounter.Open(db.ConnectionString);
+
+        await counted.ExpectAsync(1, async source => await ScalarAsync<int>(source, "SELECT 1"));
+        await counted.ExpectAsync(
+            1,
+            async source =>
+            {
+                await using var batch = source.CreateBatch();
+                batch.BatchCommands.Add(new NpgsqlBatchCommand("SELECT 1"));
+                batch.BatchCommands.Add(new NpgsqlBatchCommand("SELECT 2"));
+                await batch.ExecuteNonQueryAsync();
+            });
+        await counted.ExpectAsync(0, static _ => Task.CompletedTask);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await counted.ExpectAsync(
+                1,
+                async source =>
+                {
+                    await ScalarAsync<int>(source, "SELECT 1");
+                    await ScalarAsync<int>(source, "SELECT 2");
+                }));
+
+        await Assert.That(error!.Message).Contains("sent 2 exchanges");
+    }
+
+    private static async Task InstallReleasedStoreAsync(NpgsqlDataSource source)
+    {
+        await using var connection = await source.OpenConnectionAsync();
+        await using (var allocatorTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            await new PostgresAllocator().InitializeAsync(allocatorTx, CancellationToken.None);
+            await allocatorTx.CommitAsync();
+        }
+
+        await using (var effectsTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            await SchemaMigrator.ApplyAsync("effects", SchemaMigrator.CurrentTarget("effects"), effectsTx);
+            await effectsTx.CommitAsync();
+        }
+
+        await using var workflowTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        await SchemaMigrator.ApplyAsync("workflow", LastReleasedMigration, workflowTx);
+        await workflowTx.CommitAsync();
+    }
+
+    private static async Task<SchemaPlan> PlanAsync(NpgsqlDataSource dataSource)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        return await SchemaMigrator.PlanAsync("workflow", transaction);
+    }
+
+    private static async Task ExecuteAsync(NpgsqlDataSource dataSource, string sql)
+    {
+        await using var command = dataSource.CreateCommand(sql);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<T> ScalarAsync<T>(NpgsqlDataSource dataSource, string sql)
+    {
+        await using var command = dataSource.CreateCommand(sql);
+        return (T)(await command.ExecuteScalarAsync())!;
+    }
+
+    private const string Seed = """
+        INSERT INTO bifrost_server.deployment (tenant, deployment_id, deployment_name, base_uri, protocol_version, graph_digest, manifest)
+        VALUES ('tenant-a', 'dep-1', 'orders', 'https://worker.test', '1', 'digest', '{}'::jsonb);
+        INSERT INTO bifrost_server.workflow_run
+            (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest, generation, revision, status, current_node)
+        VALUES ('tenant-a', 'orders', 1, 'scope-wait', '00000000-0000-0000-0000-0000000000a1', 'dep-1', 'digest', 3, 4, 'Waiting', 'approve');
+        INSERT INTO bifrost_server.workflow_run
+            (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest, generation, revision, status,
+             current_node, active_work_id, lease_id, lease_expires_at)
+        VALUES ('tenant-a', 'orders', 1, 'scope-run', '00000000-0000-0000-0000-0000000000a2', 'dep-1', 'digest', 1, 1, 'Running',
+             'step', gen_random_uuid(), gen_random_uuid(), now() + interval '1 hour');
+        INSERT INTO bifrost_server.workflow_slot (tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at)
+        SELECT tenant, active_work_id, gen_random_uuid(), 'default', workflow_name, workflow_version, scope, now()
+        FROM bifrost_server.workflow_run WHERE scope = 'scope-run';
+        INSERT INTO bifrost_server.workflow_checkpoint
+            (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations)
+        VALUES ('00000000-0000-0000-0000-0000000000a1', 4, 3, 'approve', 'effect', '{"order":7}'::jsonb, '{}'::jsonb);
+        INSERT INTO bifrost_server.workflow_operator_event
+            (tenant, workflow_name, workflow_version, scope, action, prior_generation, new_generation, revision)
+        VALUES ('tenant-a', 'orders', 1, 'scope-wait', 'pause', 2, 3, 4);
+        INSERT INTO bifrost_server.workflow_signal
+            (tenant, workflow_name, workflow_version, scope, deduplication_id, signal_name, payload, consumed)
+        VALUES ('tenant-a', 'orders', 1, 'scope-wait', 'sig-1', 'paid', '{"amount":12}'::jsonb, false),
+               ('tenant-a', 'orders', 1, 'scope-wait', 'sig-2', 'paid', '{}'::jsonb, true);
+        """;
+
+    private sealed class UpgradeDatabase : IAsyncDisposable
+    {
+        private readonly string adminConnectionString;
+        private readonly string name;
+
+        private UpgradeDatabase(string adminConnectionString, string name, string connectionString)
+        {
+            this.adminConnectionString = adminConnectionString;
+            this.name = name;
+            this.ConnectionString = connectionString;
+        }
+
+        public string ConnectionString { get; }
+
+        public static async Task<UpgradeDatabase> CreateAsync()
+        {
+            string baseConnection = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is { Length: > 0 } value
+                ? value
+                : throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN: a database case that does not run is a failure.");
+            string name = $"bifrost_upg_{Guid.NewGuid():N}";
+            await using (var admin = new NpgsqlConnection(baseConnection))
+            {
+                await admin.OpenAsync();
+                await using var create = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", admin);
+                await create.ExecuteNonQueryAsync();
+            }
+
+            var builder = new NpgsqlConnectionStringBuilder(baseConnection) { Database = name };
+            return new UpgradeDatabase(baseConnection, name, builder.ConnectionString);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await using (var pooled = new NpgsqlConnection(this.ConnectionString))
+            {
+                NpgsqlConnection.ClearPool(pooled);
+            }
+
+            await using var admin = new NpgsqlConnection(this.adminConnectionString);
+            await admin.OpenAsync();
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)", admin);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+}

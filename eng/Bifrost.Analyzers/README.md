@@ -19,15 +19,15 @@ A product project must not replace, remove or silence this reference. `AnalyzerW
 | Rule | Invariant | Rejects | Keys on |
 |---|---|---|---|
 | BFI000 | U-10 | A missing or invalid `scopes.json` or `exceptions.json`, an active rule whose symbols do not resolve, or a source suppression of a `BFI` id | The two files and the source |
-| BFI001 | U-10 | A restricted persistence symbol used outside its owner | `restrictions`: exact symbols and owner types |
+| BFI001 | U-10 | A restricted persistence symbol used outside its owner | `restrictions`: exact symbols, owner types and the `tables` of each owner |
 | BFI004 | U-13 | An identity parameter typed as a string, an integer or a `Guid`, or a default typed identity, at a protected boundary | `boundaries` and `identityTypes` |
 | BFI005 | U-16 | Ambient time or entropy in deterministic code | `deterministic` types and `symbols` |
-| BFI007 | U-12 | A durable position without its evidence, discovery or recovery binding | `[DurablePositionCatalog]`, `[DurablePosition]` and `catalogs` |
+| BFI007 | U-12 | A durable position without its evidence, discovery or recovery binding, a binding with an empty body, an empty catalog, or a successor matrix that names a position outside its catalog or leaves a position unreached | `[DurablePositionCatalog]`, `[DurablePosition]`, `[DurableSuccessorMatrix]`, `[DurableSuccessor]` and `catalogs` |
 | BFI009 | U-19 | A discard, `default` or catch-all arm over a closed outcome | `[ClosedOutcome]` and `closedOutcomes` |
 
 BFI002, 003, 006, 008 and 010 are in the catalog and come in the second stack. The scope file cannot activate them.
 
-The marker attributes are in `Markers/ConventionMarkers.cs`. A product project that declares positions or closed outcomes links that file in. The analyzer matches the attributes by their full name.
+The marker attributes are in `Markers/ConventionMarkers.cs`. A product project that declares positions or closed outcomes compiles that file as internal source: `Bifrost.Analyzers.targets` adds it to each project that `BifrostConventionMarkerProjects` names (today `Bifrost.Durable`), so no product project file changes. A product project may not set that property. The analyzer matches the attributes by their full name.
 
 ## Scope
 
@@ -36,6 +36,16 @@ The marker attributes are in `Markers/ConventionMarkers.cs`. A product project t
 A scope file with an unknown rule, an unimplemented rule, an unknown property or an unknown project fails `ScopeFileTests`. In the build, the analyzer reports BFI000 for an unknown or unimplemented rule.
 
 The file starts with BFI005 active for `Bifrost`: the planner, the portable evaluator types and the canonical codec. Pull requests 3 and 5 add the kernel stores and the server.
+
+BFI007 is active for `Bifrost.Durable` (task 3.14). Its `catalogs` name the one declaration of durable positions, `WorkflowDurablePosition`, and the successor matrix of DR-8, `WorkflowSuccessor`, both in `src/Bifrost.Durable/Workflow/WorkflowDurablePositions.cs`. A scoped name that does not resolve is BFI000, and a scoped catalog without a scoped matrix is BFI007. The tests of each host check the scenario bindings: each position has a restart case marked `[RecoveryCase]` on each host, or a deferral whose marker the host source does not contain yet, and each binding names a real member and a function of the installed store. No product project references a test project, and `AnalyzerWiringTests` checks that.
+
+BFI001, BFI004 and BFI009 are active for `Bifrost.Durable` (task 3.13), whose `Workflow/` directory is the workflow path. The rules cover the whole project, so a raw command in `Allocation/` fails as well.
+
+- **BFI001.** The one restriction names each type of `Bifrost.Durable` that runs SQL as an owner. The first seven are the owners of the workflow tables: the kernel (`WorkflowKernel` and `WorkflowKernel`2`, which hold the wait-input functions), the embedded kernel store, the program registry, the terminal relay store (`SqlDeliveryAndEmissionStore`), the deadline sweeper and the carrier lease owner (`DirectStepExecutionService`). The others own the allocator, effect, schedule, recovery, supervisor and diagnostic tables. The `tables` of the restriction list, for each owner, the schema-qualified tables and store functions that its source names. The analyzer does not read them; `ScopeFileTests` compares each list with the source of its owner, so an owner that names a new table, or stops naming one, changes this file in the same review. An owner whose SQL names no schema-qualified object (a clock read, `LISTEN`, or SQL over a configured schema) has an empty list. A raw command in any other type fails the build. The only exceptions are the document-path files that task 4.4 deletes, each listed by file with the expiry 4.2.0: the seven partial files of `DurableCoordinator` that run SQL, `DurableRecordStore.cs` and `WorkflowActivationStore.cs`.
+- **BFI004.** The boundaries are the command types of the wait protocol (`WaitRegistration`, `WaitTarget`, `WaitSuccessor`, `WaitInput`, `WaitProposal`, `WaitInputBatchOptions`, `StepLeaseClaim`), and the identity types are the typed identities of the kernel. An absent claim is an explicit `null` argument; a defaulted optional claim is not allowed. A swapped pair of identities is a compiler error, because each identity is its own type.
+- **BFI009.** The closed outcomes are the 15 codes of DR-7 (`WaitInputCode`), the results `WaitInputResult`, `WaitRegistrationResult`, `TransitionCommitResult`, `ChildrenStartResult` and `CrossPoolHandoffOutcome`, and the decision failure outcome of DR-5 (`DecisionFailureOutcome`). Each also carries `[ClosedOutcome]`. The rule is also active for `Bifrost.Server`, which consumes them.
+
+`ScopeFileTests` compiles a valid and an invalid fixture for each of the three rules against the real `Bifrost.Durable` assembly, under the real scope entries and the real exception list. The fixture assembly is named `Bifrost.Durable.Tests`, so it sees the internal declarations.
 
 ## Build cost
 
@@ -52,3 +62,28 @@ Measured on 17 December 2026 on the development host, with SDK 11.0.100 and `dot
 The host ran other builds at the same time, so single incremental runs vary by a factor of two. The medians show no cost that the noise does not hide. The fastest runs, the least disturbed, put the cost at about 6%, inside the limit. Repeat the measurement on a quiet host before a rule becomes active for a large project.
 
 The baseline is `e919cc10`. The candidate adds this analyzer with no project in scope, so it reads the two files once for each compilation and registers no rule. The limit for this release is 10% on each measure.
+
+### BFI007 in `Bifrost.Durable` (task 3.14)
+
+Measured on 18 December 2026 on the development host, with `dotnet build src/Bifrost.Durable/Bifrost.Durable.csproj -nodeReuse:false` after a `touch` of the declaration. Arm A has BFI007 active; arm B is the same tree with `"projects": []` for BFI007. The arms alternated in ABBA order, 10 runs each.
+
+| Build | B, rule off (s) | A, rule on (s) | Change |
+|---|---|---|---|
+| Incremental, median | 10.80 | 12.07 | +12% |
+| Incremental, mean | 11.43 | 12.35 | +8% |
+| Incremental, fastest | 10.63 | 10.69 | +1% |
+| `ConventionAnalyzer` time in each compilation (`-p:ReportAnalyzer=true`) | under 0.001 | under 0.001 | none measurable |
+
+The runs fall into two groups, about 10.7 s and about 13.2 s, in both arms (A had 6 slow runs and B 2). The 2.5 s step is far more than the analyzer time that the compiler reports, which is below its 1 ms resolution in each compilation, so the step is host noise and not the rule. The median alone is over the 10% limit because of that split; the fastest runs and the compiler's own analyzer timing put the cost of the rule at about 1% or less. Repeat the wall-clock arms on a quiet host before the tag.
+
+### BFI001, BFI004 and BFI009 in `Bifrost.Durable` (task 3.13)
+
+Measured on 18 December 2026 on the development host, with `dotnet build src/Bifrost.Durable/Bifrost.Durable.csproj -nodeReuse:false` after a `touch` of `WorkflowDurablePositions.cs`. Arm A has the three rules active; arm B is the same tree with `"projects": []` for BFI001, BFI004 and BFI009 (BFI007 stays active in both). The arms alternated in ABBA order, 10 runs each.
+
+| Build | B, rules off (s) | A, rules on (s) | Change |
+|---|---|---|---|
+| Incremental, median | 13.20 | 13.31 | +0.8% |
+| Incremental, mean | 12.58 | 12.64 | +0.5% |
+| Incremental, fastest | 10.62 | 10.62 | 0% |
+
+The runs again fall into the two groups of about 10.7 s and 13.3 s, in both arms (A had 3 fast runs and B had 3). Each measure is inside the 10% limit.

@@ -63,3 +63,5 @@ Bifrost.Execution.LocalWorkflowJsonResult.ReviewReason.get -> string?
 Bifrost.Execution.LocalWorkflowJsonResult.ReviewReason.init -> void
 Bifrost.Execution.LocalWorkflowRunResult<TState>.ReviewReason.get -> string?
 Bifrost.Execution.LocalWorkflowRunResult<TState>.ReviewReason.init -> void
+Bifrost.Execution.Continuation.WorkflowActivationCatalog.FindPinned(string? activationId, string! graphDigest) -> Bifrost.Execution.Continuation.WorkflowActivation?
+Bifrost.Execution.Continuation.WorkflowActivation.WorkflowActivation(Bifrost.Services.Compilation.ActivationManifest! manifest, Bifrost.Services.Compilation.CompiledService! service, Bifrost.Execution.Continuation.IActivatedContinuationBindings! bindings) -> void

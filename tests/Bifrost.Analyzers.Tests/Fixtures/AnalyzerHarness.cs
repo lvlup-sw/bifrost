@@ -58,6 +58,8 @@ internal static class AnalyzerHarness
 
     private static readonly Lazy<ImmutableArray<MetadataReference>> References = new(LoadReferences);
 
+    private static readonly Lazy<ImmutableArray<MetadataReference>> HostReferences = new(LoadHostReferences);
+
     /// <summary>Gets the marker attributes that later product projects link in, read from the analyzer directory.</summary>
     public static string Markers { get; } = File.ReadAllText(RepoRoot.File("eng/Bifrost.Analyzers/Markers/ConventionMarkers.cs"));
 
@@ -75,6 +77,12 @@ internal static class AnalyzerHarness
     /// <param name="sourcePath">The repo-relative path of the fixture source.</param>
     /// <param name="markers">Whether to compile the marker attributes beside the fixture.</param>
     /// <param name="settings">The effective build settings, such as <c>NoWarn</c> or analyzer configuration; none by default.</param>
+    /// <param name="others">More sources of the same fixture project, each with its repo-relative path; none by default.</param>
+    /// <param name="assemblyName">The assembly name of the fixture; <see cref="Project"/> by default.</param>
+    /// <param name="productReferences">
+    /// Whether the fixture references every assembly of the test host, so it compiles against the real product
+    /// assemblies, such as <c>Bifrost.Durable</c> and <c>Npgsql</c>, and not only against the runtime.
+    /// </param>
     /// <returns>The compiler errors and the analyzer diagnostics.</returns>
     public static async Task<FixtureResult> RunAsync(
         string source,
@@ -82,9 +90,17 @@ internal static class AnalyzerHarness
         string? exceptions = NoExceptions,
         string sourcePath = SourcePath,
         bool markers = false,
-        BuildSettings? settings = null)
+        BuildSettings? settings = null,
+        IReadOnlyList<(string Path, string Text)>? others = null,
+        string assemblyName = Project,
+        bool productReferences = false)
     {
         var trees = new List<SyntaxTree> { CSharpSyntaxTree.ParseText(source, path: Root + "/" + sourcePath) };
+        foreach (var (path, text) in others ?? [])
+        {
+            trees.Add(CSharpSyntaxTree.ParseText(text, path: Root + "/" + path));
+        }
+
         if (markers)
         {
             trees.Add(CSharpSyntaxTree.ParseText(Markers, path: Root + "/src/Fixture.Product/ConventionMarkers.cs"));
@@ -99,9 +115,9 @@ internal static class AnalyzerHarness
         }
 
         var compilation = CSharpCompilation.Create(
-            Project,
+            assemblyName,
             trees,
-            References.Value,
+            productReferences ? HostReferences.Value : References.Value,
             options);
 
         var additional = ImmutableArray.CreateBuilder<AdditionalText>();
@@ -132,6 +148,12 @@ internal static class AnalyzerHarness
             .Split(Path.PathSeparator)
             .Where(path => Path.GetFileName(path).StartsWith("System", StringComparison.Ordinal)
                 || Path.GetFileName(path) is "mscorlib.dll" or "netstandard.dll")
+            .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))
+            .ToImmutableArray();
+
+    private static ImmutableArray<MetadataReference> LoadHostReferences() =>
+        ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+            .Split(Path.PathSeparator)
             .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))
             .ToImmutableArray();
 

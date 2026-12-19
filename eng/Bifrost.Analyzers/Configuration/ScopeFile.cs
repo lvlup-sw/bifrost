@@ -33,7 +33,7 @@ internal sealed class ScopeFile
             [BfiCatalog.Bfi009] = ImmutableArray.Create("projects", "closedOutcomes", "entryPoint"),
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
-    private static readonly ImmutableArray<string> RestrictionKeys = ImmutableArray.Create("symbols", "owners", "entryPoint");
+    private static readonly ImmutableArray<string> RestrictionKeys = ImmutableArray.Create("symbols", "owners", "tables", "entryPoint");
 
     private ScopeFile(ImmutableDictionary<string, RuleScope> rules)
     {
@@ -203,10 +203,51 @@ internal sealed class ScopeFile
             problems.Add("rule '" + id + "' has a restriction without symbols");
         }
 
+        var owners = Strings(body, "owners", id, problems, required: true);
+        CheckTables(id, body, owners, problems);
         return new Restriction(
             symbols,
-            Strings(body, "owners", id, problems, required: true),
+            owners,
             Text(body, "entryPoint", id, problems) ?? rule.EntryPoint);
+    }
+
+    /// <summary>
+    /// Checks the optional <c>tables</c> of a restriction: an object that names, for each owner, the schema-qualified
+    /// tables and store functions that its SQL names. When a restriction has it, each owner has one entry, each entry
+    /// is an owner, and each value is an array of names. The analyzer does not read the names; a test of the
+    /// repository compares them with the source of each owner, so an owner that starts to name another table changes
+    /// this file in the same review.
+    /// </summary>
+    private static void CheckTables(string id, Dictionary<string, object?> body, ImmutableArray<string> owners, List<string> problems)
+    {
+        if (!body.TryGetValue("tables", out var value))
+        {
+            return;
+        }
+
+        if (value is not Dictionary<string, object?> tables)
+        {
+            problems.Add("rule '" + id + "' has a restriction whose 'tables' is not an object keyed by owner");
+            return;
+        }
+
+        foreach (var owner in owners.Where(owner => !tables.ContainsKey(owner)))
+        {
+            problems.Add("rule '" + id + "' has a restriction whose 'tables' has no entry for owner '" + owner + "'");
+        }
+
+        foreach (var pair in tables)
+        {
+            if (!owners.Contains(pair.Key, StringComparer.Ordinal))
+            {
+                problems.Add("rule '" + id + "' has a restriction whose 'tables' names '" + pair.Key + "', which is not an owner");
+            }
+
+            if (pair.Value is not List<object?> names || names.Any(name => name is not string text || text.Trim().Length == 0))
+            {
+                problems.Add("rule '" + id + "' has a restriction whose 'tables' for '" + pair.Key + "' is not an array of non-empty strings");
+            }
+        }
     }
 
     private static ImmutableArray<string> Strings(Dictionary<string, object?> body, string key, string id, List<string> problems, bool required)

@@ -4,13 +4,20 @@ using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 
+using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution.Continuation;
+using Bifrost.Execution.Portable;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>Caches compiled transition plans, continuation planners, and activation bindings for warm coordinator resumes.</summary>
+/// <remarks>
+/// A format 4 activation has no captured bindings in its plans: the one resolver of the catalog gives the compiled
+/// functions of its program from the cache of compiled programs (task 3.11), and every run of the activation uses them.
+/// A legacy activation keeps its captured bindings.
+/// </remarks>
 internal static class DurableActivationExecutionCache
 {
     private const int MaxCachedBindings = 512;
@@ -90,10 +97,17 @@ internal static class DurableActivationExecutionCache
         private readonly ContinuationPlanner planner;
         private readonly ThreadScopedBindings proxy;
 
-        public ScopedContinuationPlanner(WorkflowTransitionTable table, WorkflowActivation activation)
+        /// <summary>Initializes a new instance of the <see cref="ScopedContinuationPlanner"/> class.</summary>
+        /// <param name="table">The transition table of the workflow.</param>
+        /// <param name="activation">The activation of the workflow.</param>
+        /// <param name="functions">
+        /// The compiled functions of a format 4 program, or null for a legacy activation. The planner of a format 4
+        /// program is built on them, so it walks the flat plan of the program and needs no bindings in scope.
+        /// </param>
+        public ScopedContinuationPlanner(WorkflowTransitionTable table, WorkflowActivation activation, PortableFunctions? functions = null)
         {
             this.proxy = new ThreadScopedBindings();
-            this.planner = new ContinuationPlanner(table, activation.Coordinator, this.proxy, activation.Manifest, null);
+            this.planner = new ContinuationPlanner(table, activation.Coordinator, (IContinuationBindings?)functions ?? this.proxy, activation.Manifest, null);
         }
 
         public DispatchIntent Prepare(IContinuationBindings bindings, WorkflowRunIdentity run, string node, Guid cursorId, JsonElement state)
@@ -172,14 +186,17 @@ internal static class DurableActivationExecutionCache
         private readonly FrozenDictionary<string, ActivationEntry> byActivationId;
         private readonly FrozenDictionary<(string ActivationId, VersionedKey Workflow), WorkflowEntry> byWorkflow;
         private readonly ConcurrentDictionary<(string ActivationId, string ManifestJson), byte> verifiedManifestStrings = new();
+        private readonly WorkflowProgramResolver resolver;
 
         public CatalogCache(WorkflowActivationCatalog catalog)
         {
+            this.resolver = WorkflowProgramResolver.For(catalog);
             var activations = new Dictionary<string, ActivationEntry>(StringComparer.Ordinal);
             var workflows = new Dictionary<(string ActivationId, VersionedKey Workflow), WorkflowEntry>();
             foreach (var activation in catalog.Activations)
             {
                 string id = activation.Manifest.Identity;
+                var functions = this.resolver.FunctionsOf(activation);
                 activations[id] = new ActivationEntry(activation, activation.Manifest.CanonicalJson);
                 foreach (var wf in activation.Coordinator.Workflows)
                 {
@@ -188,8 +205,9 @@ internal static class DurableActivationExecutionCache
                         workflows[(id, wf.Key)] = new WorkflowEntry(
                             activation,
                             table,
-                            new ScopedContinuationPlanner(table, activation),
-                            activation.Manifest.CanonicalJson);
+                            new ScopedContinuationPlanner(table, activation, functions),
+                            activation.Manifest.CanonicalJson,
+                            functions);
                     }
                 }
             }
@@ -209,14 +227,15 @@ internal static class DurableActivationExecutionCache
             if (this.byWorkflow.TryGetValue((activationId, run.Workflow), out var entry) &&
                 ReferenceEquals(entry.Activation, activation))
             {
-                var bound = this.ResolveBindings(activation, activationId, inputs, recordedAt);
+                var bound = (IContinuationBindings?)entry.Functions ?? this.ResolveBindings(activation, activationId, inputs, recordedAt);
                 return new CoordinatorPlan(entry.Table, new BoundContinuationPlanner(entry.Planner, bound, inputs.ExecutionDeadline), bound, activation, inputs, ingressActor);
             }
 
             var fallbackTable = activation.FindWorkflow(run.Workflow)
                 ?? throw new InvalidOperationException("The activated workflow is unavailable.");
-            var fallbackPlanner = new ScopedContinuationPlanner(fallbackTable, activation);
-            var fallbackBindings = this.ResolveBindings(activation, activationId, inputs, recordedAt);
+            var fallbackFunctions = this.resolver.FunctionsOf(activation);
+            var fallbackPlanner = new ScopedContinuationPlanner(fallbackTable, activation, fallbackFunctions);
+            var fallbackBindings = (IContinuationBindings?)fallbackFunctions ?? this.ResolveBindings(activation, activationId, inputs, recordedAt);
             return new CoordinatorPlan(fallbackTable, new BoundContinuationPlanner(fallbackPlanner, fallbackBindings, inputs.ExecutionDeadline), fallbackBindings, activation, inputs, ingressActor);
         }
 
@@ -234,7 +253,7 @@ internal static class DurableActivationExecutionCache
                 throw new InvalidOperationException("The activated workflow is unavailable.");
             }
 
-            var bound = this.ResolveBindings(wfEntry.Activation, activationId, run.Inputs, recordedAt);
+            var bound = (IContinuationBindings?)wfEntry.Functions ?? this.ResolveBindings(wfEntry.Activation, activationId, run.Inputs, recordedAt);
             return new CoordinatorPlan(wfEntry.Table, new BoundContinuationPlanner(wfEntry.Planner, bound, run.Inputs.ExecutionDeadline), bound, wfEntry.Activation, run.Inputs, run.IngressActor);
         }
 
@@ -298,11 +317,18 @@ internal static class DurableActivationExecutionCache
 
     private readonly record struct ActivationEntry(WorkflowActivation Activation, string CanonicalJson);
 
+    /// <summary>The cached plan of one workflow of one activation.</summary>
+    /// <param name="Activation">The activation.</param>
+    /// <param name="Table">The transition table.</param>
+    /// <param name="Planner">The planner of the workflow.</param>
+    /// <param name="CanonicalJson">The canonical manifest of the activation.</param>
+    /// <param name="Functions">The compiled functions of a format 4 program, or null for a legacy activation.</param>
     private readonly record struct WorkflowEntry(
         WorkflowActivation Activation,
         WorkflowTransitionTable Table,
         ScopedContinuationPlanner Planner,
-        string CanonicalJson);
+        string CanonicalJson,
+        PortableFunctions? Functions);
 
     private readonly record struct MruBindingEntry(
         WorkflowActivation? Activation,

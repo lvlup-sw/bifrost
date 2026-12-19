@@ -19,4 +19,12 @@
     <AdditionalFiles Include="$(MSBuildThisFileDirectory)scopes.json" Visible="false" />
     <AdditionalFiles Include="$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)../conventions/exceptions.json'))" Visible="false" />
   </ItemGroup>
+  <!-- The projects that declare durable positions or closed outcomes compile the marker attributes as internal source.
+       The list lives here, beside scopes.json, so that no product project file changes to take part. -->
+  <PropertyGroup>
+    <BifrostConventionMarkerProjects Condition="'$(BifrostConventionMarkerProjects)' == ''">;Bifrost.Durable;</BifrostConventionMarkerProjects>
+  </PropertyGroup>
+  <ItemGroup Condition="$(BifrostConventionMarkerProjects.Contains(';$(MSBuildProjectName);'))">
+    <Compile Include="$(MSBuildThisFileDirectory)Markers/ConventionMarkers.cs" Link="Conventions/ConventionMarkers.cs" Visible="false" />
+  </ItemGroup>
 </Project>

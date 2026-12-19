@@ -128,6 +128,21 @@ public sealed class DurableDispatchRoutes
     private readonly FrozenDictionary<string, FrozenDictionary<VersionedKey, DispatchJobContract>> graphJobs;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, AllocationLimits?> batchLimits = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Gives the dispatcher manifest of a compiled service under the digest that its runs pin, for the manifests of a
+    /// route table. A legacy manifest already carries that digest. A format 4 manifest carries the digest of its own
+    /// contracts (task 2.5), and a run pins the digest of the program, so the manifest is registered under the program.
+    /// </summary>
+    /// <param name="service">The compiled service.</param>
+    /// <returns>The dispatcher manifest whose header names the digest of the service.</returns>
+    public static DispatcherManifest ManifestOf(CompiledService service)
+    {
+        ArgumentNullException.ThrowIfNull(service);
+        return StringComparer.Ordinal.Equals(service.Dispatcher.Header.GraphDigest, service.Digest)
+            ? service.Dispatcher
+            : service.Dispatcher with { Header = service.Dispatcher.Header with { GraphDigest = service.Digest } };
+    }
+
     /// <summary>Registers routes that satisfy the compiled jobs in the active and retained graphs.</summary>
     public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes)
         : this(manifests, routes, [])

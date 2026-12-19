@@ -14,6 +14,30 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     where TPayload : class
     where TSnapshot : class
 {
+    /// <summary>
+    /// Locks the runs of the continuations that carry a step lease, in key order and with <c>SKIP LOCKED</c>, and then
+    /// shares the intent rows of their carriers. A held run is not taken here, so the item is busy.
+    /// </summary>
+    private const string ContinuationRunLockSql = """
+        WITH locked AS MATERIALIZED (
+            SELECT q.tenant COLLATE "C" AS tenant, q.work_id
+            FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::uuid[])
+                AS q(tenant, name, version, scope, work_id)
+            JOIN bifrost_server.workflow_run AS wr
+              ON wr.tenant = q.tenant COLLATE "C"
+             AND wr.workflow_name = q.name COLLATE "C"
+             AND wr.workflow_version = q.version
+             AND wr.scope = q.scope COLLATE "C"
+            ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+            FOR NO KEY UPDATE OF wr SKIP LOCKED
+        )
+        SELECT 1 FROM locked AS l
+        JOIN bifrost_allocation.intent AS i ON i.tenant = l.tenant AND i.work_id = l.work_id
+        WHERE l.work_id IS NOT NULL
+        ORDER BY i.tenant COLLATE "C", i.invocation_id
+        FOR SHARE OF i
+        """;
+
     internal Task<bool> EnqueueContinuationCasCommitAsync(
         string tenant,
         Run run,
@@ -33,6 +57,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             continuation,
             tcs);
         bool leader = false;
+        Interlocked.Increment(ref this.laneDepth);
         lock (this.continuationGate)
         {
             this.continuationQueue.Enqueue(item);
@@ -45,7 +70,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         if (leader)
         {
-            _ = this.DrainContinuationCommitsAsync();
+            this.TrackDetached(this.DrainContinuationCommitsAsync());
         }
 
         return tcs.Task.WaitAsync(cancellationToken);
@@ -81,6 +106,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     this.continuationQueue.Enqueue(deferred[i]);
                 }
 
+                Interlocked.Add(ref this.laneDepth, -batch.Count);
                 if (batch.Count == 0)
                 {
                     this.continuationActive = false;
@@ -93,6 +119,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 await Task.Yield();
                 lock (this.continuationGate)
                 {
+                    int takenBefore = batch.Count;
                     deferred.Clear();
                     while (batch.Count < MaxGroupCommitBatchSize && this.continuationQueue.TryDequeue(out var next))
                     {
@@ -111,6 +138,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     {
                         this.continuationQueue.Enqueue(deferred[i]);
                     }
+
+                    Interlocked.Add(ref this.laneDepth, takenBefore - batch.Count);
                 }
             }
 
@@ -122,12 +151,54 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             {
                 for (int i = 0; i < batch.Count; i++)
                 {
-                    batch[i].Tcs.TrySetException(error);
+                    if (!batch[i].BusyPending)
+                    {
+                        batch[i].Tcs.TrySetException(error);
+                    }
                 }
             }
         }
     }
 
+    /// <summary>
+    /// Sends a continuation again, alone, after another session held its run. The continuation keeps its decision and
+    /// its state, and its waiter gets a result only when the store applies it or finds its claim stale.
+    /// </summary>
+    private void RetryBusyContinuation(PendingContinuationCas item)
+    {
+        item.BusyPending = true;
+        item.BusyAttempts++;
+        Interlocked.Increment(ref this.busyRetryCount);
+        this.TrackDetached(RetryAsync());
+
+        async Task RetryAsync()
+        {
+            if (!await this.AwaitBusyRetryAsync(item.BusyAttempts))
+            {
+                item.BusyPending = false;
+                item.Tcs.TrySetCanceled(this.LifetimeToken);
+                return;
+            }
+
+            try
+            {
+                await this.FlushContinuationBatchAsync([item]);
+            }
+            catch (Exception error)
+            {
+                if (!item.BusyPending)
+                {
+                    item.Tcs.TrySetException(error);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Commits one continuation-lane flush. The call takes no run that another session holds: such an item is busy, gets
+    /// no result here, and is sent again alone (<see cref="RetryBusyContinuation"/>), so one held run does not delay the
+    /// other items of the batch.
+    /// </summary>
     private async Task FlushContinuationBatchAsync(List<PendingContinuationCas> batch)
     {
         int count = batch.Count;
@@ -148,11 +219,13 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var requiredWorkIds = new Guid?[count];
         var requiredLeaseIds = new Guid?[count];
         var applied = new bool[count];
+        var busy = new bool[count];
         bool hasLeaseFence = false;
 
         for (int i = 0; i < count; i++)
         {
             var entry = batch[i];
+            entry.BusyPending = false;
             ords[i] = i;
             requiredWorkIds[i] = entry.RequiredWorkId;
             requiredLeaseIds[i] = entry.RequiredLeaseId;
@@ -186,25 +259,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             if (tx is not null)
             {
                 await using var lockCmd = new PlannerPinnedCommand(
-                    """
-                    WITH locked AS MATERIALIZED (
-                        SELECT q.tenant COLLATE "C" AS tenant, q.work_id
-                        FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::uuid[])
-                            AS q(tenant, name, version, scope, work_id)
-                        JOIN bifrost_server.workflow_run AS wr
-                          ON wr.tenant = q.tenant COLLATE "C"
-                         AND wr.workflow_name = q.name COLLATE "C"
-                         AND wr.workflow_version = q.version
-                         AND wr.scope = q.scope COLLATE "C"
-                        ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
-                        FOR NO KEY UPDATE OF wr
-                    )
-                    SELECT 1 FROM locked AS l
-                    JOIN bifrost_allocation.intent AS i ON i.tenant = l.tenant AND i.work_id = l.work_id
-                    WHERE l.work_id IS NOT NULL
-                    ORDER BY i.tenant COLLATE "C", i.invocation_id
-                    FOR SHARE OF i
-                    """,
+                    this.LanesSkipHeldRuns ? ContinuationRunLockSql : ContinuationRunLockSql.Replace(" SKIP LOCKED", string.Empty, StringComparison.Ordinal),
                     connection,
                     tx);
                 lockCmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
@@ -215,7 +270,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 await lockCmd.ExecuteNonQueryAsync(CancellationToken.None);
             }
 
-            await using (var cmd = new PlannerPinnedCommand(BatchUpdateContinuationsUnnestSql, connection, tx))
+            await using (var cmd = new PlannerPinnedCommand(this.LanesSkipHeldRuns ? BatchUpdateContinuationsUnnestSql : WaitingContinuationsSql, connection, tx))
             {
                 cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
                 cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
@@ -237,7 +292,15 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
                 while (await reader.ReadAsync(CancellationToken.None))
                 {
-                    applied[reader.GetInt32(0)] = true;
+                    int ord = reader.GetInt32(0);
+                    if (reader.GetInt16(1) == ResultBusy)
+                    {
+                        busy[ord] = true;
+                    }
+                    else
+                    {
+                        applied[ord] = true;
+                    }
                 }
             }
 
@@ -252,6 +315,14 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         {
             await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
             throw;
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            if (busy[i])
+            {
+                this.RetryBusyContinuation(batch[i]);
+            }
         }
 
         var dispatches = new List<AllocationRequest>(count);
@@ -289,6 +360,11 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         for (int i = 0; i < count; i++)
         {
             var entry = batch[i];
+            if (busy[i])
+            {
+                continue;
+            }
+
             if (applied[i] && !entry.Continuation.HasDispatch)
             {
                 if (entry.Continuation.IsSettled)

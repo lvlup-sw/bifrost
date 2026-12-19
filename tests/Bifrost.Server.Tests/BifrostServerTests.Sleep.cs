@@ -17,6 +17,7 @@ namespace Bifrost.Server.Tests;
 public sealed partial class BifrostServerTests
 {
     [Test]
+    [RecoveryCase("Sleeping", CountHost.Server)]
     public async Task ServerExecutesStartSleepDispatchAndChainedSleepWakeAcrossHostRestartOverHttp2()
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
@@ -161,6 +162,7 @@ public sealed partial class BifrostServerTests
             var runtime1 = server1.App.Services.GetRequiredService<ServerWorkflowRuntime>();
             await runtime1.InitializeAsync();
             runtime1.RegisterWorkflowRoute("default", new string('a', 64), "sleep-order-wf", 1);
+            await WaitVisitGuard.InstallAsync(db.ConnectionString);
 
             using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             await using var listener = new NpgsqlConnection(db.ConnectionString);
@@ -204,18 +206,28 @@ public sealed partial class BifrostServerTests
                 "DROP TRIGGER cooldown_ready ON bifrost_server.workflow_run; DROP FUNCTION notify_cooldown()",
                 listener);
             await unsubscribe.ExecuteNonQueryAsync(waitCts.Token);
+            await Assert.That(await WaitVisitGuard.ReadCheckCountAsync(db.ConnectionString)).IsGreaterThanOrEqualTo(2L);
+            await WaitVisitGuard.RemoveAsync(db.ConnectionString);
         }
 
         await using var probe = new NpgsqlConnection(db.ConnectionString);
         await probe.OpenAsync();
         await using var release = new NpgsqlCommand(
             """
+            WITH due AS (
+                UPDATE bifrost_server.workflow_timer t SET due_at = clock_timestamp()
+                FROM bifrost_server.workflow_run r
+                WHERE r.tenant = $1 AND r.scope = $2 AND r.workflow_name = 'sleep-order-wf' AND r.workflow_version = 1
+                  AND r.status = 'Waiting' AND r.current_node = 'cooldown-sleep'
+                  AND (t.tenant, t.workflow_name, t.workflow_version, t.scope, t.generation, t.revision)
+                      = (r.tenant, r.workflow_name, r.workflow_version, r.scope, r.generation, r.revision)
+                  AND t.status = 'Pending' AND t.due_at > clock_timestamp()
+                RETURNING t.timer_id, t.tenant, t.workflow_name, t.workflow_version, t.scope
+            )
             UPDATE bifrost_server.workflow_queue q SET not_before = clock_timestamp()
-            FROM bifrost_server.workflow_run r
-            WHERE r.tenant = $1 AND r.scope = $2 AND r.workflow_name = 'sleep-order-wf' AND r.workflow_version = 1
-              AND r.status = 'Waiting' AND r.current_node = 'cooldown-sleep'
-              AND (q.tenant, q.workflow_name, q.workflow_version, q.scope) = (r.tenant, r.workflow_name, r.workflow_version, r.scope)
-              AND q.queue_kind = 2 AND q.not_before > clock_timestamp()
+            FROM due
+            WHERE (q.tenant, q.workflow_name, q.workflow_version, q.scope) = (due.tenant, due.workflow_name, due.workflow_version, due.scope)
+              AND q.invocation_id = due.timer_id AND q.queue_kind = 2 AND q.not_before > clock_timestamp()
             """,
             probe);
         release.Parameters.AddWithValue(tenant);

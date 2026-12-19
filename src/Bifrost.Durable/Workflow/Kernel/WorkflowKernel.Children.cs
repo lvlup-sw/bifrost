@@ -1,0 +1,553 @@
+// =============================================================================
+// <copyright file="WorkflowKernel.Children.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using Bifrost.Conventions;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace Bifrost.Durable.Workflow.Kernel;
+
+/// <summary>
+/// The composition command of the kernel protocol (DR-8): one call of <c>start_children_v1</c> commits the state of the
+/// parent, its child links or its join barrier, the new runs and their start queue rows.
+/// </summary>
+/// <remarks>
+/// The host plans each child before the call, with no transaction open: the input of each child, its first node and
+/// its pool. The function makes the ownership decision. It locks the generation and the run of the parent, samples the
+/// clock one time and writes only when the expected claim holds. The new runs are inserted, not locked, so the
+/// transition locks one existing run.
+/// </remarks>
+internal abstract partial class WorkflowKernel
+{
+    /// <summary>The wait kind of a parent that waits for a join of fork arms in <c>start_children_v1</c>.</summary>
+    internal const short WaitKindFork = 8;
+
+    /// <summary>The SQLSTATE that <c>start_children_v1</c> raises when a run with the key of a child appears after its check.</summary>
+    private const string ChildExistsSqlState = "BFK03";
+
+    /// <summary>The SQLSTATE that <c>start_children_v1</c> raises when the child that a refill consumes is not a settled member of the open set.</summary>
+    private const string ChildNotSettledSqlState = "BFK04";
+
+    /// <summary>
+    /// Starts the children of a subworkflow node or the arms of a fork in one exchange.
+    /// </summary>
+    /// <param name="start">The parent, the expected claim, the composition and the planned children.</param>
+    /// <param name="cancellationToken">A token that cancels the call.</param>
+    /// <returns>The closed result. Only <c>Applied</c> wrote.</returns>
+    /// <remarks>
+    /// A child whose key exists already is <c>Conflict</c>, and nothing is written, also when that run appears between
+    /// the check of the function and its insert. A start that PostgreSQL cannot store is <c>Invalid</c>. A refill of a
+    /// child set (<see cref="ChildrenStart.Consumed"/>) whose child is not a settled member of the open set is
+    /// <c>Stale</c>, and nothing is written: the host reads the snapshot again.
+    /// </remarks>
+    internal async ValueTask<ChildrenStartResult> StartChildrenAsync(ChildrenStart start, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        start.Validate();
+        this.RequireMatchingGenerationScope();
+        if (start.FindFault() is { } fault)
+        {
+            return new StoredChildrenStartResult(WaitInputCode.Invalid, default, null, new WaitInvalid(fault));
+        }
+
+        string pool = start.Pool ?? this.DefaultPool;
+        var sides = new KernelSideArrays();
+        sides.Add(0, start.SideRecords);
+        IReadOnlyList<ChildRunStart> runs = start.Children;
+        int count = runs.Count;
+        var callIds = new Guid?[count];
+        var indexes = new int?[count];
+        var itemKeys = new string?[count];
+        var names = new string[count];
+        var versions = new int[count];
+        var scopes = new string[count];
+        var runIds = new Guid[count];
+        var deployments = new string[count];
+        var digests = new string[count];
+        var formats = new short[count];
+        var nodes = new string?[count];
+        var effectScopes = new string?[count];
+        var states = new string[count];
+        var staged = new string?[count];
+        var origins = new string?[count];
+        var invocations = new Guid[count];
+        var pools = new string[count];
+        var schemas = new string[count];
+        var loops = new string?[count];
+        for (int index = 0; index < count; index++)
+        {
+            ChildRunStart child = runs[index];
+            callIds[index] = child.Call?.Value;
+            indexes[index] = child.ArmIndex;
+            itemKeys[index] = child.ItemKey;
+            names[index] = child.Run.WorkflowName;
+            versions[index] = child.Run.WorkflowVersion;
+            scopes[index] = child.Run.Scope;
+            runIds[index] = child.RunId;
+            deployments[index] = child.DeploymentId;
+            digests[index] = child.GraphDigest;
+            formats[index] = child.Format;
+            nodes[index] = child.Node;
+            effectScopes[index] = child.EffectScope;
+            states[index] = child.StateJson;
+            staged[index] = child.StagedJson;
+            origins[index] = child.OriginJson;
+            invocations[index] = child.Invocation.Value;
+            pools[index] = child.Pool ?? pool;
+            schemas[index] = child.StateSchema;
+            loops[index] = child.LoopsJson;
+        }
+
+        await using var cmd = new NpgsqlCommand(StartChildrenCallSql);
+        AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
+        AddScalar(cmd, NpgsqlDbType.Text, start.Parent.Tenant);
+        AddScalar(cmd, NpgsqlDbType.Text, start.Parent.WorkflowName);
+        AddScalar(cmd, NpgsqlDbType.Integer, start.Parent.WorkflowVersion);
+        AddScalar(cmd, NpgsqlDbType.Text, start.Parent.Scope);
+        AddScalar(cmd, NpgsqlDbType.Bigint, start.Generation.Value);
+        AddScalar(cmd, NpgsqlDbType.Integer, start.Revision.Value);
+        AddScalar(cmd, NpgsqlDbType.Uuid, start.Claim?.Work.Value);
+        AddScalar(cmd, NpgsqlDbType.Uuid, start.Claim?.Lease.Value);
+        AddScalar(cmd, NpgsqlDbType.Smallint, start.Composition.Kind);
+        AddScalar(cmd, NpgsqlDbType.Uuid, start.Composition.Visit.Value);
+        AddScalar(cmd, NpgsqlDbType.Text, start.Node);
+        AddScalar(cmd, NpgsqlDbType.Text, start.StateJson);
+        AddScalar(cmd, NpgsqlDbType.Text, start.LoopsJson);
+        AddScalar(cmd, NpgsqlDbType.Text, start.StagedJson ?? string.Empty);
+        AddScalar(cmd, NpgsqlDbType.Text, pool);
+        AddScalar(cmd, NpgsqlDbType.Text, start.Composition.JoinNode);
+        AddArray(cmd, NpgsqlDbType.Uuid, start.Composition.Eligible?.Select(static call => call.Value).ToArray());
+        AddArray(cmd, NpgsqlDbType.Uuid, callIds);
+        AddArray(cmd, NpgsqlDbType.Integer, indexes);
+        AddArray(cmd, NpgsqlDbType.Text, itemKeys);
+        AddArray(cmd, NpgsqlDbType.Text, names);
+        AddArray(cmd, NpgsqlDbType.Integer, versions);
+        AddArray(cmd, NpgsqlDbType.Text, scopes);
+        AddArray(cmd, NpgsqlDbType.Uuid, runIds);
+        AddArray(cmd, NpgsqlDbType.Text, deployments);
+        AddArray(cmd, NpgsqlDbType.Text, digests);
+        AddArray(cmd, NpgsqlDbType.Smallint, formats);
+        AddArray(cmd, NpgsqlDbType.Text, nodes);
+        AddArray(cmd, NpgsqlDbType.Text, effectScopes);
+        AddArray(cmd, NpgsqlDbType.Text, states);
+        AddArray(cmd, NpgsqlDbType.Text, staged);
+        AddArray(cmd, NpgsqlDbType.Text, origins);
+        AddArray(cmd, NpgsqlDbType.Uuid, invocations);
+        AddArray(cmd, NpgsqlDbType.Text, pools);
+        AddArray(cmd, NpgsqlDbType.Text, schemas);
+        AddScalar(cmd, NpgsqlDbType.Boolean, true);
+        AddScalar(cmd, NpgsqlDbType.Boolean, start.WaitForLock);
+        sides.AddTo(cmd);
+        AddScalar(cmd, NpgsqlDbType.Text, start.RecoveryEpoch?.Installation);
+        AddScalar(cmd, NpgsqlDbType.Bigint, start.RecoveryEpoch?.Epoch);
+        AddArray(cmd, NpgsqlDbType.Text, loops);
+        AddScalar(cmd, NpgsqlDbType.Uuid, start.Consumed?.Value);
+        AddScalar(cmd, NpgsqlDbType.Text, start.MembersJson);
+
+        try
+        {
+            return await this.CallAsync(cmd, start.CallerTransaction, ReadChildrenStartAsync, cancellationToken);
+        }
+        catch (PostgresException exception) when (exception.SqlState == ChildExistsSqlState)
+        {
+            return new StoredChildrenStartResult(WaitInputCode.Conflict, default, null, null);
+        }
+        catch (PostgresException exception) when (exception.SqlState == ChildNotSettledSqlState)
+        {
+            return new StoredChildrenStartResult(WaitInputCode.Stale, default, null, null);
+        }
+        catch (PostgresException exception) when (IsItemFault(exception))
+        {
+            return new StoredChildrenStartResult(
+                WaitInputCode.Invalid, default, null, new WaitInvalid($"The database refused the start of the children with SQLSTATE {exception.SqlState}."));
+        }
+    }
+
+    private static async ValueTask<ChildrenStartResult> ReadChildrenStartAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+    {
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            throw new InvalidOperationException("start_children_v1 returned no row.");
+        }
+
+        WaitInputCode code = ReadCode(reader.GetInt16(0));
+        RunRevision? revision = await reader.IsDBNullAsync(1, cancellationToken) ? null : RunRevision.From(reader.GetInt32(1));
+        DateTimeOffset now = await reader.IsDBNullAsync(2, cancellationToken) ? default : await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
+        var facts = new WaitInputFacts(null, revision, now, null, null);
+        if (code != WaitInputCode.Applied)
+        {
+            return new StoredChildrenStartResult(
+                code, facts, null, code == WaitInputCode.Invalid ? new WaitInvalid("The database could not read the start of the children.") : null);
+        }
+
+        if (revision is not { } applied)
+        {
+            throw new InvalidOperationException("start_children_v1 started children and returned no revision.");
+        }
+
+        return new StoredChildrenStartResult(code, facts, new StartedChildren(applied, now, reader.GetInt32(3)), null);
+    }
+
+    /// <summary>
+    /// What a parent waits for after <see cref="StartChildrenAsync"/>: its children, or the join of its fork arms. The set
+    /// is closed: the constructor is private, and each kind has one factory.
+    /// </summary>
+    internal sealed class Composition
+    {
+        private Composition(short kind, VisitId visit)
+        {
+            this.Kind = kind;
+            this.Visit = RequireVisit(visit);
+        }
+
+        /// <summary>Gets the wait kind of the function: 7 for children, 8 for a fork.</summary>
+        internal short Kind { get; }
+
+        /// <summary>Gets the call id of a single child, the id of a child set, or the barrier id.</summary>
+        internal VisitId Visit { get; }
+
+        /// <summary>Gets the join node of a fork, or null.</summary>
+        internal string? JoinNode { get; private init; }
+
+        /// <summary>Gets the calls of a child set that can win it, or null for a single child.</summary>
+        internal IReadOnlyList<ChildCallId>? Eligible { get; private init; }
+
+        /// <summary>The children of a subworkflow node. A set has a wait id and the calls that can win it.</summary>
+        /// <param name="wait">The call id of a single child, or the id of the child set.</param>
+        /// <param name="eligible">The calls that can win a child set, or null for a single child.</param>
+        internal static Composition Children(VisitId wait, IReadOnlyList<ChildCallId>? eligible = null) =>
+            new(WaitKindChildren, wait) { Eligible = eligible };
+
+        /// <summary>The arms of a fork, which the join node merges.</summary>
+        internal static Composition Fork(VisitId barrier, string joinNode)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(joinNode);
+            return new(WaitKindFork, barrier) { JoinNode = joinNode };
+        }
+    }
+
+    /// <summary>
+    /// One planned child or arm of <see cref="StartChildrenAsync"/>. A child has its call id; an arm has its index. The
+    /// host plans the first node, the state and the pool before the call.
+    /// </summary>
+    internal sealed record ChildRunStart
+    {
+        private ChildRunStart()
+        {
+        }
+
+        /// <summary>Gets the key of the new run. Its tenant is the tenant of the parent.</summary>
+        internal RunKey Run { get; private init; }
+
+        /// <summary>Gets the run id of the new run.</summary>
+        internal Guid RunId { get; private init; }
+
+        /// <summary>Gets the call id of a child, or null for an arm.</summary>
+        internal ChildCallId? Call { get; private init; }
+
+        /// <summary>Gets the index of an arm, or null for a child.</summary>
+        internal int? ArmIndex { get; private init; }
+
+        /// <summary>Gets the item key of a member of a child set, or null.</summary>
+        internal string? ItemKey { get; private init; }
+
+        /// <summary>Gets the invocation of the start queue row.</summary>
+        internal InvocationId Invocation { get; private init; }
+
+        /// <summary>Gets the deployment of the new run.</summary>
+        internal required string DeploymentId { get; init; }
+
+        /// <summary>Gets the graph digest of the new run.</summary>
+        internal required string GraphDigest { get; init; }
+
+        /// <summary>Gets the program format of the new run.</summary>
+        internal short Format { get; init; }
+
+        /// <summary>Gets the first node of the new run, or null.</summary>
+        internal string? Node { get; init; }
+
+        /// <summary>Gets the effect scope of the first node, or null.</summary>
+        internal string? EffectScope { get; init; }
+
+        /// <summary>Gets the state of the first checkpoint.</summary>
+        internal required string StateJson { get; init; }
+
+        /// <summary>Gets the loop counters of the first checkpoint as JSON, or null for none.</summary>
+        internal string? LoopsJson { get; init; }
+
+        /// <summary>Gets the staged dispatch of the first node as JSON, or null.</summary>
+        internal string? StagedJson { get; init; }
+
+        /// <summary>Gets the origin of the new run as JSON, or null.</summary>
+        internal string? OriginJson { get; init; }
+
+        /// <summary>Gets the pool of the start queue row, or null for the pool of the parent.</summary>
+        internal string? Pool { get; init; }
+
+        /// <summary>Gets the state schema of a child, which its link records.</summary>
+        internal string StateSchema { get; init; } = string.Empty;
+
+        /// <summary>A child of a subworkflow node.</summary>
+        internal static ChildRunStart Child(RunKey run, Guid runId, ChildCallId call, InvocationId invocation, string deploymentId, string graphDigest, string stateJson, string? itemKey = null) =>
+            new()
+            {
+                Run = run,
+                RunId = RequireId(runId, nameof(runId)),
+                Call = RequireCall(call),
+                Invocation = RequireInvocation(invocation),
+                ItemKey = itemKey,
+                DeploymentId = deploymentId,
+                GraphDigest = graphDigest,
+                StateJson = stateJson,
+            };
+
+        /// <summary>An arm of a fork.</summary>
+        internal static ChildRunStart Arm(RunKey run, Guid runId, int armIndex, InvocationId invocation, string deploymentId, string graphDigest, string stateJson)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(armIndex);
+            return new()
+            {
+                Run = run,
+                RunId = RequireId(runId, nameof(runId)),
+                ArmIndex = armIndex,
+                Invocation = RequireInvocation(invocation),
+                DeploymentId = deploymentId,
+                GraphDigest = graphDigest,
+                StateJson = stateJson,
+            };
+        }
+
+        /// <summary>Returns the reason for which PostgreSQL cannot store the child, or null.</summary>
+        internal string? FindFault() =>
+            HasNul(this.ItemKey) || HasNul(this.DeploymentId) || HasNul(this.GraphDigest) || HasNul(this.Node) || HasNul(this.EffectScope)
+                || HasNul(this.Pool) || HasNul(this.StateSchema)
+                ? "A child has text with the NUL character."
+                : !IsStorableJson(this.StateJson) || (this.StagedJson is { Length: > 0 } stagedJson && !IsStorableJson(stagedJson))
+                    || (this.LoopsJson is { Length: > 0 } loopsJson && !IsStorableJson(loopsJson))
+                    || (this.OriginJson is { Length: > 0 } originJson && !IsStorableJson(originJson))
+                    ? "A child has JSON that PostgreSQL cannot store."
+                    : null;
+
+        private static ChildCallId RequireCall(ChildCallId call)
+        {
+            RequireId(call.Value, nameof(call));
+            return call;
+        }
+
+        private static InvocationId RequireInvocation(InvocationId invocation)
+        {
+            RequireId(invocation.Value, nameof(invocation));
+            return invocation;
+        }
+    }
+
+    /// <summary>The command of <see cref="StartChildrenAsync"/>: the parent, the expected claim, the composition and the children.</summary>
+    internal sealed record ChildrenStart
+    {
+        /// <summary>Gets the parent run.</summary>
+        internal required RunKey Parent { get; init; }
+
+        /// <summary>Gets the generation that the caller expects.</summary>
+        internal required RunGeneration Generation { get; init; }
+
+        /// <summary>Gets the revision that the caller expects.</summary>
+        internal required RunRevision Revision { get; init; }
+
+        /// <summary>Gets the step lease that the caller holds, or null for a run that holds no lease.</summary>
+        internal StepLeaseClaim? Claim { get; init; }
+
+        /// <summary>Gets what the parent waits for.</summary>
+        internal required Composition Composition { get; init; }
+
+        /// <summary>Gets the subworkflow or fork node at which the parent waits.</summary>
+        internal required string Node { get; init; }
+
+        /// <summary>Gets the state of the new checkpoint of the parent.</summary>
+        internal required string StateJson { get; init; }
+
+        /// <summary>Gets the loop counters of the new checkpoint of the parent.</summary>
+        internal string LoopsJson { get; init; } = "{}";
+
+        /// <summary>Gets the staged dispatch of the parent as JSON, or null.</summary>
+        internal string? StagedJson { get; init; }
+
+        /// <summary>Gets the pool of the parent wake, or null for the pool of this kernel.</summary>
+        internal string? Pool { get; init; }
+
+        /// <summary>Gets the planned children or arms. A start has at least one. A refill of a child set can have none.</summary>
+        internal required IReadOnlyList<ChildRunStart> Children { get; init; }
+
+        /// <summary>
+        /// Gets the settled member that a refill of an open child set consumes, or null for a first start. With it the
+        /// call is the transition of a waiting parent: the claim is the expected revision, and the parent holds no lease.
+        /// </summary>
+        internal ChildCallId? Consumed { get; init; }
+
+        /// <summary>Gets the member list that the wait row of a child set keeps for inspection, as JSON, or null.</summary>
+        internal string? MembersJson { get; init; }
+
+        /// <summary>Gets a value indicating whether the call waits for a locked row. If not, a locked row gives <c>Busy</c>.</summary>
+        internal bool WaitForLock { get; init; } = true;
+
+        /// <summary>Gets the rows that commit with the transition.</summary>
+        internal IReadOnlyList<KernelSideRecord> SideRecords { get; init; } = [];
+
+        /// <summary>Gets the recovery epoch that the caller saw, or null.</summary>
+        internal RecoveryEpochClaim? RecoveryEpoch { get; init; }
+
+        /// <summary>Gets the transaction of a caller that owns the commit, or null for a call that is its own transaction.</summary>
+        internal NpgsqlTransaction? CallerTransaction { get; init; }
+
+        /// <summary>Fails for a command that no caller can mean.</summary>
+        internal void Validate()
+        {
+            ArgumentNullException.ThrowIfNull(this.Composition);
+            ArgumentNullException.ThrowIfNull(this.Children);
+            ArgumentException.ThrowIfNullOrEmpty(this.Node);
+            ArgumentNullException.ThrowIfNull(this.StateJson);
+            if (this.Parent.Tenant is null || this.Generation.Value < 1 || this.Revision.Value < 0)
+            {
+                throw new ArgumentException("A start of children needs a parent key, a generation and a revision.");
+            }
+
+            if (this.Revision.Value == 0 && (this.CallerTransaction is null || this.Claim is not null))
+            {
+                throw new ArgumentException("Only the transaction that seeded a run starts its first children, and it holds no lease.");
+            }
+
+            if (this.Claim is { } claim)
+            {
+                RequireId(claim.Work.Value, nameof(this.Claim));
+                RequireId(claim.Lease.Value, nameof(this.Claim));
+            }
+
+            if (this.Consumed is { } consumed)
+            {
+                RequireId(consumed.Value, nameof(this.Consumed));
+                if (this.Claim is not null || this.Composition.Kind != WaitKindChildren || this.Composition.Eligible is null)
+                {
+                    throw new ArgumentException("A refill is the transition of a parent that waits for a child set and holds no lease.");
+                }
+            }
+            else if (this.Children.Count == 0)
+            {
+                throw new ArgumentException("A start of children needs at least one child.");
+            }
+
+            foreach (ChildRunStart child in this.Children)
+            {
+                ArgumentNullException.ThrowIfNull(child);
+                if (child.Run.Tenant is null || !string.Equals(child.Run.Tenant, this.Parent.Tenant, StringComparison.Ordinal))
+                {
+                    throw new ArgumentException("A child runs in the tenant of its parent.");
+                }
+
+                if ((this.Composition.Kind == WaitKindFork) != (child.ArmIndex is not null))
+                {
+                    throw new ArgumentException("A fork starts arms, and a subworkflow node starts children.");
+                }
+            }
+        }
+
+        /// <summary>Returns the reason for which PostgreSQL cannot store the start, or null.</summary>
+        internal string? FindFault()
+        {
+            if (HasNul(this.Node) || HasNul(this.StateJson) || HasNul(this.LoopsJson) || HasNul(this.StagedJson) || HasNul(this.Pool)
+                || HasNul(this.Composition.JoinNode))
+            {
+                return "The start of the children has text with the NUL character.";
+            }
+
+            if (this.MembersJson is { Length: > 0 } members && !IsStorableJson(members))
+            {
+                return "The start of the children has a member list that PostgreSQL cannot store.";
+            }
+
+            foreach (KernelSideRecord record in this.SideRecords)
+            {
+                if (record.FindFault() is { } fault)
+                {
+                    return fault;
+                }
+            }
+
+            foreach (ChildRunStart child in this.Children)
+            {
+                if (child.FindFault() is { } fault)
+                {
+                    return fault;
+                }
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>The data of children that started.</summary>
+    /// <param name="Revision">The revision of the parent after the transition.</param>
+    /// <param name="Now">The clock sample of the function.</param>
+    /// <param name="Started">The number of new runs.</param>
+    internal sealed record StartedChildren(RunRevision Revision, DateTimeOffset Now, int Started);
+
+    /// <summary>
+    /// The result of <see cref="StartChildrenAsync"/>: one of eight cases (U-19). A consumer handles each case through
+    /// <see cref="Match{T}"/>.
+    /// </summary>
+    [ClosedOutcome]
+    internal abstract class ChildrenStartResult
+    {
+        private protected ChildrenStartResult()
+        {
+        }
+
+        /// <summary>Gets the result code, for logs and tests. Decide with <see cref="Match{T}"/>.</summary>
+        internal abstract WaitInputCode Code { get; }
+
+        /// <summary>Calls the function of the case of this result. Each case has one function, and none is optional.</summary>
+        /// <typeparam name="T">The type of the answer.</typeparam>
+        /// <returns>The answer of the function of the case.</returns>
+        internal abstract T Match<T>(
+            Func<StartedChildren, T> applied,
+            Func<WaitInputFacts, T> stale,
+            Func<WaitInputFacts, T> busy,
+            Func<WaitInputFacts, T> conflict,
+            Func<WaitInputFacts, T> notFound,
+            Func<WaitInputFacts, T> superseded,
+            Func<WaitInputFacts, T> terminal,
+            Func<WaitInvalid, T> invalid);
+    }
+
+    /// <summary>The one implementation of <see cref="ChildrenStartResult"/>. It is private, so only the kernel makes a result.</summary>
+    private sealed class StoredChildrenStartResult(WaitInputCode code, WaitInputFacts facts, StartedChildren? started, WaitInvalid? reason)
+        : ChildrenStartResult
+    {
+        internal override WaitInputCode Code => code;
+
+        internal override T Match<T>(
+            Func<StartedChildren, T> applied,
+            Func<WaitInputFacts, T> stale,
+            Func<WaitInputFacts, T> busy,
+            Func<WaitInputFacts, T> conflict,
+            Func<WaitInputFacts, T> notFound,
+            Func<WaitInputFacts, T> superseded,
+            Func<WaitInputFacts, T> terminal,
+            Func<WaitInvalid, T> invalid) => code switch
+            {
+                WaitInputCode.Applied => applied(started ?? throw new InvalidOperationException("An applied start of children has no data.")),
+                WaitInputCode.Stale => stale(facts),
+                WaitInputCode.Busy => busy(facts),
+                WaitInputCode.Conflict => conflict(facts),
+                WaitInputCode.NotFound => notFound(facts),
+                WaitInputCode.Superseded => superseded(facts),
+                WaitInputCode.Terminal => terminal(facts),
+                WaitInputCode.Invalid => invalid(reason ?? throw new InvalidOperationException("An invalid start of children has no reason.")),
+                WaitInputCode.Duplicate or WaitInputCode.DecidedNotAdvanced or WaitInputCode.Buffered or WaitInputCode.WaitingForDecision
+                    or WaitInputCode.Forbidden or WaitInputCode.Expired or WaitInputCode.NotDue =>
+                    throw new InvalidOperationException($"start_children_v1 does not return the result {code}."),
+                _ => throw new InvalidOperationException($"The result code {code} has no case."),
+            };
+    }
+}

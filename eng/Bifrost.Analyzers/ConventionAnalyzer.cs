@@ -81,7 +81,7 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
             if (configuration.ActiveFor(BfiCatalog.Bfi007, project) is { } position)
             {
                 active = true;
-                DurablePositionRule.Register(start, position, reporter);
+                DurablePositionRule.Register(start, position, reporter, ruleProblems);
             }
 
             if (configuration.ActiveFor(BfiCatalog.Bfi009, project) is { } outcome)

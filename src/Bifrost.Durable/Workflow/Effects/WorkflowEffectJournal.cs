@@ -265,13 +265,43 @@ public sealed partial class WorkflowEffectJournal(
             return (false, null);
         }
 
-        await using var lease = Command(context.Transaction, """
-            SELECT lease_expires_at > clock_timestamp() FROM bifrost_allocation.intent
+        bool activeLease = await IsCarrierLeaseLiveAsync(context.Transaction, claim, cancellationToken);
+        return (activeLease, activeLease ? new OwnedVisitAuthority(visit.EffectTransfer) : null);
+    }
+
+    /// <summary>
+    /// Decides whether the carrier lease of a visit is live (defect B-16). The first statement locks the intent row of
+    /// the claim and returns its expiry. A writer of the lease that holds the row makes it wait, and a lease that the
+    /// writer replaced or settled no longer matches the claim after the wait. The second statement samples the clock
+    /// once, after the lock. An expiry equal to the sample is stale. The decision takes no time from the caller.
+    /// </summary>
+    private static async Task<bool> IsCarrierLeaseLiveAsync(
+        NpgsqlTransaction transaction, WorkflowEffectClaim claim, CancellationToken cancellationToken)
+    {
+        var address = claim.Address;
+        await using var batch = new NpgsqlBatch(transaction.Connection, transaction);
+        var locked = new NpgsqlBatchCommand("""
+            SELECT lease_expires_at FROM bifrost_allocation.intent
             WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4
                 AND work_id = $5 AND lease_id = $6 AND outcome_kind IS NULL
-            """, address.Tenant, address.Scope, address.Generation, address.InvocationId, claim.WorkId, claim.LeaseId);
-        bool activeLease = await lease.ExecuteScalarAsync(cancellationToken) is true;
-        return (activeLease, activeLease ? new OwnedVisitAuthority(visit.EffectTransfer) : null);
+            FOR NO KEY UPDATE
+            """);
+        locked.Parameters.Add(new NpgsqlParameter { Value = address.Tenant });
+        locked.Parameters.Add(new NpgsqlParameter { Value = address.Scope });
+        locked.Parameters.Add(new NpgsqlParameter { Value = address.Generation });
+        locked.Parameters.Add(new NpgsqlParameter { Value = address.InvocationId });
+        locked.Parameters.Add(new NpgsqlParameter { Value = claim.WorkId });
+        locked.Parameters.Add(new NpgsqlParameter { Value = claim.LeaseId });
+        batch.BatchCommands.Add(locked);
+        batch.BatchCommands.Add(new NpgsqlBatchCommand("SELECT clock_timestamp()"));
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        DateTime? expiry = await reader.ReadAsync(cancellationToken) && !await reader.IsDBNullAsync(0, cancellationToken)
+            ? await reader.GetFieldValueAsync<DateTime>(0, cancellationToken)
+            : null;
+        _ = await reader.NextResultAsync(cancellationToken);
+        _ = await reader.ReadAsync(cancellationToken);
+        var now = await reader.GetFieldValueAsync<DateTime>(0, cancellationToken);
+        return expiry is { } value && value > now;
     }
 
     private bool Accepts(WorkflowEffectCase effect, WorkflowEffectObservation observation) => observation switch

@@ -93,7 +93,7 @@ public sealed class WorkflowKernelSweeperAndQueueTests
     }
 
     /// <summary>
-    /// Verifies that <c>claim_queued_leases_v1</c> yields to <c>workflow_pending</c> rows first, enforces pool and
+    /// Verifies that <c>claim_queued_leases_v2</c> yields to <c>workflow_pending</c> rows first, enforces pool and
     /// per-tenant active caps across queued runs, and rejects starts once the pending queue cap is reached.
     /// </summary>
     [Test]
@@ -187,6 +187,63 @@ public sealed class WorkflowKernelSweeperAndQueueTests
         await Assert.That(tenantAActive).IsEqualTo(2);
         await Assert.That(tenantBActive).IsEqualTo(1);
         await Assert.That(remainingQueued).IsEqualTo(1);
+    }
+
+    /// <summary>
+    /// A read of 128 runs is one statement and returns while another session holds every run. Two digests that the host
+    /// does not hold give their program rows only when the program exists, one row for each digest.
+    /// </summary>
+    [Test]
+    public async Task SnapshotReadOf128RunsIsOneStatementAndWaitsForNoLock()
+    {
+        string baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!;
+        await using var db = await PrivateKernelDatabase.CreateAsync(baseConn);
+        await using var dataSource = NpgsqlDataSource.Create(db.ConnectionString);
+        await InitializeKernelStoresAsync(dataSource);
+        await ExecuteSqlAsync(
+            dataSource,
+            "INSERT INTO bifrost_allocation.pool (pool, active_count, workflow_capacity, workflow_tenant_capacity, virtual_policy) VALUES ('pool-a', 128, 1000, 1000, 'fifo:1')");
+
+        var scopes = new string[128];
+        await using (var conn = await dataSource.OpenConnectionAsync())
+        {
+            for (int i = 0; i < scopes.Length; i++)
+            {
+                scopes[i] = $"snap-{i:D3}";
+                await InsertKernelRunWithSlotAsync(conn, "pool-a", "tenant-snap", scopes[i], $"eff-{i:D3}", expired: false, priorAttempt: 0);
+            }
+        }
+
+        await using var holder = await dataSource.OpenConnectionAsync();
+        await using var tx = await holder.BeginTransactionAsync();
+        await using (var hold = new NpgsqlCommand("SELECT 1 FROM bifrost_server.workflow_run FOR UPDATE", holder, tx))
+        {
+            await hold.ExecuteNonQueryAsync();
+        }
+
+        await using var reader = await dataSource.OpenConnectionAsync();
+        await using var cmd = new NpgsqlCommand(WorkflowKernel.ReadSnapshotsCallSql, reader);
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Enumerable.Repeat("tenant-snap", 128).ToArray());
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Enumerable.Repeat("flow", 128).ToArray());
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, Enumerable.Repeat(1, 128).ToArray());
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, scopes);
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, Array.Empty<string>());
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Integer, 16777216);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ords = new List<int>();
+        await using (var rows = await cmd.ExecuteReaderAsync(timeout.Token))
+        {
+            while (await rows.ReadAsync(timeout.Token))
+            {
+                await Assert.That(rows.GetInt16(0)).IsEqualTo(WorkflowKernel.SnapshotKindRun);
+                ords.Add(rows.GetInt32(1));
+            }
+        }
+
+        await tx.RollbackAsync();
+        await Assert.That(ords.Count).IsEqualTo(128);
+        await Assert.That(ords.Distinct().Count()).IsEqualTo(128);
     }
 
     private static async Task InitializeKernelStoresAsync(NpgsqlDataSource dataSource)
@@ -321,11 +378,11 @@ public sealed class WorkflowKernelSweeperAndQueueTests
         var cmd = new NpgsqlCommand(
             """
             SELECT o_kind, o_ord, o_started_at, o_admitted_at
-            FROM bifrost_server.advance_leases_v1(
+            FROM bifrost_server.advance_leases_v2(
                 '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}',
                 ARRAY[0], ARRAY[$1::text], ARRAY['flow'], ARRAY[1], ARRAY[$2::text], ARRAY[gen_random_uuid()],
                 ARRAY['dep'], ARRAY['digest'], ARRAY['Running'], ARRAY['step-1'], ARRAY['{}'], ARRAY['{}'],
-                ARRAY['["step-1"]'], ARRAY[$2::text], ARRAY['eff-1'], ARRAY['{"j":"job","k":"op"}'], ARRAY[true],
+                ARRAY[$2::text], ARRAY['eff-1'], ARRAY['{"j":"job","k":"op"}'], ARRAY[true],
                 ARRAY[gen_random_uuid()], ARRAY[gen_random_uuid()], ARRAY[gen_random_uuid()],
                 $3::text, $4::int, $5::int, $6::int, $7::int, interval '1 minute', $8::int, $9::bool)
             """,

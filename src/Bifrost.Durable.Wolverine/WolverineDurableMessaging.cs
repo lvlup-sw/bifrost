@@ -24,6 +24,10 @@ namespace Bifrost.Durable.Wolverine;
 /// envelopes on an enlisted <see cref="DatabaseEnvelopeTransaction"/> for atomic PostgreSQL commit and
 /// <c>DurabilityAgent</c> recovery.
 /// </summary>
+/// <remarks>
+/// The terminal relay of <c>LevelUp.Bifrost.Durable</c> calls it after the commit of the transition, in the transaction that
+/// marks the receipt as sent. Each envelope carries the emission id as its <see cref="Envelope.DeduplicationId"/>.
+/// </remarks>
 public sealed class WolverineTerminalOutboxEmitter : ITerminalOutboxEmitter
 {
     private readonly IWolverineRuntime runtime;
@@ -75,9 +79,10 @@ public sealed class WolverineTerminalOutboxEmitter : ITerminalOutboxEmitter
         {
             var outbox = wolverineOutbox.NativeOutbox;
             cancellationToken.ThrowIfCancellationRequested();
-            await outbox.SendAsync(message, CreateDeliveryOptions(scheduledTime: null, headers: null));
+            await outbox.SendAsync(message, CreateTerminalDeliveryOptions(message));
             var envelope = outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
-            if (envelope.Destination != expectedDestination || !expectedBodyUtf8.Span.SequenceEqual(envelope.Body.Span))
+            if (envelope.Destination != expectedDestination || envelope.DeduplicationId != MessageIdentity(message) ||
+                !expectedBodyUtf8.Span.SequenceEqual(envelope.Body.Span))
             {
                 throw new InvalidDataException("The staged Wolverine envelope differs from the pinned terminal codec or route.");
             }
@@ -117,9 +122,10 @@ public sealed class WolverineTerminalOutboxEmitter : ITerminalOutboxEmitter
         cancellationToken.ThrowIfCancellationRequested();
         await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
         cancellationToken.ThrowIfCancellationRequested();
-        await outbox.SendAsync(message, CreateDeliveryOptions(scheduledTime: null, headers: null));
+        await outbox.SendAsync(message, CreateTerminalDeliveryOptions(message));
         var envelope = outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
-        if (envelope.Destination != expectedDestination || !expectedBodyUtf8.Span.SequenceEqual(envelope.Body.Span))
+        if (envelope.Destination != expectedDestination || envelope.DeduplicationId != MessageIdentity(message) ||
+            !expectedBodyUtf8.Span.SequenceEqual(envelope.Body.Span))
         {
             throw new InvalidDataException("The staged Wolverine envelope differs from the pinned terminal codec or route.");
         }
@@ -130,6 +136,21 @@ public sealed class WolverineTerminalOutboxEmitter : ITerminalOutboxEmitter
         }
 
         return new FlushHandle(outbox);
+    }
+
+    /// <summary>Returns the identity of a terminal message on the wire: its emission id in the "N" format.</summary>
+    /// <remarks>
+    /// The emission id is the same for each send of one receipt, also after a crash or an ambiguous acknowledgement. Wolverine
+    /// carries it as <see cref="Envelope.DeduplicationId"/>, so a receiver with <c>[Deduplicated]</c> drops a second send, and
+    /// any receiver can drop it by the <see cref="IWorkflowTerminalMessage.EmissionId"/> of the message.
+    /// </remarks>
+    internal static string MessageIdentity(IWorkflowTerminalMessage message) => message.EmissionId.ToString("N");
+
+    private static DeliveryOptions CreateTerminalDeliveryOptions(IWorkflowTerminalMessage message)
+    {
+        var options = CreateDeliveryOptions(scheduledTime: null, headers: null);
+        options.DeduplicationId = MessageIdentity(message);
+        return options;
     }
 
     internal static DeliveryOptions CreateDeliveryOptions(

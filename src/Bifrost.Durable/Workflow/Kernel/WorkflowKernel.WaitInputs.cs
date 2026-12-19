@@ -1,0 +1,2383 @@
+// =============================================================================
+// <copyright file="WorkflowKernel.WaitInputs.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Text;
+using System.Text.Json;
+using Bifrost.Conventions;
+using Bifrost.Durable.Allocation;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace Bifrost.Durable.Workflow.Kernel;
+
+/// <summary>
+/// The wait protocol of the kernel (DR-7): the typed commands that register a wait and apply wait inputs, and the
+/// closed results of those commands.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Each command is one call of a PL/pgSQL function of the <c>workflow</c> store, so it is one exchange and one
+/// transaction. The function makes the ownership decision: it locks first, samples the database clock one time and
+/// writes only when the expected claim holds (U-10, U-16). This class sends no current time. It runs no binding and
+/// no expression while a transaction is open: a decision runs between two exchanges.
+/// </para>
+/// <para>
+/// A command takes typed identities, so a swapped pair does not compile (U-13). The results are closed types with a
+/// required match (U-19). Only this class can make a result, because each result is a private nested type.
+/// </para>
+/// </remarks>
+internal abstract partial class WorkflowKernel
+{
+    /// <summary>The largest number of items in one call of <c>apply_wait_inputs_v1</c>.</summary>
+    internal const int WaitInputBatchLimit = 128;
+
+    /// <summary>The default limit of the payload and state bytes in one call of <c>apply_wait_inputs_v1</c>.</summary>
+    internal const int WaitInputByteLimit = 16 * 1024 * 1024;
+
+    /// <summary>The number of lost races after which a signal is stored and not decided (DR-7, rule 10).</summary>
+    internal const int SignalLostRaceLimit = 3;
+
+    /// <summary>The savepoint of a kernel call that runs in the transaction of a caller.</summary>
+    private const string CallerSavepoint = "bifrost_kernel_call";
+
+    /// <summary>
+    /// Gets or sets the time for which a signal is sent again to a busy run before the kernel asks the function to
+    /// store it (DR-7, rules 2 and 10).
+    /// </summary>
+    internal static TimeSpan SignalBusyStoreAfter { get; set; } = TimeSpan.FromMilliseconds(50);
+
+    /// <summary>Gets the clock that measures the local wait of <see cref="DeliverSignalAsync"/>. It makes no ownership decision.</summary>
+    protected virtual TimeProvider WaitClock => TimeProvider.System;
+
+    /// <summary>
+    /// Commits a wait with its visit and its timer, and releases the pool place of the step, in one exchange.
+    /// </summary>
+    /// <param name="registration">The run, the expected claim, the wait and the new checkpoint.</param>
+    /// <param name="cancellationToken">A token that cancels the call.</param>
+    /// <returns>The closed result. Only <c>Applied</c> wrote.</returns>
+    /// <remarks>
+    /// The function checks the claim after its locks: the generation, the revision and, when the caller holds a step
+    /// lease, the work and the lease, which must end after the clock sample. A signal wait returns the oldest eligible
+    /// buffered signal with the new revision, so the caller can decide and apply it with no read. A registration that
+    /// PostgreSQL cannot store is <c>Invalid</c> and commits nothing.
+    /// </remarks>
+    internal async ValueTask<WaitRegistrationResult> RegisterWaitAsync(WaitRegistration registration, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(registration);
+        registration.Validate();
+        this.RequireMatchingGenerationScope();
+        if (registration.FindFault() is { } fault)
+        {
+            return new StoredWaitRegistrationResult(WaitInputCode.Invalid, default, null, new WaitInvalid(fault));
+        }
+
+        WaitTarget wait = registration.Wait;
+        string pool = registration.Pool ?? this.DefaultPool;
+        var sides = new KernelSideArrays();
+        foreach (KernelSideRecord record in registration.SideRecords)
+        {
+            sides.Add(0, record);
+        }
+
+        if (wait.Failure is { } failure)
+        {
+            sides.Add(0, KernelSideRecord.DecisionFailed(failure));
+        }
+
+        await using var cmd = new NpgsqlCommand(RegisterWaitCallSql);
+        AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
+        AddScalar(cmd, NpgsqlDbType.Text, registration.Run.Tenant);
+        AddScalar(cmd, NpgsqlDbType.Text, registration.Run.WorkflowName);
+        AddScalar(cmd, NpgsqlDbType.Integer, registration.Run.WorkflowVersion);
+        AddScalar(cmd, NpgsqlDbType.Text, registration.Run.Scope);
+        AddScalar(cmd, NpgsqlDbType.Bigint, registration.Generation.Value);
+        AddScalar(cmd, NpgsqlDbType.Integer, registration.Revision.Value);
+        AddScalar(cmd, NpgsqlDbType.Uuid, registration.Claim?.Work.Value);
+        AddScalar(cmd, NpgsqlDbType.Uuid, registration.Claim?.Lease.Value);
+        AddScalar(cmd, NpgsqlDbType.Smallint, wait.Kind);
+        AddScalar(cmd, NpgsqlDbType.Uuid, wait.Visit.Value);
+        AddScalar(cmd, NpgsqlDbType.Text, registration.Node);
+        AddScalar(cmd, NpgsqlDbType.Text, registration.StateJson);
+        AddScalar(cmd, NpgsqlDbType.Text, registration.LoopsJson);
+        AddScalar(cmd, NpgsqlDbType.Text, registration.StagedJson ?? string.Empty);
+        AddScalar(cmd, NpgsqlDbType.Text, pool);
+        AddScalar(cmd, NpgsqlDbType.Interval, wait.Deadline?.Delay);
+        AddScalar(cmd, NpgsqlDbType.TimestampTz, wait.Deadline?.Instant?.ToUniversalTime());
+        AddScalar(cmd, NpgsqlDbType.Uuid, wait.WakeToken?.Value);
+        AddScalar(cmd, NpgsqlDbType.Text, wait.SignalName);
+        AddScalar(cmd, NpgsqlDbType.Text, wait.PayloadSchema);
+        AddScalar(cmd, NpgsqlDbType.Text, wait.RequiredGrant);
+        AddScalar(cmd, NpgsqlDbType.Text, wait.Prompt);
+        AddScalar(cmd, NpgsqlDbType.Boolean, true);
+        AddScalar(cmd, NpgsqlDbType.Boolean, registration.WaitForLock);
+        sides.AddTo(cmd);
+        AddScalar(cmd, NpgsqlDbType.Text, registration.RecoveryEpoch?.Installation);
+        AddScalar(cmd, NpgsqlDbType.Bigint, registration.RecoveryEpoch?.Epoch);
+
+        try
+        {
+            return await this.CallAsync(
+                cmd,
+                registration.CallerTransaction,
+                (reader, token) => this.ReadRegistrationAsync(reader, wait, pool, token),
+                cancellationToken);
+        }
+        catch (PostgresException exception) when (IsItemFault(exception))
+        {
+            return new StoredWaitRegistrationResult(
+                WaitInputCode.Invalid, default, null, new WaitInvalid($"The database refused the registration with SQLSTATE {exception.SqlState}."));
+        }
+    }
+
+    /// <summary>
+    /// Runs one kernel function call. With no caller transaction the call takes a connection of the store and is its own
+    /// transaction. With a caller transaction the call runs on the connection of the caller, inside a savepoint: the
+    /// savepoint, the call and the release go out as one batch, so the call is still one exchange (DR-7).
+    /// </summary>
+    /// <remarks>
+    /// A caller-owned call commits nothing by itself. Its locks last until the caller commits or rolls back. When the
+    /// function fails, the kernel goes back to its savepoint, so the transaction of the caller stays usable, and the
+    /// error goes to the caller. A deadlock (SQLSTATE 40P01) is such an error: PostgreSQL marks it transient, and it
+    /// means "roll back and retry the transaction". The kernel does not retry it, because only the caller can give up
+    /// the locks that it took before the call.
+    /// </remarks>
+    private async ValueTask<T> CallAsync<T>(
+        NpgsqlCommand call,
+        NpgsqlTransaction? callerTransaction,
+        Func<NpgsqlDataReader, CancellationToken, ValueTask<T>> read,
+        CancellationToken cancellationToken)
+    {
+        if (callerTransaction is null)
+        {
+            await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
+            call.Connection = conn;
+            await using var owned = await call.ExecuteReaderAsync(cancellationToken);
+            return await read(owned, cancellationToken);
+        }
+
+        NpgsqlConnection connection = callerTransaction.Connection
+            ?? throw new InvalidOperationException("The caller transaction has ended.");
+        await using var batch = new NpgsqlBatch(connection, callerTransaction);
+        batch.BatchCommands.Add(new NpgsqlBatchCommand("SAVEPOINT " + CallerSavepoint));
+        var body = new NpgsqlBatchCommand(call.CommandText);
+        var parameters = new NpgsqlParameter[call.Parameters.Count];
+        call.Parameters.CopyTo(parameters, 0);
+        call.Parameters.Clear();
+        foreach (NpgsqlParameter parameter in parameters)
+        {
+            body.Parameters.Add(parameter);
+        }
+
+        batch.BatchCommands.Add(body);
+        batch.BatchCommands.Add(new NpgsqlBatchCommand("RELEASE SAVEPOINT " + CallerSavepoint));
+        try
+        {
+            await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+            T result = await read(reader, cancellationToken);
+            while (await reader.NextResultAsync(cancellationToken))
+            {
+            }
+
+            return result;
+        }
+        catch (Exception) when (callerTransaction.Connection is not null)
+        {
+            await UndoCallerCallAsync(callerTransaction);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Goes back to the savepoint of a caller-owned call that failed, so that the caller does not commit a part of it.
+    /// When the savepoint is gone, the first error still goes to the caller, who must roll back.
+    /// </summary>
+    private static async Task UndoCallerCallAsync(NpgsqlTransaction callerTransaction)
+    {
+        try
+        {
+            await using var undo = new NpgsqlBatch(callerTransaction.Connection, callerTransaction);
+            undo.BatchCommands.Add(new NpgsqlBatchCommand("ROLLBACK TO SAVEPOINT " + CallerSavepoint));
+            undo.BatchCommands.Add(new NpgsqlBatchCommand("RELEASE SAVEPOINT " + CallerSavepoint));
+            await undo.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is NpgsqlException or InvalidOperationException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// Applies approvals, signals, timers and parent wakes. Each item gets its own result, and one item never changes
+    /// the result of another item (DR-7, rule 1).
+    /// </summary>
+    /// <param name="inputs">The items. A call sends at most <see cref="WaitInputBatchLimit"/> of them in one exchange.</param>
+    /// <param name="options">The pool, its limits and the mode of the call.</param>
+    /// <param name="cancellationToken">A token that cancels the call.</param>
+    /// <returns>One result for each item, in the order of <paramref name="inputs"/>.</returns>
+    /// <remarks>
+    /// <para>
+    /// The kernel checks each item before the call: text with the NUL character and a side record that PostgreSQL
+    /// cannot store make the item <c>Invalid</c>, and the item is not sent. The function checks each payload and
+    /// each proposal again. If the call still fails with a data error, the kernel sends its items one at a time, and
+    /// the item that fails alone is <c>Invalid</c>. The receipts of the function make the second send safe.
+    /// </para>
+    /// <para>
+    /// Items go in input order, in calls of at most <see cref="WaitInputBatchLimit"/> items and within the byte limit.
+    /// A batch that fits takes one exchange.
+    /// </para>
+    /// </remarks>
+    internal async ValueTask<IReadOnlyList<WaitInputResult>> ApplyWaitInputsAsync(
+        IReadOnlyList<WaitInput> inputs,
+        WaitInputBatchOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(inputs);
+        ArgumentNullException.ThrowIfNull(options);
+        this.RequireMatchingGenerationScope();
+        var results = new WaitInputResult[inputs.Count];
+        var chunk = new List<int>(Math.Min(inputs.Count, WaitInputBatchLimit));
+        long chunkBytes = 0;
+        for (int index = 0; index < inputs.Count; index++)
+        {
+            WaitInput input = inputs[index] ?? throw new ArgumentException("A wait input is null.", nameof(inputs));
+            if (input.FindFault() is { } fault)
+            {
+                results[index] = InvalidInput(fault);
+                continue;
+            }
+
+            long bytes = input.ByteCount;
+            if (chunk.Count == WaitInputBatchLimit || (chunk.Count > 0 && chunkBytes + bytes > options.ByteLimit))
+            {
+                await this.ApplyChunkAsync(inputs, chunk, options, results, cancellationToken);
+                chunk.Clear();
+                chunkBytes = 0;
+            }
+
+            chunk.Add(index);
+            chunkBytes += bytes;
+        }
+
+        if (chunk.Count > 0)
+        {
+            await this.ApplyChunkAsync(inputs, chunk, options, results, cancellationToken);
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Delivers one signal. The signal is acknowledged only after the function stored it or applied it (DR-7, rule 10).
+    /// </summary>
+    /// <param name="signal">The signal, with no proposal.</param>
+    /// <param name="decide">The decision of the host for a run that waits for the signal. It runs between two exchanges, with no lock held.</param>
+    /// <param name="options">The pool, its limits and the mode of the calls.</param>
+    /// <param name="cancellationToken">A token that cancels the delivery.</param>
+    /// <returns>
+    /// The result of the last call. <c>Buffered</c> and <c>Applied</c> mean that the signal is committed. <c>Busy</c>
+    /// means that the run stayed locked and nothing is stored: the caller can send the signal again.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// The first call sends the signal with no proposal, because the host does not know if the run waits. A run that does
+    /// not wait for the signal, or that has an older eligible signal, stores it at once: that is one exchange. A run that
+    /// waits returns its snapshot. The host decides, and the second call applies the decision: that is two exchanges.
+    /// </para>
+    /// <para>
+    /// A <c>Stale</c> answer to a proposal is a lost race. After <see cref="SignalLostRaceLimit"/> lost races the kernel
+    /// asks the function to store the signal with its wake in one commit. A <c>Busy</c> answer is not a lost race: the
+    /// kernel sends the same item again, with no new read and no new decision, for <see cref="SignalBusyStoreAfter"/>.
+    /// Then it asks the function to store the signal. An expired visit also stores the signal. After a lost race with a
+    /// snapshot that does not wait for this signal, the kernel sends the signal again with no proposal, and the function
+    /// buffers it or returns a new snapshot.
+    /// </para>
+    /// </remarks>
+    internal async ValueTask<WaitInputResult> DeliverSignalAsync(
+        WaitInput signal,
+        WaitDecision decide,
+        WaitInputBatchOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(signal);
+        ArgumentNullException.ThrowIfNull(decide);
+        ArgumentNullException.ThrowIfNull(options);
+        if (signal.Kind != WaitInputKindSignal || signal.Proposal is not null || signal.Store)
+        {
+            throw new ArgumentException("Deliver a signal with no proposal and no store request.", nameof(signal));
+        }
+
+        WaitInput current = signal;
+        int lostRaces = 0;
+        long? busySince = null;
+        TimeSpan pause = TimeSpan.FromMilliseconds(1);
+        while (true)
+        {
+            WaitInputResult result = (await this.ApplyWaitInputsAsync([current], options, cancellationToken))[0];
+            (SignalStep step, WaitSnapshot? snapshot) = result.Match<(SignalStep, WaitSnapshot?)>(
+                applied: static _ => (SignalStep.Done, null),
+                duplicate: static _ => (SignalStep.Done, null),
+                decidedNotAdvanced: static _ => (SignalStep.Done, null),
+                buffered: static _ => (SignalStep.Done, null),
+                waitingForDecision: static fresh => (SignalStep.Decide, fresh),
+                stale: static fresh => (SignalStep.LostRace, fresh),
+                busy: static _ => (SignalStep.Busy, null),
+                conflict: static _ => (SignalStep.Done, null),
+                forbidden: static _ => (SignalStep.Done, null),
+                notFound: static _ => (SignalStep.Done, null),
+                superseded: static _ => (SignalStep.Done, null),
+                terminal: static _ => (SignalStep.Done, null),
+                expired: static _ => (SignalStep.Store, null),
+                notDue: static _ => (SignalStep.Done, null),
+                invalid: static _ => (SignalStep.Done, null));
+            if (step == SignalStep.Busy)
+            {
+                if (current.Store)
+                {
+                    return result;
+                }
+
+                busySince ??= this.WaitClock.GetTimestamp();
+                if (this.WaitClock.GetElapsedTime(busySince.Value) >= SignalBusyStoreAfter)
+                {
+                    current = signal.StoreRequest();
+                    continue;
+                }
+
+                await Task.Delay(pause, this.WaitClock, cancellationToken);
+                pause = pause < TimeSpan.FromMilliseconds(8) ? pause * 2 : pause;
+                continue;
+            }
+
+            busySince = null;
+            if (step == SignalStep.LostRace && ++lostRaces >= SignalLostRaceLimit)
+            {
+                step = SignalStep.Store;
+            }
+
+            switch (step)
+            {
+                case SignalStep.Done:
+                    return result;
+                case SignalStep.Store:
+                    current = signal.StoreRequest();
+                    break;
+                case SignalStep.Decide or SignalStep.LostRace when snapshot is not null && snapshot.WaitsFor(signal):
+                    current = signal.WithProposal(await decide(snapshot, cancellationToken));
+                    break;
+                case SignalStep.LostRace:
+                    current = signal;
+                    break;
+                case SignalStep.Decide:
+                    current = signal.StoreRequest();
+                    break;
+                default:
+                    throw new InvalidOperationException($"The signal step {step} has no handler.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads the snapshot of one run with <c>read_workflow_snapshots_v1</c>: one exchange, one statement and no row
+    /// lock, so a held run does not delay it. A host decides from this snapshot with no transaction open.
+    /// </summary>
+    /// <param name="run">The run.</param>
+    /// <param name="callerTransaction">The transaction of a caller that must see its own writes, or null.</param>
+    /// <param name="cancellationToken">A token that cancels the read.</param>
+    /// <returns>The snapshot, or null when the run does not exist or its state did not fit the byte limit.</returns>
+    internal async ValueTask<RunSnapshot?> ReadRunSnapshotAsync(RunKey run, NpgsqlTransaction? callerTransaction, CancellationToken cancellationToken)
+    {
+        NpgsqlConnection? owned = callerTransaction is null ? await this.DataSource.OpenConnectionAsync(cancellationToken) : null;
+        try
+        {
+            await using var cmd = new NpgsqlCommand(ReadSnapshotsCallSql, owned ?? callerTransaction!.Connection, callerTransaction);
+            AddArray(cmd, NpgsqlDbType.Text, new[] { run.Tenant });
+            AddArray(cmd, NpgsqlDbType.Text, new[] { run.WorkflowName });
+            AddArray(cmd, NpgsqlDbType.Integer, new[] { run.WorkflowVersion });
+            AddArray(cmd, NpgsqlDbType.Text, new[] { run.Scope });
+            AddArray<string>(cmd, NpgsqlDbType.Text, null);
+            AddScalar(cmd, NpgsqlDbType.Integer, WaitInputByteLimit);
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            RunSnapshot? snapshot = null;
+            bool truncated = false;
+            var children = new List<SettledChild>();
+            var arms = new List<SettledArm>();
+            var ledger = new List<LedgerFact>();
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                short kind = reader.GetInt16(0);
+                if (kind == SnapshotKindProgram)
+                {
+                    continue;
+                }
+
+                if (reader.GetBoolean(30) && kind != SnapshotKindLedger)
+                {
+                    truncated = true;
+                    continue;
+                }
+
+                if (kind == SnapshotKindChild)
+                {
+                    children.Add(new SettledChild(
+                        ChildCallId.From(reader.GetGuid(17)),
+                        await reader.IsDBNullAsync(21, cancellationToken) ? null : reader.GetString(21),
+                        await reader.IsDBNullAsync(27, cancellationToken) ? null : reader.GetString(27),
+                        await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetGuid(3),
+                        await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetInt32(5),
+                        await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13))
+                    {
+                        CanWin = await reader.IsDBNullAsync(6, cancellationToken) || string.Equals(reader.GetString(6), "Eligible", StringComparison.Ordinal),
+                    });
+                    continue;
+                }
+
+                if (kind == SnapshotKindArm)
+                {
+                    arms.Add(new SettledArm(
+                        VisitId.From(reader.GetGuid(17)),
+                        reader.GetInt32(2),
+                        reader.GetGuid(3),
+                        reader.GetString(27),
+                        await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13)));
+                    continue;
+                }
+
+                if (kind == SnapshotKindLedger)
+                {
+                    string? fork = await reader.IsDBNullAsync(22, cancellationToken) ? null : reader.GetString(22);
+                    ledger.Add(new LedgerFact(
+                        reader.GetGuid(3),
+                        reader.GetInt64(4),
+                        await reader.IsDBNullAsync(5, cancellationToken) ? 0 : reader.GetInt32(5),
+                        await reader.IsDBNullAsync(7, cancellationToken) ? string.Empty : reader.GetString(7),
+                        await reader.IsDBNullAsync(8, cancellationToken) ? string.Empty : reader.GetString(8),
+                        reader.GetGuid(17),
+                        reader.GetGuid(20),
+                        fork is null ? null : Guid.Parse(fork),
+                        await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetInt32(2),
+                        await reader.GetFieldValueAsync<DateTimeOffset>(26, cancellationToken),
+                        string.Equals(reader.GetString(27), "RolledBack", StringComparison.Ordinal)));
+                    continue;
+                }
+
+                if (kind != SnapshotKindRun)
+                {
+                    throw new InvalidOperationException($"read_workflow_snapshots_v1 returned the unknown row kind {kind}.");
+                }
+
+                BufferedSignal? signal = null;
+                WaitSavedDecisionFacts? saved = null;
+                short visitKind = await reader.IsDBNullAsync(16, cancellationToken) ? (short)0 : reader.GetInt16(16);
+                if (!await reader.IsDBNullAsync(22, cancellationToken))
+                {
+                    string inputId = reader.GetString(22);
+                    string? actor = await reader.IsDBNullAsync(25, cancellationToken) ? null : reader.GetString(25);
+                    DateTimeOffset? at = await reader.IsDBNullAsync(26, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(26, cancellationToken);
+                    if (visitKind == WaitKindSignal)
+                    {
+                        signal = new BufferedSignal(
+                            SignalDeliveryId.From(inputId),
+                            await reader.IsDBNullAsync(23, cancellationToken) ? string.Empty : reader.GetString(23),
+                            await reader.IsDBNullAsync(24, cancellationToken) ? "null" : reader.GetString(24),
+                            actor,
+                            at ?? default);
+                    }
+                    else if (visitKind == WaitKindApproval && Guid.TryParse(inputId, out Guid decision) && decision != Guid.Empty)
+                    {
+                        saved = new WaitSavedDecisionFacts(DecisionId.From(decision), actor, at);
+                    }
+                }
+
+                snapshot = new RunSnapshot(
+                    RunGeneration.From(reader.GetInt64(4)),
+                    reader.GetInt32(5),
+                    reader.GetString(6),
+                    await reader.IsDBNullAsync(7, cancellationToken) ? null : reader.GetString(7),
+                    await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9),
+                    reader.GetString(10),
+                    reader.GetString(11),
+                    reader.GetInt16(12),
+                    await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13),
+                    await reader.IsDBNullAsync(14, cancellationToken) ? null : reader.GetString(14),
+                    await reader.IsDBNullAsync(15, cancellationToken) ? null : reader.GetString(15),
+                    visitKind,
+                    await reader.IsDBNullAsync(17, cancellationToken) ? null : reader.GetGuid(17),
+                    await reader.IsDBNullAsync(18, cancellationToken) ? null : reader.GetString(18),
+                    await reader.IsDBNullAsync(19, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(19, cancellationToken),
+                    await reader.IsDBNullAsync(20, cancellationToken) ? null : reader.GetGuid(20),
+                    await reader.IsDBNullAsync(21, cancellationToken) ? null : reader.GetString(21),
+                    signal,
+                    saved,
+                    await reader.GetFieldValueAsync<DateTimeOffset>(29, cancellationToken),
+                    await reader.GetFieldValueAsync<DateTimeOffset>(31, cancellationToken));
+            }
+
+            if (truncated || snapshot is null)
+            {
+                return null;
+            }
+
+            return snapshot with { Children = children, Arms = arms, Ledger = ledger };
+        }
+        finally
+        {
+            if (owned is not null)
+            {
+                await owned.DisposeAsync();
+            }
+        }
+    }
+
+    private static WaitInputResult InvalidInput(string reason) =>
+        new StoredWaitInputResult(WaitInputCode.Invalid, default, null, null, null, new WaitInvalid(reason));
+
+    private static bool IsItemFault(PostgresException exception) =>
+        exception.SqlState.StartsWith("22", StringComparison.Ordinal) || exception.SqlState == "BFK02";
+
+    private static WaitInputCode ReadCode(short code) =>
+        Enum.IsDefined((WaitInputCode)code)
+            ? (WaitInputCode)code
+            : throw new InvalidOperationException($"The kernel function returned the unknown result code {code}.");
+
+    private static void AddScalar(NpgsqlCommand cmd, NpgsqlDbType type, object? value) =>
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = type, Value = value ?? DBNull.Value });
+
+    private static void AddArray<T>(NpgsqlCommand cmd, NpgsqlDbType element, T[]? values) =>
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | element, Value = values is null ? DBNull.Value : values });
+
+    private static Guid RequireId(Guid value, string name) =>
+        value == Guid.Empty ? throw new ArgumentException("An identity is not the empty id.", name) : value;
+
+    private static VisitId RequireVisit(VisitId visit)
+    {
+        RequireId(visit.Value, nameof(visit));
+        return visit;
+    }
+
+    private static string RequireText(string value, string name)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(value, name);
+        return value.Contains('\0', StringComparison.Ordinal)
+            ? throw new ArgumentException("An identity has no NUL character.", name)
+            : value;
+    }
+
+    private static bool HasNul(string? text) => text is not null && text.Contains('\0', StringComparison.Ordinal);
+
+    /// <summary>
+    /// Tells if PostgreSQL can store the text as <c>jsonb</c>, as far as the host can know: the text is JSON, and it has
+    /// no NUL character and no <c>\u0000</c> escape.
+    /// </summary>
+    private static bool IsStorableJson(string json)
+    {
+        if (HasNul(json))
+        {
+            return false;
+        }
+
+        for (int index = 0; index < json.Length - 1; index++)
+        {
+            if (json[index] != '\\')
+            {
+                continue;
+            }
+
+            if (json.AsSpan(index + 1).StartsWith("u0000", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            index++;
+        }
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(json);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Fails when the generation scope of this host does not follow from its service schema. The wait functions derive
+    /// the scope of the generation row from the service schema: an empty schema has the prefixed scope.
+    /// </summary>
+    private void RequireMatchingGenerationScope()
+    {
+        if ((this.ServiceSchema.Length == 0) != this.PrefixGenerationScope)
+        {
+            throw new InvalidOperationException(
+                "The wait functions take the prefixed generation scope for an empty service schema and the plain scope for a named one. This host uses the other form.");
+        }
+    }
+
+    /// <summary>Tells the host that a wake can be due at the given time in the pool. It is a hint: the queue row is the durable wake.</summary>
+    private void HintWake(string pool, DateTimeOffset? wakeAt)
+    {
+        if (wakeAt is { } due)
+        {
+            this.RecordTimedWaitParked();
+            this.OnTimedWaitScheduled(pool, due);
+        }
+    }
+
+    private async ValueTask<WaitRegistrationResult> ReadRegistrationAsync(NpgsqlDataReader reader, WaitTarget wait, string pool, CancellationToken cancellationToken)
+    {
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            throw new InvalidOperationException("register_wait_v1 returned no row.");
+        }
+
+        WaitInputCode code = ReadCode(reader.GetInt16(0));
+        RunRevision? revision = await reader.IsDBNullAsync(1, cancellationToken) ? null : RunRevision.From(reader.GetInt32(1));
+        DateTimeOffset now = await reader.IsDBNullAsync(2, cancellationToken) ? default : await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
+        var facts = new WaitInputFacts(null, revision, now, null, null);
+        if (code != WaitInputCode.Applied)
+        {
+            return new StoredWaitRegistrationResult(code, facts, null, code == WaitInputCode.Invalid ? new WaitInvalid("The database could not read the registration.") : null);
+        }
+
+        DateTimeOffset? deadline = await reader.IsDBNullAsync(3, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
+        BufferedSignal? signal = null;
+        if (!await reader.IsDBNullAsync(4, cancellationToken))
+        {
+            signal = new BufferedSignal(
+                SignalDeliveryId.From(reader.GetString(4)),
+                wait.SignalName ?? string.Empty,
+                reader.GetString(6),
+                await reader.IsDBNullAsync(7, cancellationToken) ? null : reader.GetString(7),
+                await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken));
+        }
+
+        if (revision is not { } applied)
+        {
+            throw new InvalidOperationException("register_wait_v1 applied a wait and returned no revision.");
+        }
+
+        this.HintWake(pool, signal is not null ? now : deadline);
+        return new StoredWaitRegistrationResult(code, facts, new RegisteredWait(applied, now, deadline, signal), null);
+    }
+
+    private async Task ApplyChunkAsync(
+        IReadOnlyList<WaitInput> inputs,
+        List<int> chunk,
+        WaitInputBatchOptions options,
+        WaitInputResult[] results,
+        CancellationToken cancellationToken)
+    {
+        PostgresException fault;
+        try
+        {
+            await this.CallApplyAsync(inputs, chunk, options, results, cancellationToken);
+            return;
+        }
+        catch (PostgresException exception) when (IsItemFault(exception))
+        {
+            fault = exception;
+        }
+
+        if (chunk.Count == 1)
+        {
+            results[chunk[0]] = InvalidInput($"The database refused the item with SQLSTATE {fault.SqlState}.");
+            return;
+        }
+
+        foreach (int index in chunk)
+        {
+            try
+            {
+                await this.CallApplyAsync(inputs, [index], options, results, cancellationToken);
+            }
+            catch (PostgresException exception) when (IsItemFault(exception))
+            {
+                results[index] = InvalidInput($"The database refused the item with SQLSTATE {exception.SqlState}.");
+            }
+        }
+    }
+
+    private async Task CallApplyAsync(
+        IReadOnlyList<WaitInput> inputs,
+        IReadOnlyList<int> chunk,
+        WaitInputBatchOptions options,
+        WaitInputResult[] results,
+        CancellationToken cancellationToken)
+    {
+        int count = chunk.Count;
+        string pool = options.Pool ?? this.DefaultPool;
+        int[] ord = new int[count];
+        string[] tenant = new string[count];
+        string[] name = new string[count];
+        int[] version = new int[count];
+        string[] scope = new string[count];
+        long?[] expectedGeneration = new long?[count];
+        int?[] expectedRevision = new int?[count];
+        short[] kind = new short[count];
+        Guid?[] visit = new Guid?[count];
+        string?[] inputId = new string?[count];
+        string?[] inputName = new string?[count];
+        string?[] inputSchema = new string?[count];
+        string?[] inputSha = new string?[count];
+        string?[] inputPayload = new string?[count];
+        string?[] actor = new string?[count];
+        string?[] adapterDigest = new string?[count];
+        bool[] store = new bool[count];
+        var grantOrd = new List<int>();
+        var grant = new List<string>();
+        string?[] nextStatus = new string?[count];
+        string?[] nextNode = new string?[count];
+        string?[] nextEffectScope = new string?[count];
+        string?[] state = new string?[count];
+        string?[] loops = new string?[count];
+        string?[] staged = new string?[count];
+        short?[] waitKind = new short?[count];
+        Guid?[] waitId = new Guid?[count];
+        string?[] waitName = new string?[count];
+        string?[] waitSchema = new string?[count];
+        string?[] waitGrant = new string?[count];
+        string?[] waitPrompt = new string?[count];
+        TimeSpan?[] waitDelay = new TimeSpan?[count];
+        DateTimeOffset?[] waitDeadline = new DateTimeOffset?[count];
+        Guid?[] wakeToken = new Guid?[count];
+        Guid?[] nextInvocation = new Guid?[count];
+        Guid?[] nextWork = new Guid?[count];
+        Guid?[] nextLease = new Guid?[count];
+        bool[] reserved = new bool[count];
+        string?[] nextPool = new string?[count];
+        var sides = new KernelSideArrays();
+        for (int position = 0; position < count; position++)
+        {
+            WaitInput input = inputs[chunk[position]];
+            ord[position] = position;
+            tenant[position] = input.Run.Tenant;
+            name[position] = input.Run.WorkflowName;
+            version[position] = input.Run.WorkflowVersion;
+            scope[position] = input.Run.Scope;
+            expectedGeneration[position] = input.ExpectedGeneration?.Value;
+            kind[position] = input.Kind;
+            visit[position] = input.Visit?.Value;
+            inputId[position] = input.InputId;
+            inputName[position] = input.InputName;
+            inputSchema[position] = input.PayloadSchema;
+            inputSha[position] = input.Fingerprint?.Hex;
+            inputPayload[position] = input.PayloadJson;
+            actor[position] = input.Actor;
+            adapterDigest[position] = input.AdapterDigest;
+            store[position] = input.Store;
+            foreach (string held in input.Grants)
+            {
+                grantOrd.Add(position);
+                grant.Add(held);
+            }
+
+            if (input.Proposal is not { } proposal)
+            {
+                continue;
+            }
+
+            WaitSuccessor successor = proposal.Successor;
+            if (options.CallerTransaction is not null && successor.ReservedSlot is not null)
+            {
+                throw new InvalidOperationException(
+                    "A call in a caller-owned transaction passes no reserved slot, so that it locks no pool row and no tenant count.");
+            }
+
+            expectedRevision[position] = proposal.ExpectedRevision.Value;
+            nextStatus[position] = successor.Status;
+            nextNode[position] = successor.Node;
+            nextEffectScope[position] = successor.EffectScope;
+            state[position] = proposal.StateJson;
+            loops[position] = proposal.LoopsJson;
+            staged[position] = successor.StagedJson;
+            nextInvocation[position] = successor.Invocation?.Value;
+            nextWork[position] = successor.ReservedSlot?.Work.Value;
+            nextLease[position] = successor.ReservedSlot?.Lease.Value;
+            reserved[position] = successor.ReservedSlot is not null;
+            nextPool[position] = successor.Pool;
+            if (successor.Wait is { } wait)
+            {
+                waitKind[position] = wait.Kind;
+                waitId[position] = wait.Visit.Value;
+                waitName[position] = wait.SignalName;
+                waitSchema[position] = wait.PayloadSchema;
+                waitGrant[position] = wait.RequiredGrant;
+                waitPrompt[position] = wait.Prompt;
+                waitDelay[position] = wait.Deadline?.Delay;
+                waitDeadline[position] = wait.Deadline?.Instant?.ToUniversalTime();
+                wakeToken[position] = wait.WakeToken?.Value;
+            }
+
+            foreach (KernelSideRecord record in proposal.SideRecords)
+            {
+                sides.Add(position, record);
+            }
+
+            if (successor.Failure is { } failure)
+            {
+                sides.Add(position, KernelSideRecord.DecisionFailed(failure));
+            }
+        }
+
+        await using var cmd = new NpgsqlCommand(ApplyWaitInputsCallSql);
+        AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
+        AddScalar(cmd, NpgsqlDbType.Text, pool);
+        AddArray(cmd, NpgsqlDbType.Integer, ord);
+        AddArray(cmd, NpgsqlDbType.Text, tenant);
+        AddArray(cmd, NpgsqlDbType.Text, name);
+        AddArray(cmd, NpgsqlDbType.Integer, version);
+        AddArray(cmd, NpgsqlDbType.Text, scope);
+        AddArray(cmd, NpgsqlDbType.Bigint, expectedGeneration);
+        AddArray(cmd, NpgsqlDbType.Integer, expectedRevision);
+        AddArray(cmd, NpgsqlDbType.Smallint, kind);
+        AddArray(cmd, NpgsqlDbType.Uuid, visit);
+        AddArray(cmd, NpgsqlDbType.Text, inputId);
+        AddArray(cmd, NpgsqlDbType.Text, inputName);
+        AddArray(cmd, NpgsqlDbType.Text, inputSchema);
+        AddArray(cmd, NpgsqlDbType.Text, inputSha);
+        AddArray(cmd, NpgsqlDbType.Text, inputPayload);
+        AddArray(cmd, NpgsqlDbType.Text, actor);
+        AddArray(cmd, NpgsqlDbType.Text, adapterDigest);
+        AddArray(cmd, NpgsqlDbType.Boolean, store);
+        AddArray(cmd, NpgsqlDbType.Integer, grantOrd.Count == 0 ? null : grantOrd.ToArray());
+        AddArray(cmd, NpgsqlDbType.Text, grant.Count == 0 ? null : grant.ToArray());
+        AddArray(cmd, NpgsqlDbType.Text, nextStatus);
+        AddArray(cmd, NpgsqlDbType.Text, nextNode);
+        AddArray(cmd, NpgsqlDbType.Text, nextEffectScope);
+        AddArray(cmd, NpgsqlDbType.Text, state);
+        AddArray(cmd, NpgsqlDbType.Text, loops);
+        AddArray(cmd, NpgsqlDbType.Text, staged);
+        AddArray(cmd, NpgsqlDbType.Smallint, waitKind);
+        AddArray(cmd, NpgsqlDbType.Uuid, waitId);
+        AddArray(cmd, NpgsqlDbType.Text, waitName);
+        AddArray(cmd, NpgsqlDbType.Text, waitSchema);
+        AddArray(cmd, NpgsqlDbType.Text, waitGrant);
+        AddArray(cmd, NpgsqlDbType.Text, waitPrompt);
+        AddArray(cmd, NpgsqlDbType.Interval, waitDelay);
+        AddArray(cmd, NpgsqlDbType.TimestampTz, waitDeadline);
+        AddArray(cmd, NpgsqlDbType.Uuid, wakeToken);
+        AddArray(cmd, NpgsqlDbType.Uuid, nextInvocation);
+        AddArray(cmd, NpgsqlDbType.Uuid, nextWork);
+        AddArray(cmd, NpgsqlDbType.Uuid, nextLease);
+        AddArray(cmd, NpgsqlDbType.Boolean, reserved);
+        AddArray(cmd, NpgsqlDbType.Text, nextPool);
+        AddScalar(cmd, NpgsqlDbType.Integer, options.PendingLimits?.Pool ?? 0);
+        AddScalar(cmd, NpgsqlDbType.Integer, options.PendingLimits?.PerTenant ?? 0);
+        AddScalar(cmd, NpgsqlDbType.Integer, options.AllocationLimits?.Pool ?? 0);
+        AddScalar(cmd, NpgsqlDbType.Integer, options.AllocationLimits?.PerTenant ?? 0);
+        AddScalar(cmd, NpgsqlDbType.Interval, this.StepLeaseDuration);
+        AddScalar(cmd, NpgsqlDbType.Text, this.VirtualPolicy);
+        AddScalar(cmd, NpgsqlDbType.Boolean, true);
+        AddScalar(cmd, NpgsqlDbType.Boolean, options.WaitForLock || options.CallerTransaction is not null);
+        AddArray(cmd, NpgsqlDbType.Text, options.HeldDigests.Count == 0 ? null : options.HeldDigests.ToArray());
+        AddScalar(cmd, NpgsqlDbType.Integer, options.ByteLimit);
+        sides.AddTo(cmd);
+        AddScalar(cmd, NpgsqlDbType.Text, options.RecoveryEpoch?.Installation);
+        AddScalar(cmd, NpgsqlDbType.Bigint, options.RecoveryEpoch?.Epoch);
+
+        StoredWaitInputResult?[] chunkResults = await this.CallAsync(
+            cmd,
+            options.CallerTransaction,
+            async (reader, token) =>
+            {
+                var read = new StoredWaitInputResult?[count];
+                while (await reader.ReadAsync(token))
+                {
+                    int position = reader.GetInt32(0);
+                    if ((uint)position >= (uint)count || read[position] is not null)
+                    {
+                        throw new InvalidOperationException($"apply_wait_inputs_v1 returned the ordinal {position}, which is not one item of the call.");
+                    }
+
+                    read[position] = await ReadResultAsync(reader, inputs[chunk[position]], token);
+                }
+
+                return read;
+            },
+            cancellationToken);
+
+        for (int position = 0; position < count; position++)
+        {
+            StoredWaitInputResult result = chunkResults[position]
+                ?? throw new InvalidOperationException($"apply_wait_inputs_v1 returned no result for the item {position}.");
+            results[chunk[position]] = result;
+            this.HintWake(inputs[chunk[position]].Proposal?.Successor.Pool ?? pool, result.WakeAt);
+            if (result.QueuedDispatch)
+            {
+                this.RecordQueuedWaiterAdded();
+            }
+        }
+    }
+
+    private static async ValueTask<StoredWaitInputResult> ReadResultAsync(NpgsqlDataReader reader, WaitInput input, CancellationToken cancellationToken)
+    {
+        WaitInputCode code = ReadCode(reader.GetInt16(1));
+        RunGeneration? generation = await reader.IsDBNullAsync(2, cancellationToken) ? null : RunGeneration.From(reader.GetInt64(2));
+        RunRevision? revision = await reader.IsDBNullAsync(3, cancellationToken) ? null : RunRevision.From(reader.GetInt32(3));
+        DateTimeOffset now = await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken);
+        VisitId? visit = await reader.IsDBNullAsync(17, cancellationToken) ? null : VisitId.From(reader.GetGuid(17));
+        DateTimeOffset? visitDeadline = await reader.IsDBNullAsync(18, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(18, cancellationToken);
+        WakeToken? visitWakeToken = await reader.IsDBNullAsync(19, cancellationToken) ? null : WakeToken.From(reader.GetGuid(19));
+        string? resultInputId = await reader.IsDBNullAsync(20, cancellationToken) ? null : reader.GetString(20);
+        string? resultInputName = await reader.IsDBNullAsync(21, cancellationToken) ? null : reader.GetString(21);
+        string? resultInputPayload = await reader.IsDBNullAsync(22, cancellationToken) ? null : reader.GetString(22);
+        string? resultInputActor = await reader.IsDBNullAsync(23, cancellationToken) ? null : reader.GetString(23);
+        DateTimeOffset? resultInputAt = await reader.IsDBNullAsync(24, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(24, cancellationToken);
+        var facts = new WaitInputFacts(generation, revision, now, visit, visitDeadline);
+        BufferedSignal? signal = resultInputId is not null && resultInputPayload is not null && resultInputAt is { } recordedAt
+            ? new BufferedSignal(SignalDeliveryId.From(resultInputId), resultInputName ?? string.Empty, resultInputPayload, resultInputActor, recordedAt)
+            : null;
+
+        WaitSnapshot? snapshot = null;
+        if (!await reader.IsDBNullAsync(7, cancellationToken))
+        {
+            if (generation is not { } snapshotGeneration || revision is not { } snapshotRevision)
+            {
+                throw new InvalidOperationException("apply_wait_inputs_v1 returned a snapshot with no generation or no revision.");
+            }
+
+            snapshot = new WaitSnapshot(
+                snapshotGeneration,
+                snapshotRevision,
+                now,
+                reader.GetString(7),
+                await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8),
+                await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9),
+                await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10),
+                await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetString(11),
+                await reader.IsDBNullAsync(12, cancellationToken) ? null : reader.GetString(12),
+                await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13),
+                await reader.IsDBNullAsync(14, cancellationToken) ? string.Empty : reader.GetString(14),
+                await reader.IsDBNullAsync(15, cancellationToken) ? string.Empty : reader.GetString(15),
+                await reader.IsDBNullAsync(16, cancellationToken) ? (short)0 : reader.GetInt16(16),
+                visit,
+                visitDeadline,
+                visitWakeToken,
+                signal,
+                await reader.IsDBNullAsync(25, cancellationToken) ? null : await reader.GetFieldValueAsync<byte[]>(25, cancellationToken))
+            {
+                VisitOpenedAt = await reader.IsDBNullAsync(26, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(26, cancellationToken),
+            };
+        }
+
+        switch (code)
+        {
+            case WaitInputCode.Applied:
+                if (generation is not { } appliedGeneration || revision is not { } appliedRevision)
+                {
+                    throw new InvalidOperationException("apply_wait_inputs_v1 applied an item and returned no generation or no revision.");
+                }
+
+                WaitSuccessor? successor = input.Proposal?.Successor;
+                GrantedStepLease? lease = null;
+                if (reader.GetBoolean(5))
+                {
+                    if (successor?.ReservedSlot is not { } slot || await reader.IsDBNullAsync(6, cancellationToken))
+                    {
+                        throw new InvalidOperationException("apply_wait_inputs_v1 granted a lease to an item that reserved no slot, or gave no expiry.");
+                    }
+
+                    lease = new GrantedStepLease(slot, now, await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken));
+                }
+
+                WaitTarget? next = successor?.Wait;
+                DateTimeOffset? nextDeadline = next?.Deadline is { } due ? due.Instant ?? now + due.Delay : null;
+                BufferedSignal? ready = next?.Kind == WaitKindSignal ? signal : null;
+                return new StoredWaitInputResult(
+                    code, facts, new WaitApplied(appliedGeneration, appliedRevision, now, lease, next?.Visit, nextDeadline, ready), null, null, null)
+                {
+                    WakeAt = ready is not null ? now : nextDeadline,
+                    QueuedDispatch = successor?.Invocation is not null && lease is null,
+                };
+            case WaitInputCode.DecidedNotAdvanced:
+                if (snapshot is null || resultInputName is null)
+                {
+                    throw new InvalidOperationException("apply_wait_inputs_v1 returned a saved decision with no outcome or no snapshot.");
+                }
+
+                DecisionId? decision = Guid.TryParse(resultInputId, out Guid decisionId) && decisionId != Guid.Empty ? DecisionId.From(decisionId) : null;
+                return new StoredWaitInputResult(code, facts, null, snapshot, new WaitSavedDecision(decision, resultInputName, resultInputActor, resultInputAt, snapshot), null);
+            case WaitInputCode.WaitingForDecision or WaitInputCode.Stale:
+                return snapshot is null
+                    ? throw new InvalidOperationException($"apply_wait_inputs_v1 returned {code} with no snapshot.")
+                    : new StoredWaitInputResult(code, facts, null, snapshot, null, null);
+            case WaitInputCode.Buffered:
+                return new StoredWaitInputResult(code, facts, null, null, null, null) { WakeAt = input.Store ? now : null };
+            case WaitInputCode.Invalid:
+                return new StoredWaitInputResult(code, facts, null, null, null, new WaitInvalid("The database could not read the payload or the proposal of the item."));
+            case WaitInputCode.Duplicate or WaitInputCode.Busy or WaitInputCode.Conflict or WaitInputCode.Forbidden or WaitInputCode.NotFound
+                or WaitInputCode.Superseded or WaitInputCode.Terminal or WaitInputCode.Expired or WaitInputCode.NotDue:
+                return new StoredWaitInputResult(code, facts, null, null, null, null);
+            default:
+                throw new InvalidOperationException($"The result code {code} has no reader.");
+        }
+    }
+
+    /// <summary>The decision of a host for a run that waits for an input. It gets the fresh snapshot and returns the proposal.</summary>
+    /// <param name="snapshot">The snapshot that the function returned.</param>
+    /// <param name="cancellationToken">A token that cancels the decision.</param>
+    /// <returns>The proposal for the revision of the snapshot.</returns>
+    internal delegate ValueTask<WaitProposal> WaitDecision(WaitSnapshot snapshot, CancellationToken cancellationToken);
+
+    /// <summary>The 15 result codes of the kernel functions that return <c>o_code</c>. The values are those of the store.</summary>
+    [ClosedOutcome]
+    internal enum WaitInputCode : short
+    {
+        /// <summary>The input and the successor are committed.</summary>
+        Applied = 1,
+
+        /// <summary>The input is recorded and the run left the visit.</summary>
+        Duplicate = 2,
+
+        /// <summary>A decision is saved and the run still waits.</summary>
+        DecidedNotAdvanced = 3,
+
+        /// <summary>The signal is stored.</summary>
+        Buffered = 4,
+
+        /// <summary>The run waits for this input, and nothing is stored.</summary>
+        WaitingForDecision = 5,
+
+        /// <summary>The run moved, or the lease ended.</summary>
+        Stale = 6,
+
+        /// <summary>Another session holds the run or the generation row.</summary>
+        Busy = 7,
+
+        /// <summary>The same identity came with other content.</summary>
+        Conflict = 8,
+
+        /// <summary>The actor has not the required grant.</summary>
+        Forbidden = 9,
+
+        /// <summary>The run or the visit does not exist.</summary>
+        NotFound = 10,
+
+        /// <summary>The generation moved.</summary>
+        Superseded = 11,
+
+        /// <summary>The run is in a final state.</summary>
+        Terminal = 12,
+
+        /// <summary>The deadline of the visit is at or before the clock sample.</summary>
+        Expired = 13,
+
+        /// <summary>The timer or the parent input is not ready.</summary>
+        NotDue = 14,
+
+        /// <summary>The payload or the proposal cannot be read.</summary>
+        Invalid = 15,
+    }
+
+    /// <summary>The outcome of an approval decision.</summary>
+    internal enum ApprovalOutcome
+    {
+        /// <summary>The actor approved.</summary>
+        Approved,
+
+        /// <summary>The actor rejected.</summary>
+        Rejected,
+    }
+
+    /// <summary>The timer that a timer input fires.</summary>
+    internal enum TimerInput
+    {
+        /// <summary>A sleep that is due.</summary>
+        Sleep,
+
+        /// <summary>The timeout of a signal wait.</summary>
+        SignalTimeout,
+
+        /// <summary>The timeout of an approval.</summary>
+        ApprovalTimeout,
+    }
+
+    /// <summary>The final status of a run.</summary>
+    internal enum RunEnd
+    {
+        /// <summary>The run completed.</summary>
+        Completed,
+
+        /// <summary>The run failed.</summary>
+        Failed,
+
+        /// <summary>The run was cancelled.</summary>
+        Cancelled,
+    }
+
+    /// <summary>The kind of the input whose decision failed. The values are those of <c>workflow_decision_failure.input_kind</c>.</summary>
+    internal enum DecisionInputKind : short
+    {
+        /// <summary>The result of a job.</summary>
+        Job = 0,
+
+        /// <summary>An approval decision.</summary>
+        Approval = 1,
+
+        /// <summary>A signal.</summary>
+        Signal = 2,
+
+        /// <summary>A timer.</summary>
+        Timer = 3,
+
+        /// <summary>A settled child.</summary>
+        Child = 4,
+
+        /// <summary>The settled arms of a fork.</summary>
+        Arm = 5,
+
+        /// <summary>No input: the plan of a run at the position that it rests at, for example a child at its first position.</summary>
+        Position = 6,
+    }
+
+    private enum SignalStep
+    {
+        Done,
+        Decide,
+        LostRace,
+        Busy,
+        Store,
+    }
+
+    /// <summary>The key of one run: tenant, workflow name, workflow version and scope (U-13).</summary>
+    internal readonly record struct RunKey
+    {
+        private RunKey(string tenant, string workflowName, int workflowVersion, string scope)
+        {
+            this.Tenant = tenant;
+            this.WorkflowName = workflowName;
+            this.WorkflowVersion = workflowVersion;
+            this.Scope = scope;
+        }
+
+        /// <summary>Gets the tenant.</summary>
+        internal string Tenant { get; }
+
+        /// <summary>Gets the workflow name.</summary>
+        internal string WorkflowName { get; }
+
+        /// <summary>Gets the workflow version.</summary>
+        internal int WorkflowVersion { get; }
+
+        /// <summary>Gets the scope of the run.</summary>
+        internal string Scope { get; }
+
+        /// <summary>Makes a run key from stored or received values. It refuses an empty part.</summary>
+        internal static RunKey From(string tenant, string workflowName, int workflowVersion, string scope)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(workflowVersion);
+            return new(RequireText(tenant, nameof(tenant)), RequireText(workflowName, nameof(workflowName)), workflowVersion, RequireText(scope, nameof(scope)));
+        }
+    }
+
+    /// <summary>The generation of a run. A control transition that ends the present authority makes a new one.</summary>
+    internal readonly record struct RunGeneration
+    {
+        private RunGeneration(long value) => this.Value = value;
+
+        /// <summary>Gets the number.</summary>
+        internal long Value { get; }
+
+        /// <summary>Makes a generation. It refuses a number below one.</summary>
+        internal static RunGeneration From(long value)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            return new(value);
+        }
+    }
+
+    /// <summary>The revision of a run. Each committed transition makes the next one.</summary>
+    internal readonly record struct RunRevision
+    {
+        private RunRevision(int value) => this.Value = value;
+
+        /// <summary>Gets the number.</summary>
+        internal int Value { get; }
+
+        /// <summary>Makes a revision. It refuses a number below one.</summary>
+        internal static RunRevision From(int value)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            return new(value);
+        }
+
+        /// <summary>
+        /// The revision of a run that its start seeded in the same transaction and that has no first checkpoint yet.
+        /// Only a registration in the transaction of that start takes it.
+        /// </summary>
+        internal static RunRevision Seeded => new(0);
+    }
+
+    /// <summary>The work id of one dispatch of a run.</summary>
+    internal readonly record struct WorkId
+    {
+        private WorkId(Guid value) => this.Value = value;
+
+        /// <summary>Gets the id.</summary>
+        internal Guid Value { get; }
+
+        /// <summary>Makes a work id. It refuses the empty id.</summary>
+        internal static WorkId From(Guid value) => new(RequireId(value, nameof(value)));
+    }
+
+    /// <summary>The id of one lease: one interval in which one owner holds a step.</summary>
+    internal readonly record struct LeaseId
+    {
+        private LeaseId(Guid value) => this.Value = value;
+
+        /// <summary>Gets the id.</summary>
+        internal Guid Value { get; }
+
+        /// <summary>Makes a lease id. It refuses the empty id.</summary>
+        internal static LeaseId From(Guid value) => new(RequireId(value, nameof(value)));
+    }
+
+    /// <summary>The id of one visit: a timer, a signal cursor, an approval, a child wait or a join barrier.</summary>
+    internal readonly record struct VisitId
+    {
+        private VisitId(Guid value) => this.Value = value;
+
+        /// <summary>Gets the id.</summary>
+        internal Guid Value { get; }
+
+        /// <summary>Makes a visit id. It refuses the empty id.</summary>
+        internal static VisitId From(Guid value) => new(RequireId(value, nameof(value)));
+    }
+
+    /// <summary>The id of one logical invocation of a node.</summary>
+    internal readonly record struct InvocationId
+    {
+        private InvocationId(Guid value) => this.Value = value;
+
+        /// <summary>Gets the id.</summary>
+        internal Guid Value { get; }
+
+        /// <summary>Makes an invocation id. It refuses the empty id.</summary>
+        internal static InvocationId From(Guid value) => new(RequireId(value, nameof(value)));
+    }
+
+    /// <summary>The wake token of a visit: the identity of its automatic timeout decision.</summary>
+    internal readonly record struct WakeToken
+    {
+        private WakeToken(Guid value) => this.Value = value;
+
+        /// <summary>Gets the token.</summary>
+        internal Guid Value { get; }
+
+        /// <summary>Makes a wake token. It refuses the empty id.</summary>
+        internal static WakeToken From(Guid value) => new(RequireId(value, nameof(value)));
+    }
+
+    /// <summary>The id of one approval decision.</summary>
+    internal readonly record struct DecisionId
+    {
+        private DecisionId(Guid value) => this.Value = value;
+
+        /// <summary>Gets the id.</summary>
+        internal Guid Value { get; }
+
+        /// <summary>Makes a decision id. It refuses the empty id.</summary>
+        internal static DecisionId From(Guid value) => new(RequireId(value, nameof(value)));
+    }
+
+    /// <summary>The call id of one child of a parent run.</summary>
+    internal readonly record struct ChildCallId
+    {
+        private ChildCallId(Guid value) => this.Value = value;
+
+        /// <summary>Gets the id.</summary>
+        internal Guid Value { get; }
+
+        /// <summary>Makes a child call id. It refuses the empty id.</summary>
+        internal static ChildCallId From(Guid value) => new(RequireId(value, nameof(value)));
+    }
+
+    /// <summary>The delivery id of a signal. With the run and the signal name it is the identity of the signal (U-17).</summary>
+    internal readonly record struct SignalDeliveryId
+    {
+        private SignalDeliveryId(string value) => this.Value = value;
+
+        /// <summary>Gets the id.</summary>
+        internal string Value { get; }
+
+        /// <summary>Makes a delivery id. It refuses an empty id.</summary>
+        internal static SignalDeliveryId From(string value) => new(RequireText(value, nameof(value)));
+    }
+
+    /// <summary>
+    /// The fingerprint of the payload of a signal. A signal is content-checked: the same identity with another
+    /// fingerprint or another name is a conflict (U-17).
+    /// </summary>
+    internal readonly record struct SignalFingerprint
+    {
+        private SignalFingerprint(string hex) => this.Hex = hex;
+
+        /// <summary>Gets the digest as text.</summary>
+        internal string Hex { get; }
+
+        /// <summary>Makes a fingerprint from the digest that the codec of the host computed. It refuses an empty digest.</summary>
+        internal static SignalFingerprint From(string hex) => new(RequireText(hex, nameof(hex)));
+    }
+
+    /// <summary>The step lease that the caller holds or reserves: the work and the lease (U-10).</summary>
+    /// <param name="Work">The work id of the dispatch.</param>
+    /// <param name="Lease">The lease id.</param>
+    internal readonly record struct StepLeaseClaim(WorkId Work, LeaseId Lease);
+
+    /// <summary>The recovery epoch that the caller saw. A call commits nothing when the epoch moved.</summary>
+    /// <param name="Installation">The installation that owns the epoch.</param>
+    /// <param name="Epoch">The epoch that the caller saw.</param>
+    internal readonly record struct RecoveryEpochClaim(string Installation, long Epoch);
+
+    /// <summary>
+    /// The deadline of a wait: a duration that the function adds to its clock sample, or an instant that the state of
+    /// the run recorded. The host never sends its current time (U-16).
+    /// </summary>
+    internal readonly record struct WaitDeadline
+    {
+        private WaitDeadline(TimeSpan? delay, DateTimeOffset? instant)
+        {
+            this.Delay = delay;
+            this.Instant = instant;
+        }
+
+        /// <summary>Gets the duration, or null for an instant.</summary>
+        internal TimeSpan? Delay { get; }
+
+        /// <summary>Gets the recorded instant, or null for a duration.</summary>
+        internal DateTimeOffset? Instant { get; }
+
+        /// <summary>A deadline that is the clock sample of the function plus <paramref name="delay"/>.</summary>
+        internal static WaitDeadline After(TimeSpan delay)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(delay, TimeSpan.Zero);
+            return new(delay, null);
+        }
+
+        /// <summary>A deadline that the state of the run recorded.</summary>
+        internal static WaitDeadline At(DateTimeOffset recordedInstant) => new(null, recordedInstant);
+    }
+
+    /// <summary>The evidence of a decision that failed for a deterministic reason (DR-5). It commits with the move to review.</summary>
+    /// <param name="InputKind">The kind of the input.</param>
+    /// <param name="Reason">The reason, for example the limit that the program passed.</param>
+    /// <param name="Node">The node at which the decision failed.</param>
+    /// <param name="InputIdentity">The identity of the input, which stays stored.</param>
+    /// <param name="EvidenceJson">More evidence as JSON, or null.</param>
+    internal sealed record DecisionFailure(DecisionInputKind InputKind, string Reason, string Node, string InputIdentity, string? EvidenceJson = null)
+    {
+        /// <summary>The longest reason that a failure keeps. A longer message is cut at this length.</summary>
+        internal const int ReasonLimit = 1024;
+
+        /// <summary>
+        /// Describes the exception of a decision as its evidence. The reason is the type and the message of the exception,
+        /// cut at <see cref="ReasonLimit"/> characters and with no NUL character, so PostgreSQL can always store it.
+        /// </summary>
+        /// <param name="error">The exception that the decision raised.</param>
+        /// <param name="inputKind">The kind of the input.</param>
+        /// <param name="node">The node at which the decision failed.</param>
+        /// <param name="inputIdentity">The identity of the input.</param>
+        /// <param name="evidenceJson">More evidence as JSON, for example the result of a job, or null.</param>
+        /// <returns>The evidence.</returns>
+        internal static DecisionFailure Of(Exception error, DecisionInputKind inputKind, string node, string inputIdentity, string? evidenceJson = null)
+        {
+            ArgumentNullException.ThrowIfNull(error);
+            return Of("DecisionFailed: " + error.GetType().Name + ": " + error.Message, inputKind, node, inputIdentity, evidenceJson);
+        }
+
+        /// <summary>Describes a decision that failed for a reason with no exception, with the same limits as the other form.</summary>
+        /// <param name="reason">The reason.</param>
+        /// <param name="inputKind">The kind of the input.</param>
+        /// <param name="node">The node at which the decision failed.</param>
+        /// <param name="inputIdentity">The identity of the input.</param>
+        /// <param name="evidenceJson">More evidence as JSON, or null.</param>
+        /// <returns>The evidence.</returns>
+        internal static DecisionFailure Of(string reason, DecisionInputKind inputKind, string node, string inputIdentity, string? evidenceJson = null)
+        {
+            string clean = reason.Replace('\0', ' ');
+            return new(
+                inputKind,
+                clean.Length > ReasonLimit ? clean[..ReasonLimit] : clean,
+                node.Replace('\0', ' '),
+                inputIdentity.Replace('\0', ' '),
+                evidenceJson is { Length: > 0 } json && IsStorableJson(json) ? json : null);
+        }
+    }
+
+    /// <summary>
+    /// What the host does after a decision fails (DR-5). The set is closed: a case is made only by the factories of this
+    /// type, and each consumer handles every case through <see cref="Match{T}"/>. Each case carries the evidence that
+    /// commits with it.
+    /// </summary>
+    [ClosedOutcome]
+    internal abstract class DecisionFailureOutcome
+    {
+        private DecisionFailureOutcome(DecisionFailure evidence)
+        {
+            ArgumentNullException.ThrowIfNull(evidence);
+            this.Evidence = evidence;
+        }
+
+        /// <summary>Gets the evidence that commits with the outcome.</summary>
+        internal DecisionFailure Evidence { get; }
+
+        /// <summary>
+        /// A limit, an overflow or a fault of the program. The input stays stored and is not consumed, the run goes to
+        /// <c>ReviewRequired</c>, and its slot is released in the same commit.
+        /// </summary>
+        /// <param name="evidence">The evidence.</param>
+        /// <returns>The outcome.</returns>
+        internal static DecisionFailureOutcome Review(DecisionFailure evidence) => new ReviewCase(evidence);
+
+        /// <summary>
+        /// The result of a job does not fit its schema. The result is stored as evidence, the step has a final failed
+        /// outcome, and the authored retry does not run.
+        /// </summary>
+        /// <param name="evidence">The evidence, with the result.</param>
+        /// <returns>The outcome.</returns>
+        internal static DecisionFailureOutcome InvalidResult(DecisionFailure evidence) => new InvalidResultCase(evidence);
+
+        /// <summary>
+        /// A fault before a run exists, for example in the projection of a schedule input. No run is written, and a
+        /// schedule occurrence is settled as failed with the evidence as its reason.
+        /// </summary>
+        /// <param name="evidence">The evidence.</param>
+        /// <returns>The outcome.</returns>
+        internal static DecisionFailureOutcome NoRun(DecisionFailure evidence) => new NoRunCase(evidence);
+
+        /// <summary>Selects the result for the case of this outcome. Each case is required.</summary>
+        /// <typeparam name="T">The type of the result.</typeparam>
+        /// <param name="review">The result for a move to review.</param>
+        /// <param name="invalidResult">The result for a job result that does not fit.</param>
+        /// <param name="noRun">The result for a fault before a run exists.</param>
+        /// <returns>The result of the case.</returns>
+        internal T Match<T>(Func<DecisionFailure, T> review, Func<DecisionFailure, T> invalidResult, Func<DecisionFailure, T> noRun)
+        {
+            ArgumentNullException.ThrowIfNull(review);
+            ArgumentNullException.ThrowIfNull(invalidResult);
+            ArgumentNullException.ThrowIfNull(noRun);
+            return this.Select(review, invalidResult, noRun);
+        }
+
+        private protected abstract T Select<T>(Func<DecisionFailure, T> review, Func<DecisionFailure, T> invalidResult, Func<DecisionFailure, T> noRun);
+
+        private sealed class ReviewCase(DecisionFailure evidence) : DecisionFailureOutcome(evidence)
+        {
+            private protected override T Select<T>(Func<DecisionFailure, T> review, Func<DecisionFailure, T> invalidResult, Func<DecisionFailure, T> noRun) =>
+                review(this.Evidence);
+        }
+
+        private sealed class InvalidResultCase(DecisionFailure evidence) : DecisionFailureOutcome(evidence)
+        {
+            private protected override T Select<T>(Func<DecisionFailure, T> review, Func<DecisionFailure, T> invalidResult, Func<DecisionFailure, T> noRun) =>
+                invalidResult(this.Evidence);
+        }
+
+        private sealed class NoRunCase(DecisionFailure evidence) : DecisionFailureOutcome(evidence)
+        {
+            private protected override T Select<T>(Func<DecisionFailure, T> review, Func<DecisionFailure, T> invalidResult, Func<DecisionFailure, T> noRun) =>
+                noRun(this.Evidence);
+        }
+    }
+
+    /// <summary>The wait that a run enters: a sleep, a signal wait, an approval, more children, or review.</summary>
+    internal sealed class WaitTarget
+    {
+        private WaitTarget(short kind, VisitId visit)
+        {
+            RequireId(visit.Value, nameof(visit));
+            this.Kind = kind;
+            this.Visit = visit;
+        }
+
+        /// <summary>Gets the wait kind of the store.</summary>
+        internal short Kind { get; }
+
+        /// <summary>Gets the id of the new visit.</summary>
+        internal VisitId Visit { get; }
+
+        /// <summary>Gets the due time of a sleep, or the timeout of a signal wait or of an approval.</summary>
+        internal WaitDeadline? Deadline { get; private init; }
+
+        /// <summary>Gets the wake token of the timeout.</summary>
+        internal WakeToken? WakeToken { get; private init; }
+
+        /// <summary>Gets the signal name of a signal wait.</summary>
+        internal string? SignalName { get; private init; }
+
+        /// <summary>Gets the payload schema of a signal wait.</summary>
+        internal string? PayloadSchema { get; private init; }
+
+        /// <summary>Gets the grant that an approval requires.</summary>
+        internal string? RequiredGrant { get; private init; }
+
+        /// <summary>Gets the prompt of an approval.</summary>
+        internal string? Prompt { get; private init; }
+
+        /// <summary>Gets the evidence of a move to review.</summary>
+        internal DecisionFailure? Failure { get; private init; }
+
+        /// <summary>A sleep that is due at <paramref name="due"/>.</summary>
+        internal static WaitTarget Sleep(VisitId visit, WaitDeadline due) => new(WaitKindSleep, visit) { Deadline = due };
+
+        /// <summary>A wait for the signal <paramref name="signalName"/>.</summary>
+        internal static WaitTarget Signal(VisitId visit, string signalName, WakeToken? wakeToken, string? payloadSchema = null, WaitDeadline? timeout = null)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(signalName);
+            return new(WaitKindSignal, visit) { SignalName = signalName, PayloadSchema = payloadSchema, Deadline = timeout, WakeToken = wakeToken };
+        }
+
+        /// <summary>A wait for an approval decision.</summary>
+        internal static WaitTarget Approval(VisitId visit, WakeToken? wakeToken, string? requiredGrant = null, string? prompt = null, WaitDeadline? timeout = null) =>
+            new(WaitKindApproval, visit) { RequiredGrant = requiredGrant, Prompt = prompt, Deadline = timeout, WakeToken = wakeToken };
+
+        /// <summary>A step that goes to review with the evidence of its failed decision. Only a registration takes it.</summary>
+        internal static WaitTarget Review(VisitId review, DecisionFailure failure)
+        {
+            ArgumentNullException.ThrowIfNull(failure);
+            return new(WaitKindReview, review) { Failure = failure };
+        }
+
+        /// <summary>Returns the reason for which PostgreSQL cannot store the wait, or null.</summary>
+        internal string? FindFault() =>
+            HasNul(this.SignalName) || HasNul(this.PayloadSchema) || HasNul(this.RequiredGrant) || HasNul(this.Prompt)
+                ? "The wait has text with the NUL character."
+                : this.Failure is { } failure
+                    ? KernelSideRecord.DecisionFailed(failure).FindFault()
+                    : null;
+    }
+
+    /// <summary>What a waiting run does after an input: it ends, it dispatches a node, it waits again, or it goes to review.</summary>
+    internal sealed class WaitSuccessor
+    {
+        private WaitSuccessor(string status, string? node)
+        {
+            this.Status = status;
+            this.Node = node;
+        }
+
+        /// <summary>Gets the next status of the run.</summary>
+        internal string Status { get; }
+
+        /// <summary>Gets the next node, or null for a final state.</summary>
+        internal string? Node { get; }
+
+        /// <summary>Gets the effect scope of the dispatch.</summary>
+        internal string? EffectScope { get; private init; }
+
+        /// <summary>Gets the staged dispatch as JSON.</summary>
+        internal string? StagedJson { get; private init; }
+
+        /// <summary>Gets the invocation of the dispatch.</summary>
+        internal InvocationId? Invocation { get; private init; }
+
+        /// <summary>Gets the pool of the dispatch, or null for the pool of the call.</summary>
+        internal string? Pool { get; private init; }
+
+        /// <summary>Gets the slot that the host reserved. With it and with room, the dispatch gets its lease in the same commit.</summary>
+        internal StepLeaseClaim? ReservedSlot { get; private init; }
+
+        /// <summary>Gets the next wait.</summary>
+        internal WaitTarget? Wait { get; private init; }
+
+        /// <summary>Gets the evidence of a decision failure.</summary>
+        internal DecisionFailure? Failure { get; private init; }
+
+        /// <summary>
+        /// The run ends. The status of a completed run is <c>Succeeded</c>, the word that both hosts write and read for a
+        /// run. A failed or cancelled run has the name of its end.
+        /// </summary>
+        internal static WaitSuccessor Finish(RunEnd end) => new(end == RunEnd.Completed ? "Succeeded" : end.ToString(), null);
+
+        /// <summary>
+        /// A run of the server host that ends with success. The server host stores that status as <c>Succeeded</c>,
+        /// and the embedded host stores it as <c>Completed</c>.
+        /// </summary>
+        /// <returns>The successor.</returns>
+        internal static WaitSuccessor FinishSucceeded() => new("Succeeded", null);
+
+        /// <summary>
+        /// The run dispatches <paramref name="node"/>. With <paramref name="reservedSlot"/> and room in the pool of the
+        /// call, the function grants the lease in the same commit. If not, it writes a queue row.
+        /// </summary>
+        internal static WaitSuccessor Dispatch(
+            string node, InvocationId invocation, StepLeaseClaim? reservedSlot, string? effectScope = null, string? stagedJson = null, string? pool = null)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(node);
+            RequireId(invocation.Value, nameof(invocation));
+            if (reservedSlot is { } slot)
+            {
+                RequireId(slot.Work.Value, nameof(reservedSlot));
+                RequireId(slot.Lease.Value, nameof(reservedSlot));
+            }
+
+            return new("Running", node) { Invocation = invocation, EffectScope = effectScope, StagedJson = stagedJson, Pool = pool, ReservedSlot = reservedSlot };
+        }
+
+        /// <summary>
+        /// The run leaves its wait and holds no node. Use it only in the transaction that also sends the composition
+        /// command (<see cref="StartChildrenAsync"/>) from the next revision: the run then waits for its children in the
+        /// same commit. The function writes no queue row for this successor.
+        /// </summary>
+        internal static WaitSuccessor PassToComposition() => new("Running", null);
+
+        /// <summary>The run waits again at <paramref name="node"/>.</summary>
+        internal static WaitSuccessor WaitAt(string node, WaitTarget wait, string? stagedJson = null)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(node);
+            ArgumentNullException.ThrowIfNull(wait);
+            return wait.Kind == WaitKindReview
+                ? throw new ArgumentException("A waiting run goes to review with the review successor.", nameof(wait))
+                : new("Waiting", node) { Wait = wait, StagedJson = stagedJson };
+        }
+
+        /// <summary>
+        /// The decision failed for a deterministic reason. The run goes to review, and the input stays stored: a signal
+        /// stays buffered and a decision stays saved (DR-5).
+        /// </summary>
+        internal static WaitSuccessor Review(DecisionFailure failure)
+        {
+            ArgumentNullException.ThrowIfNull(failure);
+            return new("ReviewRequired", failure.Node) { Failure = failure };
+        }
+
+        /// <summary>Returns the reason for which PostgreSQL cannot store the successor, or null.</summary>
+        internal string? FindFault() =>
+            HasNul(this.Node) || HasNul(this.EffectScope) || HasNul(this.StagedJson) || HasNul(this.Pool)
+                ? "The successor has text with the NUL character."
+                : this.Wait?.FindFault() ?? (this.Failure is { } failure ? KernelSideRecord.DecisionFailed(failure).FindFault() : null);
+    }
+
+    /// <summary>The decision of the host for one input: the revision that it read, the successor and the new checkpoint.</summary>
+    /// <param name="ExpectedRevision">The revision of the snapshot from which the host decided.</param>
+    /// <param name="Successor">What the run does next.</param>
+    /// <param name="StateJson">The state of the new checkpoint.</param>
+    internal sealed record WaitProposal(RunRevision ExpectedRevision, WaitSuccessor Successor, string StateJson)
+    {
+        /// <summary>Gets the loop counters of the new checkpoint.</summary>
+        internal string LoopsJson { get; init; } = "{}";
+
+        /// <summary>Gets the rows that commit with the transition.</summary>
+        internal IReadOnlyList<KernelSideRecord> SideRecords { get; init; } = [];
+
+        /// <summary>Returns the reason for which PostgreSQL cannot store the proposal, or null.</summary>
+        internal string? FindFault()
+        {
+            if (HasNul(this.StateJson) || HasNul(this.LoopsJson))
+            {
+                return "The proposal has text with the NUL character.";
+            }
+
+            foreach (KernelSideRecord record in this.SideRecords)
+            {
+                if (record.FindFault() is { } fault)
+                {
+                    return fault;
+                }
+            }
+
+            return this.Successor.FindFault();
+        }
+    }
+
+    /// <summary>One input for a waiting run: an approval decision, a signal, a timer, a parent wake, or the discard of a buffered signal.</summary>
+    internal sealed class WaitInput
+    {
+        private WaitInput(short kind, RunKey run)
+        {
+            this.Kind = kind;
+            this.Run = run.Tenant is null ? throw new ArgumentException("The run key has no value.", nameof(run)) : run;
+        }
+
+        private WaitInput(WaitInput source, WaitProposal? proposal, bool store)
+        {
+            this.Kind = source.Kind;
+            this.Run = source.Run;
+            this.ExpectedGeneration = source.ExpectedGeneration;
+            this.Visit = source.Visit;
+            this.InputId = source.InputId;
+            this.InputName = source.InputName;
+            this.PayloadSchema = source.PayloadSchema;
+            this.Fingerprint = source.Fingerprint;
+            this.PayloadJson = source.PayloadJson;
+            this.Actor = source.Actor;
+            this.AdapterDigest = source.AdapterDigest;
+            this.Grants = source.Grants;
+            this.Proposal = proposal;
+            this.Store = store;
+        }
+
+        /// <summary>Gets the input kind of the store.</summary>
+        internal short Kind { get; }
+
+        /// <summary>Gets the run.</summary>
+        internal RunKey Run { get; }
+
+        /// <summary>Gets the generation that the caller expects, or null.</summary>
+        internal RunGeneration? ExpectedGeneration { get; private init; }
+
+        /// <summary>Gets the visit of the input.</summary>
+        internal VisitId? Visit { get; private init; }
+
+        /// <summary>Gets the identity of the input as the store reads it.</summary>
+        internal string? InputId { get; private init; }
+
+        /// <summary>Gets the name of the input as the store reads it.</summary>
+        internal string? InputName { get; private init; }
+
+        /// <summary>Gets the payload schema of a signal.</summary>
+        internal string? PayloadSchema { get; private init; }
+
+        /// <summary>Gets the fingerprint of a signal.</summary>
+        internal SignalFingerprint? Fingerprint { get; private init; }
+
+        /// <summary>Gets the payload of a signal as JSON.</summary>
+        internal string? PayloadJson { get; private init; }
+
+        /// <summary>Gets the actor of a decision or of a signal.</summary>
+        internal string? Actor { get; private init; }
+
+        /// <summary>Gets the digest of the adapter that the host applied to the payload.</summary>
+        internal string? AdapterDigest { get; private init; }
+
+        /// <summary>Gets the grants of the actor of an approval decision.</summary>
+        internal IReadOnlyList<string> Grants { get; private init; } = [];
+
+        /// <summary>Gets the decision of the host, or null for an input with no proposal.</summary>
+        internal WaitProposal? Proposal { get; }
+
+        /// <summary>Gets a value indicating whether the function stores the signal with its wake and decides nothing.</summary>
+        internal bool Store { get; }
+
+        /// <summary>Gets the number of payload and state bytes, as the byte limit of the function counts them.</summary>
+        internal long ByteCount =>
+            (this.PayloadJson is null ? 0 : Encoding.UTF8.GetByteCount(this.PayloadJson))
+            + (this.Proposal is null ? 0 : Encoding.UTF8.GetByteCount(this.Proposal.StateJson));
+
+        /// <summary>
+        /// An approval decision. It is identified by its visit and its decision id, and another outcome for a decided
+        /// approval is a conflict. A call that applies a saved decision names the saved decision id and the saved outcome.
+        /// </summary>
+        internal static WaitInput Approval(
+            RunKey run,
+            VisitId visit,
+            DecisionId decision,
+            ApprovalOutcome outcome,
+            string? actor,
+            RunGeneration? expectedGeneration,
+            IReadOnlyList<string>? grants = null,
+            WaitProposal? proposal = null) =>
+            new(new WaitInput(WaitInputKindApproval, run)
+            {
+                Visit = RequireVisit(visit),
+                InputId = RequireId(decision.Value, nameof(decision)).ToString("D"),
+                InputName = outcome.ToString(),
+                Actor = actor,
+                Grants = grants ?? [],
+                ExpectedGeneration = expectedGeneration,
+            },
+            proposal,
+            false);
+
+        /// <summary>
+        /// A signal. Its identity is the run, the name and the delivery id, and it is content-checked by its fingerprint
+        /// (U-17). Send it first with no proposal, because the host does not know if the run waits.
+        /// </summary>
+        internal static WaitInput Signal(
+            RunKey run,
+            SignalDeliveryId delivery,
+            string signalName,
+            string payloadJson,
+            SignalFingerprint fingerprint,
+            RunGeneration? expectedGeneration,
+            string? payloadSchema = null,
+            string? actor = null,
+            string? adapterDigest = null)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(signalName);
+            ArgumentNullException.ThrowIfNull(payloadJson);
+            RequireText(fingerprint.Hex, nameof(fingerprint));
+            return new(WaitInputKindSignal, run)
+            {
+                InputId = RequireText(delivery.Value, nameof(delivery)),
+                InputName = signalName,
+                PayloadJson = payloadJson,
+                Fingerprint = fingerprint,
+                PayloadSchema = payloadSchema,
+                Actor = actor,
+                AdapterDigest = adapterDigest,
+                ExpectedGeneration = expectedGeneration,
+            };
+        }
+
+        /// <summary>A timer that is due: a sleep, or the timeout of a signal wait or of an approval.</summary>
+        internal static WaitInput Timer(RunKey run, TimerInput timer, VisitId visit, WakeToken? wakeToken, WaitProposal? proposal = null) =>
+            new(new WaitInput(WaitInputKindTimer, run)
+            {
+                Visit = RequireVisit(visit),
+                InputId = wakeToken?.Value.ToString("D"),
+                InputName = timer.ToString(),
+            },
+            proposal,
+            false);
+
+        /// <summary>The wake of a parent by a settled child. With <paramref name="call"/> it consumes that child only.</summary>
+        internal static WaitInput ChildWake(RunKey run, VisitId wait, ChildCallId? call, WaitProposal? proposal = null) =>
+            new(new WaitInput(WaitInputKindParentWake, run)
+            {
+                Visit = RequireVisit(wait),
+                InputId = call?.Value.ToString("D"),
+                InputName = "Child",
+            },
+            proposal,
+            false);
+
+        /// <summary>The wake of a parent by a join barrier that has no arm left.</summary>
+        internal static WaitInput JoinWake(RunKey run, VisitId barrier, WaitProposal? proposal = null) =>
+            new(new WaitInput(WaitInputKindParentWake, run) { Visit = RequireVisit(barrier), InputName = "Join" }, proposal, false);
+
+        /// <summary>Discards a buffered signal that fits neither the schema of the run nor an adapter. The signal keeps its row as the receipt.</summary>
+        internal static WaitInput DiscardSignal(RunKey run, SignalDeliveryId delivery) =>
+            new(WaitInputKindDiscardSignal, run) { InputId = RequireText(delivery.Value, nameof(delivery)) };
+
+        /// <summary>Returns this input with the decision of the host.</summary>
+        internal WaitInput WithProposal(WaitProposal proposal)
+        {
+            ArgumentNullException.ThrowIfNull(proposal);
+            return this.Kind == WaitInputKindDiscardSignal
+                ? throw new InvalidOperationException("A discard takes no proposal.")
+                : new(this, proposal, false);
+        }
+
+        /// <summary>Returns this signal as a request to store it with its wake, with no decision.</summary>
+        internal WaitInput StoreRequest() =>
+            this.Kind == WaitInputKindSignal
+                ? new(this, null, true)
+                : throw new InvalidOperationException("Only a signal can be stored.");
+
+        /// <summary>Returns the reason for which the kernel does not send the input, or null.</summary>
+        internal string? FindFault()
+        {
+            if (HasNul(this.InputId) || HasNul(this.InputName) || HasNul(this.PayloadSchema) || HasNul(this.PayloadJson)
+                || HasNul(this.Actor) || HasNul(this.AdapterDigest))
+            {
+                return "The input has text with the NUL character.";
+            }
+
+            foreach (string held in this.Grants)
+            {
+                if (held is null || HasNul(held))
+                {
+                    return "A grant is null or has the NUL character.";
+                }
+            }
+
+            return this.Proposal?.FindFault();
+        }
+    }
+
+    /// <summary>The command of <see cref="RegisterWaitAsync"/>: the run, the expected claim, the wait and the new checkpoint.</summary>
+    internal sealed record WaitRegistration
+    {
+        /// <summary>Gets the run.</summary>
+        internal required RunKey Run { get; init; }
+
+        /// <summary>Gets the generation that the caller expects.</summary>
+        internal required RunGeneration Generation { get; init; }
+
+        /// <summary>Gets the revision that the caller expects.</summary>
+        internal required RunRevision Revision { get; init; }
+
+        /// <summary>Gets the step lease that the caller holds, or null for a run that holds no lease.</summary>
+        internal StepLeaseClaim? Claim { get; init; }
+
+        /// <summary>Gets the wait.</summary>
+        internal required WaitTarget Wait { get; init; }
+
+        /// <summary>Gets the node at which the run waits.</summary>
+        internal required string Node { get; init; }
+
+        /// <summary>Gets the state of the new checkpoint.</summary>
+        internal required string StateJson { get; init; }
+
+        /// <summary>Gets the loop counters of the new checkpoint.</summary>
+        internal string LoopsJson { get; init; } = "{}";
+
+        /// <summary>Gets the staged dispatch as JSON, or null.</summary>
+        internal string? StagedJson { get; init; }
+
+        /// <summary>Gets the pool of the queue row, or null for the pool of this kernel.</summary>
+        internal string? Pool { get; init; }
+
+        /// <summary>Gets a value indicating whether the call waits for a locked row. If not, a locked row gives <c>Busy</c>.</summary>
+        internal bool WaitForLock { get; init; } = true;
+
+        /// <summary>Gets the rows that commit with the transition.</summary>
+        internal IReadOnlyList<KernelSideRecord> SideRecords { get; init; } = [];
+
+        /// <summary>Gets the recovery epoch that the caller saw, or null.</summary>
+        internal RecoveryEpochClaim? RecoveryEpoch { get; init; }
+
+        /// <summary>
+        /// Gets the transaction of a caller that owns the commit, or null for a call that is its own transaction. The call
+        /// then runs inside a savepoint of that transaction, and its locks last until the caller commits.
+        /// </summary>
+        internal NpgsqlTransaction? CallerTransaction { get; init; }
+
+        /// <summary>Fails for a command that no caller can mean: a default identity or a wait that a registration does not take.</summary>
+        internal void Validate()
+        {
+            ArgumentNullException.ThrowIfNull(this.Wait);
+            ArgumentException.ThrowIfNullOrEmpty(this.Node);
+            ArgumentNullException.ThrowIfNull(this.StateJson);
+            if (this.Run.Tenant is null || this.Generation.Value < 1 || this.Revision.Value < 0)
+            {
+                throw new ArgumentException("A registration needs a run key, a generation and a revision.");
+            }
+
+            if (this.Revision.Value == 0 && (this.CallerTransaction is null || this.Claim is not null))
+            {
+                throw new ArgumentException("Only the transaction that seeded a run registers its first wait, and it holds no lease.");
+            }
+
+            if (this.Claim is { } claim)
+            {
+                RequireId(claim.Work.Value, nameof(this.Claim));
+                RequireId(claim.Lease.Value, nameof(this.Claim));
+            }
+
+            if (this.Wait.Kind == WaitKindSleep && this.Wait.Deadline is null)
+            {
+                throw new ArgumentException("A sleep needs its due time.");
+            }
+        }
+
+        /// <summary>Returns the reason for which PostgreSQL cannot store the registration, or null.</summary>
+        internal string? FindFault()
+        {
+            if (HasNul(this.Node) || HasNul(this.StateJson) || HasNul(this.LoopsJson) || HasNul(this.StagedJson) || HasNul(this.Pool))
+            {
+                return "The registration has text with the NUL character.";
+            }
+
+            foreach (KernelSideRecord record in this.SideRecords)
+            {
+                if (record.FindFault() is { } fault)
+                {
+                    return fault;
+                }
+            }
+
+            return this.Wait.FindFault();
+        }
+    }
+
+    /// <summary>The pool, the limits and the mode of one call of <see cref="ApplyWaitInputsAsync"/>.</summary>
+    internal sealed record WaitInputBatchOptions
+    {
+        /// <summary>Gets the pool of the call, or null for the pool of this kernel. A reserved slot is in this pool.</summary>
+        internal string? Pool { get; init; }
+
+        /// <summary>Gets the pending limits of the pool. A call with a reserved slot needs them.</summary>
+        internal WorkflowPendingLimits? PendingLimits { get; init; }
+
+        /// <summary>Gets the active limits of the pool. A call with a reserved slot needs them.</summary>
+        internal AllocationLimits? AllocationLimits { get; init; }
+
+        /// <summary>
+        /// Gets a value indicating whether the call waits for a locked run. The default is false: a locked run or
+        /// generation row gives <c>Busy</c> for that item only. Wait only in a call that no other tenant shares.
+        /// </summary>
+        internal bool WaitForLock { get; init; }
+
+        /// <summary>Gets the digests of the programs that the host holds. A snapshot brings the bytes of another program.</summary>
+        internal IReadOnlyList<string> HeldDigests { get; init; } = [];
+
+        /// <summary>Gets the limit of the payload and state bytes of one call.</summary>
+        internal int ByteLimit { get; init; } = WaitInputByteLimit;
+
+        /// <summary>Gets the recovery epoch that the caller saw, or null.</summary>
+        internal RecoveryEpochClaim? RecoveryEpoch { get; init; }
+
+        /// <summary>
+        /// Gets the transaction of a caller that owns the commit, or null for a call that is its own transaction. The call
+        /// then runs inside a savepoint of that transaction, and its locks last until the caller commits.
+        /// </summary>
+        internal NpgsqlTransaction? CallerTransaction { get; init; }
+    }
+
+    /// <summary>The facts that each result carries: the generation and the revision of the run after the call, the clock sample and the visit.</summary>
+    /// <param name="Generation">The generation of the run, or null when the function did not read the run.</param>
+    /// <param name="Revision">The revision of the run, or null when the function did not read the run.</param>
+    /// <param name="Now">The clock sample of the function.</param>
+    /// <param name="Visit">The visit of the input, or null.</param>
+    /// <param name="VisitDeadline">The deadline of that visit, or null.</param>
+    internal readonly record struct WaitInputFacts(RunGeneration? Generation, RunRevision? Revision, DateTimeOffset Now, VisitId? Visit, DateTimeOffset? VisitDeadline);
+
+    /// <summary>A signal that waits for the run, with the content that the host needs to decide.</summary>
+    /// <param name="Delivery">The delivery id.</param>
+    /// <param name="Name">The signal name.</param>
+    /// <param name="PayloadJson">The payload.</param>
+    /// <param name="Actor">The actor, or null.</param>
+    /// <param name="RecordedAt">The time at which the store recorded the signal.</param>
+    internal sealed record BufferedSignal(SignalDeliveryId Delivery, string Name, string PayloadJson, string? Actor, DateTimeOffset RecordedAt);
+
+    /// <summary>A lease that the function granted in the commit of the transition.</summary>
+    /// <param name="Claim">The work and the lease that the host reserved.</param>
+    /// <param name="TakenAt">The clock sample at which the lease starts.</param>
+    /// <param name="ExpiresAt">The instant at which the lease ends.</param>
+    internal sealed record GrantedStepLease(StepLeaseClaim Claim, DateTimeOffset TakenAt, DateTimeOffset ExpiresAt);
+
+    /// <summary>The data of an applied input.</summary>
+    /// <param name="Generation">The generation of the run.</param>
+    /// <param name="Revision">The revision of the run after the transition.</param>
+    /// <param name="Now">The clock sample of the function.</param>
+    /// <param name="Lease">The lease of the successor, or null when the function granted none.</param>
+    /// <param name="NextVisit">The visit of the next wait, or null.</param>
+    /// <param name="NextDeadline">The deadline of the next wait, or null.</param>
+    /// <param name="BufferedSignal">
+    /// The oldest eligible buffered signal of a next signal wait, or null. The host holds the new state, so it decides and
+    /// applies this signal with no read.
+    /// </param>
+    internal sealed record WaitApplied(
+        RunGeneration Generation,
+        RunRevision Revision,
+        DateTimeOffset Now,
+        GrantedStepLease? Lease,
+        VisitId? NextVisit,
+        DateTimeOffset? NextDeadline,
+        BufferedSignal? BufferedSignal);
+
+    /// <summary>The data of a registered wait.</summary>
+    /// <param name="Revision">The revision of the run after the registration.</param>
+    /// <param name="Now">The clock sample of the function.</param>
+    /// <param name="Deadline">The deadline of the visit, or null.</param>
+    /// <param name="BufferedSignal">The oldest eligible buffered signal of a signal wait, or null.</param>
+    internal sealed record RegisteredWait(RunRevision Revision, DateTimeOffset Now, DateTimeOffset? Deadline, BufferedSignal? BufferedSignal);
+
+    /// <summary>The snapshot of a run that a result carries, so the host decides with no read.</summary>
+    /// <param name="Generation">The generation of the run.</param>
+    /// <param name="Revision">The revision of the run.</param>
+    /// <param name="Now">The clock sample of the function.</param>
+    /// <param name="Status">The status of the run.</param>
+    /// <param name="Node">The current node.</param>
+    /// <param name="EffectScope">The current effect scope.</param>
+    /// <param name="StateJson">The state of the newest checkpoint.</param>
+    /// <param name="LoopsJson">The loop counters of the newest checkpoint.</param>
+    /// <param name="StagedJson">The staged dispatch.</param>
+    /// <param name="OriginJson">The origin of the run.</param>
+    /// <param name="DeploymentId">The pinned deployment.</param>
+    /// <param name="GraphDigest">The pinned program digest.</param>
+    /// <param name="Format">The format of the pinned program.</param>
+    /// <param name="Visit">The visit of the input, or null when the run does not wait for it.</param>
+    /// <param name="VisitDeadline">The deadline of that visit.</param>
+    /// <param name="VisitWakeToken">The wake token of that visit.</param>
+    /// <param name="NextSignal">The oldest eligible buffered signal of that visit, or null.</param>
+    /// <param name="Program">The bytes of the pinned program when the host does not hold its digest, or null.</param>
+    internal sealed record WaitSnapshot(
+        RunGeneration Generation,
+        RunRevision Revision,
+        DateTimeOffset Now,
+        string Status,
+        string? Node,
+        string? EffectScope,
+        string? StateJson,
+        string? LoopsJson,
+        string? StagedJson,
+        string? OriginJson,
+        string DeploymentId,
+        string GraphDigest,
+        short Format,
+        VisitId? Visit,
+        DateTimeOffset? VisitDeadline,
+        WakeToken? VisitWakeToken,
+        BufferedSignal? NextSignal,
+        byte[]? Program)
+    {
+        /// <summary>Gets the time at which the signal visit of the snapshot opened, or null when the snapshot has no signal visit.</summary>
+        internal DateTimeOffset? VisitOpenedAt { get; init; }
+
+        /// <summary>
+        /// Tells if the run waits for <paramref name="signal"/> and this signal is the next one: the run has a pending
+        /// visit, and no older eligible signal is buffered.
+        /// </summary>
+        internal bool WaitsFor(WaitInput signal) =>
+            this.Status == "Waiting" && this.Visit is not null && (this.NextSignal is null || this.NextSignal.Delivery.Value == signal.InputId);
+    }
+
+    /// <summary>The decision that is saved on the approval of a snapshot.</summary>
+    /// <param name="Decision">The saved decision id.</param>
+    /// <param name="Actor">The actor of the saved decision.</param>
+    /// <param name="DecidedAt">The time of the saved decision.</param>
+    internal sealed record WaitSavedDecisionFacts(DecisionId Decision, string? Actor, DateTimeOffset? DecidedAt);
+
+    /// <summary>
+    /// The committed position of one run as <c>read_workflow_snapshots_v1</c> returns it: the run, its newest checkpoint,
+    /// its visit, and the next eligible signal or the saved decision of that visit.
+    /// </summary>
+    /// <param name="Generation">The generation of the run.</param>
+    /// <param name="Revision">The revision of the run. A run that its start seeded has revision 0.</param>
+    /// <param name="Status">The status of the run.</param>
+    /// <param name="Node">The node of the run, or null for a run with no next node.</param>
+    /// <param name="OriginJson">The origin of the run as JSON.</param>
+    /// <param name="DeploymentId">The activation that the run pins.</param>
+    /// <param name="GraphDigest">The program that the run pins.</param>
+    /// <param name="Format">The format of the pinned program.</param>
+    /// <param name="StateJson">The state of the newest checkpoint.</param>
+    /// <param name="LoopsJson">The loop counters of the newest checkpoint.</param>
+    /// <param name="StagedJson">The staged dispatch of the run.</param>
+    /// <param name="VisitKind">The wait kind of the visit (2, 4, 5, 7 or 8), or 0 for a run with no visit.</param>
+    /// <param name="Visit">The id of the visit.</param>
+    /// <param name="VisitStatus">The status of the visit.</param>
+    /// <param name="VisitDeadline">The deadline of the visit.</param>
+    /// <param name="VisitWakeToken">The wake token of the deadline.</param>
+    /// <param name="VisitName">The signal name, the required grant, the join node or the parent node of the visit.</param>
+    /// <param name="NextSignal">The oldest eligible buffered signal of a signal wait.</param>
+    /// <param name="SavedDecision">The saved decision of an approval.</param>
+    /// <param name="Now">The database time of the read. It is a recorded instant for the plan and proves no ownership.</param>
+    /// <param name="UpdatedAt">The time of the last transition of the run, which opened its visit.</param>
+    internal sealed record RunSnapshot(
+        RunGeneration Generation,
+        int Revision,
+        string Status,
+        string? Node,
+        string? OriginJson,
+        string DeploymentId,
+        string GraphDigest,
+        short Format,
+        string? StateJson,
+        string? LoopsJson,
+        string? StagedJson,
+        short VisitKind,
+        Guid? Visit,
+        string? VisitStatus,
+        DateTimeOffset? VisitDeadline,
+        Guid? VisitWakeToken,
+        string? VisitName,
+        BufferedSignal? NextSignal,
+        WaitSavedDecisionFacts? SavedDecision,
+        DateTimeOffset Now,
+        DateTimeOffset UpdatedAt)
+    {
+        /// <summary>
+        /// Gets the children that the parent did not consume: the settled ones in settlement order, then the members of
+        /// a child set that still run. A parent that waits for children (visit kind 7) folds them from this one snapshot.
+        /// </summary>
+        internal IReadOnlyList<SettledChild> Children { get; init; } = [];
+
+        /// <summary>Gets the settled arms of the open barrier, by arm index. A parent at a join (visit kind 8) merges them from this one snapshot.</summary>
+        internal IReadOnlyList<SettledArm> Arms { get; init; } = [];
+
+        /// <summary>Gets the ledger entries of the run and of its settled arms, for a join or a rollback.</summary>
+        internal IReadOnlyList<LedgerFact> Ledger { get; init; } = [];
+    }
+
+    /// <summary>
+    /// A child that its parent did not consume (snapshot kind 3): a settled child, or a member of a child set that still
+    /// runs.
+    /// </summary>
+    /// <param name="Call">The call id of the child.</param>
+    /// <param name="ItemKey">The item key of a member of a child set, or null.</param>
+    /// <param name="Outcome">The terminal outcome of the child, or null for a member of a child set that still runs.</param>
+    /// <param name="RunId">The run id of the child, or null when the run is gone.</param>
+    /// <param name="FinalRevision">The final revision of the child, or null.</param>
+    /// <param name="StateJson">The last state of a settled child, or null.</param>
+    internal sealed record SettledChild(ChildCallId Call, string? ItemKey, string? Outcome, Guid? RunId, int? FinalRevision, string? StateJson)
+    {
+        /// <summary>Gets a value indicating whether the child can win its wait: a single child, or a member that the wait row names as eligible.</summary>
+        internal bool CanWin { get; init; } = true;
+    }
+
+    /// <summary>A settled arm of a barrier (snapshot kind 4). Its state stays in its own final checkpoint and is not copied.</summary>
+    /// <param name="Barrier">The barrier id.</param>
+    /// <param name="ArmIndex">The index of the arm.</param>
+    /// <param name="RunId">The run id of the arm.</param>
+    /// <param name="Outcome">The terminal outcome of the arm.</param>
+    /// <param name="StateJson">The final state of the arm, or null.</param>
+    internal sealed record SettledArm(VisitId Barrier, int ArmIndex, Guid RunId, string Outcome, string? StateJson);
+
+    /// <summary>A ledger entry of a join or a rollback (snapshot kind 5).</summary>
+    /// <param name="RunId">The run that did the job.</param>
+    /// <param name="StepOrdinal">The ordinal of the entry in the ledger of that run.</param>
+    /// <param name="OutcomeRevision">The revision of the outcome.</param>
+    /// <param name="Node">The node of the job.</param>
+    /// <param name="EffectId">The effect id.</param>
+    /// <param name="Invocation">The invocation of the job.</param>
+    /// <param name="Work">The work of the job.</param>
+    /// <param name="Fork">The fork of an arm entry, or null.</param>
+    /// <param name="ArmIndex">The arm index of an arm entry, or null.</param>
+    /// <param name="RecordedAt">The time of the entry.</param>
+    /// <param name="RolledBack">A value indicating whether a rollback step compensated the entry.</param>
+    internal sealed record LedgerFact(
+        Guid RunId, long StepOrdinal, int OutcomeRevision, string Node, string EffectId, Guid Invocation, Guid Work, Guid? Fork, int? ArmIndex,
+        DateTimeOffset RecordedAt, bool RolledBack);
+
+    /// <summary>A decision that is saved while the run still waits, with the snapshot of the run.</summary>
+    /// <param name="Decision">The saved decision id, or null for a saved timeout with no id.</param>
+    /// <param name="Outcome">The saved outcome: <c>Approved</c>, <c>Rejected</c> or <c>TimedOut</c>.</param>
+    /// <param name="Actor">The actor of the saved decision.</param>
+    /// <param name="DecidedAt">The time of the saved decision.</param>
+    /// <param name="Snapshot">The snapshot of the run. The host evaluates the saved outcome and applies it with the saved id.</param>
+    internal sealed record WaitSavedDecision(DecisionId? Decision, string Outcome, string? Actor, DateTimeOffset? DecidedAt, WaitSnapshot Snapshot);
+
+    /// <summary>The reason for which an item cannot be read.</summary>
+    /// <param name="Reason">The reason.</param>
+    internal sealed record WaitInvalid(string Reason);
+
+    /// <summary>
+    /// The result of one wait input: one of 15 cases (DR-7, U-19). A consumer handles each case through
+    /// <see cref="Match{T}"/>, so a new case does not compile until each consumer handles it.
+    /// </summary>
+    [ClosedOutcome]
+    internal abstract class WaitInputResult
+    {
+        private protected WaitInputResult()
+        {
+        }
+
+        /// <summary>Gets the result code, for logs and tests. Decide with <see cref="Match{T}"/>.</summary>
+        internal abstract WaitInputCode Code { get; }
+
+        /// <summary>Gets the facts that each case carries.</summary>
+        internal abstract WaitInputFacts Facts { get; }
+
+        /// <summary>Calls the function of the case of this result. Each case has one function, and none is optional.</summary>
+        /// <typeparam name="T">The type of the answer.</typeparam>
+        /// <returns>The answer of the function of the case.</returns>
+        internal abstract T Match<T>(
+            Func<WaitApplied, T> applied,
+            Func<WaitInputFacts, T> duplicate,
+            Func<WaitSavedDecision, T> decidedNotAdvanced,
+            Func<WaitInputFacts, T> buffered,
+            Func<WaitSnapshot, T> waitingForDecision,
+            Func<WaitSnapshot, T> stale,
+            Func<WaitInputFacts, T> busy,
+            Func<WaitInputFacts, T> conflict,
+            Func<WaitInputFacts, T> forbidden,
+            Func<WaitInputFacts, T> notFound,
+            Func<WaitInputFacts, T> superseded,
+            Func<WaitInputFacts, T> terminal,
+            Func<WaitInputFacts, T> expired,
+            Func<WaitInputFacts, T> notDue,
+            Func<WaitInvalid, T> invalid);
+    }
+
+    /// <summary>
+    /// The result of a registration: one of seven cases (U-19). A consumer handles each case through
+    /// <see cref="Match{T}"/>.
+    /// </summary>
+    [ClosedOutcome]
+    internal abstract class WaitRegistrationResult
+    {
+        private protected WaitRegistrationResult()
+        {
+        }
+
+        /// <summary>Gets the result code, for logs and tests. Decide with <see cref="Match{T}"/>.</summary>
+        internal abstract WaitInputCode Code { get; }
+
+        /// <summary>Calls the function of the case of this result. Each case has one function, and none is optional.</summary>
+        /// <typeparam name="T">The type of the answer.</typeparam>
+        /// <returns>The answer of the function of the case.</returns>
+        internal abstract T Match<T>(
+            Func<RegisteredWait, T> applied,
+            Func<WaitInputFacts, T> stale,
+            Func<WaitInputFacts, T> busy,
+            Func<WaitInputFacts, T> notFound,
+            Func<WaitInputFacts, T> superseded,
+            Func<WaitInputFacts, T> terminal,
+            Func<WaitInvalid, T> invalid);
+    }
+
+    /// <summary>The one implementation of <see cref="WaitInputResult"/>. It is private, so only the kernel makes a result.</summary>
+    private sealed class StoredWaitInputResult(
+        WaitInputCode code, WaitInputFacts facts, WaitApplied? applied, WaitSnapshot? snapshot, WaitSavedDecision? saved, WaitInvalid? invalid) : WaitInputResult
+    {
+        /// <summary>Gets the time at which a wake of the run can be due, as a hint for the host. The queue row is the durable wake.</summary>
+        internal DateTimeOffset? WakeAt { get; init; }
+
+        /// <summary>Gets a value indicating whether the item got a queue row for a dispatch and no lease, as a hint for the host.</summary>
+        internal bool QueuedDispatch { get; init; }
+
+        internal override WaitInputCode Code => code;
+
+        internal override WaitInputFacts Facts => facts;
+
+        internal override T Match<T>(
+            Func<WaitApplied, T> applied,
+            Func<WaitInputFacts, T> duplicate,
+            Func<WaitSavedDecision, T> decidedNotAdvanced,
+            Func<WaitInputFacts, T> buffered,
+            Func<WaitSnapshot, T> waitingForDecision,
+            Func<WaitSnapshot, T> stale,
+            Func<WaitInputFacts, T> busy,
+            Func<WaitInputFacts, T> conflict,
+            Func<WaitInputFacts, T> forbidden,
+            Func<WaitInputFacts, T> notFound,
+            Func<WaitInputFacts, T> superseded,
+            Func<WaitInputFacts, T> terminal,
+            Func<WaitInputFacts, T> expired,
+            Func<WaitInputFacts, T> notDue,
+            Func<WaitInvalid, T> invalid) => code switch
+            {
+                WaitInputCode.Applied => applied(this.Require(this.AppliedData)),
+                WaitInputCode.Duplicate => duplicate(facts),
+                WaitInputCode.DecidedNotAdvanced => decidedNotAdvanced(this.Require(saved)),
+                WaitInputCode.Buffered => buffered(facts),
+                WaitInputCode.WaitingForDecision => waitingForDecision(this.Require(snapshot)),
+                WaitInputCode.Stale => stale(this.Require(snapshot)),
+                WaitInputCode.Busy => busy(facts),
+                WaitInputCode.Conflict => conflict(facts),
+                WaitInputCode.Forbidden => forbidden(facts),
+                WaitInputCode.NotFound => notFound(facts),
+                WaitInputCode.Superseded => superseded(facts),
+                WaitInputCode.Terminal => terminal(facts),
+                WaitInputCode.Expired => expired(facts),
+                WaitInputCode.NotDue => notDue(facts),
+                WaitInputCode.Invalid => invalid(this.Require(this.InvalidData)),
+                _ => throw new InvalidOperationException($"The result code {code} has no case."),
+            };
+
+        private WaitApplied? AppliedData => applied;
+
+        private WaitInvalid? InvalidData => invalid;
+
+        private TData Require<TData>(TData? data)
+            where TData : class =>
+            data ?? throw new InvalidOperationException($"The result {code} has not the data of its case.");
+    }
+
+    /// <summary>The one implementation of <see cref="WaitRegistrationResult"/>. It is private, so only the kernel makes a result.</summary>
+    private sealed class StoredWaitRegistrationResult(WaitInputCode code, WaitInputFacts facts, RegisteredWait? registered, WaitInvalid? invalid)
+        : WaitRegistrationResult
+    {
+        internal override WaitInputCode Code => code;
+
+        internal override T Match<T>(
+            Func<RegisteredWait, T> applied,
+            Func<WaitInputFacts, T> stale,
+            Func<WaitInputFacts, T> busy,
+            Func<WaitInputFacts, T> notFound,
+            Func<WaitInputFacts, T> superseded,
+            Func<WaitInputFacts, T> terminal,
+            Func<WaitInvalid, T> invalid) => code switch
+            {
+                WaitInputCode.Applied => applied(registered ?? throw new InvalidOperationException("An applied registration has no data.")),
+                WaitInputCode.Stale => stale(facts),
+                WaitInputCode.Busy => busy(facts),
+                WaitInputCode.NotFound => notFound(facts),
+                WaitInputCode.Superseded => superseded(facts),
+                WaitInputCode.Terminal => terminal(facts),
+                WaitInputCode.Invalid => invalid(this.InvalidData ?? throw new InvalidOperationException("An invalid registration has no reason.")),
+                WaitInputCode.Duplicate or WaitInputCode.DecidedNotAdvanced or WaitInputCode.Buffered or WaitInputCode.WaitingForDecision
+                    or WaitInputCode.Conflict or WaitInputCode.Forbidden or WaitInputCode.Expired or WaitInputCode.NotDue =>
+                    throw new InvalidOperationException($"register_wait_v1 does not return the result {code}."),
+                _ => throw new InvalidOperationException($"The result code {code} has no case."),
+            };
+
+        private WaitInvalid? InvalidData => invalid;
+    }
+}

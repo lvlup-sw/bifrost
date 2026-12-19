@@ -2,6 +2,7 @@ using System.Text.Json;
 using Bifrost.Contracts;
 using Npgsql;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services.Scheduling;
@@ -16,6 +17,31 @@ internal sealed class ScheduledVisitIssuer(DurableRecordStore documents, Workflo
     private readonly Dictionary<JobKeyV1, RemoteJobInput> inputs = inputs.ToDictionary(input => input.Job);
 
     private readonly IReadOnlyDictionary<string, PostgresScheduleBindings>? installed = installedBindings.SingleOrDefault();
+
+    /// <summary>
+    /// Projects the input of an occurrence before any transaction opens. The projection is a function of the program, so a
+    /// fault fails the same way on each try: it is a fault before a run exists (DR-5), and the occurrence is settled as
+    /// failed with the evidence instead of being offered again.
+    /// </summary>
+    /// <param name="binding">The binding of the occurrence.</param>
+    /// <param name="occurrence">The occurrence.</param>
+    /// <param name="input">The projected input, or the default value when the projection failed.</param>
+    /// <returns>Null when the projection succeeded, or the outcome of the failure.</returns>
+    internal static WorkflowKernel.DecisionFailureOutcome? Materialize(
+        PostgresScheduleBindings.Binding binding, WorkflowOccurrence occurrence, out JsonElement input)
+    {
+        try
+        {
+            input = binding.Projection.Materialize(occurrence);
+            return null;
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            input = default;
+            return WorkflowKernel.DecisionFailureOutcome.NoRun(WorkflowKernel.DecisionFailure.Of(
+                error, WorkflowKernel.DecisionInputKind.Job, occurrence.Job.Name, occurrence.Id));
+        }
+    }
 
     internal PostgresScheduleBindings.Binding? Find(WorkflowOccurrence occurrence) =>
         installed is not null && installed.TryGetValue(occurrence.GraphDigest, out var deployment) ? deployment.Resolve(occurrence) is { Route: not null } job ? job : null : null;

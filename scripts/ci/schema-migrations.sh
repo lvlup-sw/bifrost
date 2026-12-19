@@ -307,3 +307,6 @@ echo "Verified concurrent apply, drift, invalid histories, atomic retry and DML-
 SCHEMA_TEST_OWNER_CONN="$SCHEMA_TEST_CONNECTION;Database=$candidate_db" \
 SCHEMA_TEST_RUNTIME_CONN="$SCHEMA_TEST_CONNECTION;Database=$candidate_db;Username=$test_role;Password=$suffix" \
     dotnet "$root/tests/Bifrost.Durable.Tests/bin/Release/net10.0/Bifrost.Durable.Tests.dll" --treenode-filter '/*/*/DmlOnlySchemaHostTests/*'
+# A populated v4.1.0 workflow store (migrations 1 to 3) keeps its runs, signals and checkpoints through the upgrade.
+BIFROST_ALLOCATION_TEST_CONN="$SCHEMA_TEST_CONNECTION;Database=postgres" \
+    dotnet "$root/tests/Bifrost.Server.Tests/bin/Release/net10.0/Bifrost.Server.Tests.dll" --treenode-filter '/*/*/WorkflowStoreUpgradeTests/*'

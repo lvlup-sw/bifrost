@@ -467,6 +467,31 @@ internal sealed class ScopedCompensationEvidenceProvider(IServiceProvider rootSe
         return effectId;
     }
 
+    /// <summary>
+    /// Reads the verified effect in a read transaction of its own, which holds no lock of the kernel. A host calls it
+    /// before the kernel call that commits the ledger entry, so the evidence binding runs while no kernel transaction
+    /// is open (DR-8). It opens no connection when no evidence is registered.
+    /// </summary>
+    /// <returns>Whether evidence is registered, and the verified effect id or null.</returns>
+    internal async ValueTask<(bool Registered, string? EffectId)> FindOutsideKernelTransactionAsync(
+        NpgsqlDataSource dataSource,
+        OutcomeNotification proof,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        if (rootServices.GetService<IServiceScopeFactory>() is { } scopeFactory)
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            return scope.ServiceProvider.GetService<IDurableCompensationEvidence>() is { } scoped
+                ? (true, await ReadAsync(dataSource, scoped, proof, cancellationToken))
+                : (false, null);
+        }
+
+        return rootServices.GetService<IDurableCompensationEvidence>() is { } evidence
+            ? (true, await ReadAsync(dataSource, evidence, proof, cancellationToken))
+            : (false, null);
+    }
+
     internal async ValueTask<(bool Registered, string? EffectId)> ResolveAndFindAsync(
         NpgsqlTransaction transaction,
         OutcomeNotification proof,
@@ -491,5 +516,18 @@ internal sealed class ScopedCompensationEvidenceProvider(IServiceProvider rootSe
         }
 
         return (true, await evidence.FindAppliedEffectAsync(transaction, proof, cancellationToken));
+    }
+
+    private static async Task<string?> ReadAsync(
+        NpgsqlDataSource dataSource,
+        IDurableCompensationEvidence evidence,
+        OutcomeNotification proof,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+        string? effect = await evidence.FindAppliedEffectAsync(tx, proof, cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+        return effect;
     }
 }

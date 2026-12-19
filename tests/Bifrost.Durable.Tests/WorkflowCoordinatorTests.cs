@@ -744,7 +744,7 @@ public sealed partial class WorkflowCoordinatorTests
                 bindings.Bindings, bindings.Readers,
                 [.. compiled.Worker.Jobs.Select(job => new ActivatedJobExecutable(job.Key, job.Handler.Id, Digest("worker"), Digest("handler"), Digest("input"), Digest(Schema)))],
                 workerInference ?? JsonSerializer.SerializeToElement(new { }));
-            var catalog = new WorkflowActivationCatalog(new WorkflowActivation(activation, compiled.Coordinator, bindings), retained is null ? [] : [retained]);
+            var catalog = new WorkflowActivationCatalog(new WorkflowActivation(activation, compiled, bindings), retained is null ? [] : [retained]);
             var fault = new FaultObserver();
             var hostBuilder = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders());
             if (validateScopes)
@@ -841,7 +841,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 CompiledService[] graphs = retainedService is null ? [compiled] : [compiled, retainedService];
                 options.Services.AddSingleton(new DurableDispatchRoutes(
-                    [.. graphs.Select(graph => graph.Dispatcher)],
+                    [.. graphs.Select(DurableDispatchRoutes.ManifestOf)],
                     [.. graphs.SelectMany(graph => graph.Worker.Jobs.Select(job => (configureRoute ?? (route => route))(new DurableJobRoute(graph.Digest, job.Key, pool, allocationLimits ?? (fork ? new() { Pool = 2, PerTenant = 2 } : new() { Pool = 1, PerTenant = 1 })) { Pending = pending ?? new() { Pool = 64, PerTenant = 16 }, WorkClass = workClass })))],
                     fairnessKey is null ? [] :
                         [DurableFairnessBinding.Create(compiled.Digest, "logical", "durable.conversation",
@@ -902,8 +902,8 @@ public sealed partial class WorkflowCoordinatorTests
                     }
 
                     HostActivationCheck[] hosted = inProcessWorker is null && remoteOperations is null
-                        ? [Check(RoleArtifacts.Requirements(compiled.Coordinator)), Check(RoleArtifacts.Requirements(compiled.Dispatcher))]
-                        : [Check(RoleArtifacts.Requirements(compiled.Coordinator)), Check(RoleArtifacts.Requirements(compiled.Dispatcher)),
+                        ? [Check(RoleArtifacts.Requirements(compiled.Coordinator)), Check(RoleArtifacts.Requirements(DurableDispatchRoutes.ManifestOf(compiled)))]
+                        : [Check(RoleArtifacts.Requirements(compiled.Coordinator)), Check(RoleArtifacts.Requirements(DurableDispatchRoutes.ManifestOf(compiled))),
                             Check(RoleArtifacts.Requirements(compiled.Worker))];
                     if (retainedService is not null)
                     {
@@ -1079,7 +1079,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         public bool Accepts(string schema, string readerDigest, JsonElement result) =>
-            schema == Schema && readerDigest == Digest(Schema) && result.TryGetInt32(out _);
+            schema == Schema && readerDigest == Digest(Schema) && result.TryGetInt32(out int value) && value != UnfitResult;
     }
 
     private sealed class FixtureEvidence : IDurableCompensationEvidence
