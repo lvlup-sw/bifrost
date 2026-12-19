@@ -15,6 +15,7 @@ Start with the first diagnostic on the declaration. A missing generated handle c
 | BF116, BF117 | Inspect the fragment and related location for cycles, duplicate keys or invalid expansion. |
 | BF118 | Check the branch selector, labels and case coverage. |
 | BF119 | Check versioned union tags, schemas and the serialized payload shape. |
+| BF131 | A portable program is over an evaluation limit. Make the expression less deep, split a long walk with a step that waits, or copy fewer parts of the state in one transition. |
 
 After correcting the declaration, build the consuming project and compare the generated graph with the deployed version. See [expression rules](/bifrost/guide/workflow-routes/#keep-decisions-deterministic) and [role outputs](/bifrost/reference/api/generators/).
 

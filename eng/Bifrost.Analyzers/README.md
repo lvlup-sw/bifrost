@@ -35,7 +35,7 @@ The marker attributes are in `Markers/ConventionMarkers.cs`. A product project t
 
 A scope file with an unknown rule, an unimplemented rule, an unknown property or an unknown project fails `ScopeFileTests`. In the build, the analyzer reports BFI000 for an unknown or unimplemented rule.
 
-The file starts with no project in scope. Pull requests 2, 3 and 5 add the planner, the kernel stores and the server.
+The file starts with BFI005 active for `Bifrost`: the planner, the portable evaluator types and the canonical codec. Pull requests 3 and 5 add the kernel stores and the server.
 
 ## Build cost
 

@@ -1,0 +1,585 @@
+{
+  "Bifrost.ManagedWork": {
+    "digest": "466d1074ef5296fcc9a6869ea2d0746ab1316ac2adfd2e7a84ec730e38000a83",
+    "document": {
+      "formatVersion": 4,
+      "imports": [],
+      "jobs": [
+        {
+          "handler": "document.index",
+          "inputSchema": "document.work",
+          "key": {
+            "name": "index-document",
+            "version": 1
+          },
+          "pool": "documents",
+          "recovery": "Reconcile",
+          "resultSchema": "document.result"
+        }
+      ],
+      "pools": [
+        {
+          "capacity": 64,
+          "key": "documents",
+          "maximumCapacity": 64,
+          "minimumCapacity": 1,
+          "ordering": "TenantRotation",
+          "perTenantConcurrency": 1,
+          "routing": {
+            "fairnessKey": {
+              "input": "input",
+              "kind": "field",
+              "path": [
+                "tenant"
+              ]
+            },
+            "inputSchema": "document.work"
+          }
+        }
+      ],
+      "requiredCapabilities": [],
+      "roleContracts": [],
+      "schedules": [],
+      "schemas": [
+        {
+          "digest": "00404e686415370f1711c4d7acfa2905444d3cf23cef2e10c47d445ebe690f96",
+          "id": "document.result",
+          "shape": {
+            "type": "string"
+          }
+        },
+        {
+          "digest": "9225cf40c429a6b31658ed26d32f2184cc758b10131bdefe5d7e6dee9e220108",
+          "id": "document.work",
+          "shape": {
+            "closed": true,
+            "properties": {
+              "operationId": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "operationId",
+              "tenant",
+              "text"
+            ],
+            "type": "object"
+          }
+        }
+      ],
+      "serviceKey": "managed-work",
+      "workflows": []
+    }
+  },
+  "Bifrost.RelaxedDispatch": {
+    "digest": "254835a094b42a500a89029aba68e8135b63e98a2ad2c1c347c1505f7396c147",
+    "document": {
+      "formatVersion": 4,
+      "imports": [],
+      "jobs": [
+        {
+          "handler": "sample.exact-priority",
+          "inputSchema": "sample.request",
+          "key": {
+            "name": "exact-priority",
+            "version": 1
+          },
+          "pool": "exact-priority",
+          "recovery": "Reconcile",
+          "resultSchema": "sample.request"
+        },
+        {
+          "handler": "sample.fifo-baseline",
+          "inputSchema": "sample.request",
+          "key": {
+            "name": "fifo-baseline",
+            "version": 1
+          },
+          "pool": "fifo-baseline",
+          "recovery": "Reconcile",
+          "resultSchema": "sample.request"
+        },
+        {
+          "handler": "sample.keyed",
+          "inputSchema": "sample.request",
+          "key": {
+            "name": "keyed",
+            "version": 1
+          },
+          "pool": "keyed",
+          "recovery": "Reconcile",
+          "resultSchema": "sample.request"
+        },
+        {
+          "handler": "sample.keyed-priority",
+          "inputSchema": "sample.request",
+          "key": {
+            "name": "keyed-priority",
+            "version": 1
+          },
+          "pool": "keyed-priority",
+          "recovery": "Reconcile",
+          "resultSchema": "sample.request"
+        },
+        {
+          "handler": "sample.process",
+          "inputSchema": "sample.request",
+          "key": {
+            "name": "process",
+            "version": 1
+          },
+          "pool": "requests",
+          "recovery": "Reconcile",
+          "resultSchema": "sample.request"
+        }
+      ],
+      "pools": [
+        {
+          "capacity": 64,
+          "key": "exact-priority",
+          "maximumCapacity": 64,
+          "minimumCapacity": 1,
+          "ordering": "TenantRotation",
+          "perTenantConcurrency": 1
+        },
+        {
+          "capacity": 64,
+          "key": "fifo-baseline",
+          "maximumCapacity": 64,
+          "minimumCapacity": 1,
+          "ordering": "TenantRotation",
+          "perTenantConcurrency": 1
+        },
+        {
+          "capacity": 64,
+          "key": "keyed",
+          "maximumCapacity": 64,
+          "minimumCapacity": 1,
+          "ordering": "TenantRotation",
+          "perTenantConcurrency": 2,
+          "routing": {
+            "fairnessKey": {
+              "input": "input",
+              "kind": "field",
+              "path": []
+            },
+            "inputSchema": "sample.request"
+          }
+        },
+        {
+          "capacity": 64,
+          "key": "keyed-priority",
+          "maximumCapacity": 64,
+          "minimumCapacity": 1,
+          "ordering": "TenantRotation",
+          "perTenantConcurrency": 2,
+          "routing": {
+            "fairnessKey": {
+              "input": "input",
+              "kind": "field",
+              "path": []
+            },
+            "inputSchema": "sample.request"
+          }
+        },
+        {
+          "capacity": 64,
+          "key": "requests",
+          "maximumCapacity": 64,
+          "minimumCapacity": 1,
+          "ordering": "TenantRotationRelaxedPriority",
+          "perTenantConcurrency": 1
+        }
+      ],
+      "requiredCapabilities": [],
+      "roleContracts": [],
+      "schedules": [],
+      "schemas": [
+        {
+          "digest": "00404e686415370f1711c4d7acfa2905444d3cf23cef2e10c47d445ebe690f96",
+          "id": "sample.request",
+          "shape": {
+            "type": "string"
+          }
+        }
+      ],
+      "serviceKey": "relaxed-dispatch",
+      "workflows": []
+    }
+  },
+  "ContentPipeline": {
+    "digest": "9236861d5b40d1abf87c2a5f8cbc867bc110102a54033b8f9fbf9066eb78e976",
+    "document": {
+      "formatVersion": 4,
+      "imports": [],
+      "jobs": [
+        {
+          "handler": "ai-review",
+          "inputSchema": "content-pipeline.state",
+          "key": {
+            "name": "ai-review",
+            "version": 1
+          },
+          "pool": "editorial",
+          "recovery": "Reconcile",
+          "resultSchema": "content-pipeline.state"
+        },
+        {
+          "handler": "await-approval",
+          "inputSchema": "content-pipeline.state",
+          "key": {
+            "name": "await-approval",
+            "version": 1
+          },
+          "pool": "editorial",
+          "recovery": "Reconcile",
+          "resultSchema": "content-pipeline.state"
+        },
+        {
+          "handler": "generate-draft",
+          "inputSchema": "content-pipeline.state",
+          "key": {
+            "name": "generate-draft",
+            "version": 1
+          },
+          "pool": "editorial",
+          "recovery": "Reconcile",
+          "resultSchema": "content-pipeline.state"
+        },
+        {
+          "handler": "publish",
+          "inputSchema": "content-pipeline.state",
+          "key": {
+            "name": "publish",
+            "version": 1
+          },
+          "pool": "editorial",
+          "recovery": "Reconcile",
+          "resultSchema": "content-pipeline.state"
+        },
+        {
+          "handler": "unpublish",
+          "inputSchema": "content-pipeline.state",
+          "key": {
+            "name": "unpublish",
+            "version": 1
+          },
+          "pool": "editorial",
+          "recovery": "Reconcile",
+          "resultSchema": "content-pipeline.state"
+        }
+      ],
+      "pools": [
+        {
+          "capacity": 64,
+          "key": "editorial",
+          "maximumCapacity": 64,
+          "minimumCapacity": 1,
+          "ordering": "TenantRotation",
+          "perTenantConcurrency": 1
+        }
+      ],
+      "requiredCapabilities": [],
+      "roleContracts": [],
+      "schedules": [],
+      "schemas": [
+        {
+          "digest": "3759ef04b91d8cc07000d2fa880245deefecdf8949a89302eba3168888a7f665",
+          "id": "content-pipeline.state",
+          "shape": {
+            "closed": true,
+            "properties": {
+              "aiQualityScore": {
+                "type": "number"
+              },
+              "aiReviewFeedback": {
+                "nullable": true,
+                "type": "string"
+              },
+              "auditEntries": {
+                "items": {
+                  "closed": true,
+                  "properties": {
+                    "action": {
+                      "type": "string"
+                    },
+                    "actor": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "nullable": true,
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "format": "instant",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "actor",
+                    "timestamp"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "draft": {
+                "type": "string"
+              },
+              "humanDecision": {
+                "closed": true,
+                "nullable": true,
+                "properties": {
+                  "approved": {
+                    "type": "boolean"
+                  },
+                  "decisionTime": {
+                    "format": "instant",
+                    "type": "string"
+                  },
+                  "feedback": {
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "reviewerId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "approved",
+                  "decisionTime",
+                  "reviewerId"
+                ],
+                "type": "object"
+              },
+              "publishedAt": {
+                "format": "instant",
+                "nullable": true,
+                "type": "string"
+              },
+              "publishedUrl": {
+                "nullable": true,
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "workflowId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "aiQualityScore",
+              "auditEntries",
+              "draft",
+              "title",
+              "workflowId"
+            ],
+            "type": "object"
+          }
+        }
+      ],
+      "serviceKey": "content-pipeline",
+      "workflows": []
+    }
+  },
+  "MultiModelRouter": {
+    "digest": "9e8fdd632399a0804530f043de3bfae0f05037b92ce8f0d223b74390dd9bc262",
+    "document": {
+      "formatVersion": 4,
+      "imports": [],
+      "jobs": [
+        {
+          "handler": "router.answer",
+          "inputSchema": "router.query",
+          "key": {
+            "name": "answer",
+            "version": 1
+          },
+          "pool": "routing",
+          "recovery": "Reconcile",
+          "resultSchema": "router.answer"
+        },
+        {
+          "handler": "router.feedback",
+          "inputSchema": "router.state",
+          "key": {
+            "name": "feedback",
+            "version": 1
+          },
+          "pool": "routing",
+          "recovery": "Reconcile",
+          "resultSchema": "router.state"
+        }
+      ],
+      "pools": [
+        {
+          "capacity": 64,
+          "key": "routing",
+          "maximumCapacity": 64,
+          "minimumCapacity": 1,
+          "ordering": "TenantRotation",
+          "perTenantConcurrency": 1
+        }
+      ],
+      "requiredCapabilities": [],
+      "roleContracts": [],
+      "schedules": [],
+      "schemas": [
+        {
+          "digest": "58e1005ab2725de7046cb67b5e57c7677ce30b9826b0060fe09328b335caafe6",
+          "id": "router.answer",
+          "shape": {
+            "closed": true,
+            "properties": {
+              "selectionConfidence": {
+                "type": "number"
+              },
+              "state": {
+                "closed": true,
+                "properties": {
+                  "category": {
+                    "maximum": 3,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "confidence": {
+                    "type": "number"
+                  },
+                  "feedback": {
+                    "closed": true,
+                    "nullable": true,
+                    "properties": {
+                      "comment": {
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "rating": {
+                        "maximum": 2147483647,
+                        "minimum": -2147483648,
+                        "type": "integer"
+                      },
+                      "recordedAt": {
+                        "format": "instant",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "rating",
+                      "recordedAt"
+                    ],
+                    "type": "object"
+                  },
+                  "response": {
+                    "type": "string"
+                  },
+                  "selectedModel": {
+                    "type": "string"
+                  },
+                  "userQuery": {
+                    "type": "string"
+                  },
+                  "workflowId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "category",
+                  "confidence",
+                  "response",
+                  "selectedModel",
+                  "userQuery",
+                  "workflowId"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "selectionConfidence",
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "digest": "00404e686415370f1711c4d7acfa2905444d3cf23cef2e10c47d445ebe690f96",
+          "id": "router.query",
+          "shape": {
+            "type": "string"
+          }
+        },
+        {
+          "digest": "b0e58aa85c877ddced11e49f8608fed3e6f4eeb48d327f441c402545627ae6e8",
+          "id": "router.state",
+          "shape": {
+            "closed": true,
+            "properties": {
+              "category": {
+                "maximum": 3,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "confidence": {
+                "type": "number"
+              },
+              "feedback": {
+                "closed": true,
+                "nullable": true,
+                "properties": {
+                  "comment": {
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "rating": {
+                    "maximum": 2147483647,
+                    "minimum": -2147483648,
+                    "type": "integer"
+                  },
+                  "recordedAt": {
+                    "format": "instant",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "rating",
+                  "recordedAt"
+                ],
+                "type": "object"
+              },
+              "response": {
+                "type": "string"
+              },
+              "selectedModel": {
+                "type": "string"
+              },
+              "userQuery": {
+                "type": "string"
+              },
+              "workflowId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "category",
+              "confidence",
+              "response",
+              "selectedModel",
+              "userQuery",
+              "workflowId"
+            ],
+            "type": "object"
+          }
+        }
+      ],
+      "serviceKey": "multi-model-router",
+      "workflows": []
+    }
+  }
+}

@@ -133,7 +133,7 @@ public static class HostPreflightRegistration
                 if (observers.Length == 1)
                 {
                     worker = await observers[0].GetDeploymentAsync(activation.Requirements.Header.ServiceKey,
-                        activation.GraphDigest, activation.ActivationId, cancellationToken);
+                        activation.WorkerGraphDigest ?? activation.GraphDigest, activation.ActivationId, cancellationToken);
                 }
             }
             catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

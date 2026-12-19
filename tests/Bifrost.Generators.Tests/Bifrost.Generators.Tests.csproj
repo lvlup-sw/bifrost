@@ -34,6 +34,10 @@
   <ItemGroup>
     <Compile Include="..\Bifrost.Ontology.Tests\Shared\ActionRefinementProofVectors.cs"
              Link="Shared\ActionRefinementProofVectors.cs" />
+    <Compile Include="..\Shared\CanonicalJsonVectors.cs" Link="Shared\CanonicalJsonVectors.cs" />
+    <Compile Include="..\Shared\CanonicalGraphJsonConformance.cs" Link="Shared\CanonicalGraphJsonConformance.cs" />
+    <Compile Include="..\Shared\PortableDeclarationFixtures.cs" Link="Shared\PortableDeclarationFixtures.cs" />
+    <Compile Include="..\Shared\PortableDifferential.cs" Link="Shared\PortableDifferential.cs" />
   </ItemGroup>
 
 </Project>

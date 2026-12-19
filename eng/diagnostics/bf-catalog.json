@@ -6,6 +6,7 @@
       "meaning": "The service document is unreadable: it is not a JSON object, or it has invalid JSON or values.",
       "sites": [
         "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs",
+        "src/Bifrost/Services/Compilation/PortableServiceReader.cs",
         "src/Bifrost/Services/Compilation/ServiceCompiler.cs"
       ]
     },
@@ -23,7 +24,8 @@
       "meaning": "A declaration key or an identifier is declared more than once.",
       "sites": [
         "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs",
-        "src/Bifrost/Services/Compilation/GraphValidator.cs"
+        "src/Bifrost/Services/Compilation/GraphValidator.cs",
+        "src/Bifrost/Services/Compilation/PortableServiceReader.cs"
       ]
     },
     {
@@ -32,7 +34,9 @@
       "sites": [
         "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs",
         "src/Bifrost/Services/Compilation/GraphValidator.cs",
-        "src/Bifrost/Services/Compilation/RoleArtifacts.cs"
+        "src/Bifrost/Services/Compilation/PortableServiceReader.cs",
+        "src/Bifrost/Services/Compilation/RoleArtifacts.cs",
+        "src/Bifrost/Services/Compilation/ServiceCompiler.cs"
       ]
     },
     {
@@ -41,6 +45,7 @@
       "sites": [
         "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs",
         "src/Bifrost/Services/Compilation/GraphValidator.cs",
+        "src/Bifrost/Services/Compilation/PortableServiceReader.cs",
         "src/Bifrost/Services/Compilation/WorkflowValidator.cs"
       ]
     },
@@ -49,6 +54,7 @@
       "meaning": "A declaration refers to a pool, job, step, workflow, signal or binding that is not declared.",
       "sites": [
         "src/Bifrost/Services/Compilation/GraphValidator.cs",
+        "src/Bifrost/Services/Compilation/PortableTypeChecker.cs",
         "src/Bifrost/Services/Compilation/WorkflowValidator.cs"
       ]
     },
@@ -56,7 +62,8 @@
       "id": "BF105",
       "meaning": "The type of a function position does not match its contract: a binding schema or an expression result that differs from the type that the position requires.",
       "sites": [
-        "src/Bifrost/Services/Compilation/GraphValidator.cs"
+        "src/Bifrost/Services/Compilation/GraphValidator.cs",
+        "src/Bifrost/Services/Compilation/PortableTypeChecker.cs"
       ]
     },
     {
@@ -77,6 +84,8 @@
       "id": "BF108",
       "meaning": "A step or route has members or routes that do not apply to its kind.",
       "sites": [
+        "src/Bifrost/Services/Compilation/PortableServiceReader.cs",
+        "src/Bifrost/Services/Compilation/PortableTypeChecker.cs",
         "src/Bifrost/Services/Compilation/WorkflowValidator.cs"
       ]
     },
@@ -231,6 +240,14 @@
       "meaning": "A comparable type can throw from its comparison.",
       "sites": [
         "src/Bifrost.Generators/Analyzers/NonThrowingComparableAnalyzer.cs"
+      ]
+    },
+    {
+      "id": "BF131",
+      "meaning": "A portable program is over an evaluation limit: an expression nested deeper than 32 or a longer path, a fork with more than 32 arms, or a transition whose worst case passes 16,384 nodes or 4 MiB.",
+      "sites": [
+        "src/Bifrost/Services/Compilation/PortableCostModel.cs",
+        "src/Bifrost/Services/Compilation/PortableTypeChecker.cs"
       ]
     },
     {

@@ -5,6 +5,7 @@
 // =============================================================================
 
 #if !BIFROST_ANALYZER
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -18,6 +19,7 @@ namespace Bifrost.Services.Compilation;
 public static partial class HostPreflight
 {
     private static readonly ConditionalWeakTable<JsonTypeInfo, object> ValidatedContracts = new();
+    private static readonly ConditionalWeakTable<JsonTypeInfo, object> ValidatedProfiles = new();
     private static readonly object ValidatedMarker = new();
 
     /// <summary>Verifies the configured reader graph, including fields exposed only by serializer options.</summary>
@@ -29,6 +31,47 @@ public static partial class HostPreflight
             return;
         }
 
+        var visited = WalkContracts(reader);
+        foreach (var validated in visited)
+        {
+            ValidatedContracts.TryAdd(validated, ValidatedMarker);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that the configured reader graph follows the declared data profile of a portable program: members have
+    /// the name of <c>JsonPropertyName</c> or else the camel case rule, an enum is an integer, a number is a JSON number,
+    /// an instant and a duration are the portable strings, and no member is left out of the output.
+    /// </summary>
+    /// <remarks>
+    /// The check probes the registered serializer, so a naming policy, an enum converter, a number handling option or
+    /// a converter that changes the form of a value fails here, at startup, and not when a program reads its data.
+    /// </remarks>
+    /// <param name="reader">The registered metadata of a state, a job or a signal payload.</param>
+    /// <exception cref="InvalidOperationException">The serializer does not follow the profile.</exception>
+    internal static void ValidatePortableProfile(JsonTypeInfo reader)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        if (reader.IsReadOnly && reader.Options.IsReadOnly && ValidatedProfiles.TryGetValue(reader, out _))
+        {
+            return;
+        }
+
+        var visited = WalkContracts(reader);
+        foreach (var contract in visited)
+        {
+            CheckProfile(contract);
+        }
+
+        foreach (var validated in visited)
+        {
+            ValidatedContracts.TryAdd(validated, ValidatedMarker);
+            ValidatedProfiles.TryAdd(validated, ValidatedMarker);
+        }
+    }
+
+    private static HashSet<JsonTypeInfo> WalkContracts(JsonTypeInfo reader)
+    {
         var pending = new Queue<(JsonTypeInfo Reader, int Depth)>();
         var visited = new HashSet<JsonTypeInfo>(ReferenceEqualityComparer.Instance);
         pending.Enqueue((reader, 0));
@@ -64,7 +107,7 @@ public static partial class HostPreflight
             }
 #endif
 
-            if (contract.Converter.GetType().Assembly != typeof(JsonSerializer).Assembly ||
+            if ((contract.Converter.GetType().Assembly != typeof(JsonSerializer).Assembly && !IsPortableConverter(contract.Converter)) ||
                 contract.Type == typeof(object) ||
                 !IsDeclaredResolver(contract.OriginatingResolver) ||
                 contract.Options.TypeInfoResolverChain.Any(static resolver => !IsDeclaredResolver(resolver)))
@@ -109,7 +152,7 @@ public static partial class HostPreflight
                         pending.Enqueue((payload, item.Depth + 1));
                     }
                 }
-                else if (member.CustomConverter is { } custom && custom.GetType().Assembly != typeof(JsonSerializer).Assembly)
+                else if (member.CustomConverter is { } custom && custom.GetType().Assembly != typeof(JsonSerializer).Assembly && !IsPortableConverter(custom))
                 {
                     throw UnsupportedReader();
                 }
@@ -120,11 +163,94 @@ public static partial class HostPreflight
             }
         }
 
-        foreach (var validated in visited)
+        return visited;
+    }
+
+    private static bool IsPortableConverter(JsonConverter converter) =>
+        converter is PortableInstantConverter or PortableDurationConverter;
+
+    private static void CheckProfile(JsonTypeInfo contract)
+    {
+        var options = contract.Options;
+        if (options.NumberHandling != JsonNumberHandling.Strict || contract.NumberHandling is not (null or JsonNumberHandling.Strict))
         {
-            ValidatedContracts.TryAdd(validated, ValidatedMarker);
+            throw ProfileMismatch(contract.Type, "numbers must be JSON numbers, with no string form");
+        }
+
+        if (options.DefaultIgnoreCondition != JsonIgnoreCondition.Never)
+        {
+            throw ProfileMismatch(contract.Type, "no member may be left out of the output");
+        }
+
+        var type = Nullable.GetUnderlyingType(contract.Type) ?? contract.Type;
+        if (ProbeOf(type) is { } probe && Write(options, type, probe.Sample) != probe.Expected)
+        {
+            throw ProfileMismatch(type, "the serializer writes the value in another form than " + probe.Expected);
+        }
+
+        if (type.IsEnum)
+        {
+            foreach (var name in Enum.GetNames(type))
+            {
+                if (!long.TryParse(Write(options, type, Enum.Parse(type, name)), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
+                {
+                    throw ProfileMismatch(type, "an enum must be written as an integer");
+                }
+            }
+        }
+
+        foreach (var member in contract.Properties)
+        {
+            if (member.Get is null && member.Set is null)
+            {
+                continue;
+            }
+
+            if (member.NumberHandling is not (null or JsonNumberHandling.Strict))
+            {
+                throw ProfileMismatch(contract.Type, $"member '{member.Name}' must be a JSON number, with no string form");
+            }
+
+            var declared = member.AttributeProvider is MemberInfo info
+                ? info.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? JsonNamingPolicy.CamelCase.ConvertName(info.Name)
+                : null;
+            if (declared is null)
+            {
+                throw ProfileMismatch(contract.Type, $"the member '{member.Name}' has no declared name to compare");
+            }
+
+            if (!StringComparer.Ordinal.Equals(declared, member.Name))
+            {
+                throw ProfileMismatch(contract.Type, $"the member '{declared}' is written as '{member.Name}'");
+            }
         }
     }
+
+    private static (object Sample, string Expected)? ProbeOf(Type type) => Type.GetTypeCode(type) switch
+    {
+        TypeCode.Boolean => (true, "true"),
+        TypeCode.String => ("a", "\"a\""),
+        TypeCode.Int16 => ((short)7, "7"),
+        TypeCode.Int32 => (7, "7"),
+        TypeCode.Int64 => (7L, "7"),
+        TypeCode.UInt16 => ((ushort)7, "7"),
+        TypeCode.UInt32 => (7U, "7"),
+        TypeCode.UInt64 => (7UL, "7"),
+        TypeCode.Byte => ((byte)7, "7"),
+        TypeCode.SByte => ((sbyte)7, "7"),
+        TypeCode.Decimal => (1.5m, "1.5"),
+        TypeCode.Double => (1.5d, "1.5"),
+        TypeCode.Single => (1.5f, "1.5"),
+        _ when type == typeof(DateTimeOffset) => (new DateTimeOffset(2026, 3, 1, 10, 0, 0, 123, TimeSpan.Zero), "\"2026-03-01T10:00:00.123Z\""),
+        _ when type == typeof(TimeSpan) => (TimeSpan.FromMilliseconds(1500), "\"PT1.5S\""),
+        _ => null,
+    };
+
+    private static string Write(JsonSerializerOptions options, Type type, object? value) =>
+        JsonSerializer.Serialize(value, options.GetTypeInfo(type));
+
+    private static InvalidOperationException ProfileMismatch(Type type, string reason) =>
+        new($"BF119: The serializer does not follow the declared data profile of a portable program for '{type.Name}': {reason}.");
 
     private static bool IsDeclaredResolver(IJsonTypeInfoResolver? resolver) =>
         resolver is JsonSerializerContext || (resolver is DefaultJsonTypeInfoResolver { Modifiers.Count: 0 } &&
@@ -144,5 +270,60 @@ public static partial class HostPreflight
 
     private static InvalidOperationException UnsupportedReader() =>
         new("BF119: Cannot verify serialized workflow members. Supply declared JSON metadata or a versioned WorkflowUnionConverter.");
+}
+
+/// <summary>Reads and writes an instant in its one portable text form, as the data profile of a portable program requires.</summary>
+/// <remarks>The form is a UTC date and time with three digits of milliseconds and a <c>Z</c>, such as <c>2026-03-01T10:00:00.123Z</c>.</remarks>
+public sealed class PortableInstantConverter : JsonConverter<DateTimeOffset>
+{
+    /// <inheritdoc/>
+    public override DateTimeOffset Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        reader.TokenType == JsonTokenType.String && Bifrost.Execution.Portable.PortableText.TryReadInstant(reader.ValueSpan, out var milliseconds)
+            ? DateTimeOffset.MinValue.AddMilliseconds(milliseconds)
+            : throw new JsonException("An instant is a UTC date and time with milliseconds, such as 2026-03-01T10:00:00.123Z.");
+
+    /// <inheritdoc/>
+    public override void Write(Utf8JsonWriter writer, DateTimeOffset value, JsonSerializerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        Span<byte> text = stackalloc byte[32];
+        if (!Bifrost.Execution.Portable.PortableText.TryFromDateTime(value, out var milliseconds))
+        {
+            throw new JsonException("An instant is in the years 0001 to 9999.");
+        }
+
+        writer.WriteStringValue(text[..Bifrost.Execution.Portable.PortableText.WriteInstant(milliseconds, text)]);
+    }
+}
+
+/// <summary>Reads and writes a duration in its one portable text form, as the data profile of a portable program requires.</summary>
+/// <remarks>
+/// The form is <c>PT</c>, whole seconds, an optional fraction of at most three digits, and <c>S</c>, such as <c>PT1.5S</c>.
+/// The contract has no negative duration, no duration above <c>PT99999999999.999S</c> and no part finer than a
+/// millisecond. The converter refuses to write such a value, so the C# binding of a portable catalog fails where the
+/// evaluator fails, and it never writes text outside the one form.
+/// </remarks>
+public sealed class PortableDurationConverter : JsonConverter<TimeSpan>
+{
+    /// <inheritdoc/>
+    public override TimeSpan Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        reader.TokenType == JsonTokenType.String && Bifrost.Execution.Portable.PortableText.TryReadDuration(reader.ValueSpan, out var milliseconds)
+            ? TimeSpan.FromMilliseconds(milliseconds)
+            : throw new JsonException("A duration is PT, seconds, an optional fraction and S, such as PT1.5S.");
+
+    /// <inheritdoc/>
+    public override void Write(Utf8JsonWriter writer, TimeSpan value, JsonSerializerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        long ticks = value.Ticks;
+        if (ticks < 0 || ticks % TimeSpan.TicksPerMillisecond != 0
+            || ticks / TimeSpan.TicksPerMillisecond > Bifrost.Execution.Portable.PortableText.MaximumDuration)
+        {
+            throw new JsonException("A duration is not negative, is at most PT99999999999.999S and has no part finer than a millisecond.");
+        }
+
+        Span<byte> text = stackalloc byte[32];
+        writer.WriteStringValue(text[..Bifrost.Execution.Portable.PortableText.WriteDuration(ticks / TimeSpan.TicksPerMillisecond, text)]);
+    }
 }
 #endif

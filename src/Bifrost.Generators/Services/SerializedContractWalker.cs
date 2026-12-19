@@ -4,7 +4,11 @@
 // </copyright>
 // =============================================================================
 
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
+using Bifrost.Generators.ServiceModel.Compilation;
 
 namespace Bifrost.Generators.Services;
 
@@ -141,4 +145,295 @@ internal sealed class SerializedContractWalker(Compilation compilation)
             _ => null,
         };
     }
+
+    /// <summary>The largest depth of a type that has a portable shape.</summary>
+    private const int MaximumShapeDepth = 16;
+
+    /// <summary>The largest integer that a JSON number holds exactly.</summary>
+    private const long MaximumSafeInteger = 9007199254740991;
+
+    /// <summary>Gives the JSON name of a member under the declared profile: <c>JsonPropertyName</c>, or else the camel case rule.</summary>
+    /// <param name="member">The property or the field.</param>
+    /// <returns>The name that the serializer writes.</returns>
+    internal static string JsonName(ISymbol member) =>
+        member.GetAttributes().FirstOrDefault(static a =>
+            a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonPropertyNameAttribute")?
+            .ConstructorArguments.FirstOrDefault().Value as string ?? CamelCase(member.Name);
+
+    /// <summary>The camel case rule of <c>JsonNamingPolicy.CamelCase</c>.</summary>
+    /// <param name="name">The name of the member.</param>
+    /// <returns>The name in camel case.</returns>
+    internal static string CamelCase(string name)
+    {
+        if (name.Length == 0 || !char.IsUpper(name[0]))
+        {
+            return name;
+        }
+
+        var characters = name.ToCharArray();
+        for (int index = 0; index < characters.Length; index++)
+        {
+            if (index == 1 && !char.IsUpper(characters[index]))
+            {
+                break;
+            }
+
+            bool hasNext = index + 1 < characters.Length;
+            if (index > 0 && hasNext && !char.IsUpper(characters[index + 1]))
+            {
+                if (characters[index + 1] == ' ')
+                {
+                    characters[index] = char.ToLowerInvariant(characters[index]);
+                }
+
+                break;
+            }
+
+            characters[index] = char.ToLowerInvariant(characters[index]);
+        }
+
+        return new string(characters);
+    }
+
+    /// <summary>
+    /// Derives the closed schema shape of a type under the declared profile of a portable catalog: a name is
+    /// <c>JsonPropertyName</c> or camel case, an enum is an integer, an instant and a duration are the portable strings,
+    /// and every other number is a JSON number. An object is closed, and each member that cannot be null is required.
+    /// </summary>
+    /// <param name="type">The type of a state, a request, a result or a payload.</param>
+    /// <param name="refusal">The reason that the type has no shape, or null.</param>
+    /// <returns>The RFC 8785 canonical text of the shape, or null when the type has no portable shape.</returns>
+    internal string? Shape(ITypeSymbol type, out string? refusal)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            refusal = this.WriteShape(writer, type, [], 0);
+        }
+
+        if (refusal is not null)
+        {
+            return null;
+        }
+
+        return CanonicalGraphJson.TryCanonicalize(stream.ToArray(), out var canonical, out _)
+            ? Encoding.UTF8.GetString(canonical)
+            : throw new InvalidOperationException("The schema shape is not valid JSON.");
+    }
+
+    private string? WriteShape(Utf8JsonWriter writer, ITypeSymbol type, List<ITypeSymbol> path, int depth)
+    {
+        var nullable = type.NullableAnnotation == NullableAnnotation.Annotated && type.IsReferenceType;
+        if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } wrapped)
+        {
+            nullable = true;
+            type = wrapped.TypeArguments[0];
+        }
+
+        if (depth > MaximumShapeDepth || path.Any(seen => SymbolEqualityComparer.Default.Equals(seen, type)))
+        {
+            return $"'{type.Name}' is recursive or deeper than {MaximumShapeDepth.ToString(CultureInfo.InvariantCulture)} levels";
+        }
+
+        void Start(string kind)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", kind);
+            if (nullable)
+            {
+                writer.WriteBoolean("nullable", true);
+            }
+        }
+
+        if (type.TypeKind == TypeKind.Enum)
+        {
+            var values = type.GetMembers().OfType<IFieldSymbol>().Where(static f => f.HasConstantValue)
+                .Select(static f => Convert.ToInt64(f.ConstantValue, CultureInfo.InvariantCulture)).ToArray();
+            Start("integer");
+            if (values.Length > 0)
+            {
+                writer.WriteNumber("minimum", values.Min());
+                writer.WriteNumber("maximum", values.Max());
+            }
+
+            writer.WriteEndObject();
+            return null;
+        }
+
+        switch (type.SpecialType)
+        {
+            case SpecialType.System_Boolean:
+                Start("boolean");
+                writer.WriteEndObject();
+                return null;
+            case SpecialType.System_String:
+                Start("string");
+                writer.WriteEndObject();
+                return null;
+            case SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single:
+                Start("number");
+                writer.WriteEndObject();
+                return null;
+            case SpecialType.System_Int32 or SpecialType.System_Int16 or SpecialType.System_SByte or SpecialType.System_Byte
+                or SpecialType.System_UInt16 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64:
+                Start("integer");
+                var (minimum, maximum) = IntegerRange(type.SpecialType);
+                writer.WriteNumber("minimum", minimum);
+                writer.WriteNumber("maximum", maximum);
+                writer.WriteEndObject();
+                return null;
+            case SpecialType.None:
+                break;
+            default:
+                return $"'{type.ToDisplayString()}' has no portable shape";
+        }
+
+        switch (type.ToDisplayString())
+        {
+            case "System.DateTimeOffset":
+                Start("string");
+                writer.WriteString("format", "instant");
+                writer.WriteEndObject();
+                return null;
+            case "System.TimeSpan":
+                Start("string");
+                writer.WriteString("format", "duration");
+                writer.WriteEndObject();
+                return null;
+            case "System.Guid":
+                Start("string");
+                writer.WriteEndObject();
+                return null;
+        }
+
+        if (ElementOf(type) is { } element)
+        {
+            Start("array");
+            writer.WritePropertyName("items");
+            path.Add(type);
+            var failure = this.WriteShape(writer, element, path, depth + 1);
+            path.RemoveAt(path.Count - 1);
+            writer.WriteEndObject();
+            return failure;
+        }
+
+        return this.WriteObject(writer, type, path, depth, Start);
+    }
+
+    private string? WriteObject(Utf8JsonWriter writer, ITypeSymbol type, List<ITypeSymbol> path, int depth, Action<string> start)
+    {
+        if (type is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct, IsAbstract: false } named ||
+            named.IsTupleType || named.AllInterfaces.Any(i => i.SpecialType == SpecialType.System_Collections_IEnumerable))
+        {
+            return $"'{type.ToDisplayString()}' has no portable shape";
+        }
+
+        if (named.GetAttributes().Any(a => AuthoringSymbols.Is(a.AttributeClass, derived) ||
+            a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute"))
+        {
+            return $"'{type.Name}' declares a converter or derived types";
+        }
+
+        var members = new List<(string Name, ITypeSymbol Type)>();
+        for (var current = named; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
+        {
+            foreach (var member in current.GetMembers().Where(static m => !m.IsStatic && !m.IsImplicitlyDeclared))
+            {
+                var attributes = member.GetAttributes();
+                var ignored = attributes.FirstOrDefault(a => AuthoringSymbols.Is(a.AttributeClass, ignore));
+                if (ignored is not null)
+                {
+                    if (ignored.NamedArguments.Any(pair => pair.Key == nameof(JsonIgnoreAttribute.Condition) &&
+                        pair.Value.Value is int condition && condition != (int)JsonIgnoreCondition.Always))
+                    {
+                        return $"'{type.Name}.{member.Name}' is ignored under a condition";
+                    }
+
+                    continue;
+                }
+
+                var included = attributes.Any(a => AuthoringSymbols.Is(a.AttributeClass, include));
+                switch (member)
+                {
+                    case IFieldSymbol field when included:
+                        members.Add((JsonName(field), field.Type));
+                        break;
+                    case IPropertySymbol { IsIndexer: false } property when included ||
+                        property.GetMethod?.DeclaredAccessibility == Accessibility.Public:
+                        members.Add((JsonName(property), property.Type));
+                        break;
+                }
+            }
+        }
+
+        start("object");
+        writer.WritePropertyName("properties");
+        writer.WriteStartObject();
+        var required = new List<string>();
+        path.Add(type);
+        foreach (var (name, memberType) in members.OrderBy(static m => m.Name, StringComparer.Ordinal))
+        {
+            writer.WritePropertyName(name);
+            var failure = this.WriteShape(writer, memberType, path, depth + 1);
+            if (failure is not null)
+            {
+                path.RemoveAt(path.Count - 1);
+                return failure;
+            }
+
+            if (memberType.NullableAnnotation != NullableAnnotation.Annotated &&
+                memberType.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T)
+            {
+                required.Add(name);
+            }
+        }
+
+        path.RemoveAt(path.Count - 1);
+        writer.WriteEndObject();
+        writer.WritePropertyName("required");
+        writer.WriteStartArray();
+        foreach (var name in required)
+        {
+            writer.WriteStringValue(name);
+        }
+
+        writer.WriteEndArray();
+        writer.WriteBoolean("closed", true);
+        writer.WriteEndObject();
+        return null;
+    }
+
+    private static ITypeSymbol? ElementOf(ITypeSymbol type)
+    {
+        if (type is IArrayTypeSymbol { Rank: 1 } array)
+        {
+            return array.ElementType;
+        }
+
+        if (type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } named)
+        {
+            var name = named.OriginalDefinition.ToDisplayString();
+            if (name is "System.Collections.Immutable.ImmutableArray<T>" or "System.Collections.Generic.List<T>" or
+                "System.Collections.Generic.IReadOnlyList<T>" or "System.Collections.Generic.IList<T>" or
+                "System.Collections.Generic.IReadOnlyCollection<T>" or "System.Collections.Generic.ICollection<T>" or
+                "System.Collections.Generic.IEnumerable<T>" or "System.Collections.Immutable.IImmutableList<T>")
+            {
+                return named.TypeArguments[0];
+            }
+        }
+
+        return null;
+    }
+
+    private static (long Minimum, long Maximum) IntegerRange(SpecialType type) => type switch
+    {
+        SpecialType.System_Int32 => (int.MinValue, int.MaxValue),
+        SpecialType.System_Int16 => (short.MinValue, short.MaxValue),
+        SpecialType.System_SByte => (sbyte.MinValue, sbyte.MaxValue),
+        SpecialType.System_Byte => (byte.MinValue, byte.MaxValue),
+        SpecialType.System_UInt16 => (ushort.MinValue, ushort.MaxValue),
+        SpecialType.System_UInt32 => (uint.MinValue, uint.MaxValue),
+        SpecialType.System_UInt64 => (0, MaximumSafeInteger),
+        _ => (-MaximumSafeInteger, MaximumSafeInteger),
+    };
 }

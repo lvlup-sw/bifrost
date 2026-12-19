@@ -6,7 +6,13 @@
   <ItemGroup>
     <Compile Include="../Bifrost.Concurrency.Tests/HistoryTools.cs" Link="HistoryTools.cs" />
     <EmbeddedResource Include="scheduler-coalesce-replay.json" LogicalName="scheduler-coalesce-replay.json" />
+    <EmbeddedResource Include="Traces/golden-traces.json" LogicalName="trace-corpus" />
     <Compile Include="../Shared/TestTiming.cs" Link="TestTiming.cs" />
+    <Compile Include="../Shared/CanonicalJsonVectors.cs" Link="Shared/CanonicalJsonVectors.cs" />
+    <Compile Include="../Shared/CanonicalGraphJsonConformance.cs" Link="Shared/CanonicalGraphJsonConformance.cs" />
+    <Compile Include="../Shared/PortableDeclarationFixtures.cs" Link="Shared/PortableDeclarationFixtures.cs" />
+    <Compile Include="../Shared/PortableDifferential.cs" Link="Shared/PortableDifferential.cs" />
+    <EmbeddedResource Include="Portable/sample-documents.json" LogicalName="portable:sample-documents.json" />
     <Using Include="Bifrost.Tests.Shared" />
     <PackageReference Include="TUnit" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
@@ -16,5 +22,9 @@
     <ProjectReference Include="../../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
     <ProjectReference Include="../../src/Bifrost.Testing/Bifrost.Testing.csproj" />
     <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
+    <ProjectReference Include="../../samples/Bifrost.ManagedWork/Bifrost.ManagedWork.csproj" />
+    <ProjectReference Include="../../samples/Bifrost.RelaxedDispatch/Bifrost.RelaxedDispatch.csproj" />
+    <ProjectReference Include="../../samples/ContentPipeline/ContentPipeline.csproj" />
+    <ProjectReference Include="../../samples/MultiModelRouter/MultiModelRouter.csproj" />
   </ItemGroup>
 </Project>

@@ -85,4 +85,21 @@ public sealed class InMemoryCacheBoundingTests
             .IsNotEmpty()
             .Because("InMemoryBeliefStore must use BitFaster.Caching.");
     }
+
+    /// <summary>
+    /// Verifies that the cache of compiled portable programs is bounded: it declares byte limits for the host and
+    /// the tenant, charges each entry against them and evicts, so its dictionary cannot grow without a bound.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task PortableProgramCache_IsBoundedByHostAndTenantBytes()
+    {
+        var cache = RepoTree.RequireFile("src/Bifrost/Execution/Portable/PortableProgramCache.cs");
+        foreach (var required in new[] { "HostBytes", "TenantBytes", "EvictUntil", "RetainedBytes" })
+        {
+            var hits = RepoTree.Grep([cache], new Regex($@"\b{required}\b", RegexOptions.CultureInvariant), SourceText.StripCSharpCommentsAndStrings);
+            await Assert.That(hits).IsNotEmpty()
+                .Because($"PortableProgramCache must use {required} to bound its entries.");
+        }
+    }
 }

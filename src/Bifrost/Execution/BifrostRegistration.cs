@@ -8,6 +8,7 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Bifrost.Execution.Portable;
 using Bifrost.Execution.Scheduling;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -179,7 +180,7 @@ public sealed class BifrostServiceBuilder
         LocalExecutionRegistration.AddLocalExecution(this.Services, this.Service, this.Service.Worker, provider =>
         {
             InProcessJobAccess.Validate(this.Services);
-            var worker = new WorkerBindings(this.Service.Worker, this.Service.Digest, capabilities);
+            var worker = new WorkerBindings(this.Service.Worker, this.Service.Worker.Header.GraphDigest, capabilities);
             var scopes = provider.GetRequiredService<IServiceScopeFactory>();
             foreach (var binding in this.Freeze().Values)
             {
@@ -341,6 +342,12 @@ public sealed class BifrostServiceBuilder
         var output = (JsonTypeInfo<TResult>)this.Serializers.GetTypeInfo(typeof(TResult));
         HostPreflight.ValidateSerializerContract(input);
         HostPreflight.ValidateSerializerContract(output);
+        if (PortableFunctions.IsPortable(this.Service))
+        {
+            HostPreflight.ValidatePortableProfile(input);
+            HostPreflight.ValidatePortableProfile(output);
+        }
+
         var binding = new LocalStartBinding<TRequest, TResult>(typed, route.Pool, declaration.Handler.Id,
             input, output, handler, validate, retry, workClass);
         lock (this.gate)

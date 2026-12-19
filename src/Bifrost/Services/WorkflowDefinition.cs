@@ -17,7 +17,25 @@ namespace Bifrost.Services;
 #endif
 
 /// <summary>A versioned workflow state and its named node graph.</summary>
-public sealed record WorkflowDefinition(VersionedKey Key, string StateSchema, string? Entry, ImmutableArray<NodeDefinition> Nodes);
+public sealed record WorkflowDefinition(VersionedKey Key, string StateSchema, string? Entry, ImmutableArray<NodeDefinition> Nodes)
+{
+    /// <summary>The run migrations that this workflow accepts. Only a format 4 declaration has them.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<WorkflowMigration> Migrations { get; init; }
+}
+
+/// <summary>
+/// A run migration into a workflow: an operator moves a run of the source program to the target node, with a new
+/// generation. A failure leaves the run unchanged.
+/// </summary>
+/// <param name="SourceGraphDigest">The digest of the source program.</param>
+/// <param name="SourceWorkflow">The workflow version of the source program that the run belongs to.</param>
+/// <param name="Target">The node where the moved run continues.</param>
+/// <param name="State">
+/// The RFC 8785 canonical text of the portable expression that reads <c>state</c> in the source state schema and gives
+/// the state of this workflow.
+/// </param>
+public sealed record WorkflowMigration(string SourceGraphDigest, VersionedKey SourceWorkflow, string Target, string State);
 
 /// <summary>A node and the portable data used by its transition and runtime policies.</summary>
 public sealed record NodeDefinition(

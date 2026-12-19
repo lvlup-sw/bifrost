@@ -3,7 +3,7 @@ using Bifrost.Services.Routes;
 
 namespace Bifrost.RelaxedDispatch;
 
-[Service("relaxed-dispatch")]
+[Service("relaxed-dispatch", Portable = true)]
 internal static partial class DispatchCatalog
 {
     internal const string KeyedPriorityRoute = "sample.keyed-priority-route";

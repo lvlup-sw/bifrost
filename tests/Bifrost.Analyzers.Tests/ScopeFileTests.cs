@@ -17,13 +17,13 @@ namespace Bifrost.Analyzers.Tests;
 public sealed class ScopeFileTests
 {
     [Test]
-    public async Task RepositoryScopeFileIsValidAndActivatesNoProjectYet()
+    public async Task RepositoryScopeFileIsValidAndActivatesOnlyTheRulesOfThisStack()
     {
         var problems = ScopeFile.TryParse(RepositoryScope.Text, RepositoryScope.ProductProjects, out var scope);
 
         await Assert.That(problems).IsEmpty();
         await Assert.That(scope!.Rules.Keys.Order(StringComparer.Ordinal)).IsEquivalentTo(BfiCatalog.ScopableIds().ToList());
-        await Assert.That(scope.Rules.Values.SelectMany(rule => rule.Projects)).IsEmpty();
+        await Assert.That(scope.Rules.Where(rule => rule.Value.Projects.Length != 0).Select(rule => rule.Key)).IsEquivalentTo([BfiCatalog.Bfi005]);
     }
 
     [Test]

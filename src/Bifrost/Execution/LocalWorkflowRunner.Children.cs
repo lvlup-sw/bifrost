@@ -9,8 +9,8 @@ namespace Bifrost.Execution;
 public sealed partial class LocalWorkflowRunner
 {
     private async Task<JsonElement> ExecuteFirstChildrenAsync(
-        SubworkflowDefinition link, WorkflowTransitionTable table, int limit, string tenant, string scope, long generation,
-        string node, long visit, JsonElement state, PoolWorkClass workClass, bool isChild, CancellationToken token)
+        SubworkflowDefinition link, WorkflowPlanner child, int limit, string tenant, string scope, long generation,
+        string node, long visit, JsonElement state, PoolWorkClass workClass, bool isChild, TransitionMeter? meter, CancellationToken token)
     {
         var owner = ChildSelectionRules.Id(Guid.Empty,
             FormattableString.Invariant($"{tenant.Length}:{tenant}:{scope.Length}:{scope}:{generation}:{node}:{visit}"));
@@ -24,7 +24,12 @@ public sealed partial class LocalWorkflowRunner
             while (true)
             {
                 token.ThrowIfCancellationRequested();
-                var selection = ChildSelectionRules.Read(this.bindings.Invoke(link.Input, [state]), active.Keys, limit);
+                ChildSelection<JsonElement> selection;
+                using (Enter(meter))
+                {
+                    selection = ChildSelectionRules.Read(child.Functions.Invoke(link.Input, [state]), active.Keys, limit);
+                }
+
                 if (selection.Complete) return state;
                 var wait = ChildSelectionRules.Id(owner, (++occurrence).ToString(System.Globalization.CultureInfo.InvariantCulture));
                 foreach (var start in selection.Starts)
@@ -44,7 +49,13 @@ public sealed partial class LocalWorkflowRunner
                 ready.RemoveAt(index);
                 var winner = active[key];
                 active.Remove(key);
-                state = ChildSelectionRules.Fold(this.bindings, link, state, await winner);
+                var completion = await winner;
+                meter?.Begin("child call " + completion.CallId.ToString("N"));
+                using (Enter(meter))
+                {
+                    state = ChildSelectionRules.Fold(child.Functions, link, state, completion);
+                }
+
                 if (!isChild && this.Lifetime is { } lifetime) lifetime.Position = state;
             }
         }
@@ -62,7 +73,7 @@ public sealed partial class LocalWorkflowRunner
         {
             try
             {
-                var result = await this.ExecuteTableAsync(table, tenant, $"bifrost-child:{call:N}", 1,
+                var result = await this.ExecuteTableAsync(child, tenant, $"bifrost-child:{call:N}", 1,
                     start.Input, new VisitTracker(workClass), isChild: true, children.Token);
                 return new(start.Key, call, result.Outcome, result.State);
             }

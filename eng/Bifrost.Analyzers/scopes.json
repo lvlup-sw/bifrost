@@ -30,8 +30,22 @@
       "identityTypes": []
     },
     "BFI005": {
-      "projects": [],
-      "deterministic": [],
+      "projects": ["Bifrost"],
+      "deterministic": [
+        "Bifrost.Execution.Continuation.WorkflowPlanner",
+        "Bifrost.Execution.Portable.PortableFunctions",
+        "Bifrost.Execution.Portable.PortableWorkflowPlan",
+        "Bifrost.Execution.Portable.PortableInputs",
+        "Bifrost.Execution.Portable.PortableInputCheck",
+        "Bifrost.Execution.Portable.PortableFrame",
+        "Bifrost.Execution.Portable.PortableBudget",
+        "Bifrost.Execution.Portable.PortableCounters",
+        "Bifrost.Execution.Portable.PortableProgram",
+        "Bifrost.Execution.Portable.PortableShape",
+        "Bifrost.Execution.Portable.PortableValue",
+        "Bifrost.Execution.Portable.PortableText",
+        "Bifrost.Services.Compilation.CanonicalGraphJson"
+      ],
       "symbols": [
         "System.DateTime.Now",
         "System.DateTime.UtcNow",
