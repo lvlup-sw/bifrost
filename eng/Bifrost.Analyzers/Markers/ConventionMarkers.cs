@@ -56,3 +56,43 @@ internal sealed class DurablePositionAttribute : System.Attribute
     /// <summary>Gets or sets the name of the recovery method on the catalog's binding type.</summary>
     public string? Recovery { get; set; }
 }
+
+/// <summary>
+/// Marks an enum as the successor matrix of one position catalog (DR-8, U-12). Every member must carry
+/// <see cref="DurableSuccessorAttribute"/>; BFI007 checks that each successor names positions of the catalog, and that
+/// each position of the catalog is named by a successor.
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Enum, Inherited = false)]
+internal sealed class DurableSuccessorMatrixAttribute : System.Attribute
+{
+    /// <summary>Initializes a new instance of the <see cref="DurableSuccessorMatrixAttribute"/> class.</summary>
+    /// <param name="positions">The enum that carries <see cref="DurablePositionCatalogAttribute"/>.</param>
+    public DurableSuccessorMatrixAttribute(System.Type positions)
+    {
+        this.Positions = positions;
+    }
+
+    /// <summary>Gets the position catalog.</summary>
+    public System.Type Positions { get; }
+}
+
+/// <summary>
+/// Declares one successor of a transition: the positions of the catalog where it can leave the run, each of which has a
+/// recovery binding. A successor that names no position must be terminal (BFI007).
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Field, Inherited = false)]
+internal sealed class DurableSuccessorAttribute : System.Attribute
+{
+    /// <summary>Initializes a new instance of the <see cref="DurableSuccessorAttribute"/> class.</summary>
+    /// <param name="positions">The members of the position catalog where the successor can leave the run.</param>
+    public DurableSuccessorAttribute(params object[] positions)
+    {
+        this.Positions = positions;
+    }
+
+    /// <summary>Gets the positions where the successor can leave the run.</summary>
+    public System.Collections.Generic.IReadOnlyList<object> Positions { get; }
+
+    /// <summary>Gets or sets a value indicating whether the successor ends the run.</summary>
+    public bool Terminal { get; set; }
+}

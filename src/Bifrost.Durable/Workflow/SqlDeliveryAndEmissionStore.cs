@@ -367,9 +367,9 @@ internal static class SqlDeliveryAndEmissionStore
               INSERT INTO bifrost_server.workflow_emission_receipt (
                   service_schema, emission_id, tenant, scope, generation,
                   workflow_name, workflow_version, end_node, revision,
-                  message_schema, message_version, codec_digest, payload_digest, payload
+                  message_schema, message_version, codec_digest, payload_digest, payload, relay_state
               )
-              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, 0)
               """;
         await using var cmd = new NpgsqlCommand(sql, connection, transaction);
         cmd.Parameters.AddWithValue(serviceSchema);
@@ -387,6 +387,89 @@ internal static class SqlDeliveryAndEmissionStore
         cmd.Parameters.AddWithValue(receipt.PayloadDigest);
         cmd.Parameters.AddWithValue(NpgsqlDbType.Jsonb, payloadJson);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>Claims up to <paramref name="limit"/> unsent receipts for <paramref name="owner"/> in one exchange.</summary>
+    /// <remarks>
+    /// Calls <c>claim_emission_relays_v1</c>. The function locks the receipts with <c>SKIP LOCKED</c>, samples the clock
+    /// after the locks, and returns only the receipts that had no claim or a claim that ended at or before the sample.
+    /// </remarks>
+    internal static async Task<IReadOnlyList<ClaimedEmissionRelay>> ClaimEmissionRelaysAsync(
+        NpgsqlDataSource dataSource, string serviceSchema, Guid owner, TimeSpan lease, int limit,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = dataSource.CreateCommand(
+            """
+            SELECT o_emission_id, o_payload, o_attempt, o_claimed_until
+            FROM bifrost_server.claim_emission_relays_v1($1, $2, $3, $4)
+            """);
+        cmd.Parameters.AddWithValue(serviceSchema);
+        cmd.Parameters.AddWithValue(owner);
+        cmd.Parameters.AddWithValue(lease);
+        cmd.Parameters.AddWithValue(limit);
+        var claimed = new List<ClaimedEmissionRelay>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            claimed.Add(new ClaimedEmissionRelay(
+                reader.GetGuid(0),
+                DeserializeEmission(reader.GetString(1)),
+                reader.GetInt32(2),
+                await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken)));
+        }
+
+        return claimed;
+    }
+
+    /// <summary>Marks claimed receipts as sent inside <paramref name="transaction"/> and returns one code for each id.</summary>
+    /// <remarks>
+    /// Calls <c>settle_emission_relays_v1</c>. Code 1 is Applied, 2 sent already, 6 a claim that ended or that another
+    /// owner holds, and 10 not found. The codes are in the order of <paramref name="emissionIds"/>.
+    /// </remarks>
+    internal static async Task<short[]> SettleEmissionRelaysAsync(
+        NpgsqlTransaction transaction, string serviceSchema, IReadOnlyList<Guid> emissionIds, Guid owner,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT o_ord, o_code
+            FROM bifrost_server.settle_emission_relays_v1($1, $2, $3)
+            """,
+            transaction.Connection,
+            transaction);
+        cmd.Parameters.AddWithValue(serviceSchema);
+        cmd.Parameters.AddWithValue(emissionIds.ToArray());
+        cmd.Parameters.AddWithValue(owner);
+        var codes = new short[emissionIds.Count];
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            codes[reader.GetInt32(0) - 1] = reader.GetInt16(1);
+        }
+
+        return codes;
+    }
+
+    /// <summary>Returns the time until the first claim of an unsent receipt ends, or null when no receipt waits.</summary>
+    /// <remarks>
+    /// A relay reads this only at startup and after a recovery pass. A receipt that another host claimed and did not settle
+    /// becomes free when its claim ends. The time comes from the database clock, and the result is only a wake hint: the
+    /// claim function decides again under its locks.
+    /// </remarks>
+    internal static async Task<TimeSpan?> NextEmissionRelayDueAsync(
+        NpgsqlDataSource dataSource, string serviceSchema, CancellationToken cancellationToken)
+    {
+        await using var cmd = dataSource.CreateCommand(
+            """
+            SELECT min(COALESCE(e.relay_claimed_until, statement_timestamp())) - statement_timestamp()
+            FROM bifrost_server.workflow_emission_receipt AS e
+            WHERE e.service_schema = $1
+              AND e.relay_state = 0
+            """);
+        cmd.Parameters.AddWithValue(serviceSchema);
+        return await cmd.ExecuteScalarAsync(cancellationToken) is TimeSpan due
+            ? (due > TimeSpan.Zero ? due : TimeSpan.Zero)
+            : null;
     }
 
     internal static async Task<IReadOnlyList<WorkflowEmissionReceipt>> ListEmissionsAsync(
@@ -433,3 +516,6 @@ internal static class SqlDeliveryAndEmissionStore
         JsonSerializer.Deserialize(json, DurableWebJsonContext.Default.WorkflowEmissionReceipt)
         ?? throw new InvalidOperationException("Corrupt workflow emission receipt payload.");
 }
+
+/// <summary>A receipt that one relay owner claimed, with its attempt number and the end of its claim.</summary>
+internal sealed record ClaimedEmissionRelay(Guid EmissionId, WorkflowEmissionReceipt Receipt, int Attempt, DateTimeOffset ClaimedUntil);

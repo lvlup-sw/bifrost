@@ -19,6 +19,10 @@ Bifrost.Durable.Tests	direct park, replaced owner
 Bifrost.Durable.Tests	direct park, wrong generation
 Bifrost.Durable.Tests	carrier rotate, SQL from before the fix
 Bifrost.Durable.Tests	carrier park, SQL from before the fix
+Bifrost.Durable.Tests	embedded wait registration, kernel lease
+Bifrost.Durable.Tests	embedded wait registration, kernel lease, clock read before the lock
+Bifrost.Durable.Tests	embedded rollback step, kernel lease
+Bifrost.Durable.Tests	embedded rollback step, kernel lease, clock read before the lock
 Bifrost.Server.Tests	server memo, carrier lease
 Bifrost.Server.Tests	server memo, carrier lease, SQL from before the fix
 Bifrost.Server.Tests	server memo, kernel lease
@@ -27,7 +31,85 @@ Bifrost.Server.Tests	server effect authorization, carrier lease
 Bifrost.Server.Tests	server effect authorization, carrier lease, SQL from before the fix
 Bifrost.Server.Tests	server effect observation, carrier lease
 Bifrost.Server.Tests	server effect observation, carrier lease, SQL from before the fix
+Bifrost.Server.Tests	server wait registration, carrier lease
+Bifrost.Server.Tests	server wait registration, carrier lease, clock read before the lock
 Bifrost.Agents.AgentFramework.Npgsql.Tests	agent session commit
 Bifrost.Agents.AgentFramework.Npgsql.Tests	agent session commit, SQL from before the fix
 Bifrost.Agents.AgentFramework.Npgsql.Tests	agent session renewal
 Bifrost.Agents.AgentFramework.Npgsql.Tests	agent session renewal, SQL from before the fix
+# Task 3.15: the lease cases of each kernel function that checks a lease, and of the lease decision of the effect journal (B-16).
+Bifrost.Server.Tests	kernel wait registration, lease ends in the wait
+Bifrost.Server.Tests	kernel wait registration, expired at entry
+Bifrost.Server.Tests	kernel wait registration, live lease
+Bifrost.Server.Tests	kernel wait registration, replaced owner
+Bifrost.Server.Tests	kernel wait registration, wrong scope
+Bifrost.Server.Tests	kernel wait registration, clock read before the lock
+Bifrost.Server.Tests	kernel wait input, lease ends in the wait
+Bifrost.Server.Tests	kernel wait input, expired at entry
+Bifrost.Server.Tests	kernel wait input, live lease
+Bifrost.Server.Tests	kernel wait input, replaced owner
+Bifrost.Server.Tests	kernel wait input, wrong scope
+Bifrost.Server.Tests	kernel wait input, clock read before the lock
+Bifrost.Server.Tests	kernel finish, lease ends in the wait
+Bifrost.Server.Tests	kernel finish, expired at entry
+Bifrost.Server.Tests	kernel finish, live lease
+Bifrost.Server.Tests	kernel finish, replaced owner
+Bifrost.Server.Tests	kernel finish, wrong scope
+Bifrost.Server.Tests	kernel finish, clock read before the lock
+Bifrost.Server.Tests	kernel carrier finish, lease ends in the wait
+Bifrost.Server.Tests	kernel carrier finish, expired at entry
+Bifrost.Server.Tests	kernel carrier finish, live lease
+Bifrost.Server.Tests	kernel carrier finish, replaced owner
+Bifrost.Server.Tests	kernel carrier finish, wrong scope
+Bifrost.Server.Tests	kernel carrier finish, clock read before the lock
+Bifrost.Server.Tests	kernel hand-off, lease ends in the wait
+Bifrost.Server.Tests	kernel hand-off, expired at entry
+Bifrost.Server.Tests	kernel hand-off, live lease
+Bifrost.Server.Tests	kernel hand-off, replaced owner
+Bifrost.Server.Tests	kernel hand-off, wrong scope
+Bifrost.Server.Tests	kernel hand-off, clock read before the lock
+Bifrost.Server.Tests	kernel carrier hand-off, lease ends in the wait
+Bifrost.Server.Tests	kernel carrier hand-off, expired at entry
+Bifrost.Server.Tests	kernel carrier hand-off, live lease
+Bifrost.Server.Tests	kernel carrier hand-off, replaced owner
+Bifrost.Server.Tests	kernel carrier hand-off, wrong scope
+Bifrost.Server.Tests	kernel carrier hand-off, clock read before the lock
+Bifrost.Server.Tests	kernel cross-pool hand-off, lease ends in the wait
+Bifrost.Server.Tests	kernel cross-pool hand-off, expired at entry
+Bifrost.Server.Tests	kernel cross-pool hand-off, live lease
+Bifrost.Server.Tests	kernel cross-pool hand-off, replaced owner
+Bifrost.Server.Tests	kernel cross-pool hand-off, wrong scope
+Bifrost.Server.Tests	kernel cross-pool hand-off, clock read before the lock
+Bifrost.Server.Tests	kernel lease renewal, lease ends in the wait
+Bifrost.Server.Tests	kernel lease renewal, expired at entry
+Bifrost.Server.Tests	kernel lease renewal, live lease
+Bifrost.Server.Tests	kernel lease renewal, replaced owner
+Bifrost.Server.Tests	kernel lease renewal, wrong scope
+Bifrost.Server.Tests	kernel lease renewal, clock read before the lock
+Bifrost.Server.Tests	kernel migrate, lease ends in the wait
+Bifrost.Server.Tests	kernel migrate, expired at entry
+Bifrost.Server.Tests	kernel migrate, live lease
+Bifrost.Server.Tests	kernel migrate, replaced owner
+Bifrost.Server.Tests	kernel migrate, wrong scope
+Bifrost.Server.Tests	kernel migrate, clock read before the lock
+Bifrost.Server.Tests	kernel abandon, lease ends in the wait
+Bifrost.Server.Tests	kernel abandon, expired at entry
+Bifrost.Server.Tests	kernel abandon, live lease
+Bifrost.Server.Tests	kernel abandon, replaced owner
+Bifrost.Server.Tests	kernel abandon, wrong scope
+Bifrost.Server.Tests	kernel abandon, clock read before the lock
+Bifrost.Server.Tests	kernel carrier materialize, lease ends in the wait
+Bifrost.Server.Tests	kernel carrier materialize, expired at entry
+Bifrost.Server.Tests	kernel carrier materialize, live lease
+Bifrost.Server.Tests	kernel carrier materialize, replaced owner
+Bifrost.Server.Tests	kernel carrier materialize, wrong scope
+Bifrost.Server.Tests	kernel carrier materialize, clock read before the lock
+Bifrost.Durable.Tests	effect journal lease decision, lease ends in the wait
+Bifrost.Durable.Tests	effect journal lease decision, expired at entry
+Bifrost.Durable.Tests	effect journal lease decision, live lease
+Bifrost.Durable.Tests	effect journal lease decision, replaced owner
+Bifrost.Durable.Tests	effect journal lease decision, wrong scope
+Bifrost.Durable.Tests	embedded stop with a signal
+Bifrost.Durable.Tests	embedded stop with a signal, stop from before the fix
+Bifrost.Durable.Tests	embedded stop with a cross-pool step
+Bifrost.Durable.Tests	embedded stop with a reserved-slot apply

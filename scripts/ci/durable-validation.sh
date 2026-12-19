@@ -119,6 +119,7 @@ if [[ "$mode" == schema-migrations ]]; then
   echo "--- Building schema tool and durable migration tests"
   dotnet build src/Bifrost.Schema.Tool/Bifrost.Schema.Tool.csproj -c Release
   dotnet build tests/Bifrost.Durable.Tests/Bifrost.Durable.Tests.csproj -c Release
+  dotnet build tests/Bifrost.Server.Tests/Bifrost.Server.Tests.csproj -c Release
   wait_postgres "$workload"
   wait_postgres "$witness"
   export SCHEMA_TEST_CONTAINER="$workload"

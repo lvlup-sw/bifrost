@@ -70,8 +70,7 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
 
     internal ValueTask<bool> CanConnectAsync(WorkflowRunIdentity run, string service, string schema, CancellationToken cancellationToken)
     {
-        if (run.ActivationId is null || catalog.Find(run.ActivationId) is not { } activation ||
-            activation.Manifest.GraphDigest != run.GraphDigest || activation.Manifest.Service != service ||
+        if (catalog.FindPinned(run.ActivationId, run.GraphDigest) is not { } activation || activation.Manifest.Service != service ||
             !activation.Coordinator.Workflows.Any(w => w.Key == run.Workflow && w.StateSchema == schema))
         {
             return ValueTask.FromResult(false);

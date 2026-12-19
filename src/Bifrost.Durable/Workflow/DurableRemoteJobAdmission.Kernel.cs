@@ -290,79 +290,108 @@ internal sealed partial class DurableRemoteJobAdmission
 
         var row = found.Work.RunRow;
         var intent = found.Intent;
-        EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome? appliedContinuation = null;
-        var emissionCtx = EmbeddedWorkflowKernelStore.KernelEmissionContext.Create(transactions);
-        var result = await transactions.ExecuteScopedAsync(
-            ExecutionTransaction.Outcome,
-            intent.InvocationId,
-            null,
-            new RecoveryScope(row.Tenant, row.Scope),
-            async (context, token) =>
-            {
-                var stepEmission = EmbeddedWorkflowKernelStore.KernelEmissionContext.Create(
-                    transactions,
-                    tag => context.ObserveWriteAsync(tag, token));
-                var (status, recordedAt, committedRev, savedActor, savedReason, applied) = await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(
-                    context.Transaction,
-                    documents.Options.DatabaseSchemaName,
-                    row.Tenant,
-                    row.WorkflowName,
-                    row.WorkflowVersion,
-                    row.Scope,
-                    workId,
-                    decisionId,
-                    expectedRevision,
-                    principal.ActorId,
-                    reason,
-                    intent,
-                    activations,
-                    dispatchRoutes,
-                    transactions.Clock.GetUtcNow(),
-                    token,
-                    stepEmission);
-                if (status != RemoteJobWorkStopStatus.Recorded)
+        string serviceSchema = documents.Options.DatabaseSchemaName;
+        var stopped = await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(
+            transactions.DataSource,
+            serviceSchema,
+            row.Tenant,
+            row.WorkflowName,
+            row.WorkflowVersion,
+            row.Scope,
+            workId,
+            decisionId,
+            expectedRevision,
+            principal.ActorId,
+            reason,
+            intent,
+            activations,
+            dispatchRoutes,
+            transactions.TerminalMessages,
+            () => transactions.Clock.GetUtcNow(),
+            (commit, token) => transactions.ExecuteScopedAsync(
+                ExecutionTransaction.Outcome,
+                intent.InvocationId,
+                null,
+                new RecoveryScope(row.Tenant, row.Scope),
+                async (context, scopedToken) =>
                 {
-                    return new RemoteJobWorkStop(status);
-                }
+                    var committed = await EmbeddedWorkflowKernelStore.CommitKernelWorkStopAsync(context.Transaction, commit, scopedToken);
+                    if (committed.Code == Kernel.WorkflowKernel.WaitInputCode.Applied)
+                    {
+                        await context.ObserveWriteAsync("work-stop", scopedToken);
+                    }
 
-                appliedContinuation = applied;
-                emissionCtx.FlushHandles.AddRange(stepEmission.FlushHandles);
-                await context.ObserveWriteAsync("work-stop", token);
-                var receipt = Receipt(job, intent, new AllocationReceipt(intent.InvocationId, workId, found.Work.AdmittedAt));
-                return new RemoteJobWorkStop(
-                    RemoteJobWorkStopStatus.Recorded,
-                    new JobActionAuditV1(
-                        1,
-                        receipt,
-                        decisionId.ToString("N"),
-                        savedActor ?? principal.ActorId,
-                        ExpectedRevision: 0,
-                        CommittedRevision: committedRev,
-                        OutcomeKindV1.Cancelled,
-                        recordedAt,
-                        savedReason ?? reason));
-            },
+                    return committed;
+                },
+                token),
             cancellationToken);
-
-        if (result.Status == RemoteJobWorkStopStatus.Recorded)
+        if (stopped.Status != RemoteJobWorkStopStatus.Recorded)
         {
-            await emissionCtx.FlushAllAsync();
-            if (transactions.EmbeddedKernel is { IsReady: true } kernelService)
+            return new RemoteJobWorkStop(stopped.Status);
+        }
+
+        if (stopped.Committed is { } done)
+        {
+            await this.AfterKernelWorkStopAsync(transactions, done, found.Work.Pool, workId, stopped.RecordedAt, stopped.Applied);
+        }
+
+        return new RemoteJobWorkStop(
+            RemoteJobWorkStopStatus.Recorded,
+            this.KernelStopAudit(
+                job, intent, workId, found.Work.AdmittedAt, decisionId, stopped.Actor ?? principal.ActorId, stopped.CommittedRevision, stopped.RecordedAt, stopped.Reason ?? reason));
+    }
+
+    private JobActionAuditV1 KernelStopAudit(
+        JobKeyV1 job, DispatchIntent intent, Guid workId, DateTimeOffset admittedAt, Guid decisionId, string actor, long committedRevision, DateTimeOffset recordedAt, string reason) =>
+        new(
+            1,
+            Receipt(job, intent, new AllocationReceipt(intent.InvocationId, workId, admittedAt)),
+            decisionId.ToString("N"),
+            actor,
+            ExpectedRevision: 0,
+            CommittedRevision: committedRevision,
+            OutcomeKindV1.Cancelled,
+            recordedAt,
+            reason);
+
+    /// <summary>
+    /// Does the work that follows the commit of a work stop: the relay wake and the history row of a terminal message, the
+    /// end of the local lease, and the wake of the pools that the stop changed.
+    /// </summary>
+    private async Task AfterKernelWorkStopAsync(
+        WorkflowTransactions transactions,
+        EmbeddedWorkflowKernelStore.KernelWorkStopPlan.Commit commit,
+        string? pool,
+        Guid workId,
+        DateTimeOffset recordedAt,
+        EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome? appliedContinuation)
+    {
+        if (commit.Message is { } message)
+        {
+            if (transactions.RecordHistoryEnabled && commit.Transition?.TerminalEndNode is { } end)
             {
-                kernelService.CancelActiveLease(workId);
-                if (!string.IsNullOrEmpty(found.Work.Pool))
-                {
-                    kernelService.TriggerTimedPoolSweep(found.Work.Pool);
-                }
+                await EmbeddedWorkflowKernelStore.RecordKernelTerminalEmittedAsync(
+                    transactions.DataSource, null, documents.Options.DatabaseSchemaName, commit.Transition.RunIdentity, end, message.EmissionId, message.Schema,
+                    recordedAt, CancellationToken.None);
             }
 
-            if (appliedContinuation is { } contOutcome)
+            await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(
+                [message.Wake], error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error));
+        }
+
+        if (transactions.EmbeddedKernel is { IsReady: true } kernelService)
+        {
+            kernelService.CancelActiveLease(workId);
+            if (!string.IsNullOrEmpty(pool))
             {
-                EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, contOutcome);
+                kernelService.TriggerTimedPoolSweep(pool);
             }
         }
 
-        return result;
+        if (appliedContinuation is { } contOutcome)
+        {
+            EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, contOutcome);
+        }
     }
 
     private async ValueTask<RemoteJobEffectFreeRerun> TryRefuseKernelWorkRerunAsync(

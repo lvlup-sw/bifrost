@@ -90,6 +90,7 @@ public sealed partial class BifrostServerTests
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         await runtime.InitializeAsync();
         runtime.RegisterWorkflowRoute("default", new string('b', 64), "sig-conflict-wf", 1);
+        await WaitVisitGuard.InstallAsync(db.ConnectionString);
 
         using var client = CreateHttp2Client(server.BaseUri, tenant);
         using var startResp = await client.PostAsync(
@@ -244,6 +245,7 @@ public sealed partial class BifrostServerTests
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         await runtime.InitializeAsync();
         runtime.RegisterPortableServiceJson("dep-approvals-v1", serviceJson);
+        await WaitVisitGuard.InstallAsync(db.ConnectionString);
 
         var started = await runtime.StartWorkflowAsync(
             tenant,

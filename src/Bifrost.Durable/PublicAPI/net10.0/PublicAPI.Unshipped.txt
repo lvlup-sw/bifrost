@@ -556,3 +556,4 @@ Bifrost.Durable.Workflow.Supervisor.FailureCodePolicy.FailureCodePolicy(System.C
 Bifrost.Durable.Workflow.StepExecutionOutcome.IsFinalFailure.get -> bool
 Bifrost.Durable.Workflow.StepExecutionOutcome.IsFinalFailure.init -> void
 Bifrost.Durable.Workflow.DurableRecordStoreOptions.DurableRecordStoreOptions() -> void
+static Bifrost.Durable.Workflow.DurableDispatchRoutes.ManifestOf(Bifrost.Services.Compilation.CompiledService! service) -> Bifrost.Services.Compilation.DispatcherManifest!

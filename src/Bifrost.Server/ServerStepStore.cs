@@ -161,7 +161,7 @@ public sealed partial class ServerStepStore
 
     // An effect permit refers to an intent row, and recovery finds an unconfirmed effect through that row. A run with
     // a kernel lease has none, so the permit transaction first gives the run a carrier lease with the same ids.
-    private const string MaterializeCarrierSql = "SELECT bifrost_server.materialize_carrier_v1($1, $2, $3, $4, $5)";
+    private const string MaterializeCarrierSql = "SELECT bifrost_server.materialize_carrier_v2($1, $2, $3, $4, $5)";
 
     private const string HasUnconfirmedEffectSql = """
         SELECT EXISTS (

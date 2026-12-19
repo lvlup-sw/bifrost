@@ -34,7 +34,6 @@ internal sealed partial class DurableWebJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(EmbeddedKernelStagedDispatch))]
 [JsonSerializable(typeof(EmbeddedKernelRunOrigin))]
 [JsonSerializable(typeof(KernelChildMemberRecord[]))]
-[JsonSerializable(typeof(KernelForkArmRecord[]))]
 [JsonSerializable(typeof(ImmutableDictionary<string, int>))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(BatchRequest<JsonElement>), TypeInfoPropertyName = "BatchInput")]
@@ -116,12 +115,13 @@ internal sealed record ArtifactRegistrationIdentityPayload(
 internal sealed record EmbeddedKernelStagedDispatch(
     [property: JsonPropertyName("c")] Guid CursorId,
     [property: JsonPropertyName("i"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid InvocationId = default,
-    [property: JsonPropertyName("k"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OperationKey = null,
+    [property: JsonPropertyName("k"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StoredKey = null,
     [property: JsonPropertyName("u"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeadlineUtc = null,
     [property: JsonPropertyName("w"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WakeAtUtc = null,
     [property: JsonPropertyName("d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Duration = null,
     [property: JsonPropertyName("rb"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? RollbackId = null,
     [property: JsonPropertyName("cs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CompensationStepOrd = null,
+    [property: JsonPropertyName("cr"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CompensationEntryRunId = null,
     [property: JsonPropertyName("co"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CompensationOriginalInvocationId = null,
     [property: JsonPropertyName("ce"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CompensationEffectId = null,
     [property: JsonPropertyName("ck"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CompensationKey = null,
@@ -134,20 +134,28 @@ internal sealed record EmbeddedKernelStagedDispatch(
     [property: JsonPropertyName("ie"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? InheritedEffectId = null,
     [property: JsonPropertyName("et"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkflowEffectTransfer? EffectTransfer = null,
     [property: JsonPropertyName("po"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PreviousStepOutcome = null,
-    [property: JsonPropertyName("ts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TerminalStatus = null);
+    [property: JsonPropertyName("ts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TerminalStatus = null)
+{
+    /// <summary>
+    /// Gets the operation key of the staged dispatch. The record stores no key when the key is the invocation id in its
+    /// <c>N</c> form, which is the usual case, so that each run row and checkpoint is smaller (DR-15: WAL for each run).
+    /// </summary>
+    [JsonIgnore]
+    public string? OperationKey => this.StoredKey ?? (this.InvocationId == default ? null : this.InvocationId.ToString("N"));
+
+    /// <summary>Gives the key to store for <paramref name="invocationId"/>: null when the key is the invocation id in its <c>N</c> form.</summary>
+    /// <param name="invocationId">The invocation of the dispatch.</param>
+    /// <param name="operationKey">The operation key of the dispatch.</param>
+    /// <returns>The key to store, or null.</returns>
+    internal static string? CompactKey(Guid? invocationId, string? operationKey) =>
+        invocationId is { } id && id != default && operationKey is not null && string.Equals(operationKey, id.ToString("N"), StringComparison.Ordinal)
+            ? null
+            : operationKey;
+}
 
 internal sealed record KernelChildMemberRecord(
     [property: JsonPropertyName("k")] string Key,
     [property: JsonPropertyName("c")] Guid CallId);
-
-internal sealed record KernelForkArmRecord(
-    [property: JsonPropertyName("i")] int Index,
-    [property: JsonPropertyName("l")] string Label,
-    [property: JsonPropertyName("s")] string StateJson,
-    [property: JsonPropertyName("p")] string LoopsJson,
-    [property: JsonPropertyName("n"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Node = null,
-    [property: JsonPropertyName("t"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Terminal = null,
-    [property: JsonPropertyName("e"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EndNode = null);
 
 internal sealed record EmbeddedKernelRunOrigin(
     [property: JsonPropertyName("c")] DateTimeOffset CapturedAt,
@@ -158,6 +166,11 @@ internal sealed record EmbeddedKernelRunOrigin(
     [property: JsonPropertyName("v"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Service = null,
     [property: JsonPropertyName("i"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FirstInvocationId = null,
     [property: JsonPropertyName("u"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FirstCursorId = null,
-    [property: JsonPropertyName("k"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FirstOperationKey = null,
+    [property: JsonPropertyName("k"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StoredFirstKey = null,
     [property: JsonPropertyName("d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? DeliveryId = null,
-    [property: JsonPropertyName("initial"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? SubmittedState = null);
+    [property: JsonPropertyName("initial"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? SubmittedState = null)
+{
+    /// <summary>Gets the operation key of the first dispatch. The origin stores no key when it is the first invocation id in its <c>N</c> form.</summary>
+    [JsonIgnore]
+    public string? FirstOperationKey => this.StoredFirstKey ?? this.FirstInvocationId?.ToString("N");
+}

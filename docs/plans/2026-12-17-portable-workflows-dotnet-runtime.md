@@ -215,7 +215,7 @@ Design: DR-4, DR-8, DR-10, DR-16. The deletion must leave every present kind of 
 
 - **4.1 Admit supervised and special pools.** Risk: high. Do this first, because the deletion depends on it.
   Files: `DurableDispatchRoutes.cs`, `AttemptSupervisor.cs`, `SupervisorStore.cs`, `EmbeddedWorkflowKernelService.cs`.
-  Done when: runs in isolated, quota, fairness, FIFO, share, batch and external-work pools, and steps with retry, complete through the carrier lease with the existing suites unchanged. That includes the behavior that stack 639 adds to the document path. The carrier cases of 0.3 pass through the new route. A delayed retry parks on a row that the fast path wrote (defect B-17), with a test that fails first.
+  Done when: runs in isolated, quota, fairness, FIFO, share, batch and external-work pools, and steps with retry, complete through the carrier lease with the existing suites unchanged. That includes the behavior that stack 639 adds to the document path. The carrier cases of 0.3 pass through the new route. A delayed retry parks on a row that the fast path wrote (defect B-17), with a test that fails first. The recorded instant of a plan comes from the database clock, and a host clock that is ten minutes wrong moves no deadline that `hand_off_v2` or `hand_off_cross_pool_v1` stores (open after PR 3).
 - **4.2 Run on recovery-enrolled hosts.** Risk: high.
   Files: `WorkflowTransactions.cs`, `src/Bifrost.Durable/Workflow/Recovery/`, `docs/operations/postgresql-recovery.md`.
   Done when: a fenced host commits nothing after the epoch moves. The managed gate passes the epoch that 3.1 added and adds no exchange. The independent gate takes one permit for each batch, with its own stated budget. The inventory lists published programs, and a changed byte fails it.
@@ -224,7 +224,7 @@ Design: DR-4, DR-8, DR-10, DR-16. The deletion must leave every present kind of 
   Done when: history is complete for each node kind without a history write or a state read. Observers run before a flush and after its commit, and the inner-crash tests kill the host instead.
 - **4.4 Delete the document path.** Risk: high. After: 4.1 to 4.3.
   Files: `DurableCoordinator*.cs`, `DurableRecordStore.cs`, `WorkflowActivationStore.cs`, `DurableWorkflowOptions.cs`, allocator migration 46, PublicAPI baselines, the matching tests, `samples/OrderExport/`, `samples/Bifrost.PrAssurance/`, `tests/installed-durable-worker/NamedDependencies.cs`, `tests/Bifrost.Recovery.Rehearsal/`, `ForkJoinPlanningBenchmarks.cs`, `verification/benchmarks/postgres-dispatch/`.
-  Done when: `UseWorkflowKernel`, the workflow document kinds and `coordinator_record` are gone, standalone and supervised jobs still pass, both samples read run and child state through the typed run client and pass `--verify` from the packed archives, and an architecture test finds one graph walk with no exception list.
+  Done when: `UseWorkflowKernel`, the workflow document kinds and `coordinator_record` are gone, standalone and supervised jobs still pass, both samples read run and child state through the typed run client and pass `--verify` from the packed archives, and an architecture test finds one graph walk with no exception list. A kernel run in `ReviewRequired` on the embedded host has a resolution, and the restart case of (`OperatorHold`, embedded) passes (open after PR 3, U-12).
 
 - **4.5 Remove the exceptions.** Risk: medium. After: 4.4.
   Files: the analyzer's exception list, `docs/architecture/invariants/`, `.exarchos/invariants.md`, `CLAUDE.md`, *Architecture.Tests*.

@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 
 using Bifrost.Contracts;
+using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Scheduling;
@@ -99,6 +100,18 @@ public sealed partial class PostgresWorkflowScheduleJournal
         ObserveSettlement(status, occurrence, now);
         await commit.AfterCommitAsync();
     }
+
+    /// <summary>
+    /// Settles an occurrence whose input failed before a run exists (DR-5). The closed outcome selects the settlement: a
+    /// fault before a run settles the occurrence as rejected, with the reason of the evidence. The claim must still be
+    /// live, or the call writes nothing.
+    /// </summary>
+    internal Task SettleFailedInputAsync(
+        ScheduleDeliveryClaim claim, WorkflowKernel.DecisionFailureOutcome failure, DateTimeOffset now, CancellationToken cancellationToken) =>
+        failure.Match(
+            review: static _ => throw new InvalidOperationException("An occurrence has no run to review."),
+            invalidResult: static _ => throw new InvalidOperationException("An occurrence has no job result."),
+            noRun: evidence => this.SettleWorkflowStartAsync(claim, ScheduleSettlement.Rejected, now, evidence.Reason, cancellationToken));
 
     private async Task SettleWorkflowStartAsync(ScheduleDeliveryClaim claim, ScheduleSettlement settlement, DateTimeOffset now,
         string reason, CancellationToken cancellationToken)

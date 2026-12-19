@@ -210,6 +210,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    [RecoveryCase("Sleeping", CountHost.Embedded)]
     public async Task KernelSleepRecoversAcrossHostShutdownAndWakesOnSecondHost()
     {
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
@@ -295,6 +296,10 @@ public sealed partial class WorkflowCoordinatorTests
 
             await using (var release = source.CreateCommand(
                 """
+                WITH due AS (
+                    UPDATE bifrost_server.workflow_timer SET due_at = clock_timestamp()
+                    WHERE timer_id = $3 AND status = 'Pending'
+                )
                 UPDATE bifrost_server.workflow_queue SET not_before = clock_timestamp()
                 WHERE tenant = $1 AND scope = $2 AND invocation_id = $3 AND queue_kind = 2
                   AND not_before > clock_timestamp()

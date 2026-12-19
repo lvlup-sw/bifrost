@@ -30,6 +30,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             continuation,
             tcs);
         bool spawnWorker = false;
+        Interlocked.Increment(ref this.laneDepth);
         lock (this.fusedHandoffGate)
         {
             this.fusedHandoffQueue.Enqueue(item);
@@ -42,7 +43,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         if (spawnWorker)
         {
-            _ = this.DrainFusedStepHandoffsAsync();
+            this.TrackDetached(this.DrainFusedStepHandoffsAsync());
         }
 
         return tcs.Task.WaitAsync(cancellationToken);
@@ -102,6 +103,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     this.fusedHandoffQueue.Enqueue(deferred[i]);
                 }
 
+                Interlocked.Add(ref this.laneDepth, -batch.Count);
                 if (batch.Count == 0)
                 {
                     this.fusedHandoffActive = false;
@@ -117,7 +119,44 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             {
                 for (int i = 0; i < batch.Count; i++)
                 {
-                    batch[i].Tcs.TrySetException(error);
+                    if (!batch[i].BusyPending)
+                    {
+                        batch[i].Tcs.TrySetException(error);
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Sends a hand-off again, alone, after another session held its run. The hand-off keeps its decision and its
+    /// state, and its waiter gets a result only when the store applies it or finds its claim stale.
+    /// </summary>
+    private void RetryBusyHandoff(PendingFusedStepHandoff item)
+    {
+        item.BusyPending = true;
+        item.BusyAttempts++;
+        Interlocked.Increment(ref this.busyRetryCount);
+        this.TrackDetached(RetryAsync());
+
+        async Task RetryAsync()
+        {
+            if (!await this.AwaitBusyRetryAsync(item.BusyAttempts))
+            {
+                item.BusyPending = false;
+                item.Tcs.TrySetCanceled(this.LifetimeToken);
+                return;
+            }
+
+            try
+            {
+                await this.FlushFusedStepHandoffBatchAsync([item]);
+            }
+            catch (Exception error)
+            {
+                if (!item.BusyPending)
+                {
+                    item.Tcs.TrySetException(error);
                 }
             }
         }
@@ -130,6 +169,11 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     /// <see cref="HandOffCallSql"/>, which also takes each kernel hand-off that was not applied: an effect permit
     /// gives a run a carrier lease with the same ids, and another host can answer the permit, so only the store knows
     /// the form. A hand-off that the carrier call applies makes the next grant a carrier grant.
+    /// The kernel call does not wait for a run that another session holds. Such a hand-off is busy: it is not sent to
+    /// the carrier call and its waiter gets no result. The lane sends it again alone
+    /// (<see cref="RetryBusyHandoff"/>), so one held run does not delay the other hand-offs of the batch.
+    /// The side records of a hand-off (<see cref="Transition.SideRecords"/>) go with the call that applies it, so they
+    /// commit with the outcome. A flush that has no record sends the call without the side arrays.
     /// The current worker receives the payload through FusedNextStepGrant. A cache entry would
     /// outlive that worker and could shadow a later dispatch of the same invocation.
     /// </remarks>
@@ -170,6 +214,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var nextPayloadObjects = new TPayload[count];
         var rotatedTimes = new DateTimeOffset?[count];
         var asCarrier = new bool[count];
+        var busy = new bool[count];
+        KernelSideArrays? sideRecords = null;
         List<int>? carrierRows = null;
         List<int>? kernelRows = null;
         DateTimeOffset approxNowUtc = DateTimeOffset.UtcNow;
@@ -182,6 +228,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         for (int i = 0; i < count; i++)
         {
             var entry = batch[i];
+            entry.BusyPending = false;
+            if (entry.Continuation.SideRecords is { Count: > 0 } entrySideRecords)
+            {
+                (sideRecords ??= new KernelSideArrays()).Add(i, entrySideRecords);
+            }
+
             if (entry.CurrentGrant.KernelLease)
             {
                 kernelRows?.Add(i);
@@ -268,6 +320,11 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     };
                     entry.Tcs.TrySetResult(new FusedNextStepGrant(nextGrant, nextLease, nextPayloadObjects[i]));
                 }
+                else if (busy[i])
+                {
+                    busy[i] = false;
+                    this.RetryBusyHandoff(entry);
+                }
                 else if (completeUnappliedAsNull)
                 {
                     this.RecordNonFusedCheckpointWrite();
@@ -281,7 +338,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         {
             async Task SendAsync(bool kernel, List<int>? rows)
             {
-                await using var cmd = new NpgsqlCommand(kernel ? HandOffLeaseCallSql : HandOffCallSql, connection);
+                await using var cmd = new NpgsqlCommand { Connection = connection };
                 cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = rows is null ? ords : [.. rows] });
                 cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = rows is null ? tenants : Pick(tenants, rows) });
                 cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = rows is null ? wfNames : Pick(wfNames, rows) });
@@ -312,19 +369,55 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = rows is null ? invocationIds : Pick(invocationIds, rows) });
                 }
 
+                bool withSideRecords = sideRecords is not null && sideRecords.TryAddParameters(cmd.Parameters, rows);
                 if (kernel)
                 {
+                    cmd.CommandText = withSideRecords ? HandOffLeaseWithSideRecordsCallSql : HandOffLeaseCallSql;
                     await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
                     while (await reader.ReadAsync(CancellationToken.None))
                     {
                         int ord = reader.GetInt32(0);
-                        rotatedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(1, CancellationToken.None);
-                        appliedCount++;
+                        short code = reader.GetInt16(1);
+                        if (code == ResultApplied)
+                        {
+                            rotatedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(2, CancellationToken.None);
+                            appliedCount++;
+                        }
+                        else if (code == ResultBusy)
+                        {
+                            busy[ord] = true;
+                        }
                     }
                 }
                 else
                 {
-                    await using var tx = await LockCarriersAsync(cmd);
+                    cmd.CommandText = withSideRecords ? HandOffWithSideRecordsCallSql : HandOffCallSql;
+                    var (tx, held) = await LockCarriersAsync(cmd, HandOffInvocationsIndex, this.LanesSkipHeldRuns);
+                    await using var carrierTransaction = tx;
+                    if (held.Count > 0)
+                    {
+                        await tx.RollbackAsync();
+                        List<int> free = [];
+                        foreach (int ord in rows ?? [.. ords])
+                        {
+                            if (held.Contains(ord))
+                            {
+                                busy[ord] = true;
+                            }
+                            else
+                            {
+                                free.Add(ord);
+                            }
+                        }
+
+                        if (free.Count > 0)
+                        {
+                            await SendAsync(kernel: false, free);
+                        }
+
+                        return;
+                    }
+
                     var stagedRotations = new List<(int Ord, DateTimeOffset RotatedAt)>(rows?.Count ?? count);
                     await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
                     while (await reader.ReadAsync(CancellationToken.None))
@@ -356,7 +449,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     nextDeadlines ??= new DateTimeOffset[count];
                     for (int i = 0; i < count; i++)
                     {
-                        if (rotatedTimes[i] is null && !asCarrier[i])
+                        if (rotatedTimes[i] is null && !asCarrier[i] && !busy[i])
                         {
                             (carrierRows ??= []).Add(i);
                             asCarrier[i] = true;
@@ -390,5 +483,344 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
 
         CompleteRotatedWaiters(completeUnappliedAsNull: true);
+    }
+
+    /// <summary>
+    /// Commits a step whose successor runs in another pool, or that must leave its pool place (a step that ran more
+    /// than one attempt). The steps that wait together go to the store as one call of
+    /// <see cref="HandOffCrossPoolCallSql"/>: one exchange.
+    /// </summary>
+    /// <remarks>
+    /// The call frees the place of the source pool. When <paramref name="target"/> holds a reserved place and the target
+    /// pool has room, the successor gets its lease in the same commit and the result is
+    /// <see cref="CrossPoolHandoffOutcome.Admitted"/>. If not, the successor gets a queue row in the target pool. The
+    /// caller owns the reserved place: it keeps the place only for an admitted successor.
+    /// </remarks>
+    internal Task<CrossPoolHandoffOutcome> EnqueueCrossPoolHandoffAsync(
+        AllocatedWorkGrant currentGrant,
+        AllocationLease currentLease,
+        Run run,
+        Transition continuation,
+        CrossPoolTarget target,
+        object? directRunToken,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(target.Pool);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<CrossPoolHandoffOutcome>(cancellationToken);
+        }
+
+        var tcs = new TaskCompletionSource<CrossPoolHandoffOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var item = new PendingCrossPoolHandoff(currentGrant, currentLease, run, continuation, target, directRunToken, tcs);
+        bool leader = false;
+        Interlocked.Increment(ref this.laneDepth);
+        lock (this.crossPoolGate)
+        {
+            this.crossPoolQueue.Enqueue(item);
+            if (!this.crossPoolActive)
+            {
+                this.crossPoolActive = true;
+                leader = true;
+            }
+        }
+
+        if (leader)
+        {
+            this.TrackDetached(this.DrainCrossPoolHandoffsAsync());
+        }
+
+        return tcs.Task.WaitAsync(cancellationToken);
+    }
+
+    private async Task DrainCrossPoolHandoffsAsync()
+    {
+        var batch = new List<PendingCrossPoolHandoff>(MaxGroupCommitBatchSize);
+        var deferred = new List<PendingCrossPoolHandoff>();
+        var seenKeys = new HashSet<(string, string, int, string)>();
+        while (true)
+        {
+            batch.Clear();
+            deferred.Clear();
+            seenKeys.Clear();
+            lock (this.crossPoolGate)
+            {
+                while (batch.Count < MaxGroupCommitBatchSize && this.crossPoolQueue.TryDequeue(out var next))
+                {
+                    var key = (next.CurrentGrant.Tenant, next.Run.WorkflowName, next.Run.WorkflowVersion, next.Run.Scope);
+                    if (seenKeys.Add(key))
+                    {
+                        batch.Add(next);
+                    }
+                    else
+                    {
+                        deferred.Add(next);
+                    }
+                }
+
+                for (int i = 0; i < deferred.Count; i++)
+                {
+                    this.crossPoolQueue.Enqueue(deferred[i]);
+                }
+
+                Interlocked.Add(ref this.laneDepth, -batch.Count);
+                if (batch.Count == 0)
+                {
+                    this.crossPoolActive = false;
+                    return;
+                }
+            }
+
+            try
+            {
+                await this.FlushCrossPoolHandoffBatchAsync(batch);
+            }
+            catch (Exception error)
+            {
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    if (!batch[i].BusyPending)
+                    {
+                        batch[i].Tcs.TrySetException(error);
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>Sends a cross-pool step again, alone, after another session held its run.</summary>
+    private void RetryBusyCrossPoolHandoff(PendingCrossPoolHandoff item)
+    {
+        item.BusyPending = true;
+        item.BusyAttempts++;
+        Interlocked.Increment(ref this.busyRetryCount);
+        this.TrackDetached(RetryAsync());
+
+        async Task RetryAsync()
+        {
+            if (!await this.AwaitBusyRetryAsync(item.BusyAttempts))
+            {
+                item.BusyPending = false;
+                item.Tcs.TrySetCanceled(this.LifetimeToken);
+                return;
+            }
+
+            try
+            {
+                await this.FlushCrossPoolHandoffBatchAsync([item]);
+            }
+            catch (Exception error)
+            {
+                if (!item.BusyPending)
+                {
+                    item.Tcs.TrySetException(error);
+                }
+            }
+        }
+    }
+
+    /// <summary>Commits one cross-pool flush with one statement and no transaction statement around it.</summary>
+    /// <remarks>
+    /// The function locks the runs first and skips a run that another session holds, then the slot rows, then the pool
+    /// rows of the batch in name order. A busy step gets no result here: the lane sends it again alone. The side
+    /// records of a step commit with it. When the call fails, no step of the flush has a result: each waiter gets the
+    /// error, because a row that was read before the failure does not prove a commit.
+    /// </remarks>
+    private async Task FlushCrossPoolHandoffBatchAsync(List<PendingCrossPoolHandoff> batch)
+    {
+        int count = batch.Count;
+        if (count > 1)
+        {
+            batch.Sort(static (a, b) => CompareRunKeys(
+                a.CurrentGrant.Tenant,
+                a.Run.WorkflowName,
+                a.Run.WorkflowVersion,
+                a.Run.Scope,
+                b.CurrentGrant.Tenant,
+                b.Run.WorkflowName,
+                b.Run.WorkflowVersion,
+                b.Run.Scope));
+        }
+
+        var ords = new int[count];
+        var tenants = new string[count];
+        var wfNames = new string[count];
+        var wfVers = new int[count];
+        var scopes = new string[count];
+        var expectedGens = new long[count];
+        var expectedRevs = new int[count];
+        var workIds = new Guid[count];
+        var prevLeaseIds = new Guid[count];
+        var nextNodes = new string[count];
+        var stateJsons = new string[count];
+        var loopsJsons = new string[count];
+        var nextEffectIds = new Guid[count];
+        var nextEffectScopes = new string[count];
+        var stagedJsons = new string[count];
+        var sourcePools = new string[count];
+        var targetPools = new string[count];
+        var reserved = new bool[count];
+        var nextWorkIds = new Guid[count];
+        var nextLeaseIds = new Guid[count];
+        var nextInvocationIds = new Guid[count];
+        var workflowCapacities = new int[count];
+        var tenantCapacities = new int[count];
+        var poolLimits = new int[count];
+        var tenantLimits = new int[count];
+        var outcomes = new CrossPoolHandoffOutcome?[count];
+        var busy = new bool[count];
+        KernelSideArrays? sideRecords = null;
+
+        for (int i = 0; i < count; i++)
+        {
+            var entry = batch[i];
+            entry.BusyPending = false;
+            if (entry.Continuation.SideRecords is { Count: > 0 } entrySideRecords)
+            {
+                (sideRecords ??= new KernelSideArrays()).Add(i, entrySideRecords);
+            }
+
+            ords[i] = i;
+            tenants[i] = entry.CurrentGrant.Tenant;
+            wfNames[i] = entry.Run.WorkflowName;
+            wfVers[i] = entry.Run.WorkflowVersion;
+            scopes[i] = entry.Run.Scope;
+            expectedGens[i] = entry.Run.Generation;
+            expectedRevs[i] = entry.Continuation.ExpectedRunRevision;
+            workIds[i] = entry.CurrentGrant.WorkId;
+            prevLeaseIds[i] = entry.CurrentLease.LeaseId;
+            nextNodes[i] = entry.Continuation.NextNode!;
+            stateJsons[i] = entry.Continuation.StateJson;
+            loopsJsons[i] = entry.Continuation.LoopsJson;
+            nextEffectIds[i] = Guid.CreateVersion7();
+            nextEffectScopes[i] = nextEffectIds[i].ToString("N");
+            stagedJsons[i] = entry.Continuation.StagedJson;
+            sourcePools[i] = this.DefaultPool;
+            targetPools[i] = entry.Target.Pool;
+            reserved[i] = entry.Target.Reserved;
+            nextWorkIds[i] = Guid.CreateVersion7();
+            nextLeaseIds[i] = Guid.CreateVersion7();
+            nextInvocationIds[i] = entry.Continuation.PreparedInvocationId ?? Guid.CreateVersion7();
+            workflowCapacities[i] = entry.Target.PendingLimits.Pool;
+            tenantCapacities[i] = entry.Target.PendingLimits.PerTenant;
+            poolLimits[i] = entry.Target.AllocationLimits.Pool;
+            tenantLimits[i] = entry.Target.AllocationLimits.PerTenant;
+        }
+
+        void Complete()
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (outcomes[i] is { } outcome)
+                {
+                    batch[i].Tcs.TrySetResult(outcome);
+                }
+                else if (busy[i])
+                {
+                    busy[i] = false;
+                    this.RetryBusyCrossPoolHandoff(batch[i]);
+                }
+            }
+        }
+
+        var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
+        try
+        {
+            await using var cmd = new NpgsqlCommand { Connection = connection };
+            cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNames });
+            cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = wfVers });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
+            cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = expectedGens });
+            cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = expectedRevs });
+            cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = workIds });
+            cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = prevLeaseIds });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = nextNodes });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stateJsons });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = loopsJsons });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = nextEffectScopes });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stagedJsons });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = sourcePools });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = targetPools });
+            cmd.Parameters.Add(new NpgsqlParameter<bool[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Boolean, TypedValue = reserved });
+            cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = nextWorkIds });
+            cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = nextLeaseIds });
+            cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = nextInvocationIds });
+            cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = workflowCapacities });
+            cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = tenantCapacities });
+            cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = poolLimits });
+            cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = tenantLimits });
+            cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
+            cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = true });
+            cmd.CommandText = sideRecords is not null && sideRecords.TryAddParameters(cmd.Parameters, included: null)
+                ? HandOffCrossPoolWithSideRecordsCallSql
+                : HandOffCrossPoolCallSql;
+
+            await using (var reader = await cmd.ExecuteReaderAsync(CancellationToken.None))
+            {
+                while (await reader.ReadAsync(CancellationToken.None))
+                {
+                    int ord = reader.GetInt32(0);
+                    short code = reader.GetInt16(1);
+                    if (code == ResultBusy)
+                    {
+                        busy[ord] = true;
+                        continue;
+                    }
+
+                    if (code != ResultApplied)
+                    {
+                        outcomes[ord] = CrossPoolHandoffOutcome.NotApplied;
+                        continue;
+                    }
+
+                    var entry = batch[ord];
+                    bool admitted = reader.GetBoolean(2);
+                    if (!admitted || !entry.Target.Reserved || await reader.IsDBNullAsync(4, CancellationToken.None))
+                    {
+                        outcomes[ord] = CrossPoolHandoffOutcome.Queued;
+                        continue;
+                    }
+
+                    DateTimeOffset committedAt = await reader.GetFieldValueAsync<DateTimeOffset>(3, CancellationToken.None);
+                    DateTimeOffset expiresAt = await reader.GetFieldValueAsync<DateTimeOffset>(4, CancellationToken.None);
+                    var nextPayload = entry.Continuation.CreatePayload(
+                        entry.Run,
+                        expectedRevs[ord] + 1,
+                        nextInvocationIds[ord],
+                        nextEffectIds[ord],
+                        nextEffectScopes[ord]);
+                    var nextLease = new AllocationLease(
+                        nextWorkIds[ord],
+                        nextLeaseIds[ord],
+                        expiresAt,
+                        this.GetCachedCarrierStubPayload(wfNames[ord], wfVers[ord]));
+                    var nextGrant = new AllocatedWorkGrant(tenants[ord], nextInvocationIds[ord], nextWorkIds[ord], committedAt, nextLease)
+                    {
+                        DirectSingleSlotRunToken = entry.DirectRunToken,
+                        ResidentPayload = nextPayload,
+                        KernelLease = true,
+                    };
+                    outcomes[ord] = CrossPoolHandoffOutcome.Admitted(new FusedNextStepGrant(nextGrant, nextLease, nextPayload));
+                }
+            }
+
+            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
+        }
+        catch (Exception)
+        {
+            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
+            throw;
+        }
+
+        Complete();
+        for (int i = 0; i < count; i++)
+        {
+            if (!batch[i].BusyPending)
+            {
+                batch[i].Tcs.TrySetResult(CrossPoolHandoffOutcome.NotApplied);
+            }
+        }
     }
 }

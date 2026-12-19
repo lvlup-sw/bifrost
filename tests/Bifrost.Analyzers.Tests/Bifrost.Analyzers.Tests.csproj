@@ -16,4 +16,9 @@
     <ProjectReference Include="../../eng/Bifrost.Analyzers/Bifrost.Analyzers.csproj" />
   </ItemGroup>
 
+  <!-- The fixtures of the workflow path compile against the real declarations of Bifrost.Durable, so the test host carries the assembly and its dependencies. -->
+  <ItemGroup>
+    <ProjectReference Include="../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
+  </ItemGroup>
+
 </Project>

@@ -366,6 +366,15 @@ public sealed class WolverineDurableMessagingTests
             await Assert.That(received.FinalValue).IsEqualTo(42);
             await Assert.That(received.End).IsEqualTo("done");
             await Assert.That(collector.FirstEnvelope).IsNotNull();
+            await Assert.That(collector.FirstEnvelope!.DeduplicationId).IsEqualTo(received.EmissionId.ToString("N"));
+            await using (var relayState = NpgsqlDataSource.Create(connStr))
+            {
+                await using var stateCommand = relayState.CreateCommand(
+                    "SELECT relay_state FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1 AND emission_id = $2");
+                stateCommand.Parameters.AddWithValue(schemas.Documents);
+                stateCommand.Parameters.AddWithValue(received.EmissionId);
+                await Assert.That(await stateCommand.ExecuteScalarAsync()).IsEqualTo((object)(short)1);
+            }
 
             var inbox = host.Services.GetRequiredService<IDurableInboxTransaction>();
             var portable = new DurableMessageEnvelope(

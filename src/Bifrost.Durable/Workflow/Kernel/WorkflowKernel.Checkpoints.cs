@@ -15,8 +15,10 @@ internal abstract partial class WorkflowKernel
     /// </summary>
     /// <remarks>
     /// Open work is superseded in <c>intent</c>. A step with a kernel lease has no intent row: the last statement clears
-    /// its lease and gives its pool place back in the same transaction (#533 DR-10). The verb has locked the run row,
-    /// and the new generation refuses the late hand-off of the step.
+    /// its lease and gives its pool place back in the same transaction (#533 DR-10). The verb has locked the generation
+    /// row and then the run row before this call, in the one lock order of the kernel, and the new generation refuses
+    /// the late hand-off of the step. The intent, queue and slot rows that this call changes belong to that run, so a
+    /// kernel write that needs them waits for the run row first and cannot hold one of them here.
     /// </remarks>
     internal static async Task AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(
         NpgsqlTransaction tx,
@@ -118,7 +120,7 @@ internal abstract partial class WorkflowKernel
 
         await using (var releaseCmd = new NpgsqlCommand(
             """
-            SELECT bifrost_server.release_slot_v1(array_agg(s.tenant), array_agg(s.work_id), array_agg(NULL::uuid), true)
+            SELECT bifrost_server.release_slot_v2(array_agg(s.tenant), array_agg(s.work_id), array_agg(NULL::uuid), true)
             FROM bifrost_server.workflow_slot AS s
             WHERE s.tenant = $1
               AND s.scope = $2 AND s.workflow_name = $3 AND s.workflow_version = $4

@@ -32,6 +32,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(25, false)]
     [Arguments(15, true)]
     [Arguments(25, true)]
+    [RecoveryCase("CarrierWork", CountHost.Embedded)]
     public async Task HostRestartDuringACarriedStepResumesThatStepOnceWithTheSameEffectId(int heldInput, bool useWorkflowKernel)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -234,7 +235,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     /// <summary>
     /// On the kernel (#533 DR-8, DR-10), if a host settles a run outside the slot lane and crashes before its
-    /// <c>release_slot_v1</c> call commits, the next host's sweeper deletes the orphaned <c>workflow_slot</c>, lowers
+    /// <c>release_slot_v2</c> call commits, the next host's sweeper deletes the orphaned <c>workflow_slot</c>, lowers
     /// the pool counters, and never re-runs a step.
     /// </summary>
     [Test]
