@@ -1,0 +1,571 @@
+{
+ "wait for the server chain": {
+  "state": "done",
+  "tip": "d07742ba",
+  "notes": "d07742ba feat(durable,server): add migrate and abandon for runs in review (task 5.11)\n(git status --short printed nothing, so the worktree is clean)"
+ },
+ "5.12 convention on the server and SDK": {
+  "status": "done",
+  "commit": "d8c2a818",
+  "evidence": [
+   {
+    "clause": "BFI001, BFI004, BFI007 and BFI009 are active for Bifrost.Server, each with a valid and an invalid fixture against the real declarations",
+    "holds": true,
+    "proof": "eng/Bifrost.Analyzers/scopes.json lists Bifrost.Server under all four rules. BFI001 names three server stores as owners (ServerStepStore, ServerDeploymentRegistry, OperationsStore), each with its tables, and BFI009 names Bifrost.Server.LeaseFenceStatus. With the rules on, the server build reported 394 BFI001 errors in the five ServerWorkflowRuntime files and 6 BFI009 errors in BifrostServerRegistration. I fixed the six fallback arms and recorded the five files as EX-116..EX-120. ScopeFileTests compiles server fixtures (assembly BifrostServerBench) against the real Durable and Server assemblies. BFI001: a probe in another file, and in ServerWorkflowRuntime.Programs.cs and .Kernel.cs, fails; a store, and a recorded runtime file, are valid. BFI004: a default identity fails; an explicit null and a real identity are valid. BFI007: a matrix over the real catalog that reaches every position is valid; one unreached position and a stray position each fail. BFI009: a fallback over LeaseFenceStatus or WaitInputCode fails; a total match is valid. With the HEAD scopes.json, 15 ScopeFileTests failed. Analyzers.Tests 118/118."
+   },
+   {
+    "clause": "The SDK compiles with strict settings and handles each closed variant exhaustively, so a new result kind fails its build",
+    "holds": true,
+    "proof": "contracts/sdk/test/conventions.test.mjs reads the strict flags from tsconfig and requires zero errors. It then type-checks src four times, each with the contracts declarations grown by one member: run status, receipt disposition, effect permit disposition and schema shape. Each build must fail in the SDK file that handles that set. The handlers are new: a `satisfies Record<WorkflowRunStatusV1, boolean>` table, matchDisposition and the authoring sortShape, which use switches typed `never`. On the HEAD sources, 3 of the 4 grown builds passed; now all 4 fail as required. npm test 69/69 on Node 24; conventions + worker tests 42/42 on Node 22.24 (podman)."
+   },
+   {
+    "clause": ".NET and TypeScript reject the same invalid wire fixtures at ingress",
+    "holds": true,
+    "proof": "New shared file contracts/sdk/test/fixtures/server-ingress/cases.json holds 26 invalid start, signal and approval bodies and one valid control for each. TypeScript: each document fails its contracts schema, and the client method rejects it with a ZodError before sending. .NET: TheServerRefusesTheSharedInvalidWireFixturesAtItsRoutes posts each document to the real route and expects 400 with no run or signal stored; the valid controls get 201, not-400 and 404. Before the fix, 15 of the start bodies got HTTP 500 (JsonException in ReadWorkflowStartRequestAsync). Now the reader returns null and the route answers 400."
+   },
+   {
+    "clause": "For start, signal and approval, identical and conflicting requests in parallel give one effect, the first receipt and one conflict",
+    "holds": true,
+    "proof": "IdenticalAndConflictingRequestsInParallelGiveOneEffectTheFirstReceiptAndAConflict sends 6 identical requests and 1 changed request over HTTP, released at once, for each verb. Each verb leaves one effect (1 run row, 1 decision, 1 signal row, count added once). Every request with the winning content gets the same receipt, with exactly one Committed approval, and the changed request gets 409. Broken control: a scratch-table start that answers every request with the stored row fails the same check. Three server defects made this test fail and are fixed. (1) A changed operationKey got 201 with the other run; probe with the old ServerWorkflowRuntime.cs and .Kernel.cs confirmed it. (2) All 6 identical approvals returned Committed. (3) A busy run gave HTTP 500 in 2 of 4 runs. After the fixes: 6/6 runs green. Server.Tests 333/333."
+   },
+   {
+    "clause": "Clean and incremental build times stay within 10% of the baseline of 0.4",
+    "holds": true,
+    "proof": "eng/Bifrost.Analyzers/README.md has a new section that compares the Bifrost.Server build with the four rules on (A) and off (B). Clean --no-incremental, ABBA x2: A 17.70 s mean, B 18.18 s, -3%. Incremental after a touch, ABBA x6: median -1% (5.73 vs 5.79 s), mean +6%, fastest +10% (0.5 s, which is the noise between runs of one arm). ReportAnalyzer: ConventionAnalyzer takes 0.39 to 0.59 s with the rules on and 0.05 to 0.16 s off, out of 7 to 13 s of total analyzer time. The fastest run alone is at the limit; the median and mean are well inside."
+   },
+   {
+    "clause": "Verification and gates",
+    "holds": true,
+    "proof": "bifrost.slnx build: 0 warnings, 0 errors. Server.Tests 333/333. Analyzers.Tests 118/118. Architecture.Tests 90/90. Durable.Tests 1370: 1304 passed, 66 skipped, 0 failed. SDK npm test 69/69. fast-gates with BASE_SHA=d07742ba: exit 0. I reused the pr5-env.sh test services and started or stopped no container."
+   }
+  ],
+  "openPoints": [
+   "FINDING, exceptions: EX-116..EX-120 in eng/conventions/exceptions.json cover the five SQL-running files of ServerWorkflowRuntime (.cs, .GroupCommit, .Operators, .Recovery, .Waits). Module Bifrost.Server.ServerWorkflowRuntime, rule BFI001, expiry 4.2.0. They hold about 390 raw commands, including writes to workflow_run, workflow_queue and bifrost_allocation.intent outside the kernel. Because the expiry is 4.2.0, Exceptions_NoneExpiredAtTheCurrentVersion fails at the tag until these commands move into WorkflowKernel or a server store.",
+   "BFI004 for the server checks only the server's calls into the kernel boundaries. The server's own lease-fenced commands (ServerStepStore memo and effect writes, which take Guid and string identities) are not yet boundaries.",
+   "BFI007: the server declares no position or matrix of its own. The rule is active and resolves the Durable catalog, so any position or successor the server adds later must be bound.",
+   "U-17 on start: only a changed operationKey conflicts. A repeat with the same key and a different initial state still returns the first run; closing that needs a request digest on workflow_run, which is a migration change.",
+   "Signal receipts are snapshots, so the race test compares runId and generation for signals, not a dedicated receipt.",
+   "The new approval busy backoff uses Task.Delay on the system clock, not the injected TimeProvider, so a frozen test clock cannot hang it.",
+   "Task 5.11 left WorkflowKernel's table list stale, so ScopeFileTests.EachOwnerListsTheTablesThatItsSourceNames was red at d07742ba. This commit fixes it.",
+   "The new SDK client verbs (migrateRun, abandonRun, publishAdapter) and helpers (isSettled, matchRunStatus, matchDisposition) are type-checked but not yet run against a real server."
+  ],
+  "remaining": [
+   "Convert EX-116..EX-120 before the v4.2.0 tag: move the raw commands of ServerWorkflowRuntime into WorkflowKernel or the server stores.",
+   "Optional: make the server's own memo and effect commands BFI004 boundaries with typed identities.",
+   "5.14: document the new SDK client verbs and helpers in the SDK README and the guide."
+  ],
+  "filesChangedVsBase": 93,
+  "summary": "Task 5.12 is one local commit, d8c2a818, on wip/pr5-a in ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr5-a. It changes 18 files, 3 of them new. PR 5 now changes 93 files against wip/pr4-top. BFI001, BFI004, BFI007 and BFI009 are active for Bifrost.Server. The server stores are BFI001 owners. LeaseFenceStatus is a closed outcome, and its six catch-all route arms now name every member. The five raw-SQL files of ServerWorkflowRuntime are recorded exceptions EX-116..EX-120, which expire at 4.2.0; this is the main finding. ScopeFileTests has a valid and an invalid server fixture for each rule. The SDK now handles each closed set with an exhaustive check, and conventions.test.mjs proves that a new member fails the SDK build. A shared ingress fixture file of 26 invalid bodies is refused by the TypeScript schemas and by the server routes. The new tests found four server defects, and the commit fixes them: start answered invalid JSON with 500; a changed operationKey got the other run instead of 409; parallel identical approvals all returned Committed; a busy run gave a decision 500. Build cost is in the analyzer README: clean -3%, incremental median -1% and mean +6%. All suites pass: Server 333, Analyzers 118, Architecture 90, Durable 1370 with 0 failed, and SDK 69 on Node 24 plus 42 on Node 22. The fast gates pass. The report is appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr5-notes.md."
+ },
+ "5.13 release acceptance": {
+  "status": "done",
+  "commit": "03625ac7",
+  "evidence": [
+   {
+    "clause": "The invoice test passes with a C# author and with a TypeScript author",
+    "holds": true,
+    "proof": "TheInvoiceWorkflowOfEachAuthorRunsAcrossReplacedServersAndTwoVersions(csharp) and (typescript) pass, in about 6 to 7 s each, in ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr5-a/tests/Bifrost.Server.Tests/ServerDeploymentRegistryTests.Invoice.cs. The C# author is a [Service(\"invoices\", Portable = true)] catalog that the generator lowers (Server.Tests now loads Bifrost.Generators). The TypeScript author is the new author mode of contracts/sdk/test/fixtures/host.mjs. The test did not exist before, and before the recovery fix both cases timed out."
+   },
+   {
+    "clause": "The author exits",
+    "holds": true,
+    "proof": "The TypeScript author is a Node process that runs to exit with code 0 before any run starts, for version 1 and again for version 2. The C# author only publishes over HTTP. No deployment declares the workflow, and RemoteBindingBatchCount is 0 on every server."
+   },
+   {
+    "clause": "All servers are replaced",
+    "holds": true,
+    "proof": "A run of version 1 started on S1+S2 and waiting at its approval is found unchanged on S3+S4 after S1 and S2 are disposed, and it finishes there. Clients and workers reach the servers only through a TCP front door, which plays the part of a load balancer."
+   },
+   {
+    "clause": "Version 2 goes live",
+    "holds": true,
+    "proof": "The author publishes and activates v2 with expectedActivationId set to the v1 activation. v2 has a different digest and replaces the v1 workflow. New starts use the v2 program, and a start of invoice v1 is refused. The waiting v1 run finishes on its pinned v1 program."
+   },
+   {
+    "clause": "One approval beats the timeout",
+    "holds": true,
+    "proof": "The approval of the v1 run (timeout PT600S) is decided over HTTP. In workflow_approval, status is Approved and decided_at < timeout_at, both in database time. A repeated decision returns Duplicate. At the end the run has no queue row left. As a control, a large v2 invoice whose approval has a 1 s timeout times out and ends rejected."
+   },
+   {
+    "clause": "A worker in the other language pays",
+    "holds": true,
+    "proof": "With the C# author, the TS worker (Node, behaviour invoice-pay) pays. With the TS author, a C# SDK worker pays through ExecuteExternalEffectAsync. In both cases the job contract is the schema digest pinned by the program. A small v2 invoice is paid in 1 attempt with 1 provider call."
+   },
+   {
+    "clause": "A lost reply gives ReviewRequired",
+    "holds": true,
+    "proof": "inv-lost-2: the provider gets the call but sends no reply (the effect throws). The run ends in ReviewRequired with exactly 1 provider call, and a later recovery sweep does not call the provider again."
+   },
+   {
+    "clause": "Crash, duplicate and standby tests pass",
+    "holds": true,
+    "proof": "Crash: while S3 holds the payment after the provider call, S3's database link and front-door connections are cut at once, and then S3 stops. Standby: S4 recovers the expired lease in pool payments. Attempt 2 gets the recorded receipt, the provider is called once, the receipt is r-inv-crash-1-1 and the status is closed-paid. Duplicates: a repeated start gives the same runId, a repeated approval gives Duplicate, and the re-dispatched payment does not pay twice. This needed a fix in ServerWorkflowRuntime.Recovery.cs: the sweep now covers every served pool and runs recovered work in the lane of its pool. Broken controls, run by hand: scanning only the default pools leaves the run never settling; not returning AlreadyObserved makes the run fail. tests/Bifrost.Recovery.Rehearsal was not changed (see open points)."
+   },
+   {
+    "clause": "The test appears in the CI results",
+    "holds": true,
+    "proof": "scripts/ci/coverage.sh: require_acceptance_cases runs after Bifrost.Server.Tests. It fails the step unless all 4 acceptance cases are in tests.trx with outcome Passed. Checked on a real TRX (exit 0), a TRX with one case Failed (exit 1) and a TRX with one case missing (exit 1)."
+   },
+   {
+    "clause": "Fails without Node",
+    "holds": true,
+    "proof": "TheInvoiceAcceptanceTestFailsWithoutNode(csharp|typescript) runs the scenario with an empty Node search path. It gets an InvalidOperationException that names 'Node 22 or 24' from NodeProcess.FindNode, so it fails and does not skip. coverage.sh build_sdk still stops without Node."
+   },
+   {
+    "clause": "Suites and gates",
+    "holds": true,
+    "proof": "bifrost.slnx build: 0 warnings. Server.Tests 337/337. Analyzers.Tests 118/118. Architecture.Tests 90/90. SDK npm test 69/69 on Node 24. The host.mjs invoice programs give the same digests on Node 22.24 (podman) and Node 24. fast-gates with BASE_SHA=d8c2a818: exit 0."
+   }
+  ],
+  "openPoints": [
+   "FINDING: on the server, the ReviewRequired route of a portable dispatch is never applied. An uncertain effect moves the run to review through the legacy quarantine, which changes only the status, so the route's reducer does not show in the state (the C# generator's BF113 requires that reducer). The embedded host does apply it. Routing it through the planner is not a small change: the effect permit has turned the kernel lease into a carrier, so the server refuses both the fused terminal commit and the CAS commit, and the run is stranded. I tried this and reverted it. The acceptance test checks ReviewRequired and one provider call, not the reducer. This belongs with the rest of the 5.1 trace-parity work.",
+   "FINDING: if a server's shutdown is cut short (StopAsync with an elapsed token, then dispose) while a step is in flight, the server commits that step as Failed. This was seen with the C# worker: a transport error after disposal is not treated as a stop. A graceful stop instead waits the full host shutdown timeout, because the held session stream of a C# worker ignores the stop token. A real crash commits nothing, so the acceptance test cuts the database and network first.",
+   "tests/Bifrost.Recovery.Rehearsal is not changed. Its physical standby promote and PITR rehearsal still runs a legacy routed workflow, and it was not run here (it needs a pack and a PG16 container). Crash, duplicate and standby for portable runs are covered in Server.Tests.",
+   "The C# author's version 1 document is derived from the one generated document, by keeping only the workflow of version 1. BF101 allows one service key per assembly, so there is no separate v1 build.",
+   "Durable.Tests was not run, because nothing in Durable or the migrations changed."
+  ],
+  "remaining": [
+   "5.14: measure and document (benchmark arms, alerts, changelog, guide, SDK README for the client verbs).",
+   "Apply the program's ReviewRequired route (reducer and target) to portable runs on the server, including after an effect permit has turned the lease into a carrier.",
+   "Do not commit a step outcome after the step executor is disposed during a cut-short shutdown.",
+   "Optional: add a portable run to the physical standby rehearsal in tests/Bifrost.Recovery.Rehearsal.",
+   "Convert EX-116..EX-120 before the v4.2.0 tag (carried over from 5.12)."
+  ],
+  "filesChangedVsBase": 94,
+  "summary": "Task 5.13 is one local commit, 03625ac7, on wip/pr5-a in ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr5-a. It changes 6 files, 1 of them new; PR 5 now changes 94 files against wip/pr4-top.\n\nThe new test is ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr5-a/tests/Bifrost.Server.Tests/ServerDeploymentRegistryTests.Invoice.cs. It runs the invoice workflow with a C# author and with a TypeScript author, and both pass:\n- The C# author is a portable catalog that the generator lowers. The TypeScript author is a new author mode in host.mjs.\n- Each author publishes and exits.\n- Both servers are replaced. Clients and workers reach them through a TCP front door.\n- Version 2 goes live and replaces v1. A waiting v1 run finishes on its pinned program, and a new v1 start is refused.\n- The approval beats its timeout in database time, and a repeat returns Duplicate.\n- A worker in the other language pays.\n- The server that holds a payment loses its database link and network at once. Its standby finishes the payment with one provider call and the first receipt.\n- A lost reply ends in ReviewRequired with one provider call.\n\nA second test shows that the scenario fails, and does not skip, without Node. coverage.sh now fails the step when an acceptance case is missing from the Server.Tests results or did not pass.\n\nThe test found a gap left by 5.5, and the commit fixes it: the server's recovery sweep only looked at the default pools, so a step that a crashed server held in an extra pool was never recovered. The sweep now covers every served pool and runs the work in its own pool's lane. Two broken controls were run by hand, and each one failed the test.\n\nTwo findings are not fixed:\n- On the server, the review route's reducer of a portable dispatch is never applied. A fix is not small; I tried one and reverted it.\n- A cut-short server shutdown commits an in-flight step as Failed.\n\nAll suites and the fast gates pass. The notes are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr5-notes.md."
+ },
+ "5.14 measure and document": {
+  "status": "done",
+  "commit": "1a33b2ca",
+  "evidence": [
+   {
+    "clause": "The harness has the portable, approval, signal, cross-pool, TypeScript worker and mutual TLS arms",
+    "holds": true,
+    "proof": "New BifrostServerBench/PortableArms.cs (six arms) and portable-arms.mjs (TS worker); compare.py wires the arms (PORTABLE_SERVER_ARMS, token portable-all). Each arm was built and run once at depth 64 on a private PG17: all 64 runs succeeded. No number is a baseline. Checks: test_compare.py PortableArms (22 pass) and Architecture TheBenchmarkHarnessHasThePortableArms."
+   },
+   {
+    "clause": "Alert rules exist for queue age, overdue timers, missing programs, open reviews, relay lag, stale results and cache evictions, and a test raises each one",
+    "holds": true,
+    "proof": "docs/operations/portable-alerts.json has 7 rules. EachSqlAlertRuleFiresOnItsConditionAndIsQuietWithout raises five SQL rules (quiet first, then fires). AStaleMemoWriteCounts... raises stale results and AnEviction_RaisesTheCounterOfTheAlertRule raises cache evictions. Hand-run broken controls (relay predicate changed, stale counter Add(0), eviction counter removed) each failed their test."
+   },
+   {
+    "clause": "The changelog has a Breaking: entry for 4.1.0 document runs and for each removed member",
+    "holds": true,
+    "proof": "CHANGELOG [Unreleased] has the Breaking entries. The removed members it names are the internal ones of 4.3 (the kernel history writers, ExplicitUseWorkflowKernel, ExplicitKernelEnabled). No public member is removed in the stack. Test TheChangelogHasABreakingEntryForDocumentRunsAndEachRemovedMember."
+   },
+   {
+    "clause": "The consumer notice says to finish or cancel those runs on 4.1.0 first",
+    "holds": true,
+    "proof": "docs/handoffs/2026-12-19-portable-workflows-consumer-upgrade.md has the instruction before the list of changes. Test TheConsumerNoticeSaysToFinishOrCancelDocumentRunsOn410First."
+   },
+   {
+    "clause": "The runbook has the four cutover steps",
+    "holds": true,
+    "proof": "docs/operations/service-release.md section 'Cut over from 4.1.0 to 4.2.0': stop, back up, migrate, start. Test TheRunbookHasTheFourCutoverSteps."
+   },
+   {
+    "clause": "Leftovers of earlier tasks (5.7 startup rules, 5.6 policies, BF120/BF121, 5.11 verbs, 5.12 SDK verbs)",
+    "holds": true,
+    "proof": "Server guide gains startup rules, policies, pools, review verbs and alerts. The aspire server template reads the new options outside Development. The BF120 and BF121 entry was already in the changelog. The SDK README lists migrateRun, abandonRun, publishAdapter, isSettled, matchRunStatus and matchDisposition. The design paragraph on migrate and abandon is closed."
+   },
+   {
+    "clause": "Verification",
+    "holds": true,
+    "proof": "bifrost.slnx builds with 0 warnings. Server.Tests 339/339. Services.Tests 1012/1012. Architecture.Tests 95/95. test_compare.py 22 pass. fast-gates BASE_SHA=03625ac7 exits 0. Analyzers.Tests and the SDK tests were not run (not touched; only the SDK README changed)."
+   }
+  ],
+  "openPoints": [
+   "Tasks 4.4 and 4.5 (delete the document path) are not in this stack. The changelog and notice state that Marten document runs do not continue on 4.2.0. That holds only when 4.4 lands. Re-check the removed-member list then. No public member is removed anywhere in the stack.",
+   "bifrost.workflow.stale_results counts stale callbacks and operator calls. A stale step outcome that a kernel lane call commits is not counted.",
+   "The alert rules are data plus tests. No exporter, dashboard or Prometheus rule file ships. The SQL rules are meant for a custom-query exporter.",
+   "The timed gates on the T2 VM were not run. The arms ran at depth 64 on a development host with no CPU pinning. No number is recorded as a baseline.",
+   "I started two sets of test services by mistake (one eval ran in a subshell and its exports were lost). Both sets are still running. I stopped only my own PG17 bench container.",
+   "The server's ReviewRequired route for a portable dispatch is still not applied, and the cut-short shutdown commit is not fixed (findings of 5.13)."
+  ],
+  "remaining": [
+   "Run the timed gates on the T2 VM with the six new arms.",
+   "Apply the ReviewRequired route (reducer and target) of a portable dispatch on the server, including after an effect permit has turned the lease into a carrier.",
+   "Do not commit a step outcome after the step executor is disposed during a cut-short shutdown.",
+   "Convert EX-116..EX-120 before the v4.2.0 tag.",
+   "Tasks 4.4 and 4.5 (delete the document path), then re-check the changelog and notice.",
+   "Optional: add a portable run to the physical standby rehearsal in tests/Bifrost.Recovery.Rehearsal."
+  ],
+  "filesChangedVsBase": 110,
+  "summary": "Task 5.14 is one local commit, 1a33b2ca, on wip/pr5-a. It changes 23 files, 5 of them new. PR 5 changes 110 files against wip/pr4-top. I did not push anything. The six harness arms (portable, approval, signal, crosspool, tsworker, mtls) are built, run once at depth 64 on this host, and wired into compare.py and the README. Seven alert rules are in docs/operations/portable-alerts.json. Two counters back the stale-results and cache-eviction rules, and a test raises each rule. The changelog, the consumer notice, the runbook (four cutover steps), the server guide, the SDK README, the aspire template, the benchmark notes and the design are updated. Notes are appended to pr5-notes.md."
+ },
+ "gates": {
+  "buildErrors": 0,
+  "fastGatesExit": 0,
+  "schemaMigrationsExit": 2,
+  "sdkTests": "Node 24.12.0, contracts/sdk npm test: 69 total, 69 pass, 0 fail, 0 skipped, 0 cancelled.",
+  "filesChangedVsBase": 110,
+  "suites": [
+   {
+    "project": "tests/Bifrost.Server.Tests",
+    "total": 339,
+    "failed": 1,
+    "skipped": 0,
+    "failedTests": [
+     "TwoHostsWithQueuedKernelRunsHoldPoolAndTenantCapsAndServeWorkflowPendingFirst"
+    ]
+   },
+   {
+    "project": "tests/Bifrost.Durable.Tests",
+    "total": 1370,
+    "failed": 0,
+    "skipped": 66,
+    "failedTests": []
+   },
+   {
+    "project": "tests/Bifrost.Services.Tests",
+    "total": 1012,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   },
+   {
+    "project": "tests/Bifrost.Generators.Tests",
+    "total": 838,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   },
+   {
+    "project": "tests/Bifrost.Tests",
+    "total": 435,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   },
+   {
+    "project": "tests/Bifrost.Platform.Contracts.Tests",
+    "total": 293,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   },
+   {
+    "project": "tests/Bifrost.Analyzers.Tests",
+    "total": 118,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   },
+   {
+    "project": "tests/Bifrost.Architecture.Tests",
+    "total": 95,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   },
+   {
+    "project": "tests/Bifrost.Server.Sdk.Tests",
+    "total": 11,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   }
+  ],
+  "notes": "Numbers only, no tracked files changed, no commits. Build: 0 errors, 0 warnings (dotnet build bifrost.slnx). fast-gates.sh with BASE_SHA=wip/pr4-top: exit 0. Changed files vs wip/pr4-top: 110; git status --short empty afterwards. Server.Tests: failed on the first run and again on a rerun, same test (TwoHostsWithQueuedKernelRunsHoldPoolAndTenantCapsAndServeWorkflowPendingFirst), so the failure repeats. Durable.Tests: the first run had 1 failure, but the output tail did not name it. The rerun passed (1370 total, 0 failed, 66 skipped), so that failure did not repeat; its name is unknown. No 'unrecognized schema shape' error was seen, so no bifrost_* schemas were dropped. durable-validation.sh schema-migrations exited 2: the Release-config Durable test PopulatedEf14HandsOverPendingWorkReceiptAndLiveLeaseToEf15 failed ('Expected to be 0'). Logs are in the scratchpad: fastgates.log, rerun_Server.log, rerun_Durable.log, schema.log."
+ },
+ "branch review": {
+  "verdict": "repair-needed",
+  "findings": [
+   {
+    "severity": "blocker",
+    "task": "5.2",
+    "file": "src/Bifrost.Server/ServerWorkflowRuntime.cs",
+    "summary": "Signal-with-start of a published workflow skips the program. The worker decides the state, node and deployment of the new run.",
+    "evidence": "SignalWithStartWorkflowAsync (lines 990-1060) never calls TryStartPublishedAsync. ReadWorkflowBindingAsync falls back to (deploymentOverride ?? \"default\", 64 zeros, Table null), and EvaluateItemAsync then asks that address for the start. I ran a probe test in a scratch worktree at HEAD (now removed). It published portable-flow, set a default handler address to a forging worker, and called SignalWithStartWorkflowAsync(\"portable-flow\"). Output: \"PROBE: STORED deployment=default node=wait status=Waiting state={\\\"tags\\\":[],\\\"count\\\":424242} evaluations=2\". A caller with start rights created a run under the published name with worker-chosen state and route, and with bindings:evaluate calls.",
+    "fix": "Restore this property: every entry point that can create a run of a published workflow name (start, start-batch, start-with-deadline, signal-with-start, and operator restart and resume) goes through the server planner, or refuses before anything is stored. No such path calls bindings:evaluate or resolves a worker deployment. Add the signal-with-start case to the authority-boundary tests, with a broken control."
+   },
+   {
+    "severity": "blocker",
+    "task": "5.1",
+    "file": "src/Bifrost.Server/ServerWorkflowRuntime.Programs.cs",
+    "summary": "The server does not run fork, join, subworkflow, compensation or terminal emission of published programs. No server trace host exists, and the 'limit' case of the review clause has no test.",
+    "evidence": "The implementers' 5.1 notes: 'NOT DONE: fork, join, subworkflow (incl. first-child), compensation and terminal emission ... A plan that reaches a fork/subworkflow moves the run to ReviewRequired (reason ServerCompositionUnavailable) ... no server trace host exists yet (golden-traces.json has hosts local/planner only)'. AFailingReducerAndAnOverflowGoToReviewAfterOneHandlerCall covers missing-flow, overflow-flow and holding-flow, but not a limit. The ReviewRequired route (reducer and target) of a portable dispatch is also not applied on the server (5.13 notes).",
+    "fix": "Restore DR-12: all 11 primitives run on the server through the shared composition functions, and golden-traces.json has a server host whose traces equal the local and planner traces. Add a limit case (loop or size limit) that gives ReviewRequired after one handler call. Apply the authored ReviewRequired route of a dispatch on the server, also after an effect permit has made the lease a carrier."
+   },
+   {
+    "severity": "blocker",
+    "task": "5.10",
+    "file": "src/Bifrost.Schema.Tool/Program.cs",
+    "summary": "The schema-migrations gate is red. 'bifrost-schema apply' now refuses while any other client session is connected, and the existing installed-tool upgrade test keeps a session open.",
+    "evidence": "The tool now calls SchemaMigrator.UpgradeAsync (alone: true). schema.log: '1 other session(s) are connected to database bifrost_schema_candidate_... Stop every Bifrost host before you upgrade the allocator store.', then 'failed PopulatedEf14HandsOverPendingWorkReceiptAndLiveLeaseToEf15 ... Expected to be 0 but found 1' at VirtualPrioritySchemaUpgradeTests.cs:70. durable-validation.sh schema-migrations exited 2. RequireNoOtherSessionAsync counts every 'client backend' of the database, so an operator's psql session or a monitoring session also blocks the tool.",
+    "fix": "Restore a green schema-migrations step. The installed-tool upgrade tests run the tool the way the runbook says, with no other session open. Narrow the refusal to sessions that the guard is meant for (Bifrost hosts, identified for example by application_name), and give it a test with a broken control."
+   },
+   {
+    "severity": "blocker",
+    "task": "5.5/5.12/5.13 (not attributed)",
+    "file": "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs",
+    "summary": "The pool's tenant cap is exceeded under load. This is a U-14 violation that appears on HEAD and not on the PR 4 base.",
+    "evidence": "In the gate run, the full Server.Tests suite failed TwoHostsWithQueuedKernelRunsHoldPoolAndTenantCapsAndServeWorkflowPendingFirst twice: 'active=4 maxTenant=3 carriers=1 slots=3 openWork=0' (tenantCap=2). The test file did not change in PR 5. I ran the full Server.Tests suite of wip/pr4-top on fresh private services: 287 total, 1 failed (WorkflowStreamFaultRecoversOnlyUnresolvedAttempts(malformed)), and this test passed. Alone, the test passes on both trees (3/3 on HEAD, 2/2 on base). So the defect shows only under load. Candidates in this PR: the per-lane drain and limits (5.5), RecoverablePools and recovered grants in LaneOf(IntentPool) (5.13), and the new Busy backoff (5.12).",
+    "fix": "Restore this property: pool_tenant_active never exceeds the tenant limit, and active_count never exceeds the pool limit, under concurrent drains, recovery and hand-offs on two hosts. Every admission path of every lane takes its reservation through the one admission owner of that pool. Make the test pass in the full suite, and keep it as the control."
+   },
+   {
+    "severity": "blocker",
+    "task": "5.12",
+    "file": "src/Bifrost.Server/ServerWorkflowRuntime.Kernel.cs",
+    "summary": "A start that repeats an operationKey with changed content returns the first run. It does not give a conflict (U-17).",
+    "evidence": "5.12 notes: 'A start with the same operationKey but different content (other initial state) still returns the first run; only a changed key conflicts.' QueryExistingStartAsync -> QueryStartedRunAsync compares only the operation_key. The race test IdenticalAndConflictingRequestsInParallel... changes the key ('op-changed'), never the content under the same key. The approval race also changes the decision id, not the outcome of one decision id.",
+    "fix": "Restore U-17 for start: an identical request returns the first receipt, and a request with the same identity and changed content (initial state, input) conflicts. This needs a stored request digest. Add a race case with the same key and changed content, and one with the same approval decision id and another outcome."
+   },
+   {
+    "severity": "major",
+    "task": "5.12",
+    "file": "eng/conventions/exceptions.json",
+    "summary": "BFI001 on Bifrost.Server is active only around the server's main SQL writer. The five ServerWorkflowRuntime files are exceptions that expire at 4.2.0, so the tag cannot pass.",
+    "evidence": "EX-116..EX-120 list ServerWorkflowRuntime.cs, .GroupCommit, .Operators, .Recovery and .Waits for BFI001 with \"expires\": \"4.2.0\". The 5.12 notes count about 390 raw commands, including writes to workflow_run, workflow_queue and bifrost_allocation.intent outside the kernel. DR-18 and DR-16 put the server under BFI001 in v4.2.0, with exceptions only at 4.3.0.",
+    "fix": "Restore DR-18 for the server: workflow_run, workflow_queue, workflow_slot and intent writes are only in declared owners (WorkflowKernel or server stores) with typed identities. No exception for the workflow path of Bifrost.Server remains at 4.2.0."
+   },
+   {
+    "severity": "major",
+    "task": "5.4",
+    "file": "src/Bifrost.Server/BifrostServerOptions.cs",
+    "summary": "A run pinned to a deployment can still be routed to the default handler address.",
+    "evidence": "ResolveEndpointAsync and ResolveEndpoint (lines 576-596, 635-684): when deploymentId is set but is not in byDeployment after the sync, ResolveEndpoint falls through to byJob and then to defaultUri. The legacy step path (HttpStepExecutor lines 373 and 848), remote bindings (HttpRemoteContinuationBindings line 337) and 5.10 adoption (AskSleepDurationAsync) all use it. The probe above shows a run stored with deployment 'default' and evaluated on the default address. AStepWithoutAMatchingDeploymentNeverUsesTheDefaultAddress covers only the contract-routed portable path.",
+    "fix": "Restore DR-11: a pinned deployment resolves only to that deployment's endpoint, or the step or evaluation is refused (and the run goes to review with a reason). Neither the default address nor a job-level address is used for it."
+   },
+   {
+    "severity": "major",
+    "task": "5.10",
+    "file": "src/Bifrost.Server/BifrostServerRegistration.cs",
+    "summary": "Adoption runs before Kestrel listens, so workers cannot register during adoption. A run whose worker re-registers after the cutover goes to ReviewRequired.",
+    "evidence": "5.10 notes: 'Adoption runs in StartingAsync, before Kestrel listens, so worker registration is not open during adoption ... A worker that only re-registers after the cutover makes its runs go to review.' DR-10: 'Worker registration and discovery stay open, because adoption asks a pinned worker for a sleep duration.' Adoption also gives a worker graph with no node table an unnamed signal wait with no deadline, so any authored timeout of that wait is not kept.",
+    "fix": "Restore DR-10: worker registration and discovery are open while adoption runs, and no run starts and no input applies until adoption ends. A run goes to review only when its pinned worker is still missing after a stated bound. Make the 4.1.0 store of the test from the released 4.1.0 packages, or state the equivalence proof in the test."
+   },
+   {
+    "severity": "major",
+    "task": "5.7",
+    "file": "src/Bifrost.Server/BifrostServerRegistration.cs",
+    "summary": "Outside Development, a single-tenant server with neither mutual TLS nor an HMAC key starts. Its callbacks are then authenticated by the lease token alone, and the callback tenant never comes from the connection.",
+    "evidence": "ValidateTransportSecurity requires only (UsesMutualTls || SingleTenant is not null) and a non-empty allowlist. VerifyHandlerCallbackTransportAsync checks the certificate only when RequireHandlerClientCertificate is set, and the signature only when HandlerTransportSigningKey is set. Otherwise memos:write, effects:* and awakeables are checked by the lease token only. DR-12: 'The tenant of a callback comes from the authenticated connection ... The lease token ... is never the boundary alone.' The 5.8 notes list 'callback tenant from the authenticated connection' as remaining.",
+    "fix": "Restore this property: every callback is authenticated by the connection (mTLS identity or HMAC key id). That identity is bound to a tenant, and the store checks the tenant together with the lease claims. Startup outside Development fails when callbacks would have no transport authentication."
+   },
+   {
+    "severity": "major",
+    "task": "5.11",
+    "file": "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.ReviewMigration.cs",
+    "summary": "Abandoning a fork arm is wired but has no test on either host, and the server has no parent-release case.",
+    "evidence": "5.11 notes: 'Abandon of a fork arm (ParentRelease.Arm) is wired from the arm scope but not tested; only the child case is. The server has no composition, so parent release is tested on the embedded host only.' Done when: 'Abandon releases the parent of a child or arm ... Both work on both hosts.'",
+    "fix": "Add an arm-abandon case with a broken control on the embedded host. Once the server composes forks and children (finding 5.1), add child and arm abandon cases on the server."
+   },
+   {
+    "severity": "major",
+    "task": "5.13",
+    "file": "src/Bifrost.Server/ServerWorkflowRuntime.cs",
+    "summary": "A server whose shutdown is cut short while a step is in flight commits a Failure for that step.",
+    "evidence": "5.13 notes: 'A server whose shutdown is cut short (StopAsync with an elapsed token, then dispose) while a step is in flight commits a Failure of that step (seen with the C# worker): the transport error after disposal is not treated as a stop.' The acceptance test avoids this path because it cuts the database and the network first.",
+    "fix": "Restore U-18: after the host's lifecycle owner stops, no business outcome of an in-flight step is committed. The step stays leased and is recovered from its lease by the next owner. Add a cut-short-stop case with a broken control."
+   },
+   {
+    "severity": "major",
+    "task": "5.5",
+    "file": "src/Bifrost.Server/ServerDeploymentRegistry.cs",
+    "summary": "Publication accepts a pool that the host does not serve, and such a job runs in the default pool.",
+    "evidence": "5.5 notes: 'Publication does not reject a pool that the host does not serve (DR-12 sentence). A job whose pool is not served runs in the default pool.' DR-12: 'Publication rejects a pool that the host does not serve.' This is a silent fallback (U-15).",
+    "fix": "Restore this property: publish refuses a program whose job names a pool that no host of the tenant serves. A step never falls back to another pool."
+   },
+   {
+    "severity": "major",
+    "task": "5.13",
+    "file": "scripts/ci/coverage.sh",
+    "summary": "Nothing checks that the CI image of the coverage step has Node 22 or 24, and the physical standby rehearsal still runs a legacy workflow only.",
+    "evidence": "build_sdk dies when no node exists but does not check the version. The 5.8 notes say Node in the CI image was 'checked only locally'. The plan lists tests/Bifrost.Recovery.Rehearsal/ for 5.13, and the 5.13 notes say it is 'not extended to portable runs and not run here'.",
+    "fix": "Show the acceptance cases passing in the CI image (Node 22 or 24 asserted), and add a portable run to the standby rehearsal, or record why the invoice test's S4 standby replaces it."
+   },
+   {
+    "severity": "minor",
+    "task": "5.12",
+    "file": "src/Bifrost.Server/ServerWorkflowRuntime.Waits.cs",
+    "summary": "The Busy backoff of an approval waits on the system clock (Task.Delay), not on the injected TimeProvider.",
+    "evidence": "5.12 notes: 'The busy backoff uses Task.Delay on the system clock, not the injected TimeProvider (a frozen test clock would hang it).'",
+    "fix": "Restore U-16: local waits take the injected TimeProvider."
+   },
+   {
+    "severity": "minor",
+    "task": "5.8",
+    "file": "src/Bifrost.Server/ServerWorkflowModels.cs",
+    "summary": "A memo write that echoes the invocationId of the step gets HTTP 500, and the memo reply has no contract type.",
+    "evidence": "HttpStepExecutor writes InvocationId = ...ToString(\"N\") (lines 444, 1170, 1240), but ServerMemoWriteRequest.InvocationId is Guid?, which System.Text.Json reads only in \"D\" form. The TS worker reads the {value, schemaId} reply structurally (worker.ts lines 523-532), because no TypeSpec type exists for it.",
+    "fix": "Restore this property: a well-formed callback body that the server's own frames produced never gives 500. The memo reply is a TypeSpec type that both SDKs take from the contracts package."
+   },
+   {
+    "severity": "minor",
+    "task": "5.7",
+    "file": "src/Bifrost.Server/BifrostServerRegistration.cs",
+    "summary": "With a custom HandlerHttpMessageHandlerFactory, the redirect check sees only the outermost handler.",
+    "evidence": "CreateHttp2Client turns off AllowAutoRedirect only when the factory returns a SocketsHttpHandler or HttpClientHandler directly. A DelegatingHandler that wraps one with redirects on passes unchanged. The certificate options are also ignored for a custom handler.",
+    "fix": "Restore this property: no server-to-worker client follows a redirect, whatever handler the factory returns (refuse at startup or wrap with a redirect-refusing handler)."
+   }
+  ],
+  "doneWhen": [
+   {
+    "task": "5.1 Plan and compose on the server",
+    "met": false,
+    "gap": "The server does not run fork, join, subworkflow, compensation or emission, and has no server trace host. The 'limit' case is not tested. The legacy-graph refusal and zero bindings:evaluate for the tested primitives are met."
+   },
+   {
+    "task": "5.2 Enforce the authority boundary",
+    "met": false,
+    "gap": "Signal-with-start of a published workflow stores worker-chosen state and route (probe output above). Worker continuation discard and the frame-marker test are met."
+   },
+   {
+    "task": "5.3 Keep step sessions open",
+    "met": true,
+    "gap": "Met by the StepSessions tests. Frames carry no attempt identity, so the protection against a stale frame lives in the two SDKs only."
+   },
+   {
+    "task": "5.4 Route by job contract",
+    "met": false,
+    "gap": "A pinned deployment that is missing from the endpoint registry falls back to the default address. The other clauses (two deployments, digest mismatch, 2,048 warm starts, retire safety, quarantine) have tests."
+   },
+   {
+    "task": "5.5 Serve several pools",
+    "met": true,
+    "gap": "The clauses have tests. Under full-suite load, a tenant-cap violation appears that is not on the base (not attributed to one task). Publication of an unserved pool is not refused."
+   },
+   {
+    "task": "5.6 Program, approval and operator routes",
+    "met": true,
+    "gap": "403 on publish, fail-closed with no policy, first receipt on a repeated approval, and 404 for another tenant are all tested."
+   },
+   {
+    "task": "5.7 Secure the transport",
+    "met": true,
+    "gap": "The clauses are tested. A single-tenant host can still start outside Development with neither mTLS nor HMAC, and the callback tenant does not come from the connection (DR-12)."
+   },
+   {
+    "task": "5.8 SDK client and worker",
+    "met": true,
+    "gap": "The protocol cases and real-server tests pass (69/69 SDK). An echoed invocationId gives a memo 500, and the memo reply type is written by hand."
+   },
+   {
+    "task": "5.9 Release the SDK with the product",
+    "met": true,
+    "gap": "Checked statically and with the offline pack. The npm trusted publisher for the new package is out of scope."
+   },
+   {
+    "task": "5.10 Continue 4.1.0 kernel runs",
+    "met": false,
+    "gap": "The session refusal breaks the schema-migrations gate. Adoption runs with worker registration closed. The 4.1.0 store is built from the tag's migrations, not from the released packages."
+   },
+   {
+    "task": "5.11 Migrate and abandon",
+    "met": false,
+    "gap": "Abandoning a fork arm is not tested on any host, and the server has no parent-release case."
+   },
+   {
+    "task": "5.12 Convention on server and SDK",
+    "met": false,
+    "gap": "A start with the same key and changed content does not conflict. BFI001 on the server rests on EX-116..120, which expire at 4.2.0. The SDK strict and exhaustive checks and the shared ingress fixtures are met."
+   },
+   {
+    "task": "5.13 Accept the release",
+    "met": true,
+    "gap": "Both authors pass, and the case fails without Node. Gaps: the standby rehearsal is not extended, the CI image's Node is not checked, and the ReviewRequired reducer route is not applied."
+   },
+   {
+    "task": "5.14 Measure and document",
+    "met": true,
+    "gap": "The six arms, the 7 alert rules with tests, the changelog, the notice and the runbook are present. The timed gates are out of scope."
+   }
+  ]
+ },
+ "repair round": {
+  "status": "done",
+  "commit": "f0362357",
+  "filesChangedVsBase": 112,
+  "summary": "I made one repair commit, f0362357, on wip/pr5-a in ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr5-a. It changes 18 files and adds none. The branch now changes 112 files against wip/pr4-top, within the limit of 150.\n\nAll five blockers were confirmed. Four are fixed fully. The fifth, server composition (task 5.1), is not fixed. Of the majors, three are fixed in part, one is fixed, and five are not fixed. Each fix has a new or extended test, and each new test has a broken control that I ran by hand and saw fail. The one exception is the tenant-cap fix: its control depends on load, so the passing full suite is the only evidence.\n\nVerification:\n- `bifrost.slnx` build: 0 warnings, 0 errors.\n- Server.Tests: 341 of 341 passed. This includes the tenant-cap test, which had failed under load before.\n- Durable.Tests: 1371 total, 1305 passed, 66 skipped, 0 failed.\n- Analyzers.Tests: 118 of 118 passed.\n- Architecture.Tests: 95 of 95 passed.\n- SDK npm test on Node 24.12.0: 69 of 69 passed.\n- `durable-validation.sh schema-migrations`: exit 0, with 4 test runs passed.\n- fast-gates: exit 0 with BASE_SHA=wip/pr4-top and exit 0 with BASE_SHA=HEAD~1.\n\nI appended the summary to `~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr5-notes.md`. The test services that I started this round are still running; their settings are in `~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/r7-env.sh`.",
+  "evidence": [
+   {
+    "clause": "Blocker 5.2: signal-with-start of a published workflow skips the server planner",
+    "holds": true,
+    "proof": "Confirmed and fixed. Before, SignalWithStartWorkflowAsync never called TryStartPublishedAsync. Now it calls it, with the initial signal, before the worker path. A signal-with-start that names a deployment gets ArgumentException (HTTP 400), and nothing is stored. Operator resume and restart call RefuseOperatorMoveOfProgram (HTTP 400) before any write when the move is to or from a program deployment. Test: ServerDeploymentRegistryTests.ASignalWithStartOfAPublishedProgramTakesThePlannerOfTheServer. The default handler address is a worker. The run is bound to the program, makes 0 bindings:evaluate calls and 3 handler calls, and ends at count 3. A restart to a worker deployment is refused and the generation does not change. Broken control (published branch off) failed with 'SignalWithStart initial evaluation failed'."
+   },
+   {
+    "clause": "Blocker 5.1: the server runs no fork, join, subworkflow, compensation or terminal emission of published programs",
+    "holds": false,
+    "proof": "Confirmed and not fixed. Server composition through the shared functions, a server host in golden-traces.json, the 'limit' review case, and the authored ReviewRequired route of a dispatch are too large for one repair round. They remain open."
+   },
+   {
+    "clause": "Blocker 5.10: the schema-migrations gate is red because 'bifrost-schema apply' refuses while any other session is connected",
+    "holds": true,
+    "proof": "Confirmed and fixed. RequireNoOtherSessionAsync now counts only Bifrost host sessions: application_name ILIKE 'bifrost%', or a last statement that names a bifrost_ object (this covers the LISTEN bifrost_pool_wake session of a released host). VirtualPrioritySchemaUpgradeTests now closes and clears its session before the tool runs. Test BifrostServerTests.TheMigrationRefusesWhileAnotherSessionIsConnected: a listener session gives exit 1, a bifrost-replica-2 session gives exit 1, and with psql and exporter sessions still open the apply gives exit 0. Broken control (old filter) failed with '3 other session(s)'. durable-validation.sh schema-migrations: exit 0."
+   },
+   {
+    "clause": "Blocker U-14: the tenant cap is exceeded under load",
+    "holds": true,
+    "proof": "Confirmed and fixed. Each lane kept its dispatcher limits, where PerTenant equals the pool capacity (4). RegisterKernelPool updated only the kernel registry, so DrainQueuedKernelRunsAsync claimed with PerTenant 4 on a pool whose tenant limit was 2. This matches the logged 'active=4 maxTenant=3'. RegisterKernelPool now gives the served lane the registered limits, replaced as one atomic pair. These limits are used by the drain, the wait inputs and the cross-pool hand-offs. TwoHostsWithQueuedKernelRunsHoldPoolAndTenantCapsAndServeWorkflowPendingFirst passed in the full Server.Tests run (341 of 341). It stays as the control. No deterministic broken control: the failure appears only under load."
+   },
+   {
+    "clause": "Blocker 5.12 (U-17): a start with the same operationKey and changed content returns the first run",
+    "holds": true,
+    "proof": "Confirmed and fixed. The stored key is now the caller key + '#content-sha256:' + a SHA-256 of the request without its key (BindStartContent). StartWithDeadlineAsync compares the bound key. No migration was needed. The race test IdenticalAndConflictingRequestsInParallelGiveOneEffectTheFirstReceiptAndAConflict gained two cases: the same key with another initial state gives 409, and the same decision id with another outcome gives 409 with exactly one Committed. Broken control (digest of empty content) failed with 'the same operation key with another initial state must conflict'."
+   },
+   {
+    "clause": "Major 5.12: EX-116..EX-120 keep BFI001 off the main SQL files of the server until 4.2.0",
+    "holds": false,
+    "proof": "Confirmed and not fixed. Moving about 390 raw commands into WorkflowKernel or server stores is too large for one repair round. Exceptions_NoneExpiredAtTheCurrentVersion will still fail at the v4.2.0 tag."
+   },
+   {
+    "clause": "Major 5.4: a pinned deployment can be routed to the default address",
+    "holds": false,
+    "proof": "Confirmed and not fixed. ResolveEndpoint still falls back to the job address and then the default address for a deployment that is not registered. Legacy routes and many tests (RegisterWorkflowRoute deployments such as dep-q) depend on DefaultHandlerBaseUri. The reviewer's probe path (signal-with-start stored under deployment 'default') is closed by the 5.2 fix."
+   },
+   {
+    "clause": "Major 5.10: adoption runs before Kestrel listens",
+    "holds": false,
+    "proof": "Confirmed and not fixed. Adoption still runs in StartingAsync. Moving it after Kestrel starts, with starts and inputs held until it ends, is a lifecycle change that I did not make in this round."
+   },
+   {
+    "clause": "Major 5.7: outside Development, callbacks are authenticated by the lease token alone",
+    "holds": true,
+    "proof": "Confirmed and fixed in part. Outside Development, startup now fails with neither mutual TLS nor HandlerTransportSigningKey. Test OutsideDevelopmentStartupNeedsMutualTlsOrANamedTenant gained this refusal case. The template reads BIFROST_HANDLER_TRANSPORT_KEY, and the server guide is updated. Not done: the store does not yet bind the callback identity to a tenant and check it together with the lease claims."
+   },
+   {
+    "clause": "Major 5.11: abandon of a fork arm has no test",
+    "holds": true,
+    "proof": "Confirmed and fixed on the embedded host. New test WorkflowCoordinatorTests.AbandoningAForkArmInReviewReleasesItsParent, with a new df-review-arm workflow: without the grant the abandon is refused; with it, ParentReleased is true, the generation goes up by 1, the arm is Cancelled and the parent leaves Waiting. Broken control (arm scope treated as a child link) failed with ParentReleased false. The server child and arm cases wait for 5.1."
+   },
+   {
+    "clause": "Major 5.13 (U-18): a server stop that is cut short commits a Failure of the step in flight",
+    "holds": true,
+    "proof": "Confirmed and fixed. After the host lifecycle has stopped (marked in StoppedAsync) or the executor is disposed, the step loop returns AllocationOutcomeKind.None and commits nothing. The lease stays, and the next owner recovers it. Test AHostWhoseStopIsCutShortCommitsNoOutcomeOfTheStepInFlight: StopAsync with an elapsed token, then dispose. The run is still Running, and a second host finishes it at count 3 with 4 attempts. Broken control (guard off) failed with the run Failed."
+   },
+   {
+    "clause": "Major 5.5: publication accepts a pool that the host does not serve",
+    "holds": false,
+    "proof": "Confirmed and not fixed. A job in an unserved pool still runs in the default pool. The test programs and SDK samples publish pool 'main', which the test hosts do not serve. A refusal needs those hosts or programs changed across many tests."
+   },
+   {
+    "clause": "Major 5.13: no Node version check in CI, and the standby rehearsal runs a legacy workflow only",
+    "holds": true,
+    "proof": "Confirmed and fixed in part. coverage.sh require_supported_node now stops the step unless Node is 22 or 24, before the acceptance cases. I checked it with stub node binaries: v20 fails, v22 and v24 pass. Not done: the physical standby rehearsal still runs a legacy workflow only, and I did not run the coverage step in the CI image."
+   }
+  ],
+  "openPoints": [
+   "Blocker 5.1 remains: no server composition (fork, join, subworkflow, compensation, emission), no server host in golden-traces.json, no 'limit' review case, and the authored ReviewRequired route of a dispatch is not applied on the server.",
+   "EX-116..EX-120 (BFI001 on the ServerWorkflowRuntime files) still expire at 4.2.0, so the release tag check will fail until those commands move into declared owners.",
+   "DR-11: an unregistered pinned deployment still falls back to the job address or DefaultHandlerBaseUri (HttpStepExecutor, remote bindings, adoption).",
+   "DR-10: adoption still runs before Kestrel listens.",
+   "DR-12: the callback identity is not yet bound to a tenant and checked in the store; only the startup refusal is done.",
+   "Publication still accepts an unserved pool, and such a job falls back to the default pool (U-15).",
+   "The tenant-cap fix has no deterministic broken control; the evidence is the passing full suite.",
+   "The stored start operation key now carries a '#content-sha256:' suffix; anything outside the server that reads workflow_run.operation_key sees the bound form.",
+   "The schema tool guard now treats a monitoring session whose last statement read a bifrost_ table as a host session.",
+   "The test services started by this round (r7-env.sh) are still running."
+  ],
+  "remaining": [
+   "Task 5.1: server composition for published programs, a server trace host, a limit review case, and the ReviewRequired route of a dispatch (also after an effect permit).",
+   "DR-18: convert EX-116..EX-120 before the v4.2.0 tag.",
+   "DR-11: refuse or review a step or evaluation of an unregistered pinned deployment, with no default fallback.",
+   "DR-10: open worker registration during adoption; send a run to review only when its worker is missing after a stated bound.",
+   "DR-12: bind the mTLS identity or HMAC key id to a tenant, and check it with the lease claims in the store.",
+   "DR-12: refuse at publication a program whose job names an unserved pool (needs the test programs or hosts changed).",
+   "After 5.1: server cases for child and arm abandon.",
+   "Run a portable workflow in the physical standby rehearsal, and run the coverage step in the CI image."
+  ]
+ }
+}

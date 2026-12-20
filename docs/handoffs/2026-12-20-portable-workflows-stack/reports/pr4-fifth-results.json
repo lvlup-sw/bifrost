@@ -1,0 +1,265 @@
+{
+ "4.1 (v-a)+(v-b) outcome sink and pinned selection": {
+  "status": "done",
+  "commit": "0619cd1d",
+  "evidence": [
+   {
+    "clause": "(v-a) The commit half of RunKernelGrantAsync is extracted into one method that takes a carrier claim, the payload and a step outcome",
+    "holds": true,
+    "proof": "EmbeddedWorkflowKernelService.SettleCarriedOutcomeAsync(poolKernel, WorkflowKernel.CarrierStepClaim, EmbeddedKernelStepPayload, StepExecutionOutcome, ct) for a detached caller, and the private core SettleCarriedOutcomeCoreAsync with an optional in-process CarriedGrantHolder. The core checks the result (ValidateStepResult, now shared with the kernel-lease path), plans, and commits. It returns the closed CarriedOutcomeSettlement (Ended | Continued | HandedOff | NotApplied | Unsettled(CarrierFormGap)) with a required Match, registered for BFI009 in eng/Bifrost.Analyzers/scopes.json."
+   },
+   {
+    "clause": "(v-a) It plans with no transaction open at the database-clock instant",
+    "holds": true,
+    "proof": "PlanEmbeddedKernelContinuationOrReview is called with this.DatabaseNow before any call is sent. CarrierFor also derives the window and the first-grant delay from DatabaseNow. No transaction is open in the sink until the lane call."
+   },
+   {
+    "clause": "(v-a) It makes one fenced call: finish_carriers_v2, hand_off_v2, or the cross-pool call with a carrier source",
+    "holds": true,
+    "proof": "Terminal goes to EnqueueFusedTerminalStepAsync (finish_carriers_v2 for a carrier grant). A same-pool successor of the in-process grant goes to EnqueueFusedStepHandoffAsync (hand_off_v2). Any other successor goes to TryTransferStepHandoffAsync, then EnqueueCrossPoolHandoffAsync with HandOffSource.Carrier. A detached caller also takes this path for the same pool, with mayReserve false. Test AnOutcomeOfACarriedStepSettlesThroughTheSinkInOneFencedCall: in-process census 1/0/0/0/0 with 3 settlements; detached 3/0/0/0/0 with 3 settlements, each step once; stale: the lease is replaced while step 1 runs, NotApplied is observed, 0 settlements, the run stays Running/1 with 1 intent, and step 2 never ran. The broken control (CarrierSinkIgnoresDetachment) fails the detached census. 4/4 pass."
+   },
+   {
+    "clause": "(v-a) RunKernelGrantAsync uses it, and nothing changes for the admitted kinds (existing suites and count gates)",
+    "holds": true,
+    "proof": "Every carried grant in RunKernelGrantAsync goes through the core. The 31 carrier cases of WorkflowCoordinatorTests pass, including CarrierLeaseLockWait, AFreshHost..., ASuccessorInAPoolThatNeedsACarrier... (7 kinds) and ACarriedStepThatFailsRetries.... WorkflowKernelLaneProtocolTests pass 40/40. Full Durable.Tests: 1424 total, 1355 passed, 66 skipped, 3 failed. Each of the 3 passes alone (TheIndependentGate... passed 3 of 3), and the DR-15 count gates passed in the full run with unchanged literals. Server.Tests: 316/317; the known flake PreparedDirectClaimAndCompleteLanes... passes alone. Analyzers 101/101, Architecture 89/89. fast-gates exit 0. Build: 0 warnings."
+   },
+   {
+    "clause": "(v-b) The kernel payload of a carrier intent carries the operation selection, external-work choice, submission policy, fairness key and inherited effect id, written by start_carried_v1 and the cross-pool call",
+    "holds": true,
+    "proof": "New PinnedSelection type in WorkflowKernel.Lanes.cs. CarrierIntent.KernelPayload(run, selection) writes a bifrost.kernel.pin member only when the selection is not empty. DurableDispatchRoutes.PinKernelSelection selects as CreateVisit does. CarrierFor pins with transition.StagedInheritedEffectId. Lane case APinnedSelectionRidesOnTheIntentOfBothCarrierRoutesAndBoundsItsGrant(bounded): both hand_off_cross_pool_v1 and start_carried_v1 store the payload unchanged, and the intake returns CarriedStep.Selection equal to the pin."
+   },
+   {
+    "clause": "(v-b) LatestExternalAdmission and FirstGrantAfter map into the allocation request",
+    "holds": true,
+    "proof": "EmbeddedWorkflowKernelService.CarrierRequest sets LatestExternalAdmission and FirstGrantAfter from the pin. FirstGrantAfter becomes the descriptor delay a. The intake grant authorizes with the pinned latest admission. Test AKernelCarrierRequestPinsWhatTheVisitOfTheDocumentPathPins: the kernel request equals DurableDispatchRoutes.Request(visit) on all admission fields, with and without a submission. The broken control is the old request, which differs. Lane overflow case: a 9000-year lifetime is not granted, and the intent stays ungranted with its pending row. The broken intake (CarrierIntakeIgnoresPinnedSelection) grants it."
+   },
+   {
+    "clause": "No migration, digest, golden trace, PublicAPI or count-gate literal change; kept optimizations kept; file budget",
+    "holds": true,
+    "proof": "There is no SQL change. Changed files: scopes.json, DurableCoordinator.Kernel.cs, DurableDispatchRoutes.cs, EmbeddedWorkflowKernelService.cs, WorkflowKernel.Lanes.cs, WorkflowKernel.Recovery.cs and two test files. git diff --name-only wip/pr3-a HEAD gives 71 files, the same as before. Plain-pool hot paths do not change, because CarrierFor returns null before any selection. Carrier elision is kept."
+   }
+  ],
+  "openPoints": [
+   "The sink requires an outcome with no yield. The caller must still yield, rotate or park the carrier through the step (ii) forms. A detached caller (the supervisor) must do the same.",
+   "PinKernelSelection throws for a job with no route. CarrierFor tolerated a missing route before. Eligibility makes sure that routes exist.",
+   "The operation and dependency arms of the pin are covered by the payload round trip and the lane case only. No parity case compares them with a visit that has operation bindings. The fixture cannot combine operations with external work, so a MeteredRoute fixture is needed.",
+   "A workflow step gets no submission policy today, because reruns and compensation retries have no carrier form yet. CarrierFor passes none.",
+   "When the external lifetime overflows, the intent stays ungranted at the head of a FIFO pool and blocks it. Nothing expires it, the same as the allocator for a visit.",
+   "The payload of a fairness-pool intent grows by the pin member (fk).",
+   "These tests failed once in the full run and passed alone: RelaxedHandoffLooksUpTheStripeFrontByInvocation, PoolTimeoutHasAttribution, TheIndependentGateTakesOnePermitForEachKernelBatch(True), and Server PreparedDirectClaimAndCompleteLanes."
+  ],
+  "remaining": [
+   "(v-c) Add a closed SupervisedVisit (Document | Kernel). Use it in the DurableDispatcher grant, SupervisorStore (claim, ReserveOnceAsync, authority, wait, close, dependency history) and AttemptSupervisor. The kernel arm reads the run row in the lock order generation, run (KEY SHARE), intent. It requires Running at the intent generation, no kernel lease, and active work equal to the carrier. It takes the route choices from CarriedStep.Selection or CarrierIntent.TryReadKernelSelection and never selects again. Resolve operation keys against binding.Resources, as the replay arm of CreateVisit does. The effect id is Selection.InheritedEffectId, or the payload effect when that is null. Launch history goes to the derived history of 4.3. Expose a way to hydrate the payload of one granted intent, as TryReconstructRecoveredStepPayload does in the intake.",
+   "(v-d) Add supervised pool kernels with no intake, plus the start route and CarrierFor for supervised pools, with limits from the route. AttemptSupervisor finish, end-wait and before-launch call SettleCarriedOutcomeAsync (detached) for a kernel visit and map CarriedOutcomeSettlement. Admit isolated first, then external work and dependency, in ComputeGraphEligibility. Drop the CarriesBindings refusal for non-fairness bindings once the pin is used. Each needs a host case that asserts the kernel route. Add the U-12 successor row: CarrierWork bound to AttemptSupervisor with a kernel arm.",
+   "(v-e) Add the batch-group settle function in migration 8 and route DurableBatchWorkers through it. Then add carrier forms for waits, compositions, compensations and the caller-transaction start (the step (iv) remaining list). Then task 4.4."
+  ],
+  "filesChangedVsBase": 71,
+  "summary": "I built steps (v-a) and (v-b) of task 4.1 in one commit, 0619cd1d on wip/pr4-b (parent 1f9d3087, worktree pr4-a).\n\n(v-a): SettleCarriedOutcomeAsync is the outcome sink of a carried step. It takes the carrier claim, the payload and the step outcome. It plans at DatabaseNow with no transaction open, then makes one fenced call: finish_carriers_v2, hand_off_v2, or the cross-pool call with a carrier source. It returns the closed CarriedOutcomeSettlement. RunKernelGrantAsync sends every carried step through it, so the admitted kinds behave as before. A detached caller, which the supervisor will be, gives each successor its own intent through the cross-pool call.\n\n(v-b): A PinnedSelection rides in the kernel payload. It holds the dependency, operations, external-work choice, submission, fairness key and inherited effect id. The member is written only when the selection is not empty. PinKernelSelection selects as CreateVisit does, and CarrierRequest maps LatestExternalAdmission and FirstGrantAfter as Request(visit) does. The intake grant authorizes with the pinned latest admission and returns the selection with each carried step.\n\nThree new test methods cover the in-process, detached, stale, parity, round-trip and overflow cases. Each has a broken control that fails it.\n\nVerification: the build has 0 warnings. In the full runs, Durable.Tests had 3 failures (1424 total) and Server.Tests had 1 failure (317 total). Each of these 4 tests passed alone. Analyzers and Architecture pass, and fast-gates exits 0. There is no SQL, digest, PublicAPI or count-gate change. The file count against wip/pr3-a stays at 71. The notes are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md."
+ },
+ "4.1 (v-c)+(v-d) supervised visits and pools": {
+  "status": "done",
+  "commit": "fd8f8c85",
+  "evidence": [
+   {
+    "clause": "(v-c) A closed SupervisedVisit (Document | Kernel) with a required match",
+    "holds": true,
+    "proof": "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.Kernel.cs: [ClosedOutcome] abstract class with private ctor, private nested arms, required Match; registered in eng/Bifrost.Analyzers/scopes.json BFI009. Analyzers.Tests 101/101, build 0 warnings."
+   },
+   {
+    "clause": "(v-c) Used by the DurableDispatcher grant",
+    "holds": true,
+    "proof": "DurableDispatcher.GrantAndClaimCoreAsync returns SupervisedGrant(claim, SupervisedVisit, expiry); a pending intent with no visit document goes to EmbeddedWorkflowKernelService.GrantSupervisedStepAsync (kernel-only authorizer with role check on the pinned activation and pinned LatestExternalAdmission, supervised claim, supersede if not carried). Exercised by AStepThatNeedsSupervision...(4 kinds) which settle only if the supervisor grants the kernel intent."
+   },
+   {
+    "clause": "(v-c) Used by SupervisorStore claim, reserve, authority, wait, close and dependency history",
+    "holds": true,
+    "proof": "ClaimAsync and ReserveOnceAsync read LoadSupervisedVisitAsync (document, else kernel arm); authority, wait, close, defer and recheck work on launch rows and the claim lease only, unchanged for both arms; RecordDependencyTransitionAsync skips document history for KernelRun launches. Kill probe: ClaimAsync kernel arm off -> restart case fails (run never settles)."
+   },
+   {
+    "clause": "(v-c) The kernel arm reads the run under the one lock order and never selects again",
+    "holds": true,
+    "proof": "WorkflowKernel.ReadSupervisedCarrierAsync: intent payload with no lock, run row FOR KEY SHARE, after the caller's generation lock (ObserveVisitAsync / LockGenerationAsync) and before the intent lock (claim/renew). Carried = Running at intent generation, no kernel lease, active work none or the carrier. DurableDispatchRoutes.ProjectKernelVisit resolves dependency (DurableDependencyBinding.Pinned) and operation keys against binding.Resources from the pin; effect id = pin InheritedEffectId ?? payload effect."
+   },
+   {
+    "clause": "(v-d) Supervised pool kernels with no intake; carried start and carrier intent with limits from the route",
+    "holds": true,
+    "proof": "EmbeddedPoolKernel.Supervised built in StartingAsync when a SupervisorPollingPolicy exists, no recovery session, and DurableDispatchRoutes.SupervisedKernelPoolLimits gives uniform route limits; SweepSinglePoolCoreAsync returns and WakeCarrierIntake does nothing for it. StartKernelRunAsync/CarrierFor unchanged route (start_carried_v1 / cross-pool carrier) since the kernel NeedsCarrier; CarrierFor now passes route priority. Host cases show kernel intents in the supervised pool."
+   },
+   {
+    "clause": "(v-d) AttemptSupervisor finish, end-wait and before-launch call the (v-a) sink for a kernel visit",
+    "holds": true,
+    "proof": "AttemptSupervisor.SettleKernelAsync -> EmbeddedWorkflowKernelService.SettleSupervisedOutcomeAsync (re-read, then SettleCarriedOutcomeAsync detached), mapped through CarriedOutcomeSettlement.Match; called from AdvanceCoreAsync (BeginResult.KernelRun), EndExternalWaitAsync and FinishCoreAsync (launch.KernelRun). Kill probe: FinishCoreAsync kernel arm off -> all four non-broken host cases fail."
+   },
+   {
+    "clause": "(v-d) ComputeGraphEligibility admits isolated, external work, dependency and launch spend, each with a host test asserting the kernel route and a broken control",
+    "holds": true,
+    "proof": "WorkflowCoordinatorTests.AStepThatNeedsSupervisionRunsOnTheKernelThroughTheSupervisorAndTheOutcomeSink(isolated|spend|dependency|external, false|true): 8/8 pass (4 consecutive runs). Non-broken: route '1/n/0' (one kernel run, n kernel-payload intents in the supervised pool, no visit/run record), launches KernelRun Closed Succeeded, kind-specific facts. Broken (SupervisedKernelAdmissionOff): '0/0/n>0' document path."
+   },
+   {
+    "clause": "U-12 successor row: CarrierWork with a kernel arm",
+    "holds": true,
+    "proof": "WorkflowDurablePositions CarrierWork docs/bindings name the kernel arm; AHostThatStopsDuringASupervisedKernelStepLeavesItToAFreshHostThatRunsItWithTheSameEffectId [RecoveryCase(\"CarrierWork\", Embedded)] passes: '5@first,15@first,15@second,25@second', same effect id, '1/1/0'."
+   },
+   {
+    "clause": "Every suite green at the commit; no SQL/digest/PublicAPI/count-gate change",
+    "holds": true,
+    "proof": "dotnet build bifrost.slnx 0 warnings; Durable.Tests 1433 total, 1367 passed, 66 skipped, 0 failed; Server.Tests 317/317; Analyzers.Tests 101/101; Architecture.Tests 89/89; fast-gates BASE_SHA=0619cd1d exit 0. No migration, shape digest, golden trace, PublicAPI or DR-15 literal changed."
+   }
+  ],
+  "openPoints": [
+   "Launch history of a kernel step is not derived: a kernel run has no WorkerReserved, WorkerWaiting or WorkerClosed events, because the document history write is skipped. Deriving them needs history keys taken under the run lock (migration 8 and KernelHistorySql), as task 4.3 did for the other kinds.",
+   "No host case covers the dependency-selector arm (DurableDependencyBinding.Pinned) or the operation arm of ProjectKernelVisit. The Fixture passes no dependency binding, and eligibility excludes operations.",
+   "Supervised kernel pools are built only on hosts that have a SupervisorPollingPolicy and no RecoveryRuntimeSession. Recovery-enrolled hosts and manually supervised hosts keep the supervised kinds on the document path.",
+   "A supervised pool that has a kernel takes no batch grant, so each granted step costs one transaction. Pools without a supervised kernel keep the batch grant.",
+   "A kernel launch whose success needs inference evidence, or that records a compensable effect, settles as ReviewRequired (fail closed). A custom effect plan that picks a compensable effect is caught only at finish.",
+   "If the projection fails after a successful kernel grant (an unknown activation or a corrupt run row), the intent stays claimed until its lease ends. After that it is never claimed again, because the kernel arm of ClaimAsync returns null and does not supersede it.",
+   "Unsettled (a wait, a composition or a compensation) maps to Waiting and keeps the claim. Eligibility keeps such graphs out of supervised pools.",
+   "CarrierFor now passes the route priority to every carrier intent, for direct pools too, as the document path does. Every existing fixture uses priority 0.",
+   "AnEmbeddedBatchOfThreeStepRunsSendsAtMostATenthOfAStatementForEachFiveRuns failed once in the first full run (0.2002 against a limit of 0.20). This is known noise from parallel runs: it passed alone and in the final full run.",
+   "The restart case has no separate broken implementation. Its non-vacuity comes from a kill probe: with the kernel arm of ClaimAsync turned off, the case fails."
+  ],
+  "remaining": [
+   "(v-e) Batch: add the batch-group settle function in migration 8. It must follow the carrier protocol: one lock order, one clock sample, and a closed result for each member. Route DurableBatchWorkers through it. Then let DurableDispatchRoutes.SupervisedKernelCarries accept route.Batch, and add a host case of kind batch with a broken control, modeled on AStepThatNeedsSupervisionRunsOnTheKernelThroughTheSupervisorAndTheOutcomeSink.",
+   "These supervised kinds are still on the document path and each needs a kernel form. Resumable handlers (HandlerReentryPolicy) need yield and resume of a supervised kernel claim through yield_carrier_v1. Operation bindings need one: SupervisorStore.Operations.cs line 47 reads the visit document. Submission bindings need one. Inference evidence needs a kernel form of CommitIsolatedAsync. Compensable effects need a kernel form of CompleteWithEffectAsync. Custom effect reconcilers and recovery-enrolled hosts need one. The batch grant needs a kernel arm with a role check by run pin.",
+   "Derive the launch history of kernel steps (WorkerReserved, WorkerWaiting, WorkerClosed) in KernelHistorySql, with history keys taken under the run lock.",
+   "Add carrier forms for waits, compositions, compensations and the caller-transaction start (the remaining list of step (iv)). Then do task 4.4."
+  ],
+  "filesChangedVsBase": 77,
+  "summary": "Commit fd8f8c85 on wip/pr4-b (parent 0619cd1d), in the worktree pr4-a, builds steps (v-c) and (v-d) of task 4.1.\n\n(v-c) SupervisedVisit is a closed type (Document | Kernel) with a required Match, registered for BFI009. It is in the new file ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr4-a/src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.Kernel.cs.\n- SupervisorStore.ClaimAsync and ReserveOnceAsync read the visit through LoadSupervisedVisitAsync. They take the visit document, or else the carried step of a kernel run.\n- The kernel read keeps the one lock order: generation, then run (FOR KEY SHARE), then intent. It requires the run to be Running at the intent generation, with no kernel lease and no other active work.\n- The step is rebuilt from the run row. DurableDispatchRoutes.ProjectKernelVisit builds a view of the visit that is never stored. It takes every choice from the pin and resolves dependency and operation keys against the binding resources, so it never selects again.\n- Launches carry KernelRun, so no document history is written for them.\n- The single grant of DurableDispatcher sends kernel intents of a supervised pool to EmbeddedWorkflowKernelService.GrantSupervisedStepAsync. A supervised kernel pool takes no batch grant.\n\n(v-d) Supervised pool kernels have no intake and take their limits from the routes. ComputeGraphEligibility admits isolated workers, launch spend, dependency quotas and external work.\n- AttemptSupervisor sends the outcome of a kernel claim to the sink from (v-a), as a detached caller. This happens on the before-launch, end-of-external-wait and finish paths, through SettleSupervisedOutcomeAsync.\n- CarrierFor now passes the route priority, as the document path does.\n- The U-12 CarrierWork position now documents its kernel arm.\n\nTests are in ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr4-a/tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.CarrierLeaseLockWait.cs:\n- A host case for each of the 4 kinds. It checks for one kernel run, kernel intents in the supervised pool, no documents, and closed KernelRun launches. Each kind has a broken control that sends the run to the document path.\n- A CarrierWork restart case: a fresh host runs the interrupted step once more with the same effect id.\n- Kill probes on the finish arm and the claim arm make these cases fail.\n\nVerification: the build has 0 warnings. Durable.Tests: 1433 total, 0 failed. Server.Tests: 317/317. Analyzers.Tests: 101/101. Architecture.Tests: 89/89. fast-gates exits 0. No migration, digest, PublicAPI or count-gate literal changed. The file count against wip/pr3-a is 77. The notes are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md."
+ },
+ "4.1 (v-e) batch and special bindings": {
+  "status": "done",
+  "commit": "46fc83cb",
+  "evidence": [
+   {
+    "clause": "A migration 8 function settles a batch group under the carrier protocol: one lock order, one clock_timestamp() sample after the locks, a closed result for each member, shape digest updated",
+    "holds": true,
+    "proof": "New settle_batch_group_v1 in 20261217000008_PortableWorkflows.cs (const BatchSettlement). Lock order: the group's carrier intent (FOR NO KEY UPDATE, claim = recorded work and outcome kind), then the partition advisory lock, then the group row, then member rows in key order. After that, one clock_timestamp(). Codes 2, 6 and 9 write nothing, and code 1 returns one closed result for each member. StoreDefinition digest is now 891a435d...abe1. Server KernelBatchSettleDecidesAfterItsLock has 4 lock-wait cases. When the deadline ends during the wait, the member fails (1:2,1). The broken copy, which reads the clock before the lock, retries the member (1:5,1), so the test can tell the two apart. Every case has 0 sequential scans. ABatchSettleWithAStaleCarrierWritesNothing...: a stale claim gives 6: and leaves the facts unchanged; a second settle gives 2:. The function did not exist before this commit, so these tests fail without it."
+   },
+   {
+    "clause": "Used by DurableBatchWorkers (closed C# types, owner)",
+    "holds": true,
+    "proof": "WorkflowBatchGroup.SettleAsync, which DurableOutcomeWriter.CompleteStandaloneAsync calls for batch groups, now calls WorkflowKernel.SettleBatchGroupAsync. That method is the owner (file Kernel/WorkflowKernel.Batches.cs) and takes a typed BatchGroupClaim with CarrierWorkId. Its results are the closed types BatchSettleCode and BatchMemberResult, marked [ClosedOutcome] and registered for BFI009. scopes.json lists the function. Unchanged host cases pass through the new function: keyed batch retry, restart, deadlines, warehouse and workloads (36 *Batch* cases)."
+   },
+   {
+    "clause": "Admit batch pools, with a host case of kind batch and a broken control",
+    "holds": true,
+    "proof": "SupervisedKernelPoolLimits now checks a batch route only for the shared limits, and SupervisedKernelCarries no longer refuses route.Batch. A workflow never dispatches a batch job (BF121). Durable ABatchPoolAndASubmissionBindingKeepTheStepsOfAWorkflowOnTheKernel(batch,false): the pool is a supervised kernel pool, the run ends Success/35, each step runs once, and the route is 1/1/0. Two submissions then seal one group by count in the same pool and settle (30, 40, one send, Settled, no review). The broken control (SupervisedKernelAdmissionOff) gives 0/0/n. Kill probe: with the old pool rule, both batch cases fail."
+   },
+   {
+    "clause": "Special bindings other than fairness: admit each that has a sound kernel route, with a host test that asserts the route",
+    "holds": true,
+    "proof": "Submission bindings are admitted in direct and supervised pools. Only standalone starts and schedules call SelectSubmission, so the document visit and the kernel pin both hold no submission for a workflow step. Host case (submission,false) gives route 1/0/0. The broken control SubmissionBindingsOnDocumentPath gives 0/0/n, and a kill probe with the old refusal fails the case. Three bindings are not admitted because no sound kernel route exists yet. Operation bindings always need a HandlerReentryPolicy, which needs yield and resume of a supervised kernel claim. Inference evidence needs a kernel form of CommitIsolatedAsync. Custom effect reconcilers need a kernel form of CompleteWithEffectAsync. All three stay on the document path; see remaining."
+   },
+   {
+    "clause": "Every suite green at the commit; no DR-15 literal, golden trace, legacy digest or PublicAPI change; gates pass",
+    "holds": true,
+    "proof": "dotnet build bifrost.slnx: 0 warnings, 0 errors. Durable.Tests: 1437 total, 1371 passed, 66 skipped, 0 failed. Server.Tests: 323/323. Analyzers.Tests: 101/101. Architecture.Tests: 89/89. fast-gates with BASE_SHA=fd8f8c85: exit 0. durable-validation.sh schema-migrations: exit 0. The bifrost_* schemas of the test database 'allocation' were dropped after the migration change. Only the migration 8 digest changed."
+   },
+   {
+    "clause": "Kept optimizations / hot paths stated",
+    "holds": true,
+    "proof": "Batch group settle went from 6+n statements and exchanges (+1 with a retry group) to 2: one unlocked group read and one function call. No workflow lane, hand-off, slot or count-gate statement changed. A batch pool with a supervised kernel uses single grants, as every supervised kernel pool has since (v-d)."
+   }
+  ],
+  "openPoints": [
+   "The settle claim is the outcome that the caller recorded on the group's carrier intent in the same transaction, not a live lease. The allocator completion just before it is the lease check.",
+   "Batch group templates and executions are still standalone visit documents. Task 4.4 must keep a store for standalone and batch visits ('standalone and supervised jobs still pass').",
+   "BeginBatchAsync, cancel and cleanup of groups still write the batch tables from C# under the partition lock. Only the settle moved to the owner.",
+   "The retry-group payload is built in C# from an unlocked read of the group's fields that do not change (budget, partition, key, policy, template, can-replay). The function sets members, size and instants from its sample.",
+   "A batch pool with a supervised kernel takes single grants (no batch grant), as every supervised kernel pool has since (v-d)."
+  ],
+  "remaining": [
+   "Operation bindings and resumable handlers. Build yield and resume of a supervised kernel claim through yield_carrier_v1. Then give SupervisorStore.Operations.cs line 47 a kernel arm: LoadSupervisedVisitAsync with lockRun false, because RenewAsync already holds the intent. Then admit routes with HandlerReentryPolicy or OperationBindings in SupervisedKernelCarries, each with a host case and a broken control.",
+   "Inference evidence: a kernel form of CommitIsolatedAsync that writes the evidence row with the carrier outcome, then drop the InferenceCompletion.RequiresEvidence refusal in SupervisedKernelCarries.",
+   "Custom effect reconcilers and compensable effects: a kernel form of CompleteWithEffectAsync, then drop the customEffectReconciler refusal. Recovery-enrolled and manually supervised hosts still keep supervised kinds on documents.",
+   "Derive the launch history of kernel steps (WorkerReserved, WorkerWaiting, WorkerClosed) in KernelHistorySql, with history keys taken under the run lock.",
+   "Add carrier forms for waits, compositions, compensations and the caller-transaction start (the step (iv) list). Then do task 4.4."
+  ],
+  "filesChangedVsBase": 80,
+  "summary": "Commit 46fc83cb on wip/pr4-b (parent fd8f8c85), in worktree ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr4-a, builds step (v-e) of task 4.1.\n\n1. Batch groups now settle through a new migration 8 function, settle_batch_group_v1. It follows the carrier protocol: carrier intent first, then the partition advisory lock, the group row and the member rows, then one clock_timestamp() sample. A stale, settled or mismatched group writes nothing, and each pending member gets one closed result. The migration 8 digest is updated. The owner is WorkflowKernel.SettleBatchGroupAsync (closed BatchSettleCode and BatchMemberResult), and WorkflowBatchGroup.SettleAsync, the settle of the batch workers, now calls it.\n2. Batch pools are admitted: a supervised pool that also serves a batch job now gets a supervised pool kernel. A batch job is never a workflow step (BF121).\n3. Submission bindings are admitted: a workflow step never selects a submission.\n4. Operation bindings, inference evidence and custom effect reconcilers are not admitted. Each has no sound kernel route yet, and the reason is in remaining.\n\nTests:\n- Server: lock-wait cases for the settle, with a broken copy that reads the clock before the lock, plus a stale-claim case and a settled-group case.\n- Durable: a host case for the batch pool and the submission binding, each with a broken control and a kill probe.\n\nThe whole Durable suite (1437 tests, 0 failed) and Server suite (323/323) pass, as do the Analyzers (101) and Architecture (89) tests, fast-gates and the schema-migrations check. The file count against wip/pr3-a is 80. The notes are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md."
+ },
+ "4.1 carrier graphs that wait, compose or compensate": {
+  "status": "done",
+  "commit": "84369d67",
+  "evidence": [
+   {
+    "clause": "FIRST STEP: work in worktree pr4-a on branch wip/pr4-b, one local commit",
+    "holds": true,
+    "proof": "I entered ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr4-a with EnterWorktree. There is one commit, 84369d67 on wip/pr4-b, with parent 46fc83cb. The tree is clean. Nothing is pushed."
+   },
+   {
+    "clause": "Carrier form of register_wait_v1: a carried step enters a wait under its carrier claim",
+    "holds": true,
+    "proof": "WaitRegistration.CarrierClaim (WorkflowKernel.WaitInputs.cs). RegisterKernelWaitAsync(carrierClaim). The sink in EmbeddedWorkflowKernelService.SettleCarriedOutcomeCoreAsync registers the wait in the rest pool under the carrier claim. kernel_leave_step_v1 already verified a carrier claim. Server case 'kernel carrier wait registration' x6 passes, including the broken copy that reads the clock before the lock. Durable case sleep: route 1/2/0. A kill probe that turns off the sink wait form fails sleep and drain."
+   },
+   {
+    "clause": "Carrier form of start_children_v1 (carried parent and carried children or arms)",
+    "holds": true,
+    "proof": "start_children_v1 has a new p_child_carrier jsonb[] parameter. The pools are locked in kernel_leave_step_v1(p_carrier_pools) before the sample. Admission and the write run in child order, and a refusal raises BFK05. ChildrenStart.CarrierClaim, ChildRunStart.Carrier and ChildRunStart.FirstDispatch are new. StartKernelChildrenAsync decides the carriers. Server case 'kernel carrier children start' x6 passes. Durable fork 3/3/0 and subworkflow 2/2/0 pass. A kill probe that turns off the child carriers fails fork and subworkflow."
+   },
+   {
+    "clause": "Carrier form of commit_transition_v1 for compensation and rollback",
+    "holds": true,
+    "proof": "commit_transition_v1 has two new parameters: p_source_carrier (the carrier claim, intent locked before the one sample) and p_carrier (carried successor; refusals 16, 17 and 8 write nothing). TransitionCommit.CarrierSource and TransitionCommit.Carrier are new, and the closed TransitionCommitResult gets a carrierRefused case. The sink runs compensation steps and the rollback start under the carrier claim. Server cases 'kernel carrier transition commit' x6 and 'kernel transition commit to a carrier pool' x6 pass. Durable compensation: the run ends Failure, the undo runs once and is carried, route 1/2/0. A kill probe that turns off the commit carrier fails compensation and caller."
+   },
+   {
+    "clause": "apply_wait_inputs_v1 successors into a carrier pool",
+    "holds": true,
+    "proof": "kernel_advance_waiting_v1 has a new p_carrier parameter and apply_wait_inputs_v1 has a new p_next_carrier jsonb[] parameter. A refusal raises BFK05, which maps to Busy. WaitSuccessor.CarriedDispatch is new, and ApplyKernelInputAsync uses it. Server case 'kernel wait input to a carrier pool' x6 passes. The Durable sleep and drain cases pass. A kill probe that turns off the wait-input carrier fails sleep and drain."
+   },
+   {
+    "clause": "Caller-transaction start into a carrier pool",
+    "holds": true,
+    "proof": "The refusal at DurableCoordinator.Kernel.cs:677 is removed (it now applies only under the test switch). The start seeds revision 0 and then calls commit_transition_v1 with the carrier (TryStageKernelStartOnExistingTransactionAsync passes transactions.EmbeddedKernel). Durable case caller: DurableWorkflowClient.StartWorkflowAsync in a caller transaction, route 1/2/0, Success 35. The broken control takes the document path."
+   },
+   {
+    "clause": "Carrier pool kernels drain sleeps",
+    "holds": true,
+    "proof": "SweepSinglePoolCoreAsync: carrier and supervised pool kernels now run DrainDueSleepsOnPoolAsync and RefreshCarrierPoolTimedWakeAsync at start, on a timed wake, or when timed waits may exist. Durable case drain: CarriedRestsInStepPool puts the sleep in the carrier pool, and the run settles. In the broken control (CarrierPoolsDrainNoSleeps), after the DB clock passes the due time and the pool is swept, the run is still Waiting."
+   },
+   {
+    "clause": "Remove the refusals: usesCarrier && (restsOrComposes || hasCompensations), the child UsesCarrier refusal, and a compensation in a carrier pool; each kind has a host test that asserts the kernel route",
+    "holds": true,
+    "proof": "In ComputeGraphEligibility (EmbeddedWorkflowKernelService.cs:711, :762, :791) the three refusals now apply only under the CarrierRestsOnDocumentPath test switch, which is the broken control. The Durable host test ACarrierGraphThatWaitsComposesCompensatesOrStartsInACallerTransactionRunsOnTheKernel passes 12 of 12 cases: 6 kinds, each with a broken control. The broken route is 0/0/n>0, which is the document path."
+   },
+   {
+    "clause": "Ownership protocol: lock first, one clock sample, stale writes nothing, index-pinned",
+    "holds": true,
+    "proof": "There are 30 new Server lock-wait cases, all with 0 sequential scans. Each has a broken copy that reads the clock before the lock, and that copy is caught. ACarriedSuccessorThatItsPoolRefusesWritesNothing (commit|wait input|children, room) x6: a refusal gives 17 or BFK05 and writes nothing. The control with room applies. kernel_leave_step_v1 now forces a generic plan (EveryStoreFunctionIsPlpgsqlAndPinsItsPlannerSettings passes). The migration 8 digest is 227824ac...2385."
+   },
+   {
+    "clause": "Suites green: build, whole Durable and Server, Analyzers, Architecture, fast-gates, schema-migrations",
+    "holds": true,
+    "proof": "Build: 0 warnings. Durable: 1449 total, 1383 passed, 66 skipped, 0 failed. Server: 359 total, 358 passed, 1 soak flake (TwoHostsWithQueuedKernelRuns..., passes 3 of 3 alone; the previous full run with the same SQL was 353 of 353). Analyzers 101/101. Architecture 89/89. schema-migrations exit 0. fast-gates BASE_SHA=46fc83cb exit 0. The DR-15 count gates pass with their literals unchanged. The golden traces, legacy digests and PublicAPI did not change."
+   },
+   {
+    "clause": "List, with file and line, every graph, pool, binding or job kind that ComputeGraphEligibility still sends to the document path",
+    "holds": true,
+    "proof": "The list is in openPoints and in the notes (pr4-notes.md, last section). It names EmbeddedWorkflowKernelService.cs:528, 618 (StartingAsync :250, :266), 623, 649, 704, 711, 734-743 (no pool kernel: :289, :347, :375), 740 (SupervisedKernelCarries, DurableDispatchRoutes.cs:993), 742 (RequiresSupervision, :677/:718), 743 (CarriesBindings :559, routes :496/:512), 758-760, 786 and 804. It also lists the start doors at DurableCoordinator.cs:145-148, WorkflowAdmission.cs:227/344/417/470 and DurableCoordinator.Kernel.cs:52/280/488/129/358/665."
+   }
+  ],
+  "openPoints": [
+   "Task 4.4 cannot start yet. These cases still go to the document path (at 84369d67, file EmbeddedWorkflowKernelService.cs unless noted):\n- :528 DocumentPathOnly (test switch only).\n- :618, when the kernel is not ready. StartingAsync returns early at :250 (UseWorkflowKernel false, no dispatcher or coordinator role, an unsupported RecoveryRuntimeSession, no catalog, a DurableRecordStore test override) and at :266 (a manually supervised host).\n- :623-626, a recursive subworkflow with no plain pool kernel. :649, a missing node. :704, a subworkflow with no definition. :711, a child graph that is not eligible.\n- :734-743, a dispatch with no route, step executor, result reader or pool kernel. There is no pool kernel for a supervised pool on a host without a SupervisorPollingPolicy or with a RecoveryRuntimeSession (:289), for a supervised pool that fails SupervisedKernelPoolLimits (:375, DurableDispatchRoutes.cs:1033), or for a pool whose stored configuration differs (:347, :376).\n- :740, a supervised pool where SupervisedKernelCarries (DurableDispatchRoutes.cs:993) is false: custom effect reconciler, HandlerReentryPolicy, StandaloneRetry > 1, OperationBindings, a fairness selector in an unkeyed pool, inference evidence.\n- :742, a direct pool where RequiresSupervision (DurableDispatchRoutes.cs:677, HasAuthoredRetry :718) is true: batch, launch spend, dependency or dependency quota, reentry, standalone retry, external work, dependency selector, custom launcher, inference evidence, authored retry with a custom reconciler.\n- :743, a direct pool where CarriesBindings (:559) is false: batch, operation, external-work or dependency binding, a fairness selector without keys, a fairness pool without a selector.\n- :758-760, a compensation dispatch with special bindings, with no route or no pool kernel, or that needs supervision.\n- :804, no plain pool and no control pool.\n- Start doors: DurableCoordinator.cs:145-148 (allowKernel false, ExecutionDeadline set, generation != 1). WorkflowAdmission.cs:227/344/417/470 (generation != 1, recovery-enabled caller start). DurableCoordinator.Kernel.cs:52/280/488 (generation, activation or schema mismatch) and :129/358/665 (first intent past its admission deadline).",
+   "A pending-ceiling refusal of a carried wait successor or child raises BFK05, so the whole call rolls back. A wait item returns Busy and its wake row stays. A children start is not applied, and the step is handled as fenced. A refused successor is not queued.",
+   "A carried step now rests in the plain pool of its graph (RestPoolOf). The drain of carrier and supervised pool kernels is a defence and is proved only through the test switch CarriedRestsInStepPool. On a host with carrier pools, the drain adds claim_due_waits_v1 and a timed read at start and on each timed or parent wake.",
+   "The carrier descriptor now holds wc and tc (the workflow and tenant capacities of the pool). The cross-pool call and start_carried_v1 ignore them.",
+   "A work stop whose continuation dispatches into a carrier pool has no carrier form, because commit_transition_v1 refuses p_stop together with p_carrier. The lapsed-carrier sweeper still leaves alone a continuation that needs a carrier.",
+   "An in-process carried step whose next step is in the same pool rotates the carrier through hand_off_v2, so one intent carries both steps. The compensation route is therefore 1/2/0.",
+   "Flakes seen in the full runs: AnEmbeddedBatchOfThreeStepRunsWritesAtMost4750WalBytesForEachRun (4775 bytes, foreign writes in the sample, passes 3 of 3 alone) and TwoHostsWithQueuedKernelRunsHoldPoolAndTenantCapsAndServeWorkflowPendingFirst (passes 3 of 3 alone)."
+  ],
+  "remaining": [
+   "Resumable handlers and operation bindings: build yield and resume of a supervised kernel claim through yield_carrier_v1. Give SupervisorStore.Operations.cs:47 a kernel arm (LoadSupervisedVisitAsync with lockRun false). Then admit HandlerReentryPolicy and OperationBindings in SupervisedKernelCarries, each with a host case and a broken control.",
+   "Inference evidence: build a kernel form of CommitIsolatedAsync, then drop InferenceCompletion.RequiresEvidence from SupervisedKernelCarries and from RequiresSupervision as the kernel uses it.",
+   "Custom effect reconcilers: build a kernel form of CompleteWithEffectAsync, then drop the customEffectReconciler refusals.",
+   "Give supervised pool kernels to recovery-enrolled hosts (fence the supervisor grant and the sink), to hosts with no SupervisorPollingPolicy, and to manually supervised hosts (StartingAsync :266 and :289).",
+   "Special bindings in direct pools (external work, dependency, operation): pin them as the supervised arm does, or route such steps to a supervised kernel. Then relax CarriesBindings (:559).",
+   "Give a carrier form to compensation jobs that need supervision or have special bindings (:758-760), to a work stop that continues into a carrier pool (commit_transition_v1 with p_stop and p_carrier), and to a lapsed-carrier continuation that needs a carrier (WorkflowPendingDeadlineSweeper ~384).",
+   "Run starts with generation > 1 and starts with an ExecutionDeadline on the kernel (DurableCoordinator.cs:145-148, WorkflowAdmission.cs, DurableCoordinator.Kernel.cs:52/280/488).",
+   "Derive the launch history of kernel steps (WorkerReserved, WorkerWaiting, WorkerClosed), with history keys taken under the run lock.",
+   "Then task 4.4."
+  ],
+  "filesChangedVsBase": 81,
+  "summary": "Commit 84369d67 on wip/pr4-b (parent 46fc83cb), in worktree pr4-a. Graphs that use a carrier pool and also wait, compose or compensate now run on the kernel. So does a caller-transaction start whose first step needs a carrier.\n\nMigration 8 changes, edited in place (digest 227824ac...2385):\n- New helpers kernel_carrier_refusal_v1 and kernel_carrier_write_v1.\n- commit_transition_v1 takes a carrier source claim and a carried successor.\n- kernel_advance_waiting_v1 and apply_wait_inputs_v1 take a carried successor (refusal raises BFK05).\n- start_children_v1 takes the intents of children and arms.\n- kernel_leave_step_v1 locks the carrier pools before its one sample and forces a generic plan.\n\nC# changes:\n- Typed carrier claims on TransitionCommit, WaitRegistration and ChildrenStart.\n- The closed TransitionCommitResult gets a carrierRefused case. WaitSuccessor.CarriedDispatch and ChildRunStart.Carrier are new.\n- The outcome sink now settles waits, compositions, rollback starts, compensation steps and compensable ledger entries under the carrier claim.\n- A carried step rests in the plain pool of its graph.\n- Carrier and supervised pool kernels drain due waits.\n- The refusals in ComputeGraphEligibility and in the caller-transaction start are removed. The test switch CarrierRestsOnDocumentPath keeps them as the broken control.\n\nTests:\n- A Durable host case for sleep, drain, fork, subworkflow, compensation and caller, each with a broken control. Kill probes on each carrier form fail the right cases.\n- 30 Server lock-wait cases, each with a broken copy that reads the clock before the lock.\n- 6 Server refusal cases.\n\nAll suites pass except two flakes that pass alone:\n- Durable: 0 failed.\n- Server: 358 of 359 pass. The one failure is a soak flake that passes alone.\n- Analyzers and Architecture pass. fast-gates and schema-migrations exit 0.\n\nThe file count against wip/pr3-a is 81. The list of what still goes to the document path is in openPoints, and the next steps are in remaining. Task 4.4 cannot start yet. The notes are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md."
+ }
+}

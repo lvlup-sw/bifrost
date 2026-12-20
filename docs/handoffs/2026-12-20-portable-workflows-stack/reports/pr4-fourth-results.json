@@ -1,0 +1,298 @@
+{
+ "wait for the third pass": {
+  "state": "done",
+  "tip": "74f8ebc4",
+  "notes": "74f8ebc4 fix(durable): append-only derived kernel history with commit-fixed keys (task 4.3)\n(git status --short printed nothing, so the worktree is clean)"
+ },
+ "4.4 delete the document path": {
+  "status": "blocked",
+  "commit": "none (wip/pr4-b created at 74f8ebc4, the tip of wip/pr4-a; no commit)",
+  "evidence": [
+   {
+    "clause": "Precondition: the kernel route serves every caller of the document path",
+    "holds": false,
+    "proof": "At 74f8ebc4, ComputeGraphEligibility in src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelService.cs still refuses several kinds. Line 637 refuses supervised routes (RequiresSupervision: isolated, external work, dependency, batch, launch spend, inference evidence, custom effect reconcilers). Line 638 also refuses them, because supervised pools get no pool kernel. Lines 506-510 (CarriesBindings) refuse special bindings other than fairness. Line 684 refuses a carrier graph that waits, composes or compensates. Lines 651-655 refuse a compensation in a carrier pool. The third pass admitted only the direct carrier pools (window, FIFO, virtual, share, relaxed, quota, fairness) and pure steps with retry. Step (v), the supervised kinds, is blocked and none of (v-a) to (v-e) is built (chain/pr4-third-results.json)."
+   },
+   {
+    "clause": "Samples keep their bindings and run without the document path",
+    "holds": false,
+    "proof": "samples/Bifrost.PrAssurance/AssuranceHost.cs:97-98 registers DurableCoordinator. AssuranceRepair.cs:54 calls DurableCoordinator.DecideApprovalAsync. AssuranceHost.cs:48 runs isolated work through IIsolatedWorkerLauncher, and lines 117 and 121 start the supervisor. These are supervised routes, which have no kernel route. OrderExport's preparation check also passes the supervisor and DurableCoordinator."
+   },
+   {
+    "clause": "Delete nothing when a caller has no route",
+    "holds": true,
+    "proof": "No file changed. git diff --name-only wip/pr4-a HEAD gives 0 files."
+   }
+  ],
+  "openPoints": [
+   "4.4 depends on task 4.1 step (v), sub-steps (v-a) to (v-e): the kernel outcome sink, pinned selection in the kernel payload, a closed SupervisedVisit, supervised pool kernels, and batch settling.",
+   "4.4 also depends on carrier forms of register_wait_v1, start_children_v1, commit_transition_v1, the apply_wait_inputs_v1 successors and the caller-transaction start, and on kernel routes for the special bindings other than fairness (operation bindings, submissions).",
+   "154 .cs files still name DurableCoordinator, WorkflowActivationStore, DurableRecordStore, UseWorkflowKernel or coordinator_record. The deletion will probably pass 150 files, so it may need its own split.",
+   "4.5 depends on 4.4."
+  ],
+  "remaining": [
+   "All of task 4.4: move the kernel start and cancellation out of the DurableCoordinator partials, delete the document path and its tests, port the samples to the typed run client, and add the architecture test for one graph walk.",
+   "All of task 4.5."
+  ],
+  "filesChangedVsBase": 0,
+  "summary": "Blocked: I deleted nothing and made no commit. Branch wip/pr4-b exists in worktree pr4-a at 74f8ebc4, the tip of wip/pr4-a. The check that comes before any deletion failed: the kernel route does not yet serve every caller of the document path. The third pass admitted only the direct carrier pools and pure steps with retry. These callers still have no kernel route: supervised routes (isolated, external work, dependency, batch, inference evidence), special bindings other than fairness, and carrier graphs that wait, compose or compensate. EmbeddedWorkflowKernelService.cs refuses them at lines 637-638, 506-510, 651-655 and 684. The PrAssurance sample uses isolated work, the supervisor and DurableCoordinator.DecideApprovalAsync directly. The evidence is appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md. File count against wip/pr4-a: 0."
+ },
+ "gates": {
+  "buildErrors": 0,
+  "fastGatesExit": 0,
+  "schemaMigrationsExit": 0,
+  "filesPr4aVsPr3a": 68,
+  "filesPr4bVsPr4a": 0,
+  "topBranch": "wip/pr4-b",
+  "topCommit": "74f8ebc472de21c644e18c60cb206b5777d8f200",
+  "suites": [
+   {
+    "project": "Bifrost.Durable.Tests",
+    "total": 1393,
+    "failed": 0,
+    "skipped": 66,
+    "failedTests": []
+   },
+   {
+    "project": "Bifrost.Server.Tests",
+    "total": 317,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   },
+   {
+    "project": "Bifrost.Services.Tests",
+    "total": 1011,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   },
+   {
+    "project": "Bifrost.Generators.Tests",
+    "total": 838,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   },
+   {
+    "project": "Bifrost.Tests",
+    "total": 435,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   },
+   {
+    "project": "Bifrost.Testing.Tests",
+    "total": 31,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   },
+   {
+    "project": "Bifrost.Analyzers.Tests",
+    "total": 101,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   },
+   {
+    "project": "Bifrost.Architecture.Tests",
+    "total": 89,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   },
+   {
+    "project": "Bifrost.Agents.AgentFramework.Npgsql.Tests",
+    "total": 23,
+    "failed": 0,
+    "skipped": 0,
+    "failedTests": []
+   }
+  ],
+  "notes": "Top branch is wip/pr4-b, already checked out in the pr4-a worktree (status clean). Created marker wip/pr4-final at HEAD 74f8ebc4 (same commit as wip/pr4-a, so filesPr4bVsPr4a is 0). Build: 0 errors, 0 warnings. fast-gates (BASE_SHA=wip/pr3-a) exit 0. Test projects all passed on the first run, no retries needed. Durable.Tests has 66 skipped, which is expected from the suite. Schema-migrations validation exit 0. No tracked files changed and no commits made. Test-service containers were started by test-services.sh; not stopped."
+ },
+ "branch review": {
+  "verdict": "repair-needed",
+  "findings": [
+   {
+    "severity": "blocker",
+    "task": "4.1",
+    "file": "src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelService.cs",
+    "summary": "The main clause of 4.1 is still not met. Only the direct carrier pools are on the kernel: window, FIFO, virtual, share, relaxed, quota, and fairness with its selector. Isolated, batch, external-work, dependency and launch-spend routes still run only on the document path. So do special bindings other than fairness, and any carrier graph that waits, composes or compensates.",
+    "evidence": "EmbeddedWorkflowKernelService.cs:637 refuses `RequiresSupervision`. StartingAsync (lines 278-285, 323-357) builds pool kernels only for `DirectPoolsFor(...)`, so a supervised pool fails `!poolKernels.TryGetValue` at line 638. CarriesBindings (507-510) refuses every special binding except fairness. Line 684 refuses `usesCarrier && (restsOrComposes || hasCompensations)`. Lines 651-655 refuse a compensation in a carrier pool. The notes for step (v) say BLOCKED with no commit, and (v-a) to (v-e) are not built. The caller-transaction start into a carrier pool also stays on the document path (notes, step iv).",
+    "fix": "Each pool kind named in the clause (isolated, batch, external work), plus dependency and launch spend, must complete on the kernel through an allocator intent row and the carrier lease. The same holds for carrier graphs with waits, compositions or compensations, and for the caller-transaction start. Each kind needs a host case that asserts the kernel route (a kernel payload on the intent, no visit document) and a broken control."
+   },
+   {
+    "severity": "blocker",
+    "task": "4.1",
+    "file": "src/Bifrost.Durable/Workflow/Kernel/WorkflowKernel.Recovery.cs",
+    "summary": "A carried kernel run whose allocator intent passes its deadline before a grant has no recovery path (U-12), and nothing settles the run. Its pending row also stays forever and counts against the pending ceilings, so later carrier starts and hand-offs into that pool are refused with 17. Work is lost, and the pool fills up over time.",
+    "evidence": "CarrierFor (EmbeddedWorkflowKernelService.cs:2523-2532) caps the intent window at `MaximumAdmissionWindow`, so a busy pool can outlast it. The grant selection skips expired rows (`WHERE fq.deadline > clock_timestamp()`, PostgresAllocator.WorkflowPending.cs:343), and GrantUnderLocksAsync returns Expired. GrantOneCarriedStepAsync rolls back every result that has no receipt (WorkflowKernel.Recovery.cs:808-813), so the release of the pending row is undone. WorkflowPendingDeadlineSweeper.cs:247-251 runs `continue` when an overdue pending row has no WorkflowVisitDocument, and a kernel intent never has one. The kernel-queue sweep reads only workflow_queue rows. start_carried_v1 and hand_off_cross_pool_v1 count every workflow_pending row for code 17, expired rows included. CancelKernelRunAsync (EmbeddedWorkflowKernelStore.cs:818-826) releases only `active_work_id`, and that is null for a carried run, so a cancelled carried run leaves its intent pending too. The implementer lists this as an open point. No test covers an expired or cancelled carried intent.",
+    "fix": "Each nonterminal carried position needs a recovery owner. An intent of a kernel run that passes its deadline before a grant, or whose run was cancelled, must be settled in one transaction under the U-10 protocol: lock the run, then the intent, then take one sample. The run goes to its planned DeadlineElapsed continuation, or to Superseded, and the pending row is freed. Add a host case in which the pool holds the intent past its window, and assert that the run settles and the pending count returns to 0. Add a broken control that leaves the row."
+   },
+   {
+    "severity": "blocker",
+    "task": "4.4",
+    "file": "src/Bifrost.Durable/Workflow/DurableCoordinator.cs",
+    "summary": "The document path is not deleted. wip/pr4-b has no commit, and nothing in its Done-when line is met.",
+    "evidence": "The gate run gives filesPr4bVsPr4a = 0, and wip/pr4-b equals wip/pr4-a (74f8ebc4). The third-pass notes for 4.4 say BLOCKED, with 154 .cs files that still name DurableCoordinator, WorkflowActivationStore, DurableRecordStore, UseWorkflowKernel or coordinator_record. PrAssurance registers DurableCoordinator (AssuranceHost.cs:97-98) and runs isolated work and the supervisor. No one-graph-walk architecture test exists.",
+    "fix": "After 4.1 is complete: UseWorkflowKernel, the document kinds and coordinator_record must be gone, and both samples must read through the typed run client and pass --verify from the packed archives. One graph walk must be proven by an architecture test with no exception list. Standalone and supervised jobs must pass. (The ReviewRequired resolution moved to task 5.11 and is not counted here.)"
+   },
+   {
+    "severity": "blocker",
+    "task": "4.5",
+    "file": "eng/conventions/exceptions.json",
+    "summary": "No work was done. The workflow-path exceptions remain, the U-1 text is unchanged, and there is no inventory test.",
+    "evidence": "exceptions.json is not in `git diff --name-only wip/pr3-a wip/pr4-b`. EX-009 to EX-017 still name the DurableCoordinator partials (for example, EX-015 names WorkflowRunCancellation.cs, expires 4.2.0).",
+    "fix": "After 4.4, the exception list for the workflow path of Bifrost.Durable must be empty. U-1 must name one planner and the kernel protocol as the one durable route. An inventory test must find no unclassified writer."
+   },
+   {
+    "severity": "major",
+    "task": "4.1/4.5",
+    "file": "eng/conventions/exceptions.json",
+    "summary": "The kernel carrier route now writes workflow-path lease ownership through allocator files that are excepted as 'second stack, not on the workflow path'. The exception hides a workflow-path writer. One of those statements, the carrier renew, does not follow the one-sample rule.",
+    "evidence": "WorkflowKernel.Recovery.cs grants and claims through `CarrierAllocator.GrantAuthorizedWorkflowAsync` and `ClaimAsync`, and supersedes through `PostgresAllocator.CompleteLeaseBatchAsync`. The host renews carried leases through `PostgresAllocator.RenewLeaseBatchAsync`, and pools are configured through `ConfigureWorkflowPoolAsync`. These are in files under EX-035 (WorkflowPending, whose reason says the allocator 'is not an owner of task 3.13'), EX-027 (Outcomes), EX-031 (Supervision) and EX-036. RenewLeaseBatchSql (PostgresAllocator.Supervision.cs:31-34) checks `i.lease_expires_at > clock_timestamp()` and sets `clock_timestamp() + $7`, which are two samples, so the new expiry does not derive from the sample that decided. Task 4.5 cannot empty the workflow-path list while the kernel depends on these boundaries.",
+    "fix": "Every statement that grants, claims, renews or completes the carrier of a kernel run must be a classified workflow-path owner under BFI001: lock first, one sample, the new expiry from that sample, and a stale claim writes nothing. Each needs a lock-wait case. Otherwise the exception reasons must state truthfully that these boundaries carry workflow-path writes, with a compensating check."
+   },
+   {
+    "severity": "major",
+    "task": "4.3",
+    "file": "src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelStore.History.cs",
+    "summary": "History is not complete under a race. A child or arm settlement that finds its parent locked gets a null key and is hidden. Only a later child or join wake of that parent stamps it. A parent that never has another such wake hides the event for good. This happens to first-child losers that settle while the parent commits its next step, and to a parent that is in the middle of a terminal transaction.",
+    "evidence": "kernel_side_records_v1 tries the parent with `FOR NO KEY UPDATE SKIP LOCKED` and leaves settle_key and history_key null on a miss. `stamp_settlements_v1` is called only at migration 8 lines 1623 (close 7/8), 1906 (refill), 2960 (join) and 3004 (child consume). The reader filters `l.settle_key IS NOT NULL` (History.cs:170) and `o.history_key IS NOT NULL` (line 183). Open point 1 of the notes admits the terminal case. The window is any transaction that holds the parent lock, for example a hand-off, and not only a terminal one.",
+    "fix": "Each settled child and arm must appear in the derived history after its commit, whatever the parent does next. Either stamp the pending settlements in every transition that holds the parent lock, terminal ones included, or give the reader a stable ordering for unstamped rows that never reorders what a reader already saw. Add a case that holds the parent while a first-child loser settles and the parent then runs to End."
+   },
+   {
+    "severity": "major",
+    "task": "4.1",
+    "file": "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.CarrierLeaseLockWait.cs",
+    "summary": "The 0.3 carrier suite was rewritten, not run unchanged. Its 'direct' (own row) variant now runs rotate_carrier_v1 and park_carrier_v1 like the carried variant. The production own-row rotate and park statements of DirectStepExecutionService, where the original B-17 fix sits, lost their lock-wait cases. scripts/ci/lock-wait-cases.tsv still lists 'direct rotate' and 'direct park' as if those statements were covered.",
+    "evidence": "The DirectRotate/DirectPark/DirectStart constants and the `Statement(carried, park)` switch were removed. Every AssertBlockedAsync now names ParkStart or RotateStart (lines 90, 230, 256, 279), and `carried` only selects the failing input (line 416). The 'own row keeps an attempt journal' assertion was removed. DirectStepExecutionService.cs still runs `rotated AS MATERIALIZED` (1161) and `parked AS MATERIALIZED ... supervisor_waiting = false` (1399-1406, 1460) for document runs. No test matches those statements. The bench pool was changed to `MaximumAdmissionWindow = 1h` (line 686).",
+    "fix": "Each live lease writer needs a lock-wait case with a broken control while it ships. Keep a document-path host case (or a SQL-level case) for the own-row rotate and park of DirectStepExecutionService until 4.4 deletes it. Make the ledger name the statement that each row covers."
+   },
+   {
+    "severity": "minor",
+    "task": "4.1",
+    "file": "src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelService.cs",
+    "summary": "In a fairness pool, a fairness selector that returns null is coerced to the empty key, so all such runs share one fairness bucket. The document path refuses that request.",
+    "evidence": "Line 2547: `ProjectFairnessKey(...) ?? string.Empty`. On the document path, ValidateFairnessPolicyInputs (PostgresAllocator.cs:949-951) throws when a request and its pool disagree on fairness keying.",
+    "fix": "A null key in a fairness pool must give the same visible refusal on both routes, never a silent shared bucket."
+   },
+   {
+    "severity": "minor",
+    "task": "4.1",
+    "file": "src/Bifrost.Schema/Workflow/Migrations/20261217000008_PortableWorkflows.cs",
+    "summary": "start_carried_v1 has no Server lock-wait or plan case, so its index use is not pinned by a test. It locks the pool row before it inserts the generation, run and intent, which is not the stated lock order (inserts with DO NOTHING do not wait, so no cycle was found). The carrier route writes two rows (intent and pending), and DR-15 says one.",
+    "evidence": "The notes for step (iv) list 'start_carried_v1 has no Server lock-wait or plan case; its index use is not pinned by a test'. Diff lines 1137-1140 lock the pool, 1193-1238 do the inserts, and 1156-1173 count pending rows through the partial indexes.",
+    "fix": "Give start_carried_v1 a plan case with 0 sequential scans and a lock-wait case beside the cross-pool cases. Either state the pool-first order in the lock-order rule or reorder. Record the two-row exchange against DR-15 'Carrier elision' in the design."
+   },
+   {
+    "severity": "minor",
+    "task": "4.1",
+    "file": "src/Bifrost.Schema/Workflow/Migrations/20261217000008_PortableWorkflows.cs",
+    "summary": "rotate_carrier_v1, park_carrier_v1, yield_carrier_v1, hand_off_v2 and finish_carriers_v2 check the generation number of the intent scope. They do not check that the intent scope is the generation scope of the run. The cross-pool carrier source does check it.",
+    "evidence": "Diff lines 866-868, 942-944 and 1012-1014 check `g.scope = v_intent_scope AND g.generation = p_generation`, with no comparison against the scope of the run. The implementer notes list this as an open point.",
+    "fix": "Every carrier operation must refuse an intent whose scope is not the generation scope of its run, as hand_off_cross_pool_v1 does."
+   },
+   {
+    "severity": "minor",
+    "task": "4.1",
+    "file": "tests/Shared/ExchangeCounter.cs",
+    "summary": "The Server restart deferral for CarriedStep names task 4.1 as its target, and 4.1 is the task that is supposed to be done in this PR.",
+    "evidence": "`[(\"CarriedStep\", CountHost.Server)] = new(\"4.1\", \"ClaimCarriedStepsAsync\")`.",
+    "fix": "A deferral must name the later task that delivers the Server case (a task of PR 5)."
+   },
+   {
+    "severity": "minor",
+    "task": "general",
+    "file": "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.FirstChild.cs",
+    "summary": "Minors from the first pass are still open. The FirstChildInbox kernel arm stays deleted. There is no host-level refused hand-off or claim after the epoch moves. ALiveHostTakesBackALeaseThatAnotherHostLostWithNoRestart still depends on elapsed time.",
+    "evidence": "FirstChildInboxDrainsEarlierSynchronousWinners has no `kernel` argument (line 207). Repair-round notes: 'not addressed'.",
+    "fix": "Run the first-child inbox drain on the kernel. Show a refused hand-off and claim on a fenced host after the epoch moves. Make the lease case wait on an observed event."
+   }
+  ],
+  "doneWhen": [
+   {
+    "task": "4.1 Admit supervised and special pools",
+    "met": false,
+    "gap": "Done: B-17, the database-clock plan instant with a permanent broken control, a hand_off_v2 skew case, and the carrier route (start_carried_v1, the cross-pool carrier target and source, the rotate/park/yield/release carrier forms, intake) for window, FIFO, virtual, share, relaxed, quota and fairness pools, with the 0.3 cases run through the kernel. Not done: isolated, batch and external-work pools (and dependency and launch spend), special bindings other than fairness, and carrier graphs with waits, compositions, compensations or the caller-transaction start. Also not done: recovery of a carried intent that expires or is cancelled before its grant. The 0.3 suite was changed and lost the own-row coverage."
+   },
+   {
+    "task": "4.2 Run on recovery-enrolled hosts",
+    "met": true,
+    "gap": "Met after the first repair round (49880c49): the managed epoch goes in the first exchange, the fence fails closed, and the new carrier functions take the tagged epoch. Remaining minor: no host-level refused hand-off or claim after the epoch moves."
+   },
+   {
+    "task": "4.3 Keep the observer and derive history",
+    "met": false,
+    "gap": "Done: append-only keys under the run lock, SignalBuffered, ChildSelected, WorkflowSuperseded, an entry for each retry attempt, and host-kill cases for decisions. Not done: a settlement that finds its parent locked stays hidden forever unless that parent later has a child or join wake, so history is not complete under that race. ChildDrainRequested and SleepExpired are declared to have no kernel source (stated in the docs)."
+   },
+   {
+    "task": "4.4 Delete the document path",
+    "met": false,
+    "gap": "Nothing done (wip/pr4-b = wip/pr4-a, 0 files). UseWorkflowKernel, the document kinds and coordinator_record remain. The samples still use DurableCoordinator. There is no one-graph-walk test. It is blocked on 4.1."
+   },
+   {
+    "task": "4.5 Remove the exceptions",
+    "met": false,
+    "gap": "Nothing done. The workflow-path exceptions remain, and the U-1 text and the inventory test are missing. The kernel carrier route also now depends on allocator boundaries that are excepted as 'not on the workflow path' (EX-027, EX-031, EX-035, EX-036)."
+   }
+  ]
+ },
+ "repair round": {
+  "status": "done",
+  "commit": "1f9d30879c539ec14f22a684c2791962bd3908d9",
+  "evidence": [
+   {
+    "clause": "Blocker 4.1 main clause (isolated, batch, external work, dependency, launch spend, other special bindings, carrier graphs that wait/compose/compensate, caller-transaction start)",
+    "holds": false,
+    "proof": "Confirmed, not fixed: this is a whole task, not a repair. EmbeddedWorkflowKernelService still refuses RequiresSupervision, builds no pool kernel for supervised pools, and refuses usesCarrier && (restsOrComposes || hasCompensations). It needs steps (v-a) to (v-e) from the step (v) notes, plus carrier forms of register_wait_v1, start_children_v1, commit_transition_v1 rollback and the apply_wait_inputs_v1 successors."
+   },
+   {
+    "clause": "Blocker U-12: a carried intent that lapses or is cancelled before a grant must be settled, and its pending row freed",
+    "holds": true,
+    "proof": "Confirmed and fixed. commit_transition_v1 takes p_lapsed_invocation: it locks the run, then the intent and its pending row, then takes one sample. It commits the DeadlineElapsed continuation and deletes the pending row in that same commit. WorkflowPendingDeadlineSweeper.SweepLapsedKernelCarriersAsync owns this path. A run that is no longer carried only frees its pending row (RetireLapsedCarrierAsync, run locked first). Test: WorkflowCoordinatorTests.ACarriedStepWhoseAdmissionWindowPassesBeforeAGrantSettlesAndFreesItsPendingRow(cancelled,broken), 4/4 pass. Fixed: 0/Failed or 0/Cancelled, and the step never ran. Broken control (KernelCarriersLeftAlone): 1/Running or 1/Cancelled."
+   },
+   {
+    "clause": "Blocker 4.4: delete the document path",
+    "holds": false,
+    "proof": "Confirmed, not fixed. This is a whole task, and it is blocked on the 4.1 main clause: the supervised and special-binding routes have no kernel route yet. Nothing was deleted."
+   },
+   {
+    "clause": "Blocker 4.5: exceptions empty, U-1 text, inventory test",
+    "holds": false,
+    "proof": "Confirmed, not fixed. This is a whole task and comes after 4.4. EX-009 to EX-017 still name the DurableCoordinator partials, which still exist."
+   },
+   {
+    "clause": "Major 4.1/4.5: allocator boundaries carry workflow-path writes; the carrier renew takes two clock samples",
+    "holds": true,
+    "proof": "Confirmed and fixed for the stated fallback. RenewLeaseBatchSql now takes one clock_timestamp() sample after its SKIP LOCKED locks (sampled CTE) and derives the new expiry from it. EX-025/027/031/035/036 now state truthfully which kernel carrier writes they carry (supersede, claim, renew, grant, pool config, due-retry place) and name kernel tests as compensating checks. The renew lock-wait behavior is covered by the existing BatchedRenewalReleasesPeersBeforeWaitingForAContendedClaim(live|superseded|expired). Not done: moving these statements behind a BFI001 workflow-path owner (task 4.5). There is no broken control for the one-sample change."
+   },
+   {
+    "clause": "Major 4.3: a settlement hidden for good when its parent is held and never wakes again",
+    "holds": true,
+    "proof": "Confirmed and fixed. New stamp_held_settlements_v1 with two partial indexes. It takes each parent with SKIP LOCKED and stamps at the parent's current revision. The deadline sweeper calls it on each pass. Test: WorkflowCoordinatorTests.ArmsThatSettleWhileAnEndedParentIsHeldAppearOnceAfterTheSweeperStampsThem(broken). Fixed: 4 ArmSettled appear after the cursor, the seen prefix is unchanged, and sequences are dense. Broken control (SettlementsLeftUnstamped): the arms stay hidden. Both pass."
+   },
+   {
+    "clause": "Major 4.1: the 0.3 carrier suite lost the own-row rotate/park cases of DirectStepExecutionService, and the ledger was untrue",
+    "holds": true,
+    "proof": "Confirmed and fixed. CarrierBench(document:true) uses a plain pool and the test-only EmbeddedWorkflowKernelService.DocumentPathOnly, so DirectStepExecutionService runs the own-row and carrier rotate and park statements. The 16 document stale-write cases keep the original ledger names. The kernel cases are renamed to 'kernel rotate_carrier_v1|park_carrier_v1, carried step|first step...' and lock-wait-cases.tsv lists both sets. The bench asserts the route. CarrierLeaseLockWaitTests: 42/42 pass."
+   }
+  ],
+  "openPoints": [
+   "The lapsed-carrier sweep and the settlement stamp run inside WorkflowPendingDeadlineSweeper. That service needs the dispatcher role and a DurableRecordStore, so task 4.4 must move both.",
+   "A DeadlineElapsed continuation into a carrier pool is left alone, because commit_transition_v1 has no carrier form.",
+   "stamp_held_settlements_v1 reads at most 64 rows of each kind per pass. Rows whose parent run is gone are read again on every pass.",
+   "No broken control exists for the one-sample renew. No Server lock-wait or plan case exists for the lapsed arm of commit_transition_v1 or for stamp_held_settlements_v1.",
+   "Minors not addressed: a null fairness selector gives the empty key; start_carried_v1 has no plan or lock-wait case; the carrier functions do not compare the intent scope with the run's generation scope; the first-child inbox kernel arm, a host-level refused hand-off after an epoch move, and a lease case that does not wait on elapsed time are still open."
+  ],
+  "remaining": [
+   "4.1 main clause: supervised kinds (v-a)..(v-e), non-fairness special bindings, carrier forms for waits, compositions and compensations, and the caller-transaction start into a carrier pool",
+   "4.4: delete the document path (blocked on 4.1)",
+   "4.5: empty the workflow-path exceptions, the U-1 text and the inventory test (blocked on 4.4); move the allocator carrier statements behind a BFI001 owner"
+  ],
+  "filesChangedVsBase": 15,
+  "summary": "I made one commit, 1f9d3087, on wip/pr4-b in the pr4-a worktree, and set wip/pr4-final to it. Nothing is pushed. The diff is 15 files against wip/pr4-a and 71 against wip/pr3-a.\n\nFixed:\n1. **Lapsed or cancelled carried intents (blocker, U-12).** commit_transition_v1 has a new argument for a lapsed carrier. It locks the run, then the intent and its pending row, and takes one sample. It then commits the run's DeadlineElapsed continuation and deletes the pending row in the same commit. The deadline sweeper owns this. When the run is no longer carried, only the pending row is freed, with the run locked first.\n2. **Hidden history settlements (4.3 major).** A new function, stamp_held_settlements_v1, with two partial indexes, finds settlements whose parent was held and that no later wake stamped. It takes each parent with SKIP LOCKED and stamps it at its current revision. The sweeper calls it on each pass.\n3. **Lost document-path lock-wait cases (major).** The 16 stale-write cases run again on the document path, against the own-row and carrier rotate and park statements of DirectStepExecutionService. They use a test-only switch, DocumentPathOnly. The ledger now names the statement each case covers, and the 16 kernel cases have their own names.\n4. **Carrier renew (major).** The renew batch now takes one clock sample after its locks and derives the new expiry from it. The five allocator exceptions now say truthfully which kernel carrier writes they carry, and they name compensating tests.\n5. **Minor fixed (one line).** The CarriedStep deferral of the Server now names task 5.5.\n\nConfirmed but not fixed, because each is a whole task: the main clause of 4.1 (supervised kinds, other special bindings, carrier graphs that wait, compose or compensate, and the caller-transaction start), 4.4 and 4.5.\n\nThe new migration 8 digest is d527b1ce...5f2d. The DR-15 literals and the golden traces did not change. No lane statement changed. The sweeper sends one more call on each pass.\n\nVerification:\n- Build: 0 warnings, 0 errors.\n- Durable.Tests: 1415 total, 1348 passed, 66 skipped, 1 failed. The failure is ChildWaitSurvivesRestart, the known document-path sleep race; it passed 2 of 2 runs alone.\n- Server.Tests: 317 of 317.\n- Analyzers.Tests: 101 of 101.\n- Architecture.Tests: 89 of 89.\n- schema-migrations validation: exit 0.\n- fast-gates with BASE_SHA=wip/pr3-a: exit 0.\n\nThe notes are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md."
+ }
+}

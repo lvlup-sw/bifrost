@@ -1,0 +1,296 @@
+[
+ {
+  "label": "4.1 (i)+(iii) carrier intake and start",
+  "result": {
+   "status": "blocked",
+   "commit": "12d75e97",
+   "evidence": [
+    {
+     "clause": "(i) Pool kernels for the direct pools that are not plain (FIFO, fairness, virtual/share, quota, relaxed, admission window), with eligibility unchanged",
+     "holds": true,
+     "proof": "EmbeddedWorkflowKernelService.StartingAsync builds an EmbeddedPoolKernel with NeedsCarrier/CarrierPoolCeiling for those pools (no kernel-pool seeding). ComputeGraphEligibility refuses carrier kernels for route, compensation, fallback and cycle pools. The host test asserts TryGetPoolKernel(pool).NeedsCarrier is true and EvaluateGraphEligibility(...).Eligible is false."
+    },
+    {
+     "clause": "(i) Typed grant from the allocator (CarrierWorkId) with the payload rebuilt from the run row",
+     "holds": true,
+     "proof": "WorkflowKernel.ClaimCarriedStepsAsync returns CarriedStep(RecoveredStep, CarrierLeaseClaim(CarrierWorkId, LeaseId), DispatchAddress). The grant has KernelLease=false. State and loops come from workflow_run joined to its current checkpoint. The intent payload (CarrierIntent.KernelPayload) names only the run key. The lane test checks the claim, the carrier grant and the run-row state (a/2/second)."
+    },
+    {
+     "clause": "(i) DirectStepExecutionService leaves an intent of a kernel run alone; exactly one host path grants it",
+     "holds": true,
+     "proof": "The kernel takes only intents with a kernel payload and stops at a document intent at the head of the pool, so pool order holds across both kinds. The lane test's broken control (CarrierIntakeTakesAnyIntent) grants the document intent, and the case catches it. The host test: the step runs once on the kernel, no WorkflowVisitDocument is stored, and with the intake turned off the run never settles, so the document path does not grant it. DirectStepExecutionService needed no code change: batch grant rolls back, single grant's authorize refuses, reclaim finds no run document."
+    },
+    {
+     "clause": "(i) A carried run has a recovery path (U-12), bound to WorkflowDurablePosition with its restart case",
+     "holds": true,
+     "proof": "New position CarriedStep: discovery is EmbeddedWorkflowKernelService.SweepPoolAsync, recovery is WorkflowKernel.ClaimCarriedStepsAsync, and successor row DispatchInACarrierPool = CarrierWork|CarriedStep. BFI007 builds clean; the analyzer stub was updated (101/101). EveryDurablePosition/EachPositionBinding pass, and the server has a deferral entry. Restart case AFreshHostTakesACarriedStepOfAKernelRunAndRunsItOnce(true|false) [RecoveryCase CarriedStep, Embedded] passes 2/2 (3 runs). It times out when the intake is made a no-op. The lane case shows a fresh kernel takes back an expired carrier and the stale finish writes nothing. The pool timer is armed at the earliest live carrier expiry."
+    },
+    {
+     "clause": "(iii) Start route for a run whose first step needs a carrier: choose by exchange count and say the counts",
+     "holds": false,
+     "proof": "Chosen but not built. (A) a carrier form in advance_leases_v2 costs 1 exchange per lane batch, with no slot or queue row and one checkpoint. (B) a start at revision 0 then hand_off_cross_pool_v1 needs a leased source, so it costs a lane start with a kernel lease (1) plus the cross-pool call (1) = 2 exchanges, a transient slot and an extra checkpoint revision. Choice: A. It was not built because it means editing the ~800-line advance_leases_v2 (migration 4) and the slot lane while keeping the count gates; the exact spec is in remaining."
+    },
+    {
+     "clause": "Existing suites green; no migration, digest, PublicAPI, golden trace or count-gate change; gates pass",
+     "holds": true,
+     "proof": "dotnet build bifrost.slnx: 0 warnings. Durable.Tests: 1370 total, 1304 passed, 66 skipped, 0 failed. Server.Tests: 287 total, 1 failed in the full run (TenThousandDueRowsAddNoBufferToAServerStart, a cold buffer count); it passed 3/3 alone and no server code changed. Analyzers 101/101, Architecture 89/89. fast-gates with BASE_SHA=18a9b380 exit 0. No SQL migration changed."
+    }
+   ],
+   "openPoints": [
+    "Hot paths unchanged: no lane, hand-off or count-gate statement was touched. The new intake path costs 2 exchanges (probe plus rollback) for an idle pass. It costs about 8 exchanges per granted intent (one transaction each). A reclaim adds its read, claim and run read to the probe transaction. A non-wake sweep probes only while CarrierHint is set, so an idle pool sends no new poll.",
+    "Carried lease renewal now goes through PostgresAllocator.RenewLeaseBatchAsync (host map carriedAddresses). This is part of step (ii), done early because the run-row renewal was cancelling carried steps.",
+    "Rotate for retry, park, yield, release and drain-expire still have only kernel-lease forms. A carried step on those paths does not settle its intent; it waits for lease expiry and reclaim.",
+    "The document pump's batch grant still grants and then rolls back when a kernel intent is in its batch. Nothing commits, but the work is wasted in mixed pools.",
+    "ReadCarriedStepAsync reads the run without a lock (the lock order forbids run after intent). A mismatched run supersedes its intent as RunSettled.",
+    "The host test uses an admission-window pool. FIFO, relaxed, pool-wide virtual and fairness pools must be declared in the compiled pool, so the test cannot just reconfigure the route. FIFO is covered in the lane test.",
+    "Server.Tests TenThousandDueRowsAddNoBufferToAServerStart failed once in the full run (cold buffer measurement) and passed 3/3 alone."
+   ],
+   "remaining": [
+    "(iii)-A: add p_carrier jsonb[] DEFAULT NULL as the last argument of advance_leases_v2 (migration 4, edit in place; update its shape digest and any DROP or GRANT that names the signature). When it is set, every start in the call is a carrier start. Lock the pool row first. Run the same config check (16) and ceiling check (17) as hand_off_cross_pool_v1. Take one clock_timestamp() sample. Insert the generation, the run (rev 1, Running, no lease, no active work), the checkpoint, the intent (payload CarrierIntent.KernelPayload) and the pending row. Return kind 2 with admitted null, or kind 4 for a refusal that writes nothing. In C#, the slot lane of a NeedsCarrier pool kernel sends the descriptor array; a carried start is not counted as a queued start; ScheduleNotify(pool) after commit. Test: lane case start -> ClaimCarriedStepsAsync -> finish, plus the refusal case, with the DR-15 count gates unchanged.",
+    "(ii): build carrier forms of rotate-for-retry, park, yield, release and drain-expire under U-10. The intake skips intents with supervisor_retry_at.",
+    "(iv): add the host decision per successor and per start (CrossPoolTarget.Carrier with CarrierIntent.KernelPayload as the request payload). Producers wake the target pool after the commit. Then admit direct carrier pools in ComputeGraphEligibility, with the 0.3 cases and a route assertion for each pool kind.",
+    "(v): build the supervisor outcome sink for supervised, isolated, external-work and batch pools. The CarrierWork position stays bound to AttemptSupervisor.",
+    "Optional: add a batch grant in the intake (GrantBatchAsync, falling back to the single grant when the batch holds a document intent). It would cut the cost to about 4 exchanges per batch."
+   ],
+   "filesChangedVsBase": 66,
+   "summary": "Step (i) is built and committed as 12d75e97 on wip/pr4-a; step (iii), the start route, is chosen but not built, so the status is blocked. For (i): each direct pool that needs a carrier now gets a pool kernel, and eligibility still refuses it. WorkflowKernel.ClaimCarriedStepsAsync re-claims expired kernel carriers, then grants waiting kernel intents in pool order. It takes only intents whose payload names a kernel run, and a document intent at the head stops it. It returns typed CarriedStep values with a CarrierLeaseClaim and a step rebuilt from the run row and its checkpoint. The host dispatches these steps, renews their carrier leases through the allocator, arms the pool timer at the earliest live carrier expiry, and polls an idle pool only while a hint is set. A new durable position, CarriedStep, has its bindings, its successor row, a server deferral and two tests with broken controls: a host restart case and a lane case. Durable.Tests pass with 0 failures. Server.Tests had 1 failure in the full run (a cold buffer count) that passed 3/3 alone. Analyzers, Architecture and fast-gates pass. For (iii): A (a carrier form in advance_leases_v2) costs 1 exchange; B (revision-0 start plus cross-pool call) costs 2. A is the choice, and its exact spec is in remaining. The file count against wip/pr3-a is 66. Notes are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md."
+  }
+ },
+ {
+  "label": "4.1 (ii) carrier lease operations",
+  "result": {
+   "status": "done",
+   "commit": "c4a7fd85",
+   "evidence": [
+    {
+     "clause": "Carrier form of retry rotation in RunKernelGrantAsync, under U-10, with a lock-wait case and a broken control",
+     "holds": true,
+     "proof": "rotate_carrier_v1 (migration 8): it locks the run, then the intent, then samples clock_timestamp() once. It writes nothing when the claim is stale. RunKernelGrantAsync sends a carried step to TryRotateCarrierForRetryAsync. Server KernelLeaseWriteDecidesAfterItsLock 'kernel carrier retry rotation' has 6 variants, including the broken control 'clock read before the lock', and all pass. The lane case rejects a stale revision or lease. The host case ACarriedStepThatFailsRetriesOnItsCarrierWithOneEffectId(false,false) counts 1 allocator claim. Its broken control (false,true) needs 2 claims, and the test checks this."
+    },
+    {
+     "clause": "Carrier form of park for a delayed retry (B-17 worked example) under U-10, with a lock-wait case and a broken control",
+     "holds": true,
+     "proof": "park_carrier_v1 receives the delay as a duration and adds it to its own clock sample. It writes supervisor_waiting=false, and it advances the run attempt. Server has 6 'kernel carrier park' cases and they pass. Lane case: the due time minus the sample is exactly 01:00:00. The intake does not take the step before it is due and reports the due time. When the step is due, the intake takes it with RecoveredAttempt 2 and clears the marks. Host case (true,false): the parked row t/t/t/false/Running is seen, then the run makes 2 attempts with 1 effect id. Broken control (true,true): no park is seen."
+    },
+    {
+     "clause": "Carrier form of yield under U-10 with a lock-wait case",
+     "holds": true,
+     "proof": "yield_carrier_v1 takes the recheck as a duration. Server has 6 'kernel carrier yield' cases and they pass. Lane case: the step is not taken before its recheck and is taken after it."
+    },
+    {
+     "clause": "Carrier form of release under U-10 with a lock-wait case",
+     "holds": true,
+     "proof": "release_carriers_v1 locks in key order, takes one clock sample, and makes each live lease expire. ReleaseGrantAsync replaces every ReleaseKernelSlotAsync site in RunKernelGrantAsync and HandleFencedKernelTransitionAsync for carriers. Server has 6 'kernel carrier release' cases and they pass. Lane case: release returns 1, and the next intake takes the step back."
+    },
+    {
+     "clause": "Carrier form of drain expiry under U-10 with a lock-wait case",
+     "holds": true,
+     "proof": "ExpireOwnedLeaseAsync sends carried leases to release_carriers_v1 at drain and at shutdown cancellation. Server has 6 'kernel carrier drain expiry' cases (batch of 2, one stale item) and they pass. Lane case: of a batch with one stale item and one live item, only the live one lapses."
+    },
+    {
+     "clause": "Lock-wait cases listed in scripts/ci/lock-wait-cases.tsv",
+     "holds": true,
+     "proof": "30 lines were added under the heading 'Task 4.1 step (ii)'. Architecture.Tests (LockWaitGateTests) 89/89."
+    },
+    {
+     "clause": "Finish goes through finish_carriers_v2, hand_off_v2 or the cross-pool call with a carrier source",
+     "holds": true,
+     "proof": "For a carried step that retried, the cross-pool call is no longer forced (executedAttempts>1 now applies only to kernel leases), so the step continues through hand_off_v2 and finish_carriers_v2. The host case completes 3 steps on one carrier, census 0/0/0/0/1. In the lane case, finish_carriers_v2 ends the run and a stale finish writes nothing."
+    },
+    {
+     "clause": "Eligibility does not change; every suite stays green",
+     "holds": true,
+     "proof": "ComputeGraphEligibility is not touched. The build has 0 warnings. Server.Tests 317/317. Durable.Tests: 1376 tests, 1308 pass, 66 skipped, 2 fail in the full run (RelaxedHandoffLooksUpTheStripeFrontByInvocation and AnObserverRunsBeforeTheFlushAndAfterTheCommitOfAKernelDecision). Each of the 2 passes 3/3 alone and neither touches changed code. Analyzers 101/101. fast-gates with BASE_SHA=12d75e97 exits 0. durable-validation schema-migrations exits 0."
+    },
+    {
+     "clause": "Ownership protocol for SQL changes: lock order, one sample, index-pinned, digest updated",
+     "holds": true,
+     "proof": "The functions lock run before intent, which keeps the kernel order. release locks intents in key order. Each takes one clock_timestamp() after its locks and takes no time from the caller. They set enable_seqscan=off and jit=off; release forces a generic plan. All 30 lock-wait cases count 0 sequential scans. The shape digest of migration 8 is now a28aced92f5286e4be41f6fdada64f2986a69d82565266a9d8721d9b85dba061."
+    },
+    {
+     "clause": "Kept optimizations and DR-15 count gates unchanged",
+     "holds": true,
+     "proof": "No lane, slot, hand-off or count-gate statement changed. The count-gate tests pass in the full Durable run with unchanged literals. Rotation, park and yield cost 1 exchange each, and release costs 1 exchange per batch. An idle intake still costs 2 exchanges."
+    }
+   ],
+   "openPoints": [
+    "The yield recheck instant comes from the step outcome, which uses the host clock. The host sends it as a duration (recheckAt - host now), and the database adds that duration to its own clock sample.",
+    "rotate, park and yield check only the generation row of the intent scope. They do not check that the intent scope is the generation scope of the run. hand_off_v2 and finish_carriers_v2 have the same gap.",
+    "Carrier rotation and park do not write workflow_attempt_event, so the derived history still has no entry for retry attempts.",
+    "Release lets a carrier lapse and does not settle it. When the run has moved on, the next intake supersedes the carrier as RunSettled. A carried step that cannot be hydrated still keeps its lease until the lease expires.",
+    "The local park timer is armed at host now + delay. If it fires before the database due time, the intake finds nothing due and re-arms for the reported due time.",
+    "The carrier yield of the server runtime (a raw UPDATE in ServerWorkflowRuntime) does not follow U-10 yet. It is outside this step.",
+    "Full-run flakes, unrelated to this change, that pass alone: RelaxedHandoffLooksUpTheStripeFrontByInvocation and AnObserverRunsBeforeTheFlushAndAfterTheCommitOfAKernelDecision."
+   ],
+   "remaining": [
+    "(iii)-A start route: add p_carrier jsonb[] DEFAULT NULL as the last argument of advance_leases_v2 (migration 4, edit in place). Update the digest of migration 4 and every DROP or GRANT that names the signature. When it is set, each start in the call is a carrier start. Lock the pool row first. Run the config check (16) and the ceiling check (17). Take one clock_timestamp() sample. Insert the generation, the run (rev 1, Running, no lease, no active work), the checkpoint, the intent (payload CarrierIntent.KernelPayload) and the pending row. Return kind 2 with admitted null, or kind 4 for a refusal that writes nothing. In C#: the slot lane of a NeedsCarrier pool kernel sends the descriptor array, a carried start is not counted as a queued start, and ScheduleNotify(pool) is called after the commit. Tests: a lane case of start -> ClaimCarriedStepsAsync -> finish, a refusal case, and the DR-15 count gates unchanged.",
+    "(iv) Decide on the host, for each successor and each start, whether it needs a carrier. If it does, send a CrossPoolTarget with a CarrierIntent built from the allocation request of the successor, with payload CarrierIntent.KernelPayload. Producers wake the target pool after the commit. A same-pool successor that needs a carrier goes through the cross-pool call with target = source pool; a carried step in a carrier pool already continues through hand_off_v2. Note that a plain pool kernel does not run TakeCarriedStepsAsync, so a same-pool carrier in a plain pool needs the intake there too. Then admit the direct carrier pools and retry steps in ComputeGraphEligibility. The 0.3 cases (CarrierLeaseLockWaitTests) must then pass on the kernel route, using the park and rotate forms of this step, with a route assertion for each pool kind.",
+    "(v) Build the supervisor outcome sink for supervised, isolated, external-work and batch pools. The CarrierWork position stays bound to AttemptSupervisor.",
+    "Optional: add a batch grant in the intake (GrantBatchAsync), which falls back to the single grant when the batch holds a document intent."
+   ],
+   "filesChangedVsBase": 66,
+   "summary": "Step (ii) is built and committed as c4a7fd85 on wip/pr4-a (parent 12d75e97). A carried kernel step now settles each lease operation on its allocator intent row under a typed expected claim, following U-10. Retry rotation, park for a delayed retry (the B-17 worked example), yield, release and drain or shutdown expiry each use one of four new migration-8 functions: rotate_carrier_v1, park_carrier_v1, yield_carrier_v1 and release_carriers_v1. Each function locks the run and then the intent, or only the intents, takes one clock sample, and writes nothing when the claim is stale. The shape digest is updated to a28aced9...a061.\\n\\nThe intake now takes a parked retry when it is due. Before the claim it runs the allocator's due-retry admission check, and after the claim it clears the retry mark. It also takes a yielded carrier when its recheck is due, and its probe reports the earliest due instant so the host arms the pool timer for it. RunKernelGrantAsync sends every operation of a carried step to these forms. A carried step that retried continues through hand_off_v2 and finish_carriers_v2. Eligibility does not change.\\n\\nTests: 30 Server lock-wait cases (5 forms x 6 variants, including the clock-read broken control), with their lines in lock-wait-cases.tsv. One Durable lane case covers every form and has a broken control that uses the kernel-lease forms. One Durable host case covers the worked example for a park and for a rotation, each with a broken control.\\n\\nVerification: the build has 0 warnings. Server.Tests 317/317. Durable.Tests: 1376 tests, 1308 pass, 66 skipped, 2 fail in the full run; each of the 2 flakes passes 3/3 alone. Architecture 89/89 and Analyzers 101/101. fast-gates and the schema-migrations validation both exit 0. The file count against wip/pr3-a stays at 66. The notes are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md.\""
+  }
+ },
+ {
+  "label": "4.1 (iv) admit the direct pools",
+  "result": {
+   "status": "done",
+   "commit": "9811c52e",
+   "evidence": [
+    {
+     "clause": "Per-successor carrier decision in the host: a successor in a pool that is not plain gets CrossPoolTarget.Carrier with CarrierIntent.For built from its AllocationRequest; same-pool carrier successor handled",
+     "holds": true,
+     "proof": "EmbeddedWorkflowKernelService.CarrierFor builds CarrierIntent.For from the successor request: generation scope, prepared invocation, projected fairness key, work class, KernelPayload, and the window as a duration. TryTransferStepHandoffAsync sends it, and the caller wakes the target intake. A kernel-lease step whose same-pool target needs a carrier takes the cross-pool call with target = source. A carried step in its own carrier pool keeps hand_off_v2. New host case ASuccessorInAPoolThatNeedsACarrierGetsItsIntentInTheCommitOfTheStep runs window, fifo, virtual, share, relaxed, quota and fairness: 7/7 pass with census 1/0/0/0/0/0. Broken control SuccessorCarrierDecisionOff (window, fifo): the successor gets no intent. Kill-probe with eligibility refusing carrier graphs: 9/9 fail."
+    },
+    {
+     "clause": "Start route for a first step that needs a carrier (needed by the 0.3 cases)",
+     "holds": true,
+     "proof": "New start_carried_v1 in migration 8: lock the pool, one clock_timestamp() sample, codes 15, 16, 17 and 8, and a refusal writes nothing. Shape digest a2a20bb0...6dc5. WorkflowKernel.StartCarriedRunAsync sends it outside the slot lane. Lane case ACarriedStartWritesTheRunAndTheIntentOfItsFirstStepInOneCall: started, refused and broken (a function copy that skips the refusal) all pass."
+    },
+    {
+     "clause": "ComputeGraphEligibility admits the direct pools that are not plain and steps with retry",
+     "holds": true,
+     "proof": "Eligibility admits pure steps with Retry.MaxAttempts > 1 and direct carrier pools. A fairness pool needs its selector and no other special binding (HasOnlyFairnessBinding). A carrier graph that waits, composes or compensates stays on the document path, and so do supervised routes (step v). AFreshHostTakesACarriedStep... now asserts Eligible."
+    },
+    {
+     "clause": "Carrier cases of task 0.3 (CarrierLeaseLockWaitTests) pass through the kernel route; assertions and broken controls kept; only what named the document path changed",
+     "holds": true,
+     "proof": "26/26 pass, and the bench checks the route on every case: one kernel run, a kernel payload on the intent, no carrier cursor. Changes: the route has MaximumAdmissionWindow, so the pool needs a carrier; UseWorkflowKernel=false removed; the blocked statement is the rotate_carrier_v1 or park_carrier_v1 call; the attempt counter reads workflow_run.attempt; the direct rotation keeps the carrier facts (the 'own row attempt journal' fact belongs to the document path); the carried park expects attempt+1; the bench writes supervisor_waiting NULL for the B-17 form. Kill-probe: with carrier graphs refused, the bench fails 'did not take the carrier route'."
+    },
+    {
+     "clause": "Stack 639 behavior holds; existing suites unchanged; every suite green at the commit",
+     "holds": true,
+     "proof": "Durable.Tests: 1388 total, 0 failed, 66 skipped, on fresh services. Server.Tests: 316/317; the one failure is the known flake PreparedDirectClaimAndCompleteLanes..., which passed 2/2 alone. Analyzers 101/101, Architecture 89/89. durable-validation.sh schema-migrations: exit 0. fast-gates BASE_SHA=c4a7fd85: exit 0. Build: 0 warnings. DR-15 count-gate literals, golden traces, legacy digests and PublicAPI are unchanged."
+    },
+    {
+     "clause": "For each admitted kind, one test asserts that the run used the kernel route",
+     "holds": true,
+     "proof": "Window and retry step: the CarrierLeaseLockWait bench route check (the delayed variant ends with a pure retry step). FIFO, virtual, share, relaxed, quota and fairness: one host case each, ASuccessorInAPoolThatNeedsACarrier..., which asserts eligibility, a settled kernel run (WaitForSettledRunAsync kernel mode) and the kernel intent census. These are new cases; no existing suite ran these kinds on the kernel."
+    },
+    {
+     "clause": "File budget",
+     "holds": true,
+     "proof": "git diff --name-only wip/pr3-a HEAD | wc -l = 68 (was 66; added PostgresAllocator.WorkflowPending.cs and DurableDispatchRoutes.cs)."
+    }
+   ],
+   "openPoints": [
+    "Interpretation: 'Retry.MaxAttempts above 1 gets a carrier' applies to pure steps only. A dispatch with retry in a plain pool keeps its kernel lease and its queue-row park, as the DR-8 table says. KernelRetry asserts AllocatorIntentCount == 0 on the kernel. So the 0.3 bench route now has MaximumAdmissionWindow, which makes the pool need a carrier. This is the one change beyond what named the document path.",
+    "In the 0.3 cases the rotation no longer asserts 'own row keeps an attempt journal' (a document-path fact). The carried park now expects run attempt + 1, because the kernel park counts the attempt (step ii).",
+    "The carrier start uses a new function, start_carried_v1, in place of a carrier form of advance_leases_v2. The slot lane and the DR-15 counts are unchanged.",
+    "The allocator can expire an intent whose window ends before a grant. Nothing then moves the kernel run (U-12 gap). The window is the remaining deadline, at most MaximumAdmissionWindow; when the deadline has passed it is one lease.",
+    "start_carried_v1 has no Server lock-wait or plan case, because it makes no lease decision. No test pins its index use.",
+    "A carrier graph stays on the document path when it has a wait, a composition or a compensation. So do the caller-transaction start and special bindings other than fairness.",
+    "At host start, a pool that needs a carrier gets the allocator configuration. A pool row with another configuration gets no pool kernel, and the document path keeps it."
+   ],
+   "remaining": [
+    "(v) Build the supervisor outcome sink for supervised, isolated, external-work, batch, dependency and launch-spend routes; RequiresSupervision still refuses them in ComputeGraphEligibility. The CarrierWork position stays bound to AttemptSupervisor. Also admit the special bindings other than fairness: operation bindings, and submissions mapped to FirstGrantAfter.",
+    "Add carrier forms for register_wait_v1, start_children_v1, commit_transition_v1 (compensation and rollback), the apply_wait_inputs_v1 successors and the caller-transaction start. Make the carrier pool kernels drain sleeps. Then remove the refusal 'usesCarrier && (restsOrComposes || hasCompensations)' from ComputeGraphEligibility.",
+    "Add a U-12 recovery path for a kernel run whose intent the allocator expired before a grant.",
+    "Optional: a batch grant in the intake (GrantBatchAsync).",
+    "Then tasks 4.4 and 4.5, on wip/pr4-b."
+   ],
+   "filesChangedVsBase": 68,
+   "summary": "Step (iv) of task 4.1 is committed as 9811c52e on wip/pr4-a. The embedded host now decides for each start and each successor whether the step needs a carrier. A step in a pool that is not plain gets CarrierIntent.For, built from its allocation request. A first step that needs a carrier starts through a new function, start_carried_v1, in migration 8: one exchange that locks first and takes one sample, and a refusal writes nothing. The new shape digest is a2a20bb0...6dc5. A successor that needs a carrier goes through the cross-pool call, and the host wakes the target intake. At start, the host gives each carrier pool its allocator configuration. ComputeGraphEligibility now admits pure steps with retry and direct carrier pools (window, FIFO, virtual, share, relaxed, quota, and fairness with its selector). A carrier graph that waits, composes or compensates stays on the document path, and so do supervised routes. The 26 carrier cases of task 0.3 pass through the kernel route, and each case checks the route. A new host case covers each pool kind and has a broken control for the successor decision. A new lane case covers the carried start and its refusal. Durable.Tests has 0 failures (1388 total, 66 skipped). Server.Tests passes except one known flake. Analyzers, Architecture, schema-migrations and fast-gates are green. The file count against wip/pr3-a is 68. The notes are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md."
+  }
+ },
+ {
+  "label": "4.1 (v) supervised pools",
+  "result": {
+   "status": "blocked",
+   "commit": "9811c52e (unchanged; no new commit, nothing in step (v) could be admitted soundly)",
+   "evidence": [
+    {
+     "clause": "Enter the worktree ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr4-a on wip/pr4-a",
+     "holds": true,
+     "proof": "EnterWorktree succeeded; branch wip/pr4-a, HEAD 9811c52e, tree clean (git status empty)."
+    },
+    {
+     "clause": "Supervised step of a kernel run gets a kernel outcome sink (plan with no transaction, commit through finish_carriers_v2 / hand_off_v2 / cross-pool with a carrier source)",
+     "holds": false,
+     "proof": "The kernel commit exists only inside RunKernelGrantAsync (EmbeddedWorkflowKernelService.cs:1703-2377), which runs the step and commits in one method. AttemptSupervisor settles through DurableOutcomeWriter.CompleteAsync/CompleteFencedAsync/CompleteWithEffectAsync (AttemptSupervisor.cs:208, 492, 588-590) and DurableInferenceCompletion.CommitIsolatedAsync (581), and both load WorkflowVisitDocument and WorkflowRunDocument (DurableOutcomeWriter.cs:354, 582; DurableInferenceCompletion.cs:309, 316). A sink alone gives no admission, because nothing before it works for a kernel run (see the next clause)."
+    },
+    {
+     "clause": "ComputeGraphEligibility admits isolated, external work, dependency (and then batch), each with a test that asserts the kernel route",
+     "holds": false,
+     "proof": "(1) Supervised pools get no pool kernel: StartingAsync builds kernels only for DirectPoolsFor (EmbeddedWorkflowKernelService.cs:277-285, 323-357). So eligibility refuses at line 638 even with the RequiresSupervision refusal (637) removed, and there is no start route or CarrierFor for them. (2) The supervisor grant needs visit documents: DurableDispatcher.cs:213, 235, 329, 459. (3) The claim and launch reservation refuse without a WorkflowVisitDocument in AwaitingOutcome (SupervisorStore.cs:28-34, 102-106). They read the route, pinned operations, Submission, ExternalWork, ExternalDeadline, InheritedEffectId, EffectTransfer and Origin from it (109-384), plus WorkflowRunDocument (282-287) and the manifest (365). There are 55 visit references in SupervisorStore. (4) Launch history writes document history (SupervisorStore.cs:999-1015). (5) Batch: migration 8 has no function that settles a batch group. (6) 65 test files cover the supervised surface and would move to the new route. Each kind needs all of (1) to (4), so none can be admitted alone."
+    },
+    {
+     "clause": "Keep every suite green; a kind that is not ready stays on the document path",
+     "holds": true,
+     "proof": "No file changed. HEAD is still 9811c52e, which the previous agent verified: Durable.Tests 1388 total / 0 failed, Server.Tests 316/317 (1 known flake), Analyzers, Architecture, schema-migrations and fast-gates green. All four supervised kinds stay on the document path (RequiresSupervision refusal at EmbeddedWorkflowKernelService.cs:637 is unchanged)."
+    },
+    {
+     "clause": "Append summary, open points and remaining to pr4-notes.md",
+     "holds": true,
+     "proof": "Appended under the heading 'Task 4.1, main part, step (v): the supervised kinds (BLOCKED, no commit)' in ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md."
+    }
+   ],
+   "openPoints": [
+    "Every supervised stage depends on documents of the run: the grant, the claim, the launch reservation, the launch history and the outcome. So the work is a kernel form of each stage plus a sink, not a sink alone. This is several steps, about the size of steps (i) to (iv) together.",
+    "The visit document pins the operation selection, external-work choice, submission policy, fairness key and inherited effect id at admission. A kernel run has no home for these yet. The kernel payload marker of the intent is the proposed home, so a replay never selects again.",
+    "Launch history (WorkerReserved, WorkerWaiting, WorkerClosed) goes to document history today. Kernel history is derived (task 4.3), so it needs a launch event read from the supervisor launch rows.",
+    "Inference-evidence routes and custom effect reconcilers need kernel forms of CommitIsolatedAsync and CompleteWithEffectAsync. Until those exist, these routes stay on the document path.",
+    "Task 4.4 (deleting the document path) waits on this whole step."
+   ],
+   "remaining": [
+    "(v-a) Kernel outcome sink. Extract the commit half of RunKernelGrantAsync into SettleCarriedOutcomeAsync(CarrierStepClaim, payload, StepExecutionOutcome). It plans with no transaction open (PlanEmbeddedKernelContinuationOrReview at DatabaseNow), then makes one fenced call: finish_carriers_v2 for a terminal step, or the cross-pool call with a carrier source for any successor (target = source pool when the pool is the same, so the supervisor never inherits a carrier rotated through hand_off_v2). A refusal writes nothing. RunKernelGrantAsync uses it for its carried steps with no behavior change, and the DR-15 literals stay the same. Add a lane case with a stale-lease broken control.",
+    "(v-b) Pinned selection. Extend CarrierIntent.KernelPayload with the operation selection, external-work choice, submission policy, fairness key and inherited effect id, written by start_carried_v1 and the cross-pool call. Map LatestExternalAdmission and FirstGrantAfter into the AllocationRequest.",
+    "(v-c) A closed SupervisedVisit (Document | Kernel), used by the DurableDispatcher grant, the SupervisorStore claim, reserve, authority, wait, close and dependency history, and AttemptSupervisor. The kernel arm reads the run under the lock order generation, run (KEY SHARE), intent. It requires the run to be Running at the intent generation, with no kernel lease and active work = the carrier. Launch history goes into the derived kernel history.",
+    "(v-d) Supervised pool kernels with no intake (the supervisor grants), the carried start, and CarrierFor for supervised pools with limits from the route. AttemptSupervisor's finish, end-wait and before-launch paths call the (v-a) sink for a kernel visit. Then ComputeGraphEligibility admits isolated, then external work and dependency, each with a host case that asserts the kernel route, plus a U-12 successor row (CarrierWork bound to AttemptSupervisor, with a kernel arm). The existing supervised suites (65 files) must pass unchanged.",
+    "(v-e) Batch last. Add a migration-8 function that settles a batch group under the carrier protocol: one lock order, one clock_timestamp() sample, and a closed result for each member. Update the shape digest. DurableBatchWorkers settles through it.",
+    "Still open from step (iv): carrier forms of register_wait_v1, start_children_v1, commit_transition_v1, the apply_wait_inputs_v1 successors and the caller-transaction start; the U-12 path for an intent the allocator expired; the optional intake batch grant; the special bindings other than fairness (operation bindings, submissions mapped to FirstGrantAfter)."
+   ],
+   "filesChangedVsBase": 68,
+   "summary": "I made no commit: none of the four supervised kinds (isolated, external work, dependency, batch) can be admitted to the kernel soundly in this step. HEAD stays 9811c52e on wip/pr4-a, and the file count against wip/pr3-a is still 68. All four kinds stay on the document path, so the suites stay as the previous agent verified them at 9811c52e.\n\n**Why a sink alone is not enough.** Every stage of the supervisor works on the documents of the run, and a kernel run has none:\n- **No pool kernel.** Supervised pools get no pool kernel (EmbeddedWorkflowKernelService.cs:277-357), so eligibility refuses them at line 638 even without the supervision check at 637.\n- **Grant.** The supervisor grant needs visit documents (DurableDispatcher.cs:213, 235, 329, 459).\n- **Claim and reservation.** Both need a visit document in AwaitingOutcome, plus the run document and its manifest (SupervisorStore.cs:28-34, 102-384).\n- **Launch history.** It writes document history (SupervisorStore.cs:999-1015).\n- **Outcomes.** They settle through DurableOutcomeWriter and DurableInferenceCompletion, which load the visit and run documents.\n- **Batch.** Migration 8 has no function that settles a batch group.\n- **Kernel commit.** It exists only inside the 670-line RunKernelGrantAsync, with no entry point that takes an outcome from outside.\n- **Tests.** About 65 test files cover this surface and would all move to the new route.\n\n**What the next agents need to do.** I propose a split into five sub-steps, each with a failing-first test and a route assertion:\n- (v-a) an outcome sink taken out of RunKernelGrantAsync;\n- (v-b) the selections that a visit pins at admission, stored in the kernel payload of the intent;\n- (v-c) a closed SupervisedVisit (Document | Kernel) that the dispatcher grant and SupervisorStore use;\n- (v-d) supervised pool kernels and a carried start, then admit isolated, external work and dependency one at a time;\n- (v-e) batch last, through a new migration-8 function.\n\nThe full reasons, line references and split are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md. Task 4.4 stays blocked until this work is done."
+  }
+ },
+ {
+  "label": "4.3 stable history",
+  "result": {
+   "status": "done",
+   "commit": "74f8ebc472de21c644e18c60cb206b5777d8f200",
+   "evidence": [
+    {
+     "clause": "The sequence is append-only: a commit-fixed key, assigned under the run lock in the functions that already write the event rows",
+     "holds": true,
+     "proof": "Migration 8 adds the sequence bifrost_server.workflow_history_key (CACHE 1) and history_key/history_rev (settle_*/select_* on child_link) columns. The writer takes the key in the statement that writes the event, while it holds the run lock (the cross-run child/arm settle tries the parent with SKIP LOCKED and stamps only when it gets the lock; otherwise stamp_settlements_v1 stamps at the next parent wake). The reader orders by (revision, phase, key), so row_number is stable. Test AWatcherSeesALateArmOnceAndTheReadTimeNumberingDoesNot: read, cancel the parent, read, let 4 arms settle late, read again: 4 ArmSettled once each, and the concatenation equals a read from 0 with sequences 1..N. Broken control: the read-time SQL (kept as a test constant) repeats or skips on the same reads (asserted). Kill-probe: ordering arms by the position revision fails the case. Test ArmsThatSettleWhileTheParentIsHeldGetTheirKeysAtTheWakeOfTheParent covers the null-key path. Kill-probe: removing the stamp from the Join wake fails it."
+    },
+    {
+     "clause": "Shape digest and DR-15 count gates unchanged in their literals",
+     "holds": true,
+     "proof": "No DR-15 count-gate literal changed. All count gates pass in the final full Durable run: three-step WAL/run is 4580.6 (4587.3 before), the HOT ratio is 1.0, and fork-WAL passes. The migration-8 shape digest is a computed pin. It must follow the migration, so it changed: a2a20bb0... to 5db9a61a89007783638c231a034c82495864bfb3517e37f89780ede3f654a417 in StoreDefinition.cs, the only digest that changed. Legacy digests, golden traces and PublicAPI baselines did not change."
+    },
+    {
+     "clause": "History complete for each node kind without a history write on the hot path and without a state read",
+     "holds": true,
+     "proof": "New derived kinds: SignalBuffered, ChildSelected (child-set members), WorkflowSuperseded (operator migrate to a new generation), and StepDispatched with Attempt n for each retry attempt (from attempt rows; rotate_carrier_v1/park_carrier_v1 now write the next attempt row). A fired timer now gives SleepCompleted (before: 'SleepFired'). ChildDrainRequested and SleepExpired have no kernel source (no drain state per DR-8 (a); no run deadline for a sleep), as the SQL remarks and docs state. Keys go in the existing event statements, so the run row and checkpoints get no new write. The existing no-write and no-state-read cases pass. New and updated tests: SignalsThatArriveBeforeTheirWaitAreBufferedInTheDerivedHistory (3 SignalBuffered), and KernelRetryTransientFailures (StepDispatched attempts 1..n+1)."
+    },
+    {
+     "clause": "The inner-crash tests kill the host",
+     "holds": true,
+     "proof": "Test AHostKilledInsideADecisionCommitsNothingAndAFreshHostDecidesOnce(before-checkpoint|after-checkpoint). The host's apply_wait_inputs_v1 call blocks on a row that the test holds: a checkpoint of the next revision (after the decision and run-row writes), or the queue row (after every write). The test checks that the blocked backend is running apply_wait_inputs_v1, ends it with pg_terminate_backend and drops the host. The revision does not change and the history stays [WorkflowStarted, ApprovalOpened]. A fresh host then decides once: [.., ApprovalDecided, Terminal]."
+    },
+    {
+     "clause": "Whole Durable and Server test projects pass; build has no warnings; fast gates pass",
+     "holds": true,
+     "proof": "dotnet build bifrost.slnx: 0 warnings, 0 errors. Durable.Tests final run after all product edits: 1392 total, 1326 passed, 66 skipped, 0 failed. The amend after that added one test, which passes alone. Server.Tests: 317/317. Analyzers.Tests: 101/101 (scopes.json lists workflow_signal for EmbeddedWorkflowKernelStore). Architecture.Tests: 89/89. fast-gates BASE_SHA=HEAD~1 and BASE_SHA=wip/pr3-a: exit 0."
+    }
+   ],
+   "openPoints": [
+    "A child or arm can settle while a transaction that ends the parent holds the parent lock. If the parent never wakes after that, the settlement keeps a null key and is never shown. The try-lock is the sound form: waiting there could form a lock cycle, because the settling call already holds pool and count rows.",
+    "AnEmbeddedBatchOfThreeStepRunsSendsAtMostATenthOfAStatementForEachFiveRuns read 0.2061 once in the first parallel full run and passed alone and in the final full run. The three-step path did not change (WAL 4580.6 vs 4587.3). This is probably noise on a shared counter. Watch it in CI.",
+    "The server host's UPDATE sites for approval, cursor and timer (ServerWorkflowRuntime.Operators.cs and .Waits.cs) set no history key. The embedded derived reader does not read server runs today.",
+    "The host-kill cases have no broken implementation to run against. Their check that the case is real: the killed backend was inside apply_wait_inputs_v1.",
+    "ChildSelected and WorkflowSuperseded are derived but have no dedicated test case.",
+    "Before the first full run I ran podman container prune -f once. It removes stopped containers only."
+   ],
+   "remaining": [
+    "Task 4.1 step (v), the supervised kinds (v-a to v-e), is still open, so 4.4 and 4.5 stay blocked.",
+    "Optional: add dedicated cases for ChildSelected (child-set refill) and WorkflowSuperseded (migrate_run_v1)."
+   ],
+   "filesChangedVsBase": 68,
+   "summary": "I made one local commit, 74f8ebc4 on wip/pr4-a (parent 9811c52e), which closes the 4.3 blocker. Nothing is pushed. The file count against wip/pr3-a stays 68.\n\nThe derived kernel history is now append-only. Each event that is not a checkpoint takes a key from a new sequence (bifrost_server.workflow_history_key, CACHE 1) in the statement that writes it, while the run lock is held. The reader orders by revision, then checkpoint before event, then key. The dense row number therefore never changes for an entry that a reader saw.\n\nA child or arm settlement tries its parent run with SKIP LOCKED. When another session holds the parent, the key stays null and the event is hidden. stamp_settlements_v1 gives it a key at the next wake of the parent, before the wake's own events.\n\nThe history now has the missing kinds: SignalBuffered, ChildSelected, WorkflowSuperseded, and a StepDispatched entry with its attempt number for each retry (the carrier rotate and park now write attempt rows). A fired sleep is now SleepCompleted. ChildDrainRequested and SleepExpired have no kernel source, as the SQL remarks and docs state.\n\nNo exchange was added, and the three-step hot path is unchanged. A settle adds one parent try-lock statement, and a wake adds one stamp call. The migration-8 shape digest is now 5db9a61a...417. No DR-15 literal, golden trace or PublicAPI baseline changed.\n\nNew tests in tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.KernelHistory.cs:\n- A watcher test with late arms, whose broken control is the read-time numbering.\n- A held-parent stamping test.\n- A host-kill test with two cases, one before and one after the checkpoint write.\n- A buffered-signal test.\n\nKernelRetry now expects one StepDispatched per retry attempt.\n\nResults: the final full Durable run had 1392 tests, 1326 passed, 66 skipped, 0 failed. Server 317/317, Analyzers 101/101, Architecture 89/89, and fast-gates passed.\n\nThe notes are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md."
+  }
+ }
+]

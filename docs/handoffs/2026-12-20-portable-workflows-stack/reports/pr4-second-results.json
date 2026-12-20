@@ -1,0 +1,366 @@
+[
+ {
+  "label": "4.1 carrier route in the kernel",
+  "result": {
+   "status": "done",
+   "commit": "89e77cbb",
+   "evidence": [
+    {
+     "clause": "Cross-pool hand-off (hand_off_cross_pool_v1) writes the allocator intent row for a carrier-pool target, never a queue row; a carrier source completes its intent",
+     "holds": true,
+     "proof": "Migration 8 edited in place: new p_source_carrier boolean[] and p_carrier jsonb[] (by name), o_carried output. Durable WorkflowKernelLaneProtocolTests.ARunCrossesAPlainPoolAndACarrierPoolInBothDirections(false) passes: no queue row, no slot or lease while carried, intent + pending row in p3, source intent completed, counts 0 at end. Broken control (true): copy that also writes the queue row; the case reports 'a carrier target has a queue row: a@p3/3'."
+    },
+    {
+     "clause": "Same-pool hand-off writes the intent for a carrier target (step with retry)",
+     "holds": true,
+     "proof": "Same-pool successor takes the same call with target = source pool; run b in the same test: intent in p1, granted by the allocator, finished through finish_carriers_v2. Carrier-to-carrier in one pool stays hand_off_v2 rotation (tested in the same route)."
+    },
+    {
+     "clause": "Start function writes the allocator intent row for a carrier-pool target",
+     "holds": false,
+     "proof": "Not done: advance_leases_v2 (migration 4) has no carrier form; carrier starts still use the post-commit spill. Moved to 'remaining' with an exact spec."
+    },
+    {
+     "clause": "Grant goes through the allocator (and materialize_carrier_v2); finish through finish_carriers_v2 and hand_off_v2",
+     "holds": true,
+     "proof": "Round-trip test grants with PostgresAllocator.GrantNextWorkflowAsync + ClaimAsync, rotates with hand_off_v2, finishes with finish_carriers_v2; skew and lock-wait cases start the carrier with materialize_carrier_v2."
+    },
+    {
+     "clause": "C# commands of WorkflowKernel carry it with typed identities and closed results",
+     "holds": true,
+     "proof": "HandOffSource [ClosedOutcome] (Kernel(StepLeaseClaim)|Carrier(CarrierLeaseClaim)), CarrierWorkId distinct from WorkId, CarrierLeaseClaim, typed overload of EnqueueCrossPoolHandoffAsync, new case CrossPoolHandoffOutcome.Carried(InvocationId); registered in scopes.json (BFI004/BFI009). Analyzers.Tests 101/101: CarrierLeaseClaim(work, lease) with a step WorkId gives CS1503; a default claim gives BFI004."
+    },
+    {
+     "clause": "Carrier route reserves exactly what the allocator reserves (row form read by 0.3 statements)",
+     "holds": true,
+     "proof": "TheCarrierRouteReservesWhatTheAllocatorReserves(fifo|fairness|virtual|striped) passes: intent and workflow_pending rows equal RecordWorkflowIntentAsync rows on policy columns, deadline, generation, fairness key, supervisor_waiting, fast claim, foreign lease."
+    },
+    {
+     "clause": "Carrier cases of task 0.3 pass through this route with broken control",
+     "holds": false,
+     "proof": "Host-level CarrierLeaseLockWaitTests still run on the document path because the host does not yet send carrier graphs to the kernel (next agent). At kernel level, the conformance test shows the route writes the allocator row form that the 0.3 rotate/park statements read. The existing 0.3 suite passes unchanged in the full Durable run."
+    },
+    {
+     "clause": "Lock-wait cases of task 3.15 pass through this route, each with its broken control",
+     "holds": true,
+     "proof": "Server KernelLeaseWriteDecidesAfterItsLock has 12 new cases: 'kernel cross-pool carrier hand-off, *' and 'kernel cross-pool hand-off to a carrier pool, *'. They cover the six variants, including 'clock read before the lock' as the broken control, and show 0 seq scans. All pass. The cases are listed in scripts/ci/lock-wait-cases.tsv."
+    },
+    {
+     "clause": "Host-clock skew case observes a deadline that hand_off_v2 stores",
+     "holds": true,
+     "proof": "Fixed the host-clock default: hand_off_v2 now stores COALESCE(deadline, sample + 1 hour), and the kernel sends null. AHostClockTenMinutesWrongMovesNoDeadlineThatACarrierHandOffStores(false) checks that deadline minus the rotation sample is exactly 01:00:00. The broken control (true, CarrierDeadlineFromHostClock +10 min) gives more than 1 h 9 min."
+    },
+    {
+     "clause": "Ownership protocol, lock order, index pins, shape digest",
+     "holds": true,
+     "proof": "The lock order is generation (FOR KEY SHARE), run, slot, intent, pool, with one clock_timestamp() after the locks. A stale item writes nothing. The migration 8 digest in StoreDefinition is updated to 7da50bd8\u202693f3, and durable-validation.sh schema-migrations exits 0. The lock-wait cases show 0 seq scans."
+    },
+    {
+     "clause": "Hot paths and kept optimizations unchanged, count gates literals unchanged",
+     "holds": true,
+     "proof": "Plain cross-pool step: 1 exchange and 1 statement, before and after. Carrier hand-off: 1/1. Other lanes are unchanged. The count gates pass in the full Durable run with their literals unchanged, and no golden trace or legacy pin changed."
+    },
+    {
+     "clause": "Full verification and one commit",
+     "holds": true,
+     "proof": "dotnet build bifrost.slnx: 0 warnings. Durable.Tests: 1356 total, 1290 passed, 66 skipped, 0 failed. Server.Tests: 287/287. Architecture.Tests: 89/89. fast-gates with BASE_SHA=49880c49: exit 0. One commit, 89e77cbb, on wip/pr4-a. Notes appended to pr4-notes.md."
+    }
+   ],
+   "openPoints": [
+    "A carrier target writes two rows (intent + workflow_pending), as the allocator reservation does. DR-15 says 'a pool that needs a carrier writes one row'.",
+    "The route enforces no pending ceiling for a continuation, as a queue row has none. The allocator refuses an over-ceiling reservation with PendingOverloaded.",
+    "hand_off_cross_pool_v1 does not check the configuration of the target pool row. The conformance test pins the row form for FIFO, fairness, virtual and striped pools, but not for quota (capacity) pools.",
+    "finish_carriers_v2 and hand_off_v2 check only the generation of the intent, not that its scope is the generation scope of the run. The new carrier source of the cross-pool call checks both.",
+    "A carried run rests Running with no lease, no slot and no queue row. Its recovery depends on the allocator lease of the intent. The host must also bind the position to the declaration of task 3.14 (WorkflowDurablePosition) when it admits these graphs."
+   ],
+   "remaining": [
+    "Start route: advance_leases_v2 (migration 4, three start CTE variants) still has no carrier form. A run whose first step needs a carrier still uses the post-commit spill (StartAndClaimOverflowAsync, two transactions), and the embedded BuildAllocation throws NotSupported. Add a carrier-intent array with the same intent + workflow_pending insert as hand_off_cross_pool_v1. Or start such runs at revision 0 and move them with the cross-pool call.",
+    "Host plumbing (EmbeddedWorkflowKernelService, DurableDispatchRoutes, AttemptSupervisor, SupervisorStore): for each successor, decide if it needs a carrier (supervised, special bindings, a pool that is not plain, Retry.MaxAttempts > 1). If it does, pass CrossPoolTarget(..., CarrierIntent.For(request, limits, priority)), built from the successor's AllocationRequest: payload, operation key with ':g<generation>', fairness key, and the deadline from the plan.",
+    "Host plumbing: send a same-pool successor that needs a carrier through EnqueueCrossPoolHandoffAsync with the target set to the source pool. On Carried, release the local place.",
+    "Host plumbing: take the allocator or AttemptSupervisor grant of a carried step into the kernel (KernelLease = false, resident payload from the run). Finish it with hand_off_v2, finish_carriers_v2, or the cross-pool call with a carrier source.",
+    "Then change ComputeGraphEligibility to admit these graphs. After that, the host-level 0.3 carrier cases (CarrierLeaseLockWaitTests), stack 639, and the host-level skew case (WorkflowCoordinatorTests.DatabaseClock reaching hand_off_v2) run through the kernel route. Tasks 4.4 and 4.5 stay blocked until then."
+   ],
+   "filesChangedVsBase": 63,
+   "summary": "I built most of the SQL and kernel half of the carrier route (DR-8) in one commit, 89e77cbb on wip/pr4-a. The start route is not done: a run whose first step needs a carrier still starts through the old two-transaction path. The 0.3 carrier cases also still run on the document path, because they need the host changes of the next half.\n\nWhat works now:\n- **Cross-pool hand-off:** `hand_off_cross_pool_v1` (migration 8, edited in place) handles carrier targets and carrier sources. A carrier target gets its allocator intent row and its pending row in the same commit as the step. It never gets a queue row or a kernel lease. A carrier source completes its intent instead of releasing a slot.\n- **Same-pool successor:** a successor that needs a carrier, such as a step with retry, takes the same call with the target set to the source pool.\n- **Host clock:** `hand_off_v2` now stores its own clock sample plus one hour when the plan has no deadline. Before, the kernel sent the host time plus one hour.\n- **C# side:** `WorkflowKernel` carries the route with typed claims, a separate carrier work id type and a new closed outcome case, `Carried`. The new types are registered for the analyzer rules.\n\nTests:\n- A kernel-level round trip: plain pool \u2192 carrier pool \u2192 allocator grant \u2192 rotation in the carrier pool \u2192 back to the plain pool \u2192 finish. A second run finishes through `finish_carriers_v2`. The broken control writes a queue row, and the test catches it.\n- A check that the route writes the same rows as the allocator for FIFO, fairness, virtual-rank and striped pools. Quota pools are not in it.\n- A clock-skew case: the deadline is exactly one hour after the database sample; the broken control, with the host clock 10 minutes ahead, fails it.\n- Twelve new lock-wait cases from task 3.15, each with its broken control, added to the case list.\n\nVerification: the whole solution builds with 0 warnings. `tests/Bifrost.Durable.Tests` ran 1356 tests: 1290 passed, 66 skipped, 0 failed. `tests/Bifrost.Server.Tests` passed 287 of 287. Analyzers.Tests passed 101 of 101, and Architecture.Tests passed 89 of 89. The schema-migrations check and fast-gates (`BASE_SHA=49880c49`) both exited 0. The migration 8 shape digest changed and is updated in `StoreDefinition.cs`. No count-gate value, golden trace or PublicAPI baseline changed. The plain cross-pool step still takes 1 exchange and 1 statement.\n\nThe branch now has 63 changed files against wip/pr3-a. My notes are at the end of `~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md`, under the heading for this task."
+  }
+ },
+ {
+  "label": "4.1 admit every pool on the host",
+  "result": {
+   "status": "blocked",
+   "commit": "89e77cbb (unchanged; no new commit, nothing sound to commit)",
+   "evidence": [
+    {
+     "clause": "ComputeGraphEligibility admits graphs with a pure Step whose Retry.MaxAttempts > 1",
+     "holds": false,
+     "proof": "The retry on a pure step is a no-op on both paths, because WorkflowPlanner.Walk ignores it. But CarrierLeaseLockWaitTests (the 0.3 carrier cases) use this marker to keep the run on the document path, and they assert the allocator intent row. Probe: with the refusal removed (EmbeddedWorkflowKernelService.cs:533-536), 15 of 26 cases fail with 'The step in flight has no leased allocator row.' (CarrierLeaseLockWait.cs:799). The probe was reverted."
+    },
+    {
+     "clause": "Non-plain direct pools (FIFO, fairness, virtual/share, quota, relaxed, admission window) complete on the kernel through the carrier lease",
+     "holds": false,
+     "proof": "StartingAsync (lines 323-332) builds no pool kernel for these pools. advance_leases_v2 has no carrier start form. DirectStepExecutionService loads a Marten WorkflowVisitDocument for each candidate (TryReconstructDirectVisitAsync, lines 720-775) and skips an intent that has no document, so a carried kernel intent is granted by no host (a U-12 violation). RunKernelGrantAsync renews, rotates, parks, yields, releases and expires only kernel leases."
+    },
+    {
+     "clause": "Supervised pools (isolated, external work, batch, dependency) complete on the kernel",
+     "holds": false,
+     "proof": "AttemptSupervisor, SupervisorStore and DurableOutcomeWriter settle outcomes on documents. No kernel outcome sink exists: the host must plan with no transaction open, then commit through finish_carriers_v2, hand_off_v2 or the cross-pool call with a carrier source. No kernel function settles a batch group."
+    },
+    {
+     "clause": "For each pool kind, one existing test shows that the run uses the kernel route",
+     "holds": false,
+     "proof": "No kind was admitted, so no test could show this."
+    },
+    {
+     "clause": "4.3 history sequence is append-only",
+     "holds": false,
+     "proof": "The sequence is row_number over (rev, phase, at, tie, occ), computed at read time (EmbeddedWorkflowKernelStore.History.cs:153). No commit-ordered key exists to read, so the fix needs a column assigned under the run lock in each function that writes an event. That is a migration change, which the task excludes. The gap is stated for the changelog in the notes."
+    }
+   ],
+   "openPoints": [
+    "Decision needed: DR-8 sends a retry delay through a queue row, so a plain-pool retry gets no carrier. The 0.3 carrier cases depend on a pure step with retry to stay on the allocator-intent route. They need either a carrier-pool variant (a change to the suite) or a rule that steps with retry take a carrier.",
+    "Changelog gap for 4.3: kernel history sequence numbers are derived at read time. An event that commits late (a child or arm settle, or an operator event at phase 0) can move sequence numbers that a reader already saw.",
+    "Test services were started for this checkout with scripts/ci/test-services.sh. They stay up until the next run or until 'down'."
+   ],
+   "remaining": [
+    "(i) Kernel intake of carried intents: pool kernels for non-plain direct pools, a typed grant from the allocator (CarrierWorkId) with the payload rebuilt from the run row, and a DirectStepExecutionService that leaves kernel-run intents alone.",
+    "(ii) Carrier forms of renew, retry rotation, park (the worked example of a delayed carried retry), yield, release and drain expiry in RunKernelGrantAsync, under U-10.",
+    "(iii) Start route for a first step that needs a carrier: a carrier array in advance_leases_v2, or a start at revision 0 followed by the cross-pool call.",
+    "(iv) A per-successor carrier decision in the host and CrossPoolTarget.Carrier. Then ComputeGraphEligibility admits the direct non-plain pools, and the 0.3 cases, stack 639 and a route assertion for each kind follow.",
+    "(v) A supervisor outcome sink for the isolated, external-work, batch and dependency kinds, with batch last.",
+    "Tasks 4.4 and 4.5 stay blocked until 4.1 is done."
+   ],
+   "filesChangedVsBase": 63,
+   "summary": "Blocked, with no new commit: HEAD is still 89e77cbb, and the branch still has 63 changed files against wip/pr3-a.\n\nI could not admit any pool kind soundly. The only cheap admission is a pure step with retry, and it breaks an existing suite. The retry is a no-op on both paths, but the 0.3 carrier cases (CarrierLeaseLockWaitTests) use that marker to stay on the document path. A probe with the refusal removed failed 15 of 26 of those cases with 'The step in flight has no leased allocator row.' I reverted the probe.\n\nThe other kinds need host plumbing that is not there yet:\n- **Direct non-plain pools:** no pool kernel, no carrier start form, and no grant intake. DirectStepExecutionService skips intents that have no Marten visit, so a carried run would have no recovery path. The kernel's lease operations also have no carrier forms.\n- **Supervised pools:** they need a kernel outcome sink in AttemptSupervisor and SupervisorStore.\n\nThe 4.3 append-only history sequence needs a migration change in each function that writes an event, so I did not do it. The gap is stated for the changelog.\n\nThe notes file has the exact reasons and a five-step split of the remaining work: ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md. Tasks 4.4 and 4.5 stay blocked."
+  }
+ },
+ {
+  "label": "gates",
+  "result": {
+   "buildErrors": 0,
+   "fastGatesExit": 0,
+   "schemaMigrationsExit": 0,
+   "filesPr4aVsPr3a": 63,
+   "filesPr4bVsPr4a": 0,
+   "topBranch": "wip/pr4-a",
+   "topCommit": "89e77cbb",
+   "suites": [
+    {
+     "project": "Bifrost.Durable.Tests",
+     "total": 1356,
+     "failed": 0,
+     "skipped": 66,
+     "failedTests": []
+    },
+    {
+     "project": "Bifrost.Server.Tests",
+     "total": 287,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "Bifrost.Services.Tests",
+     "total": 1011,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "Bifrost.Generators.Tests",
+     "total": 838,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "Bifrost.Tests",
+     "total": 435,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "Bifrost.Testing.Tests",
+     "total": 31,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "Bifrost.Analyzers.Tests",
+     "total": 101,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "Bifrost.Architecture.Tests",
+     "total": 89,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "Bifrost.Agents.AgentFramework.Npgsql.Tests",
+     "total": 23,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    }
+   ],
+   "notes": "Branch wip/pr4-b does not exist, so the top branch is wip/pr4-a. The worktree was clean. wip/pr4-top was set to HEAD 89e77cbb. Note that the gitStatus snapshot shows 1fd0e9f7 as the branch tip; the live HEAD is 89e77cbb. Build: 0 errors, 0 warnings. fast-gates.sh exit 0 (failed: 0), log in scratchpad fastgates.log. diff wip/pr3-a..wip/pr4-a is 63 files. No schema-shape drop was needed. Test services started with test-services.sh. Each project ran once with no failures, so no retry was needed. Durable.Tests skipped 66; the others skipped 0. The run used --no-build after the build succeeded. schema-migrations exit 0. Logs: scratchpad tests.log and schema.log. No tracked file was changed and no commit was made."
+  }
+ },
+ {
+  "label": "branch review",
+  "result": {
+   "verdict": "repair-needed",
+   "findings": [
+    {
+     "severity": "blocker",
+     "task": "4.1",
+     "file": "src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelService.cs",
+     "summary": "The first-pass 4.1 blocker is still open. Commit 89e77cbb adds the carrier route to the SQL function and to the WorkflowKernel API only. No host code sends a carrier target, so no pool kind and no retry step is admitted to the kernel.",
+     "evidence": "ComputeGraphEligibility (around lines 602-617) still refuses HasSpecialBindings, RequiresSupervision and pure steps with Retry.MaxAttempts > 1. The only change in EmbeddedWorkflowKernelService in 89e77cbb is one line, `carried: static _ => (true, null)`. DurableDispatchRoutes.cs, AttemptSupervisor.cs and SupervisorStore.cs have no change in wip/pr3-a..wip/pr4-a. No production caller builds CrossPoolTarget.Carrier or HandOffSource.Carrier (the grant overload picks Carrier only when KernelLease is false, and no carrier grant reaches the kernel). advance_leases_v2 still has no carrier start form, and the embedded BuildAllocation throws NotSupported. In the notes, a probe that removed the retry refusal made 15 of 26 CarrierLeaseLockWait cases fail. Stack 639 and the 0.3 carrier cases still run on the document path. The pool kinds isolated, quota, fairness, FIFO, share, batch and external-work therefore have no kernel test on the host.",
+     "fix": "Each pool kind that needs a carrier, and each step with retry, must reach the kernel. Its successor must be written as an allocator intent in the commit of the step, granted by the allocator or the AttemptSupervisor, and finished through hand_off_v2, finish_carriers_v2 or the cross-pool call with a carrier source. A first step that needs a carrier must start on the same route, without the two-transaction spill. The 0.3 carrier cases and the stack 639 behavior must pass on this route, and each kind needs a host-level route assertion with a broken control. A carried kernel run must always have a grant or recovery path (U-12)."
+    },
+    {
+     "severity": "blocker",
+     "task": "4.3",
+     "file": "src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelStore.History.cs",
+     "summary": "The Done-when line of 4.3 is still not met. The derived history is incomplete, and its sequence numbers can move. The first pass graded this as major, but it is a Done-when clause, so it counts as a blocker under this rubric.",
+     "evidence": "The notes for the second half confirm that the sequence is still row_number over (revision, phase, time, tie, id), computed at read time, so a late ChildSettled, ArmSettled or phase-0 operator event can move numbers that a reader already saw. There are still no entries for SignalBuffered, ChildSelected, ChildDrainRequested, SleepExpired or WorkflowSuperseded, and each step has attempt 1. The inner-write fault cuts were replaced by one BeforeCommit cut, and no host-kill case was added for them. 89e77cbb does not touch History.cs.",
+     "fix": "Once a reader has seen a history sequence number, it must not change. Fix the key under the run lock at commit, or use a stable composite cursor. Each node kind must have a derived entry, each retry attempt must have its own entry, and each removed inner cut must have a host-kill case that gives the same result on a fresh host. If the scope is narrowed instead, the plan must state the gap."
+    },
+    {
+     "severity": "blocker",
+     "task": "4.4",
+     "file": "src/Bifrost.Durable/Workflow/DurableCoordinator.cs",
+     "summary": "The document path is not deleted (blocked on 4.1). Nothing changed since the first pass.",
+     "evidence": "`grep -rln 'UseWorkflowKernel\\b' src --include=*.cs | wc -l` still gives 7. The notes say that 4.4 has no commit. wip/pr4-b does not exist, and the gate reports filesPr4bVsPr4a = 0. There is no one-graph-walk architecture test. The samples still use DurableCoordinator. The ReviewRequired resolution belongs to task 5.11 and is not counted here.",
+     "fix": "After 4.1, delete UseWorkflowKernel, the document kinds and coordinator_record in their own stacked layer. Standalone and supervised jobs must pass, both samples must pass --verify from the packed archives, and the architecture test must find one graph walk with no exception list."
+    },
+    {
+     "severity": "blocker",
+     "task": "4.5",
+     "file": "eng/conventions/exceptions.json",
+     "summary": "The workflow-path exceptions are unchanged (blocked on 4.4).",
+     "evidence": "`grep -c 'src/Bifrost.Durable/Workflow/' eng/conventions/exceptions.json` still gives 81. wip/pr3-a..wip/pr4-a changes nothing under docs/architecture/invariants. There is no inventory test.",
+     "fix": "After 4.4, the exception list for the workflow path of Bifrost.Durable must be empty, U-1 must name one planner and the kernel protocol, and an inventory test must find no unclassified writer. If an entry is a real second-stack boundary, the plan must name it and give its reason. An exception must not hide a workflow-path writer."
+    },
+    {
+     "severity": "major",
+     "task": "4.1",
+     "file": "src/Bifrost.Schema/Workflow/Migrations/20261217000008_PortableWorkflows.cs",
+     "summary": "The carrier target in hand_off_cross_pool_v1 records an intent without the admission checks of the allocator reservation. Pool policy is not enforced on this route.",
+     "evidence": "The allocator reservation (PostgresAllocator.WorkflowPending.cs ReserveWorkflowPendingSql and RecordConfiguredBatchWorkflowIntentFastSql) checks four things: (1) the pool configuration (workflow_capacity, virtual_policy, relaxed_*, fairness_pending, fairness_concurrency) against the limits of the caller; (2) the pending ceilings for the pool, the tenant and the fairness key ($5, $6, $8), plus the work-class fractions; (3) generation = expected under FOR SHARE; (4) `t.now < deadline`. In the carrier branch (around lines 4710-4730), hand_off_cross_pool_v1 checks only the shape of the descriptor and the generation scope. It writes intent and workflow_pending rows with no ceiling check, no pool-config check and no check that the deadline is later than v_now. A CarrierIntent built from stale AllocationLimits writes a wrong stripe or rank that the allocator would refuse. A fairness or quota pool loses its pending ceilings. An intent can be written with a deadline that has already passed, and the run then rests Running with no lease. The notes list the missing ceiling and config checks as open points. TheCarrierRouteReservesWhatTheAllocatorReserves has no quota (capacity) argument, although its doc comment says it covers a quota pool. It has no broken control and does not test an over-ceiling or misconfigured target.",
+     "fix": "For each pool kind, a carrier intent that the kernel writes must pass the same admission that the allocator applies: the same configured-pool check, the same pool, tenant, fairness-key and work-class pending ceilings, and deadline > the sample taken after the lock. A refusal must write nothing and must return a closed outcome that the host matches. The conformance test must cover the quota pool and the refusal cases, each with a broken control."
+    },
+    {
+     "severity": "major",
+     "task": "4.1",
+     "file": "src/Bifrost.Durable/Workflow/Kernel/WorkflowKernel.Lanes.cs",
+     "summary": "CarrierIntent takes an absolute deadline and first-grant time from the AllocationRequest of the host. The route does not make sure they come from the database-clock plan instant, and it does not bind the successor invocation to the planned one.",
+     "evidence": "CarrierIntent.For writes `d = request.Deadline` and `a = request.FirstGrantAfter` as absolute instants. The SQL uses them as given. EnqueueCrossPoolHandoffAsync checks tenant, generation, pool and a non-empty InvocationId. It does not check that Carrier.Request.InvocationId equals Continuation.PreparedInvocationId. Handoffs.cs:761 silently prefers the carrier id over the prepared id, and DurableCoordinator.Kernel.cs:2650 uses that prepared id as the planned intent id that the staged dispatch refers to. No caller exists yet, so PR 5 host plumbing would build on this.",
+     "fix": "A carrier deadline or first-grant time must come from the plan instant (DatabaseNow), or be sent as a duration that the function adds to its own sample (DR-4, U-16). A carrier request whose invocation differs from the prepared invocation of the transition must be refused before anything is sent."
+    },
+    {
+     "severity": "minor",
+     "task": "4.1",
+     "file": "src/Bifrost.Schema/Workflow/Migrations/20261217000008_PortableWorkflows.cs",
+     "summary": "A carrier target writes two rows (intent and workflow_pending), but DR-15 counts one row for this transition. hand_off_v2 and finish_carriers_v2 also do not check the generation scope of the intent, which the new carrier-source branch does check.",
+     "evidence": "The notes, under open points: 'A carrier target writes two rows ... DR-15 says one row'. Another open point says finish_carriers_v2 and hand_off_v2 check only the generation.",
+     "fix": "Bring the DR-15 statement and the route into agreement (state the two-row cost, or collapse it). Every carrier-source function must refuse an intent outside the generation scope of the run."
+    },
+    {
+     "severity": "minor",
+     "task": "4.2",
+     "file": "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.RecoveryKernel.cs",
+     "summary": "The 4.2 blocker (the extra exchange) is closed. Two minors from the first pass remain open: no host-level refused lane hand-off or claim after the epoch moves, and a shutdown window in which a running pool call can be unfenced.",
+     "evidence": "In 49880c49, FencedCall.StageAsync defers the check into the first batch (ScalarInTransactionAsync), and CommitAsync rolls back a transaction whose fence was never sent, so it fails closed. The repair notes list the two minors as not addressed.",
+     "fix": "After the epoch moves, a step hand-off and a claim on a fenced host must commit nothing, and a host-level case must show this. A fence withdrawn at shutdown must not leave any kernel call able to commit unfenced."
+    }
+   ],
+   "doneWhen": [
+    {
+     "task": "4.1 Admit supervised and special pools",
+     "met": false,
+     "gap": "Done: B-17 (a park on a fast-path row, with a test that fails first), the database-clock plan instant, the retry wake as a duration, the hand_off_v2 null-deadline fix with a kernel-level skew case and its broken control, and the SQL and kernel carrier route in hand_off_cross_pool_v1 (lock-first, one sample after the locks, expiry equal to the sample is stale, stale writes nothing, index-pinned, 12 lock-wait cases). Not done: ComputeGraphEligibility still refuses supervised, special-binding, non-plain-pool and retry graphs. No host code sends a carrier target. There is no carrier start route, no carrier grant intake, and no carrier renew, rotate, park, yield or release. The 0.3 carrier cases and stack 639 do not run through the route. The route also drops the allocator pending ceilings, the pool-config check and the deadline check."
+    },
+    {
+     "task": "4.2 Run on recovery-enrolled hosts",
+     "met": true,
+     "gap": "Met after 49880c49. The fence goes in the first batch of store-owned transactions, and a transaction whose fence was never sent rolls back. The fence fails closed on an unenrolled data source, and the epoch arguments are tagged. Remaining minors: no host-level refused lane hand-off, and the shutdown window."
+    },
+    {
+     "task": "4.3 Keep the observer and derive history",
+     "met": false,
+     "gap": "History is still incomplete: SignalBuffered, ChildSelected, ChildDrainRequested, SleepExpired and WorkflowSuperseded have no entry, and retry attempts are missing. Sequence numbers are row_number at read time and can move. The inner cuts were not replaced by host-kill cases. 89e77cbb made no change here."
+    },
+    {
+     "task": "4.4 Delete the document path",
+     "met": false,
+     "gap": "Blocked on 4.1, with no commit. wip/pr4-b does not exist. UseWorkflowKernel is still in 7 files, coordinator_record still exists, the samples still use DurableCoordinator, and there is no one-graph-walk test. The ReviewRequired resolution belongs to 5.11 and is not counted."
+    },
+    {
+     "task": "4.5 Remove the exceptions",
+     "met": false,
+     "gap": "Blocked on 4.4. exceptions.json still has 81 entries under src/Bifrost.Durable/Workflow/, the U-1 text is unchanged, and there is no inventory test."
+    }
+   ]
+  }
+ },
+ {
+  "label": "repair round",
+  "result": {
+   "status": "done",
+   "commit": "18a9b380",
+   "evidence": [
+    {
+     "clause": "blocker 4.1 (no host sends a carrier target; pool kinds and retry steps are not admitted to the kernel)",
+     "holds": false,
+     "proof": "Confirmed, not fixed: this is a whole task, not a repair. EmbeddedWorkflowKernelService.ComputeGraphEligibility (around lines 600-620) still refuses HasSpecialBindings/RequiresSupervision, and grep finds no production caller of CarrierIntent.For or CrossPoolTarget.Carrier outside Kernel/. It needs the split (i)-(v) in pr4-notes.md: kernel intake of allocator grants for carried intents; carrier forms of renew, rotate, park, yield, release and expire; a carrier start form in advance_leases_v2; a host decision per successor; and the supervisor outcome sink. Then the 0.3 cases, stack 639 and a host-level route assertion with a broken control for each kind."
+    },
+    {
+     "clause": "blocker 4.3 (unstable derived history sequence, missing kinds, retry attempts, host-kill cases)",
+     "holds": false,
+     "proof": "Confirmed, not fixed: EmbeddedWorkflowKernelStore.History.cs:153 still computes row_number() OVER (ORDER BY rev, phase, at, tie, occ) at read time. A stable key needs a sequence column assigned under the run lock in every event-writing kernel function (a migration-8 change in each one), plus derived entries for SignalBuffered, ChildSelected, ChildDrainRequested, SleepExpired, WorkflowSuperseded and each retry attempt, plus host-kill cases. The other option is a scope decision recorded in the plan. Neither fits one repair round."
+    },
+    {
+     "clause": "blocker 4.4 (document path not deleted)",
+     "holds": false,
+     "proof": "Confirmed, not fixed: `grep -rln 'UseWorkflowKernel\\b' src --include=*.cs | wc -l` = 7, and wip/pr4-b does not exist. It is blocked on 4.1 and needs its own stacked layer."
+    },
+    {
+     "clause": "blocker 4.5 (workflow-path exceptions, U-1 text, inventory test)",
+     "holds": false,
+     "proof": "Confirmed, not fixed: `grep -c 'src/Bifrost.Durable/Workflow/' eng/conventions/exceptions.json` = 81. It is blocked on 4.4."
+    },
+    {
+     "clause": "major 4.1: the carrier target skips the allocator admission (pool config, pending ceilings, deadline after the sample)",
+     "holds": true,
+     "proof": "Confirmed and fixed in 18a9b380. hand_off_cross_pool_v1 now checks each carrier item after its locks and before any write. A pool row that does not match the capacities, ordering identity, relaxed topology or fairness limits gives 16. A pool, tenant or key pending count at the work-class ceiling gives 17. Neither writes anything. The counts use the three partial indexes, so the plan stays index-pinned. Deadline = sample + window with window > 0. The host gets the closed case CrossPoolHandoffOutcome.Refused(CarrierRefusal). Proven by WorkflowKernelLaneProtocolTests.TheCarrierRouteRefusesWhatTheAllocatorRefusesAndWritesNothing(config|pool|tenant|key|class): the allocator refuses the same request and the census is unchanged. The broken controls (config|pool|key, true) skip the check, the run is carried, and the case sees it. TheCarrierRouteReservesWhatTheAllocatorReserves now has a quota case, and the pool config comes from the allocator reservation."
+    },
+    {
+     "clause": "major 4.1: the carrier deadline and first-grant time are host instants, and the invocation is not bound to the prepared one",
+     "holds": true,
+     "proof": "Confirmed and fixed. The descriptor sends the admission window and the first-grant delay as microsecond durations, and the function adds each one to its own sample (CarrierIntent.For(request, pending, limits, admissionWindow, firstGrantDelay, priority)). The conformance test asserts deadline - sample = 01:00:00. EnqueueCrossPoolHandoffAsync throws before anything is sent when the carrier invocation differs from Continuation.PreparedInvocationId (null included), or when the carrier limits differ from the target. Handoffs now always uses the prepared id. Proven by ACarrierIntentOfAnotherInvocationThanThePreparedOneSendsNothing: 0 exchanges, census unchanged, and the matching id is carried."
+    }
+   ],
+   "openPoints": [
+    "The 4.1 main part (host plumbing that sends carriers, grant intake, carrier lease forms, the start route, the supervisor sink) is still a whole task. The proposed split (i)-(v) is in pr4-notes.md.",
+    "4.3 stable history sequence and the missing derived kinds need a migration change in each event-writing function, or a scope decision recorded in the plan.",
+    "The carrier counts assume each pending row is in stripe -2, -1 or >= 0. The prepare_workflow_pending trigger guarantees this; a NULL stripe would not be counted.",
+    "Minors not addressed: the DR-15 two-row statement, the generation-scope check in hand_off_v2/finish_carriers_v2, the host-level refused hand-off after an epoch move, and the shutdown window of a withdrawn fence."
+   ],
+   "remaining": [
+    "Task 4.1 main part: kernel admission of carrier pool kinds and retry steps (split (i)-(v))",
+    "Task 4.3: append-only history sequence, missing derived kinds, retry attempt entries, host-kill cases",
+    "Task 4.4: delete the document path on wip/pr4-b (after 4.1)",
+    "Task 4.5: empty the workflow-path exceptions, update the U-1 text, add the inventory test (after 4.4)"
+   ],
+   "filesChangedVsBase": 63,
+   "summary": "I fixed the two majors and confirmed all four blockers. The blockers are whole tasks, so they stay open; 4.4 and 4.5 are still blocked on 4.1.\n\nCommit 18a9b380 on wip/pr4-a (wip/pr4-top moved to it):\n- **Admission:** hand_off_cross_pool_v1 now applies the allocator admission to each carrier target after its locks. A target pool row whose config differs gives 16 (PoolMismatch). A pool, tenant or fairness-key pending count at the work-class ceiling gives 17 (PendingOverloaded). Neither writes anything. The counts use the partial indexes, so the plan stays index-pinned.\n- **Clock:** the carrier deadline and first-grant time are now durations that the function adds to its own sample, so no host time is stored.\n- **Invocation:** EnqueueCrossPoolHandoffAsync now refuses, before it sends anything, a carrier whose invocation is not the prepared invocation of the transition, or whose limits differ from the target.\n- **Host outcome:** a new closed case, CrossPoolHandoffOutcome.Refused(CarrierRefusal), is part of the required match.\n- **Tests:** a quota case was added to the conformance test. A new refusal test covers config, pool, tenant, key and class, and the allocator refuses the same requests; its broken controls skip the check, and the test sees it. A binding test shows a mismatched invocation sends 0 exchanges.\n\nShape digest of migration 8 is now 4bd051c7...1cba. The carrier route is still 1 exchange per batch, and plain items do not change.\n\nVerification:\n- `dotnet build bifrost.slnx`: 0 warnings, 0 errors.\n- Bifrost.Durable.Tests: 1366 total, 1300 passed, 66 skipped, 0 failed.\n- Bifrost.Server.Tests: 287/287.\n- Bifrost.Analyzers.Tests: 101/101.\n- Bifrost.Architecture.Tests: 89/89.\n- `durable-validation.sh schema-migrations`: exit 0.\n- `fast-gates.sh` with BASE_SHA=wip/pr3-a: exit 0.\n\nThe file count against wip/pr3-a stays at 63. Notes are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md."
+  }
+ }
+]

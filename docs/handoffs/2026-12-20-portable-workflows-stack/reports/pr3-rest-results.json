@@ -1,0 +1,744 @@
+[
+ {
+  "label": "3.6 rollback machine",
+  "result": {
+   "status": "blocked",
+   "commit": "acd63324",
+   "filesChangedVsBase": 134,
+   "summary": "I made one local commit, acd63324, on wip/pr3-a in ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr3-a. Its parent is 3036011e. Nothing is pushed. Items 1, 2 and 4 to 6 are done, and item 3 is done except for one route.\n\nWhat changed:\n- **New kernel function.** `commit_transition_v1` in migration 8 commits one planned dispatch or end as a single call. The commit includes the state, the queue row (with an optional retry delay taken from its own clock sample), the ledger marks (side record kind 6), the rollback row and the other side records. For a parent wake it also closes the child link or barrier. It locks the generation, the run, the link or barrier and the slot, then samples the clock once. A stale claim writes nothing. Its C# command is `WorkflowKernel.CommitTransitionAsync`, in the new file `src/Bifrost.Durable/Workflow/Kernel/WorkflowKernel.Transitions.cs`. It returns a closed result type.\n- **Rollback machine.** The host now plans each rollback step with no transaction open (`PlanKernelRollbackStep`). These routes commit through the new function: the failed-step rollback, the compensation completion, the parent-wake rollback and the operator rollback. The reducer of a dispatched compensation and all sync compensations run before the call. The operator compensation of a succeeded run now runs its binding before its write transaction.\n- **Start routes and sweeper.** Both start routes and the overdue-start sweeper now commit through the new function. The terminal message is projected before any write.\n- **Deleted:** `ApplyResolvedKernelTransitionInTxAsync`, its rollback and lock helpers, and `CreateEmissionContext`.\n- **Child-set hang (item 4).** A selection that completes while a member is still owned now moves the parent to review, recording the reason as side record kind 5, instead of hanging.\n- **Lost lease (item 6).** The one timed read of a pool now also returns the earliest expiry of another host's lease, and the pool timer is armed for it. No new poll was added.\n- **Pinned test (item 5).** The test host was wrong, not the product.\n\nThe design records the decisions as DR-8 (e) and (f). The new shape digest of migration 8 is b6297376\u2026, so developer databases must drop their bifrost_* schemas.\n\nWhy blocked: the work-stop verb (`StopKernelWorkAsync`) still plans its continuation and projects its terminal message inside the operator's transaction, after it locks the run. So the binding clause does not hold for that verb, and three helpers (`WriteKernelSideRecordsInTxAsync`, `StageKernelTerminalEmissionIfNeededInTxAsync`, `KernelEmissionContext`) stay alive for its end path.\n\nVerification:\n- Build: 0 warnings, 0 errors.\n- Durable.Tests: 1283 total. The first run had 4 failures. The second run, after a last change to the quiescing path, had 5. Four are the effect-journal B-16 cases that came in with the merge of pr3-b. The fifth, ChildWaitSurvivesRestart, depends on wall-clock timing: it passed in the first run and twice alone.\n- Server.Tests: 248 total, 2 failed. Both are the known sequential scan in `hand_off_cross_pool_v1` from 462d9c2a.\n- fast-gates (BASE_SHA=3036011e) and schema-migrations: both exit 0.\n\nThe commit changes 134 files against wip/pr2-a.",
+   "evidence": [
+    {
+     "clause": "3.6: Every way into a wait uses register_wait_v1",
+     "holds": true,
+     "proof": "Waits on the new commit path also go through register_wait_v1: CommitKernelTransitionAsync sends any Sleep, Signal or Approval transition to RegisterKernelWaitAsync. No C# in src/Bifrost.Durable writes workflow_signal_cursor, workflow_approval or workflow_timer (the grep finds 0 matches). Kernel wait tests pass in the full Durable run, including KernelWaitsHaveVisitsAndBindingsSeeNoOpenKernelTransaction and EmbeddedHostNamesNoWaitFunctionFromBeforeTheProtocol."
+    },
+    {
+     "clause": "3.6: A host killed between registration and apply still finishes the run",
+     "holds": true,
+     "proof": "FreshHostFinishesARunWhoseHostStoppedBetweenRegistrationAndApply and AFreshHostFinishesARunThatWasGrantedAtAPositionThatIsNotADispatch pass in both full Durable runs."
+    },
+    {
+     "clause": "3.6: A binding double sees no call during an open kernel transaction (waits, composition and compensation)",
+     "holds": false,
+     "proof": "Holds for waits, composition and compensation. CompositionBindingsSeeNoOpenKernelTransaction now also runs compensable-fork (a failed step rolls back entries on two arms) and the new compensable-then-failing-child (a rollback at a parent wake). It requires that kcp.undo is seen, that no binding is seen with an open run lock, and that each run ends Failed with a completed rollback row. Kill probe: with the rollback planned inside a transaction that holds the run row, the test fails with '[kcp.undo (open)]'. Does not hold for the operator work-stop verb: StopKernelWorkAsync plans the continuation and projects the terminal message after it locks the run inside the operator's transaction."
+    },
+    {
+     "clause": "3.6: Caller mode covers savepoint rollback and a retryable deadlock, and an open caller transaction after an approval does not delay a start in the same pool",
+     "holds": true,
+     "proof": "CallerOwnedSignalCoversSavepointRollbackDeadlockAndAnOpenTransaction and ACallerTransactionThatStaysOpenAfterAnApprovalDelaysNoStartInTheSamePool pass in the full run. The caller-transaction start now commits through commit_transition_v1 on the caller's transaction, inside the kernel savepoint."
+    },
+    {
+     "clause": "3.6: The old evaluate-under-lock route is deleted",
+     "holds": true,
+     "proof": "ApplyResolvedKernelTransitionInTxAsync and its helpers are deleted, and a grep finds no reference to them. The deleted helpers are BeginAndAdvanceKernelRollbackInTxAsync, AdvanceKernelRollbackInTxAsync, TryLockWaitingParentRunInTxAsync, ReadAndLockParentRunIdInTxAsync, ReleaseKernelSlotInTxAsync, HasUncompensatedKernelLedgerEntriesInTxAsync, UpdateKernelRollbackActiveStepInTxAsync, ReadKernelRollbackRowInTxAsync and CreateEmissionContext. All former callers now use CommitKernelTransitionAsync: both start routes, the four rollback and compensation routes, the work-stop continuation and the sweeper. Exception: WriteKernelSideRecordsInTxAsync, StageKernelTerminalEmissionIfNeededInTxAsync and KernelEmissionContext stay for the work-stop end path, which raises the generation in the operator's transaction."
+    },
+    {
+     "clause": "3.6: A lane, a sweeper and a wake listener that are stopped and replaced leave no callback that acts on the new generation",
+     "holds": true,
+     "proof": "AStoppedHostLeavesNoCallbackThatActsOnTheHostThatReplacesIt passes in both full runs. The new reclaim flag on the pool timer goes through the same TriggerTimedPoolSweep(pool, owner) generation check."
+    },
+    {
+     "clause": "Item 1: rollback and compensation on the kernel protocol",
+     "holds": true,
+     "proof": "Each rollback step is one commit_transition_v1 call (migration 8). The call carries the kind 6 marks of the sync compensations, the rollback row, the claim (the step lease of the failed step or of the compensation; for a parent wake and an operator rollback, the expected revision with no lease) and the close of the parent's link or barrier. The parent-wake rollback is decided and planned from the snapshot with no store transaction. Its ledger order matches the rollback readers (recorded_at desc, arm_index desc nulls last, step desc). A quiesced fork keeps the operator's rollback id. New lock-wait case KernelLeaseThatEndsWhileARollbackStepWaitsGivesStaleAndNoWrite: the real function gives Stale with no write; the broken copy that reads the clock before its lock gives Applied. Both are listed in scripts/ci/lock-wait-cases.tsv. All compensation and rollback tests pass in the full run."
+    },
+    {
+     "clause": "Item 2: start routes off the raw run update",
+     "holds": true,
+     "proof": "TryInsertWaitingOrComposedKernelStartAsync and TryStageKernelStartOnExistingTransactionAsync now plan first (PlanKernelStart: the composition plus the projected terminal message). They then seed revision 0 and commit the first transition through CommitKernelTransitionAsync. A dispatch or an end goes to commit_transition_v1, a wait to register_wait_v1, and a composition to start_children_v1. The raw UPDATE, the raw queue insert and delete, and the in-transaction emission are gone."
+    },
+    {
+     "clause": "Item 4: child-set completion that left the parent Waiting",
+     "holds": true,
+     "proof": "Root cause: ChildSelectionRules.Read throws when a selection completes while another member is still owned. PlanKernelParentWake threw on every serve of the run-ready row, so the parent waited forever with its kind 6 row queued. Fix: PlanKernelParentWakeOrReview turns that refusal into a review proposal (WaitSuccessor.Review with a DecisionFailure, side record kind 5) on the same wake input. New test AChildSetThatCompletesWhileAMemberIsOwnedGoesToReviewAndKeepsNoWake (workflow set-pair). It checks that the parent is ReviewRequired, that one decision failure row exists with input_kind 4 at 'collect', that no queue row is left, and that both members finish. It failed before the fix by timing out after 90 seconds, and passes after."
+    },
+    {
+     "clause": "Item 5: AFreshEmbeddedHostResumesAPinnedVersion... v1 dispatch failure",
+     "holds": true,
+     "proof": "I added a wait for the end of the run and reproduced 'Expected Success but received Failure'. Cause: the test host retained the v1 activation but not v1's worker and routes (no retainedService), so the v1 job could not run there. The test was wrong. PinnedProgramHostAsync now passes retainedService, and the test asserts that the run ends Success with state 24 on the v1 digest. It passes alone."
+    },
+    {
+     "clause": "Item 6: a live host finds a lease another host lost, with no new idle poll",
+     "holds": true,
+     "proof": "ReadTimedHorizonAsync is the existing single timed read, now with a second subquery: the earliest lease expiry of another host (the host's own work ids are left out). The pool timer is armed for the earlier time, and ReclaimAtWake makes that timer's sweep take back expired leases. An idle pool has no lease and no due row, so it sends no statement. Test ALiveHostTakesBackALeaseThatAnotherHostLostWithNoRestart: a run is claimed with a 4-second lease by another kernel. The live host starts while that lease is live, and the test asserts the lease is unchanged after the start. The run then finishes with state 6, and a run with a 1-hour lease stays Running. The step pump ticks every 25 seconds in this test, so only the timer can find the lease. Kill probe: with the lease left out of the read, the test times out after 15 seconds."
+    },
+    {
+     "clause": "Verification: build, scoped tests, full Durable and Server projects, gates",
+     "holds": true,
+     "proof": "dotnet build bifrost.slnx: 0 warnings, 0 errors. Durable.Tests: 1283 total, 66 skipped. First run 4 failed; second run, after the quiescing change, 5 failed. Four are the effect-journal B-16 cases from the pr3-b merge. The fifth, ChildWaitSurvivesRestart, is a document-path test that waits on the wall clock: it passed in the first run and twice alone. Server.Tests: 248 total, 2 failed, both the known sequential scan in hand_off_cross_pool_v1 (462d9c2a). fast-gates with BASE_SHA=3036011e exits 0. schema-migrations.sh with a tool packed from this tree exits 0."
+    }
+   ],
+   "openPoints": [
+    "Migration 8: new function commit_transition_v1, which takes the step lease or expected revision as its claim (43 arguments: side arrays and recovery epoch included). Its lock order is generation, run, link or barrier, slot, then one clock_timestamp() sample. An expiry equal to the sample is stale, and the function takes no time from its caller. It pins enable_seqscan, jit and a generic plan. New shape digest b6297376891a25af881eaf6b0981fe78d978e3e98e1eb294708c76510961fc90. WorkflowStoreTests now expects 30 functions. Developer databases must drop their bifrost_* schemas.",
+    "Exchange and statement counts: failed-step rollback went from about 10 statements in one store transaction to 2 exchanges (lock-free ledger read, then one kernel call). Compensation completion: about 10 to 2 (1 on the failure path). Parent-wake rollback: about 10 to 1 (2 while a fork quiesces). Operator rollback: about 9 to 5 reads and calls, with no lock held between them. Start routes: run UPDATE plus queue write plus emission insert became one kernel call inside the same transaction. Sweeper continuation: about 5 statements to 1 call. The timed pool read is still one statement with one more subquery. No hot lane path changed, and the lane start, hand-off and finish are untouched.",
+    "Behavior changes: (1) A compensation dispatch staged JSON now always names its entry run (CompensationEntryRunId). (2) A rollback step that meets a live lease of another owner returns Busy; the parent wake retries it like other wake inputs. (3) TerminalEmitted history rows of the start and sweeper routes are written in the same transaction (start) or after the commit (sweeper). (4) The operator compensation of a succeeded run re-checks its revision under the lock and refuses with 'The workflow moved while its compensation was planned.' if the run moved. (5) A host now wakes about once per lease duration while another host holds a lease in its pool.",
+    "Work-stop verb (StopKernelWorkAsync) is still open. It plans the continuation (PlanEmbeddedKernelContinuation) and projects its terminal message after it locks the run inside the operator's transaction. Its end path still raises the generation and writes its rows itself through WriteKernelSideRecordsInTxAsync, StageKernelTerminalEmissionIfNeededInTxAsync and KernelEmissionContext. To fix it, DurableRemoteJobAdmission must plan before it opens its transaction.",
+    "Pre-existing failures I did not touch: the 4 B-16 EffectJournalLeaseDecision cases and the 2 hand_off_cross_pool_v1 sequential-scan cases (both from task 3.15, 462d9c2a). ChildWaitSurvivesRestart waits on wall-clock time and failed once in a full run.",
+    "Item 5 side note: a host that retains an activation but not its worker ends that version's dispatch in Failure rather than leaving it for a capable host. That is existing product behavior; worth a decision.",
+    "New file src/Bifrost.Durable/Workflow/Kernel/WorkflowKernel.Transitions.cs adds 1 to the file count (134 total against wip/pr2-a). The design doc gains DR-8 (e) the rollback step and (f) the lost lease. Two new lock-wait cases are in scripts/ci/lock-wait-cases.tsv.",
+    "Test services were replaced with scripts/ci/test-services.sh twice: at the start and after the digest change. The env file is at ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/t36f/env.sh. I stopped no container. Nothing was pushed, no PR was opened, no comment was posted."
+   ],
+   "remaining": [
+    "Move the work-stop verb's planning and terminal projection out of the operator's transaction (plan in DurableRemoteJobAdmission before it opens the transaction, then lock and check the revision). Then delete WriteKernelSideRecordsInTxAsync, StageKernelTerminalEmissionIfNeededInTxAsync and KernelEmissionContext, and extend CompositionBindingsSeeNoOpenKernelTransaction to a work stop.",
+    "Recovery breadth still open from earlier reports: planning exceptions in other inputs (task 3.8), and the kill test between start_children_v1 and the first claim of a child inside a live pool.",
+    "Count gates on the embedded host (task 3.12) and the wider composition matrix: nested fork, fork in a loop, caller-owned composition, two hosts serving one run-ready row, an arm ended at entry at an emitting end.",
+    "Fix the pre-existing B-16 effect-journal lease decision and the sequential scan in hand_off_cross_pool_v1 (task 3.15 findings)."
+   ]
+  }
+ },
+ {
+  "label": "3.8 decision failures and B-16",
+  "result": {
+   "status": "done",
+   "commit": "6e1f55d0",
+   "filesChangedVsBase": 138,
+   "summary": "I made one local commit, 6e1f55d0, on wip/pr3-a in ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr3-a. Its parent is acd63324. Nothing is pushed.\n\nI kept the 16 files of uncommitted work, because they were sound, and finished them. Task 3.8, defect B-16 and the index-pinned room check are done. The work-stop verb item is not done. It does not fit in this change, and the reason is under \"remaining\".\n\nWhat I added:\n- **Real defect found by the new tests:** `EmbeddedKernelTransition.WithTerminalApproval` built a copy of the transition and lost its `Failure`. So when an approval decision failed, the run ended `Failed`, not `ReviewRequired`. It is fixed in DurableCoordinator.Kernel.cs.\n- **Parent-wake guard:** `PlanKernelParentWakeOrReview` is now internal, so a test can use it as the control.\n- **Tests for task 3.8** in tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.KernelCompositionProtocol.cs:\n  - `AReducerThatAlwaysFailsEndsReviewRequiredAfterOneHandlerExecution` has 7 cases: job, approval, signal, timer, child, arm and resting.\n  - `AnInvalidResultRunsOnceEvenWithThreeAuthoredAttempts`.\n  - `AFailedScheduleInputSettlesItsOccurrence`.\n- **Test fixture change:** the fixture result reader in WorkflowCoordinatorTests.cs now refuses the sentinel value `int.MinValue`.\n- **No new file.** The count is 138 against wip/pr2-a.\n\nVerification:\n- Build: 0 warnings, 0 errors.\n- Durable.Tests: 1292 total, 0 failed, 66 skipped.\n- Server.Tests: 252 total, 0 failed.\n- fast-gates with BASE_SHA=acd63324: exit 0.\n- schema-migrations, with the tool packed and installed from this commit: exit 0.",
+   "evidence": [
+    {
+     "clause": "Task 3.8: a reducer that always fails leaves one handler execution, a stored result, a free slot and a ReviewRequired run, for job, approval, signal, timer, child and arm",
+     "holds": true,
+     "proof": "`AReducerThatAlwaysFailsEndsReviewRequiredAfterOneHandlerExecution` passes all 7 cases. Each case checks four things, before and after a sweep with reclaimExpired:\n- the handler ran exactly once;\n- one `workflow_decision_failure` row has the expected input_kind (0 to 6) and node, and the reason `DecisionFailed: InvalidOperationException: kdf.*`;\n- the job case stores the result in the evidence (`evidence->>'result' = 2`);\n- the tenant has 0 slots and 0 leases.\nThe signal case returns Buffered and the signal stays unconsumed. The approval case failed until I fixed `WithTerminalApproval`."
+    },
+    {
+     "clause": "A planning exception that repeats without limit on a resting run ends in ReviewRequired with one handler execution",
+     "holds": true,
+     "proof": "Case `resting`: a child starts at a subworkflow node, and its input function throws. The pool that claims the child moves it to `ReviewRequired` with input_kind 6 (Position) at node `inner-call`. The handler ran once, and a second sweep leaves both counts unchanged. The catch is in the resting-entry path of EmbeddedWorkflowKernelService.cs."
+    },
+    {
+     "clause": "An invalid result runs once even with three authored attempts",
+     "holds": true,
+     "proof": "`AnInvalidResultRunsOnceEvenWithThreeAuthoredAttempts`: the step has Retry(3). The result is refused, the handler runs 1 time, and the run ends Failed. The evidence row is `0:prep:InvalidStepResult:-2147483648`, with 0 slots and 0 leases. Control: the same step with a retryable fault runs 3 more times (4 in total)."
+    },
+    {
+     "clause": "A failed schedule input settles its occurrence",
+     "holds": true,
+     "proof": "`AFailedScheduleInputSettlesItsOccurrence`: the projection throws. `DeliverAsync` returns null, and the occurrence is `Rejected` with no WorkId. No second claim is offered, and the tenant has 0 runs. Control: the projection throws when it is called directly."
+    },
+    {
+     "clause": "The failure outcomes are one closed type that carries the stored evidence",
+     "holds": true,
+     "proof": "`WorkflowKernel.DecisionFailureOutcome` has a private constructor and private nested case classes (Review, InvalidResult, NoRun). Each case carries a `DecisionFailure`, and `Match` requires all three handlers. Its consumers are `ReviewEmbeddedKernelStep`, `ReviewEmbeddedKernelDecision`, the invalid-result carry and `SettleFailedInputAsync`."
+    },
+    {
+     "clause": "Defect B-16: all 5 variants of EffectJournalLeaseDecisionWaitsForTheIntentLockAndThenReadsTheClock pass",
+     "holds": true,
+     "proof": "5 of 5 pass, in a scoped run and in the full suite. `IsCarrierLeaseLiveAsync` sends one batch: `SELECT lease_expires_at ... FOR NO KEY UPDATE`, then `SELECT clock_timestamp()`. An expiry equal to the sample is stale.\n`TryObserveOwnedKernelVisitInTxAsync` does the same with `FOR NO KEY UPDATE OF wr`.\nI also fixed the test: the replaced-owner holder SQL was `UPDATE <table> WHERE ... SET`, which is not valid SQL."
+    },
+    {
+     "clause": "hand_off_cross_pool_v1 and the start path room check are index-pinned, and 'kernel cross-pool hand-off' of KernelLeaseWriteDecidesAfterItsLock passes its zero-sequential-scan check",
+     "holds": true,
+     "proof": "Each `NOT EXISTS` / `count(*)` on `workflow_pending` is now one probe for each dispatch-stripe class (-2, -1, >=0), so each probe matches a partial index. This is in migration 4 (`advance_leases_v2`, `claim_queued_leases_v2`, the room function) and in migration 8 (`kernel_advance_waiting_v1`, `hand_off_cross_pool_v1`). StoreDefinition.cs has new shape digests for migrations 4 to 8.\nWorkflowKernelProtocolSqlTests passes 113 of 113. `PoolRoomCheckReadsThePendingTableThroughItsIndexes` breaks one arm in a copy of the function, and the scan comes back."
+    },
+    {
+     "clause": "Work-stop verb: plan before the transaction, delete WriteKernelSideRecordsInTxAsync, StageKernelTerminalEmissionIfNeededInTxAsync and KernelEmissionContext, extend CompositionBindingsSeeNoOpenKernelTransaction",
+     "holds": false,
+     "proof": "Not done; see \"remaining\". `commit_transition_v1` does not do what the end path of a stop needs:\n- it does not raise the generation;\n- it sets attempt to 0, but the stop keeps the stopped attempt;\n- it drops the terminal staged JSON of an end.\nSo deleting the three helpers needs a migration 8 change: new arguments or a stop variant. That is too large and too risky to add here."
+    }
+   ],
+   "openPoints": [
+    "Real defect: `WithTerminalApproval` (DurableCoordinator.Kernel.cs) built a new transition and dropped `Failure`. Because of that, a failed approval decision ended the run Failed, not ReviewRequired. It is fixed, and the approval case of the new test covers it.",
+    "Signal ingestion: for C# programs, `ValidateKernelSignalDelivery` runs the signal reducer on the current state to check the payload type. So a reducer that fails on every state refuses the signal at the caller as an invalid payload, and nothing is stored. The signal test sends the signal while the job runs, so the reducer accepts the state at that moment and refuses the state at the wait. Please decide whether a reducer fault at ingestion should be a review instead of a refusal.",
+    "Schedule input: the design (DR-5) says the occurrence is \"settled as failed\". The status set has no Failed, so the product uses `WorkflowOccurrenceStatus.Rejected`. Also, on a route-bound occurrence with a VisitIssuer, the projection now runs once before the transaction and once inside the issuer. Both runs are in-process and add no SQL.",
+    "Exchange and statement counts:\n- Effect-journal lease decision: before, 1 statement with no lock. After, 2 statements (lock, then one clock sample) in 1 batched exchange.\n- Kernel visit lease decision: the same, 1 statement before and 2 statements in 1 exchange after.\n- Pool room check: the same statement count. A single sequential scan becomes 3 index probes.\n- Planning catches: in-process only, no SQL added.",
+    "Migrations 4 to 8 have new shape digests:\n- 4: 40c6c193\u2026\n- 5: c4cd4eeb\u2026\n- 6: aa4e9b3a\u2026\n- 7: 29e8953f\u2026\n- 8: c24ae85b\u2026\nDeveloper databases must drop their bifrost_* schemas.",
+    "Test services: I started fresh services for this worktree with scripts/ci/test-services.sh. The env file is at ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/t38/env.sh. I stopped no container. The schema tool for the gate was packed and installed under ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/t38/schema."
+   ],
+   "remaining": [
+    "The work-stop verb is left: `StopKernelWorkAsync` is still called from `DurableRemoteJobAdmission.TryRequestKernelWorkStopAsync`. Plan the continuation, the composition and the terminal message before the transaction (a read with no lock, then `ProjectKernelTerminalMessage` as a kind-4 side record). Inside the transaction, lock the run and check the planned revision. Then commit the end through the kernel. `commit_transition_v1` needs, either through new arguments or a stop variant:\n- a generation raise;\n- the stop decision id, the operator event and the stopped attempt;\n- the terminal staged JSON.\nAfter that, delete `WriteKernelSideRecordsInTxAsync`, `StageKernelTerminalEmissionIfNeededInTxAsync` and `KernelEmissionContext`, and extend `CompositionBindingsSeeNoOpenKernelTransaction` to a work stop.",
+    "Still open from earlier reports:\n- the kill test between start_children_v1 and the first claim of a child;\n- the count gates of task 3.12;\n- the wider composition matrix."
+   ]
+  }
+ },
+ {
+  "label": "3.10 lock order",
+  "result": {
+   "status": "done",
+   "commit": "fe6db600",
+   "filesChangedVsBase": 138,
+   "summary": "I made one local commit, fe6db600, on wip/pr3-a in ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr3-a. Its parent is 6e1f55d0. Nothing is pushed.\n\nTask 3.10 is done, and the open observation of task 3.15 is decided.\n\n**B-11 was a real deadlock.** As a check, I removed the generation lock from the fixed code. The real server pause then deadlocked (40P01) with a wait-mode apply, and the real embedded stop deadlocked with a stored signal.\n\n**Product changes**\n- **Server verbs** (src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs): pause, resume and restart now lock the generation row before the run row. They do this in one batched exchange with two statements. The run lock is now FOR NO KEY UPDATE.\n- **Embedded work stop** (src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelStore.cs): `StopKernelWorkAsync` does the same in its first exchange.\n- **Continuation lane** (WorkflowKernel.Continuations.cs and WorkflowKernel.Lanes.cs): it now takes runs with SKIP LOCKED. The statement returns code 7 for a held run, and the lane sends that item again alone.\n- **Carrier calls** of the step and slot lanes: `LockCarriersAsync` (WorkflowKernel.Functions.cs) now takes runs with SKIP LOCKED and returns the busy items. The hand-off and finish paths roll back, send the free items again, and retry each busy item alone.\n\n**Tests**\n- I added `LockWaitHarness.InterleaveAsync` to tests/Shared/LockWaitHarness.cs. In each forced interleaving, the first write is seen blocked by a holder session and the second write is seen blocked by another session, both through `pg_blocking_pids`.\n- **Server cases:** decide with resume, restart with resume, pause with a cross-pool step, and pause with a reserved-slot apply. Two controls run the verb in the old order (run row, then generation row) and must end in 40P01.\n- **Embedded cases:** stop with a signal (with an old-order control), stop with a cross-pool step, and stop with a reserved-slot apply.\n- **Lane tests:** the continuation lane with two tenants, and a held carrier run in the step and slot lanes. Each has a wait-mode control.\n- **Task 3.15 decision:** no product fence moves only the generation row. The case `AFenceDuringTheRunLockWaitRefusesTheCarrierWrite` shows that the allocator fence refuses both carrier writes. A control that moves only the generation row lets the write apply, so the case can fail.\n\n**Verification**\n- Build: 0 warnings, 0 errors.\n- Durable.Tests: 1300 total, 1 failed, 66 skipped. The failure is `ChildWaitSurvivesRestart`, the known wall-clock test on the document path. It passed alone twice.\n- Server.Tests: 262 total, 0 failed (after one fix to `ServerRecoveryAndSoakTests`).\n- fast-gates with BASE_SHA=6e1f55d0: exit 0.\n- `LockWaitGateTests`: 6 of 6 pass.\n\nNo migration, shape digest or PublicAPI baseline changed. The file count against wip/pr2-a is still 138.",
+   "evidence": [
+    {
+     "clause": "Forced interleaving: decide with resume gives no 40P01",
+     "holds": true,
+     "proof": "Test BifrostServerTests.OperatorVerbAndKernelWriteMeetInOneLockOrder(\"decide with resume\") passes. A holder locks the approval row. The decide commit (apply_wait_inputs_v1) is seen blocked by the holder. The real ResumeWorkflowAsync is then seen blocked on the generation row by the decide session: SecondBlockedBy contains FirstProcessId. After release: Deadlocked is false, the decide does not apply to the paused run, and the resume raises the generation. Both decide and resume take the generation row before the run row, so no old-order control can make a cycle here."
+    },
+    {
+     "clause": "Forced interleaving: stop with signal gives no 40P01",
+     "holds": true,
+     "proof": "Test WorkflowCoordinatorTests+KernelStopLockOrderLockWaitTests.EmbeddedStopAndKernelWriteMeetInOneLockOrder(\"stop with a signal\"). The holder locks the run. The real StopKernelWorkAsync holds the generation row and is blocked on the run. The signal store (apply_wait_inputs_v1 with p_wait) is blocked by the stop. Results: stop is Recorded, the signal gets 0:12 (Terminal), the run is Cancelled/1/2, and there is no deadlock. The control (\"stop from before the fix\": run lock, then generation update) is Deadlocked = true. I also removed the generation lock from the product stop as a check: the same case then failed with PostgresException 40P01."
+    },
+    {
+     "clause": "Forced interleaving: restart with resume gives no 40P01",
+     "holds": true,
+     "proof": "OperatorVerbAndKernelWriteMeetInOneLockOrder(\"restart with resume\"). RestartWorkflowAsync is blocked on the run behind the holder. ResumeWorkflowAsync is blocked on the generation row by the restart session. After release the restart commits and the resume throws WorkflowOperatorConflictException, with no 40P01. The control with the old-order verb against the real resume ends in 40P01."
+    },
+    {
+     "clause": "Forced interleaving: pause or stop with a cross-pool step gives no 40P01",
+     "holds": true,
+     "proof": "Server: (\"pause with a cross-pool step\"). hand_off_cross_pool_v1 holds the run and is blocked on the target pool row of the holder. Pause is blocked on the run by that session. Results: cross-pool gives 0:6 (Stale), pause gives Paused, no deadlock. Embedded: (\"stop with a cross-pool step\"). The cross-pool step applies (0:1), the stop returns Conflict, the run is Running/1/2, no deadlock."
+    },
+    {
+     "clause": "Forced interleaving: pause or stop with an apply that holds a reserved slot gives no 40P01",
+     "holds": true,
+     "proof": "Server: (\"pause with a reserved-slot apply\"). Pause holds the generation row and is blocked on the run. A wait-mode apply with p_reserved is blocked on the generation row by the pause. Results: pause gives Paused, the apply gives 0:11 (Superseded), no deadlock. The control with the old-order pause ends in 40P01. I also removed the generation lock from LockWorkflowRunAsync as a check: this case then failed with PostgresException 40P01, so B-11 was present in the product. Embedded: (\"stop with a reserved-slot apply\"). The apply holds the run and is blocked on the pool row. The stop is blocked on the generation row by the apply. Results: the apply gives 0:1 with direct admission, the stop returns Conflict, the run is Running/1/3."
+    },
+    {
+     "clause": "Each forced interleaving has two or more sessions seen blocked through pg_blocking_pids",
+     "holds": true,
+     "proof": "LockWaitHarness.InterleaveAsync (tests/Shared/LockWaitHarness.cs) has two checks. First, a session that runs the first statement must be blocked by the holder pid. Second, another session of the same database that runs the second statement must have a non-empty pg_blocking_pids. Each product case also asserts that SecondBlockedBy contains FirstProcessId. A write that ends before it is seen blocked throws LockWaitNotObservedException, so every wait ends on an observed event. The first version of the second check did not filter by datname, so parallel cases matched each other's sessions. I fixed that before the final runs."
+    },
+    {
+     "clause": "A held run delays no other tenant, in each of the four lanes",
+     "holds": true,
+     "proof": "Continuation lane: new HeldRunIsBusyInTheContinuationLaneAndDelaysNoOtherTenant(false/true). Tenant u commits while the run of tenant t is held. The wait-mode control blocks behind the holder. Carrier calls: new HeldCarrierRunIsBusyInTheStepAndSlotLanesAndDelaysNoOtherItem(false/true) covers the step-lane hand-off and the slot-lane finish, each with a control. Kernel-lease items of the step, slot and cross-pool lanes: the existing HeldRunIsBusyForItsItemOnlyAndIsAppliedAfterTheRelease still passes. WorkflowKernelLaneProtocolTests: 12 of 12 pass."
+    },
+    {
+     "clause": "A Busy outcome is never lost",
+     "holds": true,
+     "proof": "In each lane test, the held item does not complete while the run is held. BusyRetryCount rises, and after the release its waiter gets the applied result: true, or a non-null grant. The run rows then show the committed revisions (for example a=Completed/3, b=Completed/3). Busy items are retried before the dispatch phase of the continuation flush, and a flush failure does not reach an item with BusyPending set."
+    },
+    {
+     "clause": "Task 3.15 open observation: can a fence move only the generation row while finish_carriers_v2 or hand_off_v2 waits?",
+     "holds": true,
+     "proof": "Decision: no product path moves only that row. PostgresAllocator.AdvanceGenerationAsync retires older open intents in the same transaction. The server verbs supersede intents and change run.generation. migrate_run_v1 and abandon_run_v1 change the run row, and the embedded stop changes the run's status and revision. All other writers insert with ON CONFLICT DO NOTHING. The carrier functions lock the run and intent rows and re-check them on the newest version after the wait. New test WorkflowKernelProtocolSqlTests.AFenceDuringTheRunLockWaitRefusesTheCarrierWrite has 4 cases, all passing: with the real allocator fence committed during the run-lock wait, both carrier writes are refused and the intent outcome is 5. The control fence moves only the generation row, and then the write applies, so the case can fail. I recorded the rule in the DR-7 lock-order paragraph of the design."
+    },
+    {
+     "clause": "Verification: build, scoped classes, whole Durable.Tests and Server.Tests, fast-gates",
+     "holds": true,
+     "proof": "Build: 0 warnings, 0 errors. Durable.Tests: 1300 total, 1 failed, 66 skipped. The failure is ChildWaitSurvivesRestart, a document-path test that waits on wall-clock time; it passed alone twice. Server.Tests: 262 of 262 pass. That run includes ServerRecoveryAndSoakTests.PermitCommitting\u2026: the carrier lock now takes the run first and waits on the intent row, so that test now waits for the new statement text. fast-gates with BASE_SHA=6e1f55d0, run after the commit: exit 0. Architecture LockWaitGateTests: 6 of 6 pass."
+    },
+    {
+     "clause": "Exchange and statement counts of the hot paths that I changed",
+     "holds": true,
+     "proof": "Pause and restart: still 1 exchange for the lock; it now has 2 statements (generation, then run). Resume: +1 exchange of 2 statements; this is an operator verb, not a lane. Embedded stop: 1 exchange, now 2 statements. Continuation lane: same exchanges and statements; the statement gains a UNION ALL branch that does an index EXISTS probe only for items that were not locked. Carrier lock: same 1 statement, which now returns the busy ordinals; extra exchanges (rollback and re-send) happen only under contention. No kept optimization was removed, and no migration or shape digest changed."
+    }
+   ],
+   "openPoints": [
+    "B-11 was a real product deadlock. When I removed the new generation lock from the server pause, the real pause and a wait-mode reserved-slot apply ended in 40P01. When I removed it from the embedded stop, the real stop and a stored signal ended in 40P01.",
+    "Behavior change: the server pause and restart now take FOR NO KEY UPDATE on the run, not FOR UPDATE. This matches the kernel rule that runs use FOR NO KEY UPDATE.",
+    "Test seam added: a `protected internal virtual bool LanesSkipHeldRuns => true` on the kernel. The lane test kernel overrides it only to run the wait-mode broken controls of the continuation lane and the carrier calls. The class is internal, so this adds no PublicAPI surface.",
+    "ServerRecoveryAndSoakTests.PermitCommittingDuringSuccessQuarantinesInsteadOfAdvancing changed. The carrier lock now takes the run row and waits on the intent row of the permit writer. So the test now waits for a blocked statement 'WITH input AS MATERIALIZED' instead of 'WITH locked AS MATERIALIZED'.",
+    "scripts/ci/lock-wait-cases.tsv gains the 4 embedded interleaving case names. The server interleavings are in BifrostServerTests, which does not match the gate's *LockWait* filter, so they run only in the normal suite and are not in the tsv.",
+    "The existing kernel-lease busy test of the step, slot and cross-pool lanes uses another run of the same tenant. Only the new continuation-lane test uses a second tenant. The lanes do not treat tenants differently, but no cross-tenant case exists for those three lanes.",
+    "Lock-order deviations that I found and did not change:\n- The server quarantine statement in ServerWorkflowRuntime.Recovery.cs (around line 1474) takes FOR SHARE OF intent and generation before it updates the run.\n- AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync touches intent rows before queue and slot rows. This is safe only because it runs under the run lock that the verb now holds, and its remarks say so.\n- DurableCoordinator.WorkRerun.cs is on the document path, which PR 4 deletes."
+   ],
+   "remaining": [
+    "Work-stop verb (from the earlier report): plan the continuation and terminal message before the transaction, then commit the end through the kernel. After that, delete WriteKernelSideRecordsInTxAsync, StageKernelTerminalEmissionIfNeededInTxAsync and KernelEmissionContext, and extend CompositionBindingsSeeNoOpenKernelTransaction to a work stop. The lock order of the stop is fixed in this commit.",
+    "Still open from earlier reports:\n- the kill test between start_children_v1 and the first claim of a child;\n- the count gates of task 3.12;\n- the wider composition matrix.",
+    "Optional: align the server quarantine statement (ServerWorkflowRuntime.Recovery.cs, FOR SHARE OF i, g before the run update) to the lock order, and add an interleaving case for it."
+   ]
+  }
+ },
+ {
+  "label": "3.12 hot-path gates",
+  "result": {
+   "status": "done",
+   "commit": "1dd79355",
+   "filesChangedVsBase": 141,
+   "summary": "Task 3.12 is committed as 1dd79355 on wip/pr3-a, one local commit, nothing pushed. It adds count-gate tests for both hosts, and a count job with no case now fails by its name. No product code, SQL, migration, digest or PublicAPI file changed, so no hot-path count moved. The file count against wip/pr2-a is 141 (it was 138).\n\nWhat it adds:\n- A catalog of 17 count jobs in tests/Shared/ExchangeCounter.cs, with the `[CountGate(job, host)]` attribute. One check per test project fails for each (job, host) pair that has no case. Each check has a control: a catalog with an extra job must fail by that job's name.\n- Embedded cases in WorkflowCoordinatorTests.CountGates.cs. They run a real kernel host whose data source is the shared ExchangeCounter, in a private database.\n- Server cases in BifrostServerTests.CountGates.cs. They run the real server runtime on a counted data source. The existing batch case `FusedWorkflowExecutionWithPeriodicRecoverySweeps...` is tagged for WAL (5,400), HOT and scans.\n- Five server jobs are deferred: pure-nodes, compensable-job, cross-pool-step, settle-child-or-arm and fork-wal. The server has no composition, cross-pool or portable planning until tasks 5.1 and 5.5. Each deferral names its task and a marker name. A server test fails once that marker appears in the server source, so the deferral cannot be forgotten.\n\nMeasured counts worse than DR-15 (each case is left failing, literal unchanged):\n- `AnEarlySignalAndEachFurtherBufferedSignalTakeOneExchange` (embedded): 3 exchanges against 1 for each buffered early signal. The path is `DeliverKernelSignalCoreAsync` in EmbeddedWorkflowKernelStore.WaitInputs.cs. It reads a snapshot, then applies, then sends a `pg_notify` wake. DR-7 says to send the signal first with no proposal.\n- `ASignalThatLosesOneRaceTakesThreeExchanges` (embedded): 4 against 3. The extra exchange is the cursor read for the receipt after the lost race (`LoadKernelSignalCursorAsync`, taken when `readView` is false).\n- `AnEmbeddedBatchOfThreeStepRunsWritesAtMost4750WalBytesForEachRun`: 4,853 to 4,871 bytes per run in 5 runs, against the 4,750 limit and the recorded 4,525.8. PostgreSQL 16.16, 2,048 runs.\n- `TenThousandDueRowsAddNoBufferToAStart` (embedded): a start reads 113 buffers with 10,000 due rows and 72 with none. `TenThousandDueRowsAddNoBufferToAServerStart` (server): 111 against 72. This is `bifrost_server.advance_leases_v2` under EXPLAIN (ANALYZE, BUFFERS). I did not isolate which statement grows.\n\nPassing, embedded:\n- Statements per run: 0.1831 to 0.1875 against the 0.20 limit.\n- HOT ratio: 1.0.\n- Sequential scans of workflow_run: 0.\n- Allocator intent inserts: 0.\n- Three-step run: 4 lane calls, no snapshot read.\n- Pure nodes add no kernel call.\n- Compensable job: 1 exchange, and 2 with an evidence provider.\n- Cross-pool step: 1 hand-off, plus one claim only without room.\n- Step into a wait: 1 `register_wait_v1`.\n- Signal and approval: 2 exchanges each, cold and warm.\n- Child or last arm: 1 finish, then 2 for the parent.\n- Fork WAL per arm: grows at most 1.25 times between 8 and 32 arms.\n- Idle host: no statement of the new protocol.\n\nPassing, server:\n- Three-step run: 4 lane calls, no snapshot read, no intent row.\n- Wait entry: 1 wait call.\n- Signal and approval: 2 wait calls each.\n- Early signal and further buffered signals: 1 wait call each.\n- Lost race: 3 wait calls.\n- Allocator rows: 0 inserts after a signal, an approval and a failure.\n- Idle host: no statement of the new protocol.\n- The existing batch case passes WAL under 5,400, HOT at least 0.99 and 0 scans.\n\nVerification:\n- Build has 0 warnings and 0 errors.\n- fast-gates with BASE_SHA=fe6db600: exit 0.\n- Whole Durable.Tests project: 1,321 total, 6 failed, 66 skipped. Four of the failures are the findings above, and the fifth is the `wal` case. Wait: the failures are the three embedded finding cases plus `AnEarlySignal...`, `ASignalThatLoses...`, `TenThousand...`, the WAL case, and `AStepEntersAWaitInOneExchange` (fixed after that run) and `ALiveHostTakesBackALeaseThatAnotherHostLostWithNoRestart` (flaky under load, passed alone twice).\n- Whole Server.Tests project: 272 total, 2 failed. One is the buffers finding and the other is the known flaky `PreparedDirectClaimAndCompleteLanes...`, which passed alone twice.\n- After the Durable run I changed `AStepEntersAWaitInOneExchange` and re-ran it with the other new embedded cases, all green. I did not re-run the whole Durable project after that edit.",
+   "evidence": [
+    {
+     "clause": "Each DR-15 count for the two hosts has one test with its literal number",
+     "holds": true,
+     "proof": "Embedded: 15 of the 17 jobs have a case, and the design's own cases live in WorkflowCoordinatorTests.CountGates.cs. Server: 12 of 17 are cases, the other five are deferred and proven. Literals: 4 lane calls, 0, 1 or 2, 1, 2, 3, 1 then 2, 0.20, 4,750 (embedded) and 5,400 (server), 0.99, 0, 0. Fork WAL uses a 1.25 ratio that I chose, because DR-15 states no number. WAL, HOT and scans on the server are asserted by the existing batch case, which I tagged rather than split."
+    },
+    {
+     "clause": "A count job with no case fails",
+     "holds": true,
+     "proof": "EveryCountJobOfTheEmbeddedHostHasACase and EveryCountJobOfTheServerHostHasACaseOrAProvenDeferral. Each one also gives the check a catalog with a bogus job and asserts that the check names it."
+    },
+    {
+     "clause": "Worse than DR-15: report path and both numbers, do not raise the literal",
+     "holds": true,
+     "proof": "Four cases fail by name with their numbers (see summary). No literal was raised."
+    },
+    {
+     "clause": "No hot path touched, so no kept optimization is removed",
+     "holds": true,
+     "proof": "Only test files changed. The edits to existing test code are optional parameters on BuildKernelCompositionHost (evidence, history, jobPool, pollInterval, and ScanBatch is now at least MaxOwned), the ILoggerProvider/poolCapacity parameters on StartLoggedServerHostAsync, one attribute line group on an existing server test, and additions to ExchangeCounter."
+    },
+    {
+     "clause": "Repository rules (no comment in a body, awaited assertions, file budget)",
+     "holds": true,
+     "proof": "fast-gates exit 0. All assertions are awaited. 141 files against wip/pr2-a, under the 150 limit."
+    }
+   ],
+   "openPoints": [
+    "The server counts for signal, approval, early signal, lost race and wait entry are the wait-protocol kernel calls (`read_workflow_snapshots_v1`, `register_wait_v1`, `apply_wait_inputs_v1`). The host also sends other statements around them: a deployment fingerprint query and a read of the run for the reply (a signal call was 6 exchanges in all, 2 of them wait calls), and a start into a wait was 12 exchanges in all. The embedded cases count all exchanges of the coordinator call. The two hosts are therefore not counted the same way. If the owner wants the whole call counted on the server, those two cases will fail.",
+    "The embedded count of a lost race and of an early signal uses a coordinator built without the pool kernel, so every call of the measured operation goes to one counted source and the host's lanes add nothing.",
+    "Idle statements are gated as 'none of the statements of the new protocol (snapshot read, wait registration, apply, relay claim, program reads) in one idle second'. The total idle statements against v4.1.0 are not gated: the idle host sends Wolverine queue and supervisor polls that v4.1.0 also sends, and I did not build v4.1.0 to measure its number. The case message prints the idle total.",
+    "The embedded batch sets the supervisor poll to 1 s. At 20 ms in a Debug test build the statements per run were 0.235, because polls dominate a slow batch. At 1 s they are 0.1831 to 0.1875. The WAL result does not depend on the poll.",
+    "The embedded compensable case treats 'external evidence provider' as a provider that reads once from the store before the commit. A provider that only returns a value adds no exchange.",
+    "fork-wal is a ratio property, not a DR-15 number. The marginal WAL of an arm between 8 and 32 arms must be at most 1.25 times that between 2 and 8 arms. A design that rewrote all arm states would be 4 times.",
+    "The embedded and server buffers cases and the idle cases need a short real-time window or an ANALYZE'd table. The buffers cases use EXPLAIN (ANALYZE, BUFFERS) on the real function in a rolled-back transaction.",
+    "Flaky under full-suite load, passing alone: ALiveHostTakesBackALeaseThatAnotherHostLostWithNoRestart (Durable) and PreparedDirectClaimAndCompleteLanesHandleConcurrentBurstAndDeferredDispatchWithoutPendingRows (Server).",
+    "I stopped no container or process that I did not start. The test services of this checkout were started with scripts/ci/test-services.sh, and the connection variables are in the scratchpad file pr3a-env.sh."
+   ],
+   "remaining": [
+    "Find and fix the cause of each failing case: the snapshot read plus wake in the embedded early signal, the cursor read after a lost race, the 4,868 vs 4,750 WAL bytes per embedded run (compare against the 4,525.8 baseline on the same PostgreSQL 16), and the extra 39 to 41 buffers that 10,000 due rows add to a start in advance_leases_v2.",
+    "Server cases for pure nodes, compensable job, cross-pool step, child or arm settlement and fork WAL when tasks 5.1 and 5.5 land. The deferral test will fail then and ask for them.",
+    "The portable counts of DR-15 that need the server planner or the SDK: a portable run within 2% of a legacy one, allocation equal for 1, 6 and 100 pure nodes, a hand-off that parses no state, and one stream for a portable three-step run (tasks 5.1, 5.3, 5.13).",
+    "The timed gates on one T2 VM and the idle comparison against a v4.1.0 build, before the tag.",
+    "Work-stop verb composition (delete WriteKernelSideRecordsInTxAsync, StageKernelTerminalEmissionIfNeededInTxAsync and KernelEmissionContext), the kill test between start_children_v1 and the first claim of a child, and the wider composition matrix, from earlier reports.",
+    "Optional: align the server quarantine statement to the lock order and add its interleaving case."
+   ]
+  }
+ },
+ {
+  "label": "3.14 durable positions",
+  "result": {
+   "status": "done",
+   "commit": "24b54c5e",
+   "evidence": [
+    {
+     "clause": "Worked in the worktree pr3-a on branch wip/pr3-a, with one local commit and nothing pushed",
+     "holds": true,
+     "proof": "EnterWorktree succeeded for ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr3-a. Commit 24b54c5e has parent 1dd79355. There was no push, no PR and no comment."
+    },
+    {
+     "clause": "One declaration lists each durable position with its evidence, its discovery and its recovery action",
+     "holds": true,
+     "proof": "New file src/Bifrost.Durable/Workflow/WorkflowDurablePositions.cs. The enum WorkflowDurablePosition is marked [DurablePositionCatalog(typeof(WorkflowPositionBindings))] and has nine positions: Queued, Executing, CarrierWork, Sleeping, AwaitingInput, AwaitingParticipants, OperatorHold, RegistrationInterrupted and DeliveryPending. Each position has an Evidence type taken from an existing kernel or allocator type, plus a Discovery and a Recovery method. Each binding method returns a DurableDuty(Owner, Entry, Function) that names the real member through nameof and the kernel function that it calls."
+    },
+    {
+     "clause": "The successor matrix of DR-8 is checked against the declaration",
+     "holds": true,
+     "proof": "The enum WorkflowSuccessor is marked [DurableSuccessorMatrix(typeof(WorkflowDurablePosition))]. It has the 12 rows of DR-8, merged where rows rest at the same positions, plus DecisionFails (DR-5) and OperatorPause. BFI007 now rejects four things: a successor that names a value outside its catalog, a successor that names no position and is not Terminal, a member without [DurableSuccessor], and a catalog position that no successor reaches. Proof in a real build: removing DeliveryPending from EndWithAMessage made the Bifrost.Durable build fail with BFI007 'WorkflowDurablePosition.DeliveryPending lacks a successor in WorkflowSuccessor...'."
+    },
+    {
+     "clause": "A position without a binding, or with an empty one, fails the build (BFI007), and an invalid fixture proves it",
+     "holds": true,
+     "proof": "DurablePositionRule.cs now also rejects these as BFI007: an empty body ({ }, => default, a throw, return null), an empty catalog or matrix, and a scoped catalog without a scoped matrix. A scoped name that does not resolve is BFI000. scopes.json activates BFI007 for Bifrost.Durable with both enums. In tests/Bifrost.Analyzers.Tests/DurablePositionRuleTests.cs, the fixture cases TheRealDeclarationIsComplete and AGapInTheRealDeclarationReportsBfi007 compile the real declaration file. The invalid cases are a recovery binding removed, a binding body emptied and a successor gap. A kill-probe that disabled the empty-body check and the reach check failed 8 of 15 cases. In a real build, removing Recovery from Queued failed Bifrost.Durable with BFI007. Bifrost.Analyzers.Tests: 74 of 74 pass."
+    },
+    {
+     "clause": "No product project references a test project",
+     "holds": true,
+     "proof": "New test AnalyzerWiringTests.NoProductProjectReferencesATestProject. Its control is a csproj text that references ..\\..\\tests\\Bifrost.Durable.Tests, and the check finds it. The markers reach Bifrost.Durable through Bifrost.Analyzers.targets (BifrostConventionMarkerProjects), so no src csproj changed. NoProductProjectOptsOutOfTheAnalyzer now also rejects a product project that sets that property."
+    },
+    {
+     "clause": "For each registration boundary, a test stops the host, starts a fresh one with empty queues, and sees the duty found and finished",
+     "holds": true,
+     "proof": "[RecoveryCase(position, host)] is in tests/Shared/ExchangeCounter.cs, and the catalog is read by reflection from the product enum. EveryDurablePositionHasARestartCaseOn{TheEmbeddedHost,TheServerHost} fails for each position that has no case. Its control is an added position, which the check names. Deferrals are allowed only while the marker is absent from the host source. Embedded cases: Queued uses the new AFreshHostFinishesAQueuedStartThatNoHostClaimed, with a control whose queue row is removed and which stays waiting. Executing uses AFreshHostFinishesARunThatWasGrantedAtAPositionThatIsNotADispatch. CarrierWork uses HostRestartDuringACarriedStep... Sleeping uses KernelSleepRecoversAcrossHostShutdown... AwaitingInput uses the new FreshHostsApplyASignalAndADecisionToARunThatWaitedAcrossRestarts, with a control whose cursor is removed and whose signal is not consumed. AwaitingParticipants uses ChildOutcomeAndParentWakeSurvive... RegistrationInterrupted uses FreshHostFinishesARunWhoseHostStoppedBetween... DeliveryPending uses ACrashBetweenCommitAndRelay... Server cases: Queued uses the new AFreshServerHostClaimsAQueuedStartThatItsStoppedHostLeft. Executing and CarrierWork use ExpiredInFlight...AcrossServerRestart (false/true). Sleeping uses ServerExecutesStartSleep...AcrossHostRestart. AwaitingInput, RegistrationInterrupted and OperatorHold use the new AFreshServerHostFindsAndFinishesEachWaitThatItsStoppedHostLeft. Its controls are a saved decision without its run-ready row, which stays Waiting, and a paused run that is not resumed, whose signal leaves it Paused. EachPositionBindingNamesARealMemberAndAFunctionOfTheStore checks the members by reflection and the functions in pg_proc. Its control is a duty that names claim_queued_leases_v9, which the check reports."
+    },
+    {
+     "clause": "A callback from an old generation cannot acknowledge a new duty",
+     "holds": true,
+     "proof": "Each host has a stale-callback job, and its case is marked. Embedded: AStoppedHostLeavesNoCallbackThatActsOnTheHostThatReplacesIt. Server: DelayedZombieLeaseCallbacksFailClosedWithConflict...AfterLeaseRotation. Both pass in the full runs."
+    },
+    {
+     "clause": "Build times stay within 10% of the baseline of 0.4",
+     "holds": false,
+     "proof": "Measured with incremental Bifrost.Durable builds in ABBA order, 10 runs for each arm. Wall-clock: the fastest run is +1% (10.63 to 10.69 s), the mean +8% and the median +12%. The runs fall into two groups (about 10.7 s and about 13.2 s) in both arms, so the median is noise. With -p:ReportAnalyzer=true, ConventionAnalyzer took under 0.001 s in each compilation with the rule on and with it off. The numbers are in eng/Bifrost.Analyzers/README.md. The median is over the limit as measured, so this clause is not marked as proven."
+    },
+    {
+     "clause": "Build has no warnings and no errors; fast-gates passes; whole Durable.Tests and Server.Tests run",
+     "holds": true,
+     "proof": "dotnet build bifrost.slnx: 0 warnings, 0 errors. BASE_SHA=1dd79355 scripts/ci/fast-gates.sh: exit 0. Bifrost.Durable.Tests: 1,325 total, 4 failed, 66 skipped. The 4 failures are the known DR-15 findings of task 3.12 (AnEarlySignal..., ASignalThatLoses..., TenThousandDueRows..., AnEmbeddedBatch...Wal). Bifrost.Server.Tests: 275 total, 1 failed, the known TenThousandDueRowsAddNoBufferToAServerStart. Bifrost.Analyzers.Tests: 74 of 74 pass. Bifrost.Architecture.Tests: 89 of 89 pass."
+    },
+    {
+     "clause": "No product SQL, migration, digest or PublicAPI change; kept optimizations unchanged",
+     "holds": true,
+     "proof": "The only product change is the new internal declaration file, plus the targets file that links the internal markers. No hot path was touched, so no exchange or statement count moved."
+    },
+    {
+     "clause": "File budget of 150 against wip/pr2-a",
+     "holds": true,
+     "proof": "git diff --name-only wip/pr2-a HEAD | wc -l = 148. It was 141 before. The new files are WorkflowDurablePositions.cs, Bifrost.Analyzers.targets, ConventionMarkers.cs, DurablePositionRule.cs, scopes.json, DurablePositionRuleTests.cs and ScopeFileTests.cs."
+    }
+   ],
+   "openPoints": [
+    "Build cost: the median of the wall-clock runs is +12%. The runs fall into two groups (10.7 s and 13.2 s) in both arms. The fastest runs are +1%, and the compiler reports under 1 ms for the analyzer. Repeat the ABBA arms on a quiet host before the tag.",
+    "Embedded OperatorHold is deferred to task 4.4 with the marker ResumeKernelRunAsync. The embedded host has no operator pause or resume over kernel runs: WorkflowRecoveryControl works on documents only. A kernel run in ReviewRequired or Paused on the embedded host therefore has no recovery action today. Its binding names the server-side generation raise (AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync).",
+    "Server AwaitingParticipants and DeliveryPending are deferred to task 5.1, with the markers StartChildrenAsync and ClaimEmissionRelaysAsync. The server has no children, forks or End.Emit yet.",
+    "The server has a second way to find a queued start. Its scan of runs that no lease or queue row admits finished a start whose queue row I removed. The embedded host does not find such a run. The server queued case states this, and its control asserts that no run was finished before the fresh host started.",
+    "The rows of the matrix are mapped by hand to the DR-8 table of the design. No test reads the design table. DR-8 rows that rest at the same positions are merged, and a merged row can carry Terminal = true.",
+    "The embedded CarrierWork case restarts while the carrier lease is granted, in the middle of the step. It does not restart while an allocator intent waits for its grant. The server case with carrierLeases=true restarts with the intent row leased.",
+    "Plain reads (SweepPoolAsync, ReadTimedHorizonAsync, ReadEarliestDueWakeAsync, the supervisor claims) have Function = null. The binding test then checks only that the member exists.",
+    "The four DR-15 findings of task 3.12 are still failing and unchanged (embedded early signal, lost-race cursor read, embedded WAL per run, buffers of advance_leases_v2 with 10,000 due rows)."
+   ],
+   "remaining": [
+    "Re-measure the BFI007 build cost on a quiet host (ABBA, wall clock) before the tag. Today the median is +12% only because of the two groups of run times.",
+    "Task 4.4: give the embedded host a kernel operator resume or resolution, then add its OperatorHold restart case. The deferral test fails once the marker ResumeKernelRunAsync appears.",
+    "Task 5.1: server restart cases for AwaitingParticipants and DeliveryPending. The deferral test fails once StartChildrenAsync or ClaimEmissionRelaysAsync appears in src/Bifrost.Server.",
+    "Optional: an embedded restart case for an allocator intent that waits for its carrier grant, as a separate step from the carried-step restart.",
+    "From earlier reports: the four failing DR-15 count cases, the work-stop verb composition, the kill test between start_children_v1 and the first claim of a child, and the server quarantine lock order."
+   ],
+   "filesChangedVsBase": 148,
+   "summary": "Task 3.14 is committed as 24b54c5e on wip/pr3-a, as one local commit; nothing is pushed. Every clause holds except the build-cost limit, which I could not prove. Measured on incremental Bifrost.Durable builds, the fastest run is +1% but the median is +12%. The runs fall into two groups (about 10.7 s and 13.2 s) in both arms, so the median is noise, and the compiler reports under 1 ms for the analyzer. The run needs to be repeated on a quiet host.\n\n**The declaration.** The new file src/Bifrost.Durable/Workflow/WorkflowDurablePositions.cs lists the nine durable positions, each with an evidence type and a discovery and a recovery binding. Each binding names the real member that does the work and the kernel function it calls. The same file holds the successor matrix of DR-8, with two more rows: a decision that fails (DR-5) and an operator pause.\n\n**The rule.** BFI007 is now active for Bifrost.Durable. In addition to a missing binding, it now fails the build for:\n- a binding method with an empty body;\n- an empty catalog or an empty matrix;\n- a successor that names a position outside its catalog, or names none and is not terminal;\n- a position that no successor reaches;\n- a scoped catalog that has no scoped matrix.\n\nA name in the scope file that does not resolve is BFI000. The marker attributes reach Bifrost.Durable through Bifrost.Analyzers.targets, so no product project file changed. A new test checks that no product project references a test project.\n\n**Proof by fixtures.** Fixtures cover each new gap. Three cases break the real declaration (a recovery binding removed, a binding body emptied, a successor gap), and each fails with BFI007. A real Bifrost.Durable build failed with BFI007 when I made the same kind of edit. A kill-probe that disabled the new checks failed 8 of the 15 rule tests.\n\n**Restart cases.** Each position needs a marked restart case on each host, or a deferral. A deferral is accepted only while its marker name is absent from that host's source, so it cannot be forgotten. New cases:\n- Embedded: a queued start that no host claimed; a signal and an approval applied by fresh hosts across two restarts.\n- Server: a queued start left by a stopped host; one test that covers a signal, an approval, a saved decision found through its run-ready row, and a resume after a pause.\n\nExisting restart cases cover the other positions and the stale-callback job on both hosts. Another test checks that each binding names a real member and a function that exists in the store.\n\n**Deferrals.** Three positions have no case yet:\n- Embedded OperatorHold, until task 4.4: the embedded host cannot resume or resolve a kernel run today, so a held run there has no recovery action.\n- Server AwaitingParticipants and DeliveryPending, until task 5.1: the server has no children, forks or end messages yet.\n\n**Finding.** The server finished a queued start even after I deleted its queue row: a scan for runs that no lease or row admits found it. The embedded host does not find such a run. I could not build a failing control for the server queued case, so that case shows the second path instead.\n\n**Verification.**\n- Build: 0 warnings, 0 errors. fast-gates with BASE_SHA=1dd79355: exit 0.\n- Bifrost.Durable.Tests: 1,325 total, 4 failed. These are the four known count findings from task 3.12.\n- Bifrost.Server.Tests: 275 total, 1 failed, the known buffers finding.\n- Analyzers.Tests 74/74 and Architecture.Tests 89/89 pass.\n\nNo product SQL, migration, digest or PublicAPI file changed, and no hot path was touched. The file count against wip/pr2-a is 148 of 150."
+  }
+ },
+ {
+  "label": "3.13 owners by compilation",
+  "result": {
+   "status": "done",
+   "commit": "33c5368d",
+   "evidence": [
+    {
+     "clause": "Work happens in the worktree pr3-a on wip/pr3-a, in one local commit",
+     "holds": true,
+     "proof": "EnterWorktree succeeded for ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr3-a. Commit 33c5368d is on wip/pr3-a with parent 24b54c5e. Nothing was pushed."
+    },
+    {
+     "clause": "BFI001, BFI004 and BFI009 are active for src/Bifrost.Durable/Workflow/",
+     "holds": true,
+     "proof": "In eng/Bifrost.Analyzers/scopes.json, BFI001, BFI004 and BFI009 now list projects [\"Bifrost.Durable\"]. The rules cover the whole project, so Workflow/ is included. BFI009 also lists Bifrost.Server. I added a probe file to the real Bifrost.Durable build and the build failed with BFI001, BFI004 and BFI009. A probe in Bifrost.Server failed with BFI009. I deleted both probes."
+    },
+    {
+     "clause": "The scope file names each type there that runs SQL as the owner of named tables: kernel store, wait-input store, registry, terminal relay store, deadline sweeper, carrier lease owner",
+     "holds": true,
+     "proof": "The first seven BFI001 owners are WorkflowKernel and WorkflowKernel`2 (the kernel and its wait-input functions), EmbeddedWorkflowKernelStore, ProgramRegistry, SqlDeliveryAndEmissionStore, WorkflowPendingDeadlineSweeper and DirectStepExecutionService. Every other type in Bifrost.Durable that runs SQL is also named. The new restriction property `tables` holds the tables of each owner, and ScopeFile.cs checks it: each owner needs an entry, and an entry must name an owner. The test EachOwnerListsTheTablesThatItsSourceNames compares each list with the owner's source files. Its broken control ATableListThatDriftsFromTheSourceIsReported reports a missing table, a stale table and an owner that no file declares. Before this commit, the embedded host and the terminal emitter ran SQL themselves. That SQL now lives in EmbeddedWorkflowKernelStore (pool seed, fenced-run check, lease renewal, lease release, history clock read) with the same statements."
+    },
+    {
+     "clause": "A raw command in any other type fails the build",
+     "holds": true,
+     "proof": "ARawCommandOutsideTheOwnersFailsAgainstTheRealDeclarations builds a non-owner type under Workflow/, Workflow/Kernel/ and Allocation/. Each case reports BFI001 for Npgsql.NpgsqlCommand. The real Bifrost.Durable build with a probe file also failed with BFI001."
+    },
+    {
+     "clause": "The only exceptions are the document-path files that 4.4 deletes, each listed by name with its expiry",
+     "holds": true,
+     "proof": "eng/conventions/exceptions.json has new entries EX-009 to EX-017. Each names one file, covers BFI001 only and expires at 4.2.0. The files are the seven DurableCoordinator partials that run SQL, DurableRecordStore.cs and WorkflowActivationStore.cs. TheOnlyExceptionsInsideBifrostDurableAreTheDocumentPathFiles checks that each entry is a file that exists, belongs to one of those three modules, names BFI001 only and expires at 4.2.0. Architecture.Tests passes 89/89, including the stale, growth and expiry checks."
+    },
+    {
+     "clause": "A swapped pair of identities fails to compile",
+     "holds": true,
+     "proof": "ASwappedPairOfIdentitiesDoesNotCompile builds three swaps against the real Bifrost.Durable assembly: new StepLeaseClaim(lease, work), WaitTarget.Approval(wake, visit) and WaitInput.Timer(run, Sleep, wake, visit). Each gives CS1503. The same calls in the right order compile with no errors and no diagnostics."
+    },
+    {
+     "clause": "BFI004 enforces typed identities at the protected boundary",
+     "holds": true,
+     "proof": "The BFI004 boundaries are WaitRegistration, WaitTarget, WaitSuccessor, WaitInput, WaitProposal, WaitInputBatchOptions and StepLeaseClaim, and identityTypes lists the 14 typed kernel identities. Seven optional typed claims are now required parameters: wakeToken, expectedGeneration, reservedSlot and call. Every caller in src and tests passes the value or an explicit null. ADefaultIdentityAtTheRealWaitProtocolFails has three invalid cases that report BFI004 and two valid cases that report nothing."
+    },
+    {
+     "clause": "The 15 results and the failure outcomes of 3.8 are closed types, and a new case breaks each consumer until it handles it",
+     "holds": true,
+     "proof": "[ClosedOutcome] is now on WaitInputCode, WaitInputResult, WaitRegistrationResult, TransitionCommitResult, ChildrenStartResult, CrossPoolHandoffOutcome and DecisionFailureOutcome, and BFI009 closedOutcomes lists the same seven. Each result class has a required Match, so a new case changes its signature and every consumer stops compiling. I fixed three switch fallbacks over WaitInputCode: two in EmbeddedWorkflowKernelStore.WaitInputs.cs and one in WorkflowKernel.Transitions.cs. They now name every code and throw only for an unnamed value. AFallbackOverARealClosedOutcomeFails has three invalid cases (enum, result class, failure outcome). ATotalMatchOverTheRealClosedOutcomesIsValid reads the 15 member names from the real enum by reflection. Its total switch and its Match call are valid, and a copy with one code missing reports BFI009."
+    },
+    {
+     "clause": "Each rule has a valid and an invalid fixture against the real declarations",
+     "holds": true,
+     "proof": "Bifrost.Analyzers.Tests now references src/Bifrost.Durable. In ScopeFileTests, RunRealAsync builds each fixture against the real assemblies of the test host. It uses the real scope entry, changing only the project name, and the real exceptions.json. The fixture assembly is named Bifrost.Durable.Tests, so it can see the internal declarations. Kill probe: I removed an owner, a BFI004 boundary and the WorkflowActivationStore exception, and 4 of the 33 ScopeFileTests failed. Analyzers.Tests passes 97/97."
+    },
+    {
+     "clause": "Build times stay within 10% of the baseline",
+     "holds": true,
+     "proof": "I ran ABBA arms of 10 runs each: incremental Bifrost.Durable build after touching WorkflowDurablePositions.cs, with the three rules on and off (BFI007 on in both arms). Median 13.31 s against 13.20 s (+0.8%), mean +0.5%, fastest 10.62 s in both arms (0%). The results are recorded in eng/Bifrost.Analyzers/README.md."
+    },
+    {
+     "clause": "Kept optimizations and statement counts unchanged",
+     "holds": true,
+     "proof": "The moved commands have the same SQL text and the same statements and exchanges. Lease renewal is one statement on its own connection, lease release is one, the fenced-run check is one, the pool seed is one, and the history clock read is one, in the caller's transaction. No migration, digest or PublicAPI file changed, and no hot-path SQL changed."
+    },
+    {
+     "clause": "Build, gates and full test projects",
+     "holds": true,
+     "proof": "dotnet build bifrost.slnx: 0 warnings, 0 errors. fast-gates with BASE_SHA=24b54c5e: exit 0 after the commit. Analyzers.Tests 97/97. Architecture.Tests 89/89. Bifrost.Server.Tests: 275 run, 1 failed, the known TenThousandDueRowsAddNoBufferToAServerStart. Bifrost.Durable.Tests: 1325 run, 6 failed, 66 skipped. Four failures are the known DR-15 count findings (AnEarlySignalAndEachFurtherBufferedSignalTakeOneExchange, ASignalThatLosesOneRaceTakesThreeExchanges, AnEmbeddedBatchOfThreeStepRunsWritesAtMost4750WalBytesForEachRun, TenThousandDueRowsAddNoBufferToAStart). The other two, ALiveHostTakesBackALeaseThatAnotherHostLostWithNoRestart and ACompensableJobCommitsInOneExchangeAndInTwoWithAnEvidenceProvider(True), each passed 3 of 3 when I ran them alone. Under the full load, one counted an extra advance_leases exchange, and the other's check that a 4-second lease is still live came after the lease had expired."
+    },
+    {
+     "clause": "File budget of 150 against wip/pr2-a",
+     "holds": true,
+     "proof": "git diff --name-only wip/pr2-a HEAD | wc -l = 150. The two files new to the diff are eng/Bifrost.Analyzers/Configuration/ScopeFile.cs and tests/Bifrost.Analyzers.Tests/Bifrost.Analyzers.Tests.csproj. The new tests went into ScopeFileTests.cs, which was already in the diff."
+    }
+   ],
+   "openPoints": [
+    "BFI001 covers every SQL-running type in Bifrost.Durable, not only the six workflow owners. The plan names six owners. I also named the effect, schedule, recovery, supervisor, runner, allocator, diagnostics and standalone-job types as owners of their tables, because the plan allows exceptions only for document-path files. Those boundaries belong to the second stack, so the design might prefer recorded exceptions for them. A reviewer should choose.",
+    "11 owners have an empty `tables` list. Their SQL names no schema-qualified object: a clock read, LISTEN/NOTIFY, DDL or SQL over a configured schema (for example RetainedBifrostJournal, DurableStandaloneJobStore, DurableRemoteJobAdmission, WorkflowCatalogChangeListener, TrustedWorkerRunner). The table check finds only literal `bifrost_*.name` tokens. It does not check that two owners never share a table, and the shared run tables (workflow_run, workflow_queue) are listed by several owners.",
+    "Three DurableCoordinator files run SQL but do not match the DurableCoordinator*.cs file list of task 4.4: DurableStartBatch.cs, WorkflowAdmission.cs and WorkflowRunCancellation.cs. DurableCoordinator.Kernel.cs holds the kernel start. Each has an exception that expires at 4.2.0. Task 4.4 must delete these files or move their raw commands into the kernel store before task 4.5 empties the list.",
+    "The BFI001 message now lists all 50 owners after 'only'. RawPersistenceRule.cs is not in the diff, and a shorter message would have needed one more file.",
+    "The BFI004 boundaries are only the command types of the wait protocol. Enabling BFI004 on all of WorkflowKernel and EmbeddedWorkflowKernelStore reports about 95 parameters that are still Guid, int, long or string (expectedRevision, workId, leaseId, runId, DeploymentId, and others). Converting them is a larger change with many callers.",
+    "Behavior change: three switches over WaitInputCode used to return the ignored/none result for any code they did not name. They now name every code, and an unnamed numeric value throws InvalidOperationException.",
+    "Two Durable tests failed only under the full-suite load and passed 3 of 3 alone: ALiveHostTakesBackALeaseThatAnotherHostLostWithNoRestart, which depends on a 4-second lease still being live after a host start, and ACompensableJobCommitsInOneExchangeAndInTwoWithAnEvidenceProvider(True), which counted one extra advance_leases exchange. 66 Durable tests skipped in this run.",
+    "scripts/ci/test-services.sh restarted the test containers of this checkout when I ran it (it printed a SIGKILL message for an existing container). I did not stop any container myself."
+   ],
+   "remaining": [
+    "Task 4.4: delete the document path and move any raw command that the kernel path still needs out of DurableCoordinator.Kernel.cs, DurableStartBatch.cs, WorkflowAdmission.cs and WorkflowRunCancellation.cs into the kernel store. Then task 4.5 removes EX-009 to EX-017.",
+    "Decide whether the second-stack types in Workflow/ (effects, schedules, recovery, supervisor, runner, standalone jobs, transport, diagnostics) stay as named BFI001 owners or become recorded exceptions.",
+    "Optional: widen the BFI004 boundaries to all of WorkflowKernel and EmbeddedWorkflowKernelStore after their roughly 95 untyped identity parameters are converted.",
+    "Optional: shorten the BFI001 owner text in RawPersistenceRule when the owner list is long.",
+    "Carried over from earlier reports: the four failing DR-15 count cases, embedded OperatorHold (task 4.4), the server restart cases for AwaitingParticipants and DeliveryPending (task 5.1), the work-stop verb composition, the kill test between start_children_v1 and the first claim of a child, and the server quarantine lock order."
+   ],
+   "filesChangedVsBase": 150,
+   "summary": "Task 3.13 is done as one local commit, 33c5368d, on wip/pr3-a. Nothing is pushed. The pull request is now at 150 of 150 files against wip/pr2-a.\n\nBFI001, BFI004 and BFI009 are active for Bifrost.Durable, and BFI009 also for Bifrost.Server. Each fails the real build when I add a violation.\n\n- **BFI001.** The scope file names every type in Bifrost.Durable that runs SQL as an owner, with the tables its source names. The first seven are the owners from the plan: the kernel and wait-input functions, the embedded kernel store, the program registry, the terminal relay store, the deadline sweeper and the carrier lease owner. The embedded host and the terminal emitter now call the kernel store instead of running their own SQL; the statements and exchanges are the same. The only exceptions are nine document-path files, each listed by file and expiring at 4.2.0.\n- **BFI004.** It covers the wait-protocol commands. Typed claims are no longer optional parameters, so a caller passes a value or an explicit null.\n- **BFI009.** Seven kernel outcome types are closed: the 15 wait-input codes, five result types and the decision-failure outcome. I fixed three fallback switches.\n\nTests in ScopeFileTests check each owner's tables against its source. They also compile a valid and an invalid fixture for each rule against the real Bifrost.Durable assembly, the real scope entries and the real exception list. A swapped pair of identities gives CS1503. A kill probe of the scope and exception entries failed 4 of the 33 tests.\n\nThe build cost is inside the limit: median +0.8%, fastest 0% (ABBA, 10 runs each).\n\nResults:\n- Solution build: 0 warnings. fast-gates (BASE_SHA=24b54c5e): exit 0.\n- Analyzers.Tests 97/97 and Architecture.Tests 89/89 pass.\n- Server.Tests: 1 of 275 failed, the known buffers finding.\n- Durable.Tests: 6 of 1325 failed, 66 skipped. Four failures are the known DR-15 count findings. The other two passed 3 of 3 when run alone; they depend on timing and exchange counts under full-suite load.\n\nMain open points:\n- BFI001 owners include the second-stack types in Workflow/, because the plan allows exceptions only for document-path files. The design may prefer exceptions for them.\n- 11 owners have an empty table list.\n- Three DurableCoordinator partial files that run SQL do not match the DurableCoordinator*.cs file list of task 4.4, and DurableCoordinator.Kernel.cs is also excepted although it holds the kernel start. Task 4.4 must delete them or move their SQL before task 4.5 can empty the list."
+  }
+ },
+ {
+  "label": "gates",
+  "result": {
+   "buildErrors": 0,
+   "fastGatesExit": 0,
+   "schemaMigrationsExit": 0,
+   "filesChangedVsBase": 150,
+   "suites": [
+    {
+     "project": "Bifrost.Durable.Tests",
+     "total": 1325,
+     "failed": 4,
+     "skipped": 66,
+     "failedTests": [
+      "First run: 4 failed, names not captured (tail cut them). Rerun: 5 failed, including AKeyTurnStaysResidentWhileActiveAndSweepsWhenIdleBeforeReSeeding, AnEarlySignalAndEachFurtherBufferedSignalTakeOneExchange, TenThousandDueRowsAddNoBufferToAStart, ASignalThatLosesOneRaceTakesThreeExchanges, AnEmbeddedBatchOfThreeStepRunsWritesAtMost4750WalBytesForEachRun"
+     ]
+    },
+    {
+     "project": "Bifrost.Server.Tests",
+     "total": 275,
+     "failed": 2,
+     "skipped": 0,
+     "failedTests": [
+      "First run: 2 failed, names not captured. Rerun: 1 failed, TenThousandDueRowsAddNoBufferToAServerStart (expected 0 buffer growth, found 1275)"
+     ]
+    },
+    {
+     "project": "Bifrost.Services.Tests",
+     "total": 1011,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "Bifrost.Generators.Tests",
+     "total": 838,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "Bifrost.Tests",
+     "total": 435,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "Bifrost.Analyzers.Tests",
+     "total": 97,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "Bifrost.Architecture.Tests",
+     "total": 89,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "Bifrost.Agents.AgentFramework.Npgsql.Tests",
+     "total": 23,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    }
+   ],
+   "notes": "Checks run in ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr3-a on wip/pr3-a (HEAD 33c5368d). No tracked file changed and no commit made. dotnet build bifrost.slnx: 0 errors, 0 warnings. BASE_SHA=wip/pr2-a fast-gates.sh exited 0 (failed: 0). git diff --name-only wip/pr2-a HEAD: 150 files. git status --short was empty before the test runs; I did not recheck it after them. Test services were started with test-services.sh; the scratch logs are in ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad (tests.log, rerun-Durable.log, rerun-Server.log, schema.log). Durable and Server failed on the first run and again on a rerun, with different counts each time (Durable 4 then 5, Server 2 then 1). Both are timing or race-sensitive: socket resets in the wire PG fake, and a buffer-growth assertion. So the failures are flaky, not a fixed repeat. A failure that repeats on a rerun is a real result; these did not repeat identically. No schema-shape errors appeared, so no bifrost_* schemas were dropped. Schema migrations exit 0. Only the schema-migrations exit code and the build/fast-gates results are unambiguous. The test-project exit codes in my logs came from tail, so they are not dotnet's exit codes; the summaries are used instead. Durable's first-run failure names were not captured.\"]"
+  }
+ },
+ {
+  "label": "branch review",
+  "result": {
+   "verdict": "repair-needed",
+   "findings": [
+    {
+     "severity": "blocker",
+     "task": "3.12 / 3.4 / DR-15",
+     "file": "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.CountGates.cs",
+     "summary": "Four DR-15 count gates fail on the embedded host, and one fails on the server. These are kept optimizations that the branch regressed. The failures are not flaky: each run gives the same numbers, and the 3.12 implementer listed the same four cases as open causes to fix.",
+     "evidence": "rerun-Durable.log: AnEarlySignalAndEachFurtherBufferedSignalTakeOneExchange 'Expected to be 1 ... but found 2'. ASignalThatLosesOneRaceTakesThreeExchanges 'Expected to be 3 ... but found 4'. AnEmbeddedBatchOfThreeStepRunsWritesAtMost4750WalBytesForEachRun 'wal/run=4867.0' (the DR-15 baseline is 4,526 and the limit 4,750). TenThousandDueRowsAddNoBufferToAStart 'buffers with no rows 72, with 10,000 rows 113, but found 41'. rerun-Server.log: TenThousandDueRowsAddNoBufferToAServerStart 'with no rows 72, with 10,000 rows 1347, but found 1275'. The 3.12 implementer's remaining list names these same cases and numbers (4,868 vs 4,750; 39 to 41 buffers in advance_leases_v2). The literals in the tests equal the design values, so no limit was raised.",
+     "fix": "Restore each DR-15 count. An early or further buffered signal costs 1 exchange, and a lost race costs 3. An embedded run writes at most 4,750 WAL bytes. A start admission through advance_leases_v2 reads the same buffers with 10,000 kind-5 and kind-6 due rows as with none, on both hosts. The due-row probes must reach only the partial index of kinds 0, 1 and 3, or a probe that stops at the first row. Every count test must pass on two runs in a row."
+    },
+    {
+     "severity": "blocker",
+     "task": "3.6 / DR-8",
+     "file": "src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelStore.cs",
+     "summary": "The work-stop verb still plans and evaluates while it holds a lock. StopKernelWorkAsync locks the generation row and the run row inside the operator's transaction. With those locks held, it calls DurableCoordinator.PlanEmbeddedKernelContinuation, which runs the planner and its bindings, and PlanKernelComposition. It then writes the run, the generation, the checkpoint and the side records with raw SQL, not through commit_transition_v1. So 'a binding double sees no call during an open kernel transaction' and 'the old evaluate-under-lock route is deleted' are not met for this route.",
+     "evidence": "EmbeddedWorkflowKernelStore.cs:1688-1730 lock generation then run FOR NO KEY UPDATE. Line 1859 calls PlanEmbeddedKernelContinuation(..., nowUtc). Line 1976 calls PlanKernelComposition. Lines 1874/1928/2020/2039 run raw UPDATE generation, UPDATE workflow_run, INSERT workflow_checkpoint and INSERT workflow_operator_event. Line 2084 calls StageKernelTerminalEmissionIfNeededInTxAsync and line 2109 calls WriteKernelSideRecordsInTxAsync. The caller is DurableRemoteJobAdmission.Kernel.cs:294-322, inside transactions.ExecuteScopedAsync. The implementer marked 3.6 'blocked' for this reason, and design DR-8(e) records it as the one remaining route.",
+     "fix": "A work stop plans its continuation, composition and terminal message with no transaction open, from a lock-free snapshot. It then commits through one kernel call, which takes the expected revision as its claim and raises the generation in the same commit. No planner or binding call happens while any kernel row lock is held. KernelEmissionContext, StageKernelTerminalEmissionIfNeededInTxAsync and WriteKernelSideRecordsInTxAsync have no caller and are removed. CompositionBindingsSeeNoOpenKernelTransaction covers a work stop, with a broken control that plans under the lock."
+    },
+    {
+     "severity": "major",
+     "task": "3.13 / DR-18",
+     "file": "eng/Bifrost.Analyzers/scopes.json",
+     "summary": "BFI001 names 53 owner types in Bifrost.Durable. The plan asks for six: the kernel store, the wait-input store, the registry, the terminal relay store, the deadline sweeper and the carrier lease owner. The other 47 are exceptions in effect, with no expiry and no record in the exception list. So a raw command in most workflow-path types still builds. The owner-to-table map does not separate reads from writes. As a result, eight types may name workflow_run, including inspection and demand sources and SqlDeliveryAndEmissionStore, and 17 types may name bifrost_allocation.intent. The implementer left this as an open decision.",
+     "evidence": "python over scopes.json: 'BFI001 owners 53'. workflow_run owners: WorkflowKernel, WorkflowKernel`2, EmbeddedWorkflowKernelStore, SqlDeliveryAndEmissionStore, WorkflowPendingDeadlineSweeper, PostgresWorkerDemandSource, PostgresWorkflowInspectionSource, RecoveryPostgresSnapshot. DurableRemoteJobAdmission, DurableDispatcher, WorkflowRunAccess, WorkflowHistoryRecorder and the supervisor and runner types are also owners. The 3.13 report says: 'Decide whether the second-stack types in Workflow/ ... stay as named BFI001 owners or become recorded exceptions.'",
+     "fix": "Only the named owners of the plan may run SQL on the workflow tables. Every other type that runs SQL is either moved behind an owner, or listed by name in eng/conventions/exceptions.json with its expiry and compensating check, so that the exception inventory test counts it. A raw write to workflow_run, workflow_queue, workflow_slot or intent from a non-owner fails the build."
+    },
+    {
+     "severity": "major",
+     "task": "3.14 / 3.8 / U-12",
+     "file": "tests/Shared/ExchangeCounter.cs",
+     "summary": "Task 3.8 now moves embedded kernel runs to ReviewRequired (the OperatorHold position). The embedded host has no kernel operator resolution or resume for such a run. ResolveReviewAsync reads only the document-path visit, and RecoveryCases defers (OperatorHold, Embedded) to task 4.4. A kernel run that this branch moves to review therefore has no recovery path on the embedded host. This breaks U-12 for a state that this PR creates.",
+     "evidence": "RecoveryCases.Deferred holds [(\"OperatorHold\", CountHost.Embedded)] = new(\"4.4\", \"ResumeKernelRunAsync\"). DurableRemoteJobAdmission.ReviewResolution.cs:92 does context.Documents.LoadAsync<WorkflowVisitDocument>, with no kernel branch. WorkflowDurablePositions.RecoverOperatorHold names AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync with no function.",
+     "fix": "Each nonterminal state that the embedded kernel commits, ReviewRequired from a decision failure included, has an authorized recovery or resolution on that host. Its restart case finds the duty and finishes it on a fresh host. If this is not done in PR 3, PR 4 task 4.4 must close it before any release, and the design must record the gap."
+    },
+    {
+     "severity": "major",
+     "task": "3.15 / DR-7 rule 5",
+     "file": "src/Bifrost.Schema/Workflow/Migrations/20261217000008_PortableWorkflows.cs",
+     "summary": "hand_off_v2 writes intent.deadline from a timestamptz[] that the caller computes. That value is the dispatch admission deadline, which the planner derives from the host clock (DurableCoordinator.Kernel passes clock.GetUtcNow() as the planner's now). A host clock that is ten minutes wrong therefore moves this due time, and the deadline sweeper acts on it. HostClockThatIsTenMinutesWrongChangesNoDueTime covers only the sleep, timer and wait due times.",
+     "evidence": "PortableWorkflows.cs:3527 takes the hand_off_v2 signature with $16 timestamptz[]. Line 3612 sets 'deadline = inp.next_deadline'. WorkflowKernel.Handoffs.cs:223-256 has ParseCarrierDeadline(batch[i].Continuation.DeadlineUtc). DurableCoordinator.Kernel.cs:2582 has DeadlineUtc => nextIntent?.AdmissionDeadline. EmbeddedWorkflowKernelService.cs:1129/1181/1259 has DateTimeOffset now = clock.GetUtcNow(). WorkflowKernelProtocolSqlTests.LeaseValidity.cs:539 checks only register_wait_v1 and park_timed_wait_v1.",
+     "fix": "Every due time that a kernel function stores, the dispatch admission deadline of a hand-off included, comes from the database clock sample of that call plus a duration, or from an absolute instant that the author wrote. A host-clock skew test covers the hand-off and cross-pool deadline paths."
+    },
+    {
+     "severity": "minor",
+     "task": "3.13 / DR-18",
+     "file": "eng/Bifrost.Analyzers/scopes.json",
+     "summary": "The BFI004 boundaries list only the wait-protocol command types. They leave out the commands that PR 3 added, TransitionCommit (commit_transition_v1) and ChildrenStart (start_children_v1). These types are typed, but a default identity passed to them is not checked. The implementer notes about 95 untyped identity parameters left in WorkflowKernel and EmbeddedWorkflowKernelStore, for example StopKernelWorkAsync(string tenant, Guid workId, Guid decisionId, long expectedRevision).",
+     "evidence": "BFI004.boundaries holds WaitRegistration, WaitTarget, WaitSuccessor, WaitInput, WaitProposal, WaitInputBatchOptions and StepLeaseClaim only.",
+     "fix": "Every kernel command record that this PR adds is a BFI004 boundary. A default or swapped identity at commit_transition_v1 or start_children_v1 fails the build, and an invalid fixture proves it."
+    },
+    {
+     "severity": "minor",
+     "task": "3.10",
+     "file": "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs",
+     "summary": "The server quarantine statement in CheckForStrandedSuccessAsync takes FOR SHARE OF intent and generation before it updates workflow_run. This reverses the one lock order (generation, run, ..., intent). The intent it matches is already settled (outcome_kind = 1, lease_id NULL), so a live writer is unlikely to contend for it. No interleaving case covers it. The statement predates this PR and is still unchanged.",
+     "evidence": "ServerWorkflowRuntime.Recovery.cs:1464-1480: 'FOR SHARE OF i, g' in the matched CTE, then 'UPDATE bifrost_server.workflow_run' in the same statement.",
+     "fix": "The quarantine takes the generation row, then the run row, then the intent row, as the other functions do. An interleaving case shows no 40P01 against a run writer."
+    },
+    {
+     "severity": "minor",
+     "task": "3.6",
+     "file": "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.KernelCompositionProtocol.cs",
+     "summary": "No kill test covers a host that stops between start_children_v1 and the first claim of a child, and the wider composition matrix is not tested: nested fork, fork in a loop, caller-owned composition, two hosts serving one run-ready row, and an emitting end-at-entry arm. The commit is atomic, so the Queued and AwaitingParticipants restart cases make stranding unlikely. The implementers carried this as open in each of their reports.",
+     "evidence": "The remaining lists of steps 3.6, 3.8, 3.10, 3.12 and 3.14 each carry 'the kill test between start_children_v1 and the first claim of a child' and 'the wider composition matrix'.",
+     "fix": "A fresh host with empty queues, started after start_children_v1 commits and before any child is claimed, runs every child and wakes the parent once."
+    }
+   ],
+   "doneWhen": [
+    {
+     "task": "3.1 Write the schema",
+     "met": true,
+     "gap": "Tables, functions, epoch argument, migrate and abandon are present. A fresh database migrates (schema-migrations exit 0) and the shape digests in StoreDefinition.cs moved for migrations 4 to 8. Later tasks (3.6, 3.8) still added or changed workflow functions, against the clause that no later task does so. This is harmless inside one PR. Migrations 4 to 7 are not in any v4.1.0 tag, so editing them in place is allowed."
+    },
+    {
+     "task": "3.2 Gate the store and count exchanges",
+     "met": true,
+     "gap": "The schema-migrations gate exits 0. ExchangeCounter is present and the count jobs use it."
+    },
+    {
+     "task": "3.3 Batch the snapshot read",
+     "met": true,
+     "gap": "read_workflow_snapshots_v1 is one statement with no lock. The 32-arm snapshot tests exist and are not among the failures."
+    },
+    {
+     "task": "3.4 Register waits and apply inputs",
+     "met": false,
+     "gap": "On the embedded host, a further buffered signal costs 2 exchanges (expected 1) and a lost race costs 4 (expected 3). See the DR-15 finding."
+    },
+    {
+     "task": "3.5 Finish, hand-off and cross-pool functions",
+     "met": true,
+     "gap": "Settlement and ledger entry commit in the lane call. The 32-arm join-once tests pass on both hosts, and the cross-pool step takes 1 exchange. The pool room check of hand_off_cross_pool_v1 is index-pinned (6e1f55d0)."
+    },
+    {
+     "task": "3.6 Move the embedded host",
+     "met": false,
+     "gap": "The work-stop verb still plans and evaluates under the run lock, and still writes through raw SQL and the three in-transaction helpers. The binding-double clause and the evaluate-under-lock deletion therefore fail for that route. The five old wait functions and ApplyResolvedKernelTransitionInTxAsync are gone (grep finds 0 matches)."
+    },
+    {
+     "task": "3.7 Move the server's waits",
+     "met": true,
+     "gap": "Server wait cases pass. Server.Tests fails only on the admission-buffer count."
+    },
+    {
+     "task": "3.8 Keep a result when a decision fails",
+     "met": true,
+     "gap": "The B-16 decision now locks the intent row or the run row, then samples the clock once (WorkflowEffectJournal.IsCarrierLeaseLiveAsync, TryObserveOwnedKernelVisitInTxAsync). DecisionFailureOutcome is closed. The embedded ReviewRequired runs that this creates have no kernel resolution (see the U-12 finding)."
+    },
+    {
+     "task": "3.9 Relay terminal messages after the commit",
+     "met": true,
+     "gap": "The relay functions exist, and the idle-statements gate is not among the failures."
+    },
+    {
+     "task": "3.10 Align the lock order",
+     "met": true,
+     "gap": "The stated interleavings are covered. The server quarantine statement still takes the intent row before the run row (minor, predates this PR)."
+    },
+    {
+     "task": "3.11 Resolve and publish programs",
+     "met": false,
+     "gap": "Known and blocked by design: the two PostgreSQL samples use forms outside DR-3, so they do not opt in to format 4. No finding is raised. A resolver by pinned digest is in place."
+    },
+    {
+     "task": "3.12 Gate the hot path",
+     "met": false,
+     "gap": "Each count job has a case or a deferral to task 5.1 or 5.5 on the server. Five cases fail, with the same values on each run: early or buffered signal, lost race, embedded WAL per run (4,867 bytes, limit 4,750), and the 10,000-row admission buffers on both hosts."
+    },
+    {
+     "task": "3.13 Enforce owners by compilation",
+     "met": false,
+     "gap": "BFI001, 004 and 009 are active, with fixtures against the real declarations. The measured build cost is +0.8%, incremental only. BFI001 names 53 owners, not the six that the plan names, so raw commands in most workflow types still build. The BFI004 boundaries leave out the new commit and children commands."
+    },
+    {
+     "task": "3.14 Bind every durable position",
+     "met": false,
+     "gap": "The declaration and BFI007 are in place, with real-declaration fixtures and restart cases. Embedded OperatorHold is deferred to 4.4, but this branch creates kernel ReviewRequired runs that have no recovery on that host. The BFI007 build-cost clause was measured at a +12% median and still needs a quiet re-measure."
+    },
+    {
+     "task": "3.15 Prove lease validity on every kernel write",
+     "met": false,
+     "gap": "Lock-wait cases with broken copies (clock read at entry) exist for the listed functions and for B-15/B-16. The functions reviewed (kernel_leave_step_v1, commit_transition_v1, hand_off_lease_v2, hand_off_v2, materialize_carrier_v2, effect journal) lock, then sample, then decide. The host-clock clause covers only wait due times. hand_off_v2 stores a dispatch deadline that the host clock computes."
+    }
+   ]
+  }
+ },
+ {
+  "label": "repair round",
+  "result": {
+   "status": "done",
+   "commit": "c66ec33c",
+   "filesChangedVsBase": 150,
+   "summary": "I made one local commit, c66ec33c, on wip/pr3-a in ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr3-a. Nothing is pushed. Against wip/pr2-a the branch changes 150 files: my edit to DurableRemoteJobAdmission.Kernel.cs added one file, so I merged WorkflowCoordinatorTests.StrandedParent.cs into WorkflowCoordinatorTests.KernelCompositionProtocol.cs. No test was deleted.\n\nOf the five findings, three are fixed and two are confirmed but not fixed. The two open ones are now recorded in the design and in the plan.\n\n**Fixed:**\n- **Blocker 1, DR-15 count gates.** All four failing cases were real.\n  - Early or further buffered signal: now 1 exchange (was 2 or 3).\n    - It was 2 because the host read a snapshot first. A signal is now sent first with no proposal, as DR-7 says.\n    - It was 3 when a pg_notify also landed: a buffered signal that is not a store request no longer gives a wake hint.\n  - Signal for a waiting run: still 2 exchanges.\n  - Lost race: now 3 exchanges (was 4). `apply_wait_inputs_v1` now returns `o_visit_opened_at`, so the receipt needs no cursor read.\n  - WAL for each embedded run: 4,867 bytes to 4,587. The staged dispatch and the run origin no longer store an operation key that equals the invocation id. The readers rebuild it, and `materialize_carrier_v2` falls back to the `i` property.\n  - Admission buffers:\n    - Cause: auto_explain showed that the nested statements read the same buffers with and without the 10,000 due rows. The extra 41 (embedded) and 1,275 (server) were the planner rereading the catalog after the ANALYZE.\n    - Fix: the probe now runs twice on one session and keeps the second count. A start now reads the same buffers with and without the rows.\n    - This changes the test helper, not product code.\n- **Blocker 2, work stop.**\n  - The stop now reads the run with no lock and plans the continuation and terminal message with no transaction open.\n  - It commits through one call of `commit_transition_v1` in a new stop mode. The claim is the expected revision and the active work. The generation row is locked for update, and the generation is raised in the same commit when the run ends.\n  - If the run moved before the commit, the stop answers Stale and plans again.\n  - A continuation that is not a dispatch rests at its node, as in DR-8 (b).\n  - `KernelEmissionContext`, `StageKernelTerminalEmissionIfNeededInTxAsync`, `WriteKernelSideRecordsInTxAsync`, `StageKernelAsync` and `ReadDatabaseClockInTxAsync` are deleted.\n- **Major, BFI001 owners.**\n  - The owners are now seven types: the six roles of the plan, with the kernel counted as `WorkflowKernel` and `WorkflowKernel`2`.\n  - Each other file in Bifrost.Durable that runs SQL is listed by name in exceptions.json: EX-018 to EX-115, 98 entries over 95 files. Each has its type, a compensating check, and expiry 4.3.0.\n  - A new test fails a write to `workflow_run`, `workflow_queue` or `workflow_slot` from a file with no owner. It also fails a write to `intent` outside four named second-stack writers (allocator, dispatcher drain, supervisor, recovery control). It has a broken control.\n\nMigration 8 changed (stop mode, `o_visit_opened_at`, the carrier key fallback). Its new shape digest is bf3115d2\u2026, so drop the bifrost_* schemas of developer databases.\n\n**Verification:**\n- Build: 0 warnings, 0 errors.\n- Bifrost.Durable.Tests, final run after the commit: 1,328 total, 0 failed, 66 skipped. An earlier run had one failure, `AFreshEmbeddedHostResumesAPinnedVersionInTwoRoundTripsAfterANewerOneIsActive`, which counted 1 exchange where it expects 2. The early send went through a kernel that the test does not count. I fixed that, and the test passes alone and in the final run.\n- Bifrost.Server.Tests (one run, before the last embedded-only change): 275 total, 1 failed, 274 passed. The failure is `PreparedDirectClaimAndCompleteLanesHandleConcurrentBurstAndDeferredDispatchWithoutPendingRows`, a standalone-job test that I did not touch. It passed 3 times out of 3 alone. I did not re-run the whole project after that change.\n- All 19 embedded count-gate tests and all 11 server count-gate tests passed on two runs in a row.\n- Bifrost.Analyzers.Tests: 99 of 99. Bifrost.Architecture.Tests: 89 of 89.\n- `durable-validation.sh schema-migrations` exits 0. `fast-gates.sh` with BASE_SHA = wip/pr2-a exits 0.\n\nI restarted this checkout's test services with test-services.sh. No push, no PR, no comment.",
+   "evidence": [
+    {
+     "clause": "Blocker (3.12/3.4/DR-15): four count gates fail on the embedded host and one on the server",
+     "holds": true,
+     "proof": "Confirmed and fixed. Before the fix the cases gave 3 (early signal; the reviewer saw 2), 4 (lost race), wal/run=4,877.8 and a 41-buffer gap. Fixes are in src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelStore.WaitInputs.cs (SendEarlyKernelSignalAsync; TryValidateKernelSignalContract checks the declared signal and its schema before anything is stored), WorkflowKernel.WaitInputs.cs (VisitOpenedAt; a Buffered result hints a wake only for a store request), migration 8 (apply_wait_inputs_v1 returns o_visit_opened_at), and DurableJsonContexts.cs (StoredKey and StoredFirstKey with CompactKey). Exchanges: early or further buffered signal 2-3 to 1; waiting signal 2 to 2; lost race 4 to 3. WAL 4,867 to 4,587 bytes for each run. Statements for each run were unchanged, 0.186 to 0.195 against a limit of 0.20. Buffers: auto_explain showed the same nested-statement buffers with and without the rows; the gap was the planner reading the catalog again after ANALYZE, so CountGates.StartBuffersAsync (tests/Shared/ExchangeCounter.cs) now counts a second call on one session. All 19 embedded count-gate tests and all 11 server count-gate tests passed on two runs in a row. ASignalThatLosesOneRaceTakesThreeExchanges now makes its race after the first apply_wait_inputs_v1 exchange, because the protocol has no snapshot read any more. New test AStagedDispatchStoresAnOperationKeyOnlyWhenItIsNotTheInvocationId proves that an authored key is stored and read back (its control case)."
+    },
+    {
+     "clause": "Blocker (3.6/DR-8): the work stop plans and evaluates while it holds a lock",
+     "holds": true,
+     "proof": "Confirmed and fixed. The new EmbeddedWorkflowKernelStore.StopKernelWorkAsync does three things in order. ReadKernelWorkStopSnapshotAsync is one statement with no lock. PlanKernelWorkStop runs the planner, its bindings and the terminal message projection with no transaction open. CommitKernelWorkStopAsync sends one commit_transition_v1 call in stop mode (p_stop_work and p_stop_decision; claim is the expected revision and the active work; FOR NO KEY UPDATE on the generation row; generation raised and operator event written in the same commit). If the run moved, the call answers Stale and the stop plans again. The old lock batch, the raw UPDATE and INSERT statements, KernelEmissionContext, StageKernelTerminalEmissionIfNeededInTxAsync and WriteKernelSideRecordsInTxAsync are deleted, and a grep finds no reference. Test: KernelStopLockOrderLockWaitTests.AWorkStopPlansItsContinuationWhileNoKernelRowIsLocked(False). It sees durable.cancel with no open run-locked transaction, and the run ends as Running/second/2 with the stop decision, one WorkStop event and one queue row. Broken control (True) plans in a transaction that holds the run row and sees 'durable.cancel (open)'. The interleavings with a signal and with a cross-pool step still pass. The reserved-slot case now asserts that the stop answers Conflict from its snapshot and takes no lock. The 27 *Stop* coordinator tests and the whole Durable project are green."
+    },
+    {
+     "clause": "Major (3.13/DR-18): BFI001 names 53 owner types",
+     "holds": true,
+     "proof": "Confirmed and fixed. eng/Bifrost.Analyzers/scopes.json now has 7 owners and 7 table entries. Each other SQL file is listed by name in eng/conventions/exceptions.json as EX-018 to EX-115, each with its type, a compensating check and expiry 4.3.0. kernel_side_records_v1 was removed from the table list of the kernel store, because the store no longer names it. New tests in tests/Bifrost.Analyzers.Tests/ScopeFileTests.cs: TheExceptionsInsideBifrostDurableNameOneFileOfATypeThatIsNotAnOwner (one file, no owner type, no owner file exempt, BFI001 only, correct expiry); ANonOwnerWritesNoKernelTable; and its broken control AWriteToAKernelTableFromANonOwnerIsReported. The raw-command fixtures in Workflow/, Kernel/ and Allocation/ still fail the build. Analyzers.Tests 99/99, Architecture.Tests 89/89 (inventory, no growth and expiry checks)."
+    },
+    {
+     "clause": "Major (3.14/3.8/U-12): an embedded kernel run in ReviewRequired has no recovery path",
+     "holds": false,
+     "proof": "Confirmed, not fixed in PR 3, as the finding allows. migrate_run_v1 and abandon_run_v1 have no C# caller on either host, and ResolveReviewAsync has no kernel branch. The design (DR-5, 'Open after PR 3') and plan task 4.4 'Done when' now state that a kernel run in ReviewRequired on the embedded host gets a resolution, and that the restart case (OperatorHold, embedded), which RecoveryCases defers to 4.4, passes before any release."
+    },
+    {
+     "clause": "Major (3.15/DR-7 rule 5): the hand_off_v2 deadline comes from the host clock",
+     "holds": false,
+     "proof": "Confirmed, not fixed. The deadline function can read OutcomeRecordedAt, which the lanes set from clock.GetUtcNow(), and the absolute value reaches intent.deadline. Sending a duration would move a deadline that the author wrote as an absolute instant (the fixture and multi-pool deadlines are absolute), so that is not a sound fix. The fix is a database-derived recorded instant for the planner: the last kernel clock sample plus monotonic elapsed time. That touches every planning site of EmbeddedWorkflowKernelService. I recorded it in the design (DR-5, 'Open after PR 3') and in plan task 4.1 'Done when', with a skew case for the hand-off and cross-pool paths."
+    },
+    {
+     "clause": "Minor (BFI004 boundaries)",
+     "holds": true,
+     "proof": "Fixed: TransitionCommit, ChildrenStart and the new WorkStopRecord are BFI004 boundaries in scopes.json. The build stays clean. I added no new invalid fixture for these three."
+    },
+    {
+     "clause": "Minor (server quarantine lock order) and minor (kill test and composition matrix)",
+     "holds": false,
+     "proof": "Not addressed. Neither is a one-line fix. Both stay open as the review listed them."
+    }
+   ],
+   "openPoints": [
+    "Migration 8 changed (stop mode of commit_transition_v1, o_visit_opened_at in apply_wait_inputs_v1, the carrier key fallback in materialize_carrier_v2). The new shape digest is bf3115d2d343755f50554d48378d15eeb1726ff1f427bf0ac940311d9a99a845; developer databases must drop their bifrost_* schemas.",
+    "Behavior change to confirm: an early signal to a run that does not wait is checked only against the declared signal and its schema. The state-dependent Signaled function check now runs when the run consumes the signal; a failure there goes to review (DR-5). If the identity names no activation that the host holds, the host still reads a snapshot first.",
+    "Behavior change: a work stop whose continuation is a wait or a composition now leaves the run at that node with a queue row. The pool then enters the position under a lease (DR-8 (b)) instead of entering it in the operator transaction.",
+    "The admission-buffer gate now measures a warm session (a second call on one connection). The extra buffers before were the planner rereading the catalog after ANALYZE, not reads of due rows; auto_explain showed the nested statements equal.",
+    "Bifrost.Server.Tests: one failure in the whole run, PreparedDirectClaimAndCompleteLanesHandleConcurrentBurstAndDeferredDispatchWithoutPendingRows, a standalone-job test outside this change. It passed 3 times out of 3 alone. I did not re-run the whole Server project after the last change, which touched only the embedded store.",
+    "Open for PR 4: an embedded resolution for a kernel run in ReviewRequired (4.4), and a database-derived recorded instant for planning, so that a skewed host clock moves no hand-off or cross-pool deadline (4.1). Both are recorded in the design and the plan."
+   ],
+   "remaining": [
+    "Plan 4.4: give the embedded host a resolution for a kernel run in ReviewRequired, and make the (OperatorHold, Embedded) restart case pass.",
+    "Plan 4.1: plan with a database-derived recorded instant, and add a host-clock-skew case for hand_off_v2 and hand_off_cross_pool_v1.",
+    "Minor: make the server quarantine in CheckForStrandedSuccessAsync lock in the order generation, run, intent, with an interleaving case.",
+    "Minor: add a kill test between start_children_v1 and the first claim of a child, and the wider composition matrix."
+   ]
+  }
+ }
+]

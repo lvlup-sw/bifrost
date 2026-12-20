@@ -1,0 +1,522 @@
+[
+ {
+  "label": "wait for PR 3",
+  "result": {
+   "state": "done",
+   "tip": "c66ec33c",
+   "notes": "The worktree add printed \"HEAD is now at c66ec33c fix(durable): close the review findings on PR 3\". The status command for pr3-a printed no lines, so the tree is clean."
+  }
+ },
+ {
+  "label": "4.1 supervised and special pools",
+  "result": {
+   "status": "blocked",
+   "commit": "20402a64",
+   "evidence": [
+    {
+     "clause": "A delayed retry parks on a row that the fast path wrote (defect B-17), with a test that fails first",
+     "holds": true,
+     "proof": "The new cases CarrierLeaseLockWaitTests.AParkingUnderALiveLeaseSchedulesTheRetryAndRunsItWhenItIsDue(True,False) and (False,False) run on the row as the fast path wrote it, and they assert that supervisor_waiting is null first. Before the fix both failed: no parked row in 60 s, and the lease was still held. The cause has a second observer: the same check run as bare SQL on PostgreSQL gives ERROR 23514 on intent_check4, because NULL IS FALSE is false. The fix writes supervisor_waiting = false in both park UPDATEs of DirectStepExecutionService and adds no statement. After the fix all 26 CarrierLeaseLockWait cases pass."
+    },
+    {
+     "clause": "The recorded instant of a plan comes from the database clock, and a host clock that is ten minutes wrong moves no deadline that hand_off_v2 or hand_off_cross_pool_v1 stores",
+     "holds": true,
+     "proof": "The new case WorkflowCoordinatorTests.AHostClockTenMinutesWrongMovesNoDeadlineThatAHandOffStores runs as (three,2), a same-pool hand-off, and (cross,1), which goes through hand_off_cross_pool_v1. The host clock is 10 min ahead, and the deadline is the recorded instant plus 1 h. I put the host clock back into the plan by hand as a broken implementation. Both cases then failed by exactly 10 min ('deadline 03:02:26, sampled 01:52:26'). With the fix both pass. hand_off_v2 gets its next_deadline from the same Continuation.DeadlineUtc, so the same fix covers it. No embedded case exercises the carrier hand-off directly."
+    },
+    {
+     "clause": "The DR-15 count gates still pass with their literals unchanged; no hot path gains an exchange or statement",
+     "holds": true,
+     "proof": "Durable.Tests has 1332 total and 0 failed, the count gates included. The count-gate test files only gained optional clock and bindings parameters on the bench; no literal changed. Each new observation is an in-memory write. The one new statement is SELECT clock_timestamp() once at host start. The park statements are still one statement each."
+    },
+    {
+     "clause": "Runs in isolated, quota, fairness, FIFO, share, batch and external-work pools, and steps with retry, complete through the carrier lease with the existing suites unchanged (including stack 639 behavior), and the carrier cases of 0.3 pass through the new route; hand_off_cross_pool_v1 serves the carrier pools",
+     "holds": false,
+     "proof": "Not started. EmbeddedWorkflowKernelService.ComputeGraphEligibility still sends these graphs to the document path: a route that RequiresSupervision or HasSpecialBindings, a pool that is not a plain kernel pool, and a Step with Retry.MaxAttempts > 1. hand_off_cross_pool_v1 writes no allocator intent row for a carrier-pool target. The work needs the DR-8 carrier-pool row in the start, hand-off and cross-pool functions, the carrier grant through the allocator and AttemptSupervisor, and the embedded execution and finish of carried steps. That is beyond what I could do soundly in this pass."
+    }
+   ],
+   "openPoints": [
+    "hand_off_v2 (the carrier path) takes its deadline from the same plan source as the staged dispatch, but no embedded case grants a carrier hand-off. No test observes hand_off_v2 directly.",
+    "CapturedAt of a run start still comes from the host clock at admission. A deadline function that reads CapturedAt still follows host skew. This is outside the 4.1 clause.",
+    "The retry wake of park_timed_wait_v1 now comes from the database-clock instant, but it is still sent as an absolute instant and not as a duration that the function adds to its own clock sample (DR-4).",
+    "The skew case has no permanent broken control in the suite. I proved it fails by running the host-clock implementation by hand (10 min off). A permanent control would need a product seam for the plan instant.",
+    "Server.Tests: 1 of 275 failed, the known flaky PreparedDirectClaimAndCompleteLanesHandleConcurrentBurstAndDeferredDispatchWithoutPendingRows. It passed 2 of 2 alone, and no Server code changed."
+   ],
+   "remaining": [
+    "Admit supervised, isolated, quota, fairness, FIFO, share, batch and external-work pools, and pure steps with retry, to the embedded kernel through the carrier lease. This means changing ComputeGraphEligibility, DurableDispatchRoutes, AttemptSupervisor, SupervisorStore and EmbeddedWorkflowKernelService.",
+    "Make hand_off_cross_pool_v1, and the start and hand-off paths, write an allocator intent row for a carrier-pool target and never a queue row (DR-8). Grant the carrier through materialize_carrier_v2 and the allocator, and finish through finish_carriers_v2 and hand_off_v2. Update the migration 8 shape digest.",
+    "Keep the stack 639 behavior of the document path on the new route, and run the carrier cases of task 0.3 through it.",
+    "Task 4.4 stays blocked until this is done."
+   ],
+   "filesChangedVsBase": 11,
+   "summary": "I made one local commit, 20402a64, on wip/pr4-a in ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr4-a. Its parent is c66ec33c. Nothing is pushed. The branch changes 11 files against wip/pr3-a.\n\nTwo parts of task 4.1 are done. The main part, admitting supervised and special pools to the kernel, is not started, so the status is blocked.\n\n(1) B-17 is fixed. The fast path leaves supervisor_waiting null, and intent_check4 requires `supervisor_waiting IS FALSE` when a retry is due. NULL IS FALSE is false, so each parking failed with SQLSTATE 23514. I confirmed this in the host case and with bare SQL. Both park statements in src/Bifrost.Durable/Workflow/DirectStepExecutionService.cs now write supervisor_waiting = false in the same UPDATE. The new fast-path-row cases in tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.CarrierLeaseLockWait.cs failed before the fix and pass after it.\n\n(2) The embedded kernel host now plans with a database-clock instant: the newest clock_timestamp() sample from a kernel call, plus monotonic time since then. That instant drives the outcome, composition, compensation, rollback and resting-entry plans, the admission check and the retry wake. The new test tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.DatabaseClock.cs runs a host clock 10 minutes ahead. It fails by exactly 10 minutes with the host clock and passes with the fix, for both a same-pool and a cross-pool hand-off.\n\nVerification: the solution builds with 0 warnings. Durable.Tests: 1332 total, 0 failed. Server.Tests: 274 of 275 pass; the one failure is the known flaky case, which passed 2 of 2 alone. fast-gates with BASE_SHA=c66ec33c: exit 0. No migration, shape digest, PublicAPI baseline, golden trace or count-gate literal changed. The notes are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md."
+  }
+ },
+ {
+  "label": "4.2 recovery-enrolled hosts",
+  "result": {
+   "status": "done",
+   "commit": "4f5642ae",
+   "evidence": [
+    {
+     "clause": "A fenced host commits nothing after the epoch moves",
+     "holds": true,
+     "proof": "WorkflowCoordinatorTests.AFencedHostCommitsNothingAfterTheManagedEpochMoves(true|false) in tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.RecoveryKernel.cs: after the managed epoch moves, the kernel call of the fenced host is refused with BFR01, the run row (revision/status/node/lease) and the signal table stay unchanged, the gate follows to epoch+1, and re-delivery then commits. Broken control (fence not enrolled) commits after the move and the case detects it. Independent gate: TheIndependentGateTakesOnePermitForEachKernelBatch(true) pauses+fences the epoch; the delivery throws and nothing changes. Before the change a recovery host never ran the kernel (no fence enrolled), so the first assertion fails."
+    },
+    {
+     "clause": "The managed gate passes the epoch that 3.1 added and adds no exchange",
+     "holds": true,
+     "proof": "TheManagedGateCarriesItsEpochInTheKernelCallAndAddsNoExchange: a fenced managed host and the same host with its fence withdrawn send the same number of kernel exchanges for a 3-step run, the fenced host sends 0 separate require_recovery_epoch_v1 statements, and every lane call carries 'p_recovery_installation =>'. The withdrawn-fence broken control carries none, and the check sees that. Hosts with no session keep the same statements: Durable.Tests 1338/0 failed, DR-15 count gates unchanged."
+    },
+    {
+     "clause": "The independent gate takes one permit for each batch, with its own stated budget",
+     "holds": true,
+     "proof": "TheIndependentGateTakesOnePermitForEachKernelBatch(true|false): permits delta == the exchanges that carry a workload receipt, every lane batch carries its receipt in the same batch, every permit has disposition 1 and a matching workload_receipt. Broken control: 0 permits and 0 receipts. The budget (2 control-cluster transactions per batch, 1 receipt statement in the same workload exchange) is stated in docs/operations/postgresql-recovery.md, section 'Workflow kernel on a recovery host', and in the KernelRecoveryFence doc comment."
+    },
+    {
+     "clause": "The inventory lists published programs, and a changed byte fails it",
+     "holds": true,
+     "proof": "RecoveryInventoryTests.TheInventoryListsPublishedProgramsAndAChangedByteFailsIt: ReadPublishedProgramsAsync lists the pointer-selected and run-pinned programs (kind PublishedProgram, digest = SHA-256 of the bytes) and not another service's program. A retained copy with one flipped byte fails with artifact-integrity-mismatch. A snapshot whose bytes no longer match their key fails with snapshot-program-invalid. Before the change no program was listed."
+    }
+   ],
+   "openPoints": [
+    "Raw (non-function) kernel writes on a managed host cost one extra statement. For single statements this is in the same batch. For store-owned transactions (compensation receipt, fork quiesce, start of a waiting or composed run, history) it is one extra exchange. 'No exchange' holds for the kernel functions only.",
+    "The independent batch permit names no scope. The kernel of the host therefore stops while the installation is paused or recovering, with no per-scope resumption for kernel runs. Reconciliation must accept unscoped WorkflowWrite permits that have receipts.",
+    "The fence is looked up per data source through a registry that the embedded kernel service enrolls. A WorkflowTransactions on another, unenrolled data source is unfenced and is treated as a separate host.",
+    "On a supported recovery host, signal and approval delivery now try the kernel first. For a document-path run this adds one apply_wait_inputs probe, which takes a permit on an independent host.",
+    "The host-level deterministic test covers the wait-input path. The lane functions are covered by the epoch-carrying check plus the 3.1 SQL BFR01 cases. No host-level case has a refused hand-off.",
+    "Supervised and special pools still do not run on the kernel (the main part of 4.1), so on recovery hosts those graphs stay on the document path.",
+    "Server.Tests: the known flaky PreparedDirectClaimAndCompleteLanesHandleConcurrentBurstAndDeferredDispatchWithoutPendingRows failed once in the full run and passed 2 of 2 alone."
+   ],
+   "remaining": [
+    "The main part of 4.1 (admit supervised and special pools to the kernel) is still open, so 4.4 stays blocked."
+   ],
+   "filesChangedVsBase": 33,
+   "summary": "Task 4.2 is done in one local commit, 4f5642ae, on wip/pr4-a in ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr4-a. Its parent is 20402a64. Nothing is pushed. The branch changes 33 files against wip/pr3-a.\n\nThe embedded kernel now runs on hosts with a managed or an independent recovery session. A new closed type, KernelRecoveryFence (src/Bifrost.Durable/Workflow/Recovery/KernelRecoveryFence.cs), is enrolled for the workload data source. WorkflowKernel.Fence.cs fences every kernel write:\n- Managed gate: each kernel function call carries the epoch in its own arguments. A moved epoch gives BFR01, the call commits nothing, the gate follows the new epoch, and the caller gets a RecoveryGateException.\n- Independent gate: each batch takes one permit, stages its receipt in the same batch, and confirms the permit after the commit.\n- Hosts with no session send exactly the same commands as before.\n\nThe recovery inventory lists published programs (new public enum member RecoveryReferenceKind.PublishedProgram). A changed byte in a retained copy or in the snapshot fails it. The operations doc states the budget of the independent gate.\n\nVerification:\n- The solution builds with 0 warnings.\n- Durable.Tests: 1338 total, 0 failed.\n- Server.Tests: 274 of 275 pass. The one failure is the known flaky case, which passed 2 of 2 alone.\n- Analyzers.Tests 99/99 and Architecture.Tests 89/89 pass.\n- fast-gates with BASE_SHA=20402a64: exit 0.\n- No migration, shape digest, golden trace or count-gate literal changed.\n\nNotes are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md."
+  }
+ },
+ {
+  "label": "4.3 observer and history",
+  "result": {
+   "status": "done",
+   "commit": "aa0d61e2",
+   "filesChangedVsBase": 52,
+   "summary": "Task 4.3 is done in one local commit, aa0d61e2, on wip/pr4-a. Its parent is 4f5642ae and nothing is pushed.\n\n**Derived history.** A new file, EmbeddedWorkflowKernelStore.History.cs, derives the history of a kernel run with one SQL query. It reads the checkpoint, approval, signal, timer, child, barrier, arm-outcome, operator-event and emission-receipt rows. The start entry comes from the run row. The reader sends no write and names no state column. Both `WorkflowHistoryReader.ReadAsync` and the watch/ReadHistory path now use it.\n\n**Removed writes.** I deleted every kernel history write and the explicit-opt-in switch.\n\n**Observer.** An `ITransactionObserver` or `AddWorkflowHistory()` no longer turns the kernel off. The observer runs before the flush and after the commit only, and the synthetic AfterWrite points are gone.\n\n**Verification.**\n- The solution builds with 0 warnings.\n- Durable.Tests: 1 failure in 1277 run, `ChildWaitSurvivesRestart`. Its own doc comment records a 10 ms race. It passed when run alone.\n- Server.Tests 275/275, Analyzers.Tests 99/99, Architecture.Tests 89/89, Scenarios WorkflowConsumptionTests 1/1.\n- fast-gates with BASE_SHA=4f5642ae: exit 0.\n- No migration, shape digest, golden trace, PublicAPI baseline or count-gate literal changed.\n- After the last small edits (a dead parameter removed, scopes.json, the docs) I did not rerun the full Durable suite. I ran the build, Analyzers.Tests and the derived-history cases.\n\nNotes are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md. Key paths:\n- ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr4-a/src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelStore.History.cs\n- ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr4-a/tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.KernelHistory.cs",
+   "evidence": [
+    {
+     "clause": "History is complete for each node kind (Step, Dispatch, Fork, Join, Approval, Subworkflow, End; Branch and Loop never rest)",
+     "holds": true,
+     "proof": "New cases in WorkflowCoordinatorTests.KernelHistory.cs run the subworkflow, fork/join and approval workflows with AddWorkflowHistory registered and assert the exact kinds. Subworkflow: WorkflowStarted, StepDispatched, ChildStarted, ChildSettled, StepDispatched, WorkflowSucceeded. Fork: ForkStarted, 4 ArmSettled, JoinCompleted. Approval: ApprovalOpened, ApprovalDecided with status. The old code only listed StepDispatched rows, and the explicit rows were recorder writes, so these cases fail before. A kill-probe that adds a state_envelope reference to the SQL fails 3 of the 4 derived cases. The Consumption parity test also covers SignalWaiting, SignalConsumed, SignalTimedOut and CancellationRequested."
+    },
+    {
+     "clause": "Without a history write",
+     "holds": true,
+     "proof": "All kernel history writes and their helpers are deleted. Each derived case asserts zero rows in bifrost_server.workflow_history for the run, and that the statements of the read, captured through a counted data source, contain no INSERT, UPDATE or DELETE. Broken control: the same check flags a deliberate INSERT."
+    },
+    {
+     "clause": "Without a state read",
+     "holds": true,
+     "proof": "The reader uses a header query and one history query that name no state_envelope, loop_iterations or visited_nodes (the header returns literals). The derived cases assert zero matches of those names in the captured statements. Broken control: the existing state-reading ReadKernelCheckpointsAsync is flagged by the same check. The watch path also moved to the light header."
+    },
+    {
+     "clause": "Observers run before a flush and after its commit",
+     "holds": true,
+     "proof": "The kernel runs with an observer without ExplicitUseWorkflowKernel, and ObserveFlushAsync replaced the synthetic AfterWrite staging. AnObserverRunsBeforeTheFlushAndAfterTheCommitOfAKernelDecision asserts BeforeBegin, BeforeCommit, AfterCommit and no AfterWrite, which fails on the old code. A fault at BeforeCommit commits nothing, and the next delivery commits once."
+    },
+    {
+     "clause": "The inner-crash tests kill the host instead",
+     "holds": true,
+     "proof": "There is no longer an inner point inside a kernel call. KernelCallerTxAndOutbox now cuts at BeforeCommit (host dies before the flush) instead of the three synthetic write points. Crash-inside-one-transaction cases for the kernel rely on the existing host-kill tests. Document-path fixtures (listen branch) are pinned to the flag so their inner cuts still run on the document path until 4.4."
+    }
+   ],
+   "openPoints": [
+    "bifrost_server.workflow_history stays in migration 6 and is unused by the kernel, since dropping it changes the shape digest. Rows from 4.1.0 kernel runs are no longer read, because history is always derived.",
+    "The dense sequence is the row order at read time. A late event with an earlier timestamp inside one (revision, phase) group could shift later sequences, and phase-0 operator events can sort before a position a reader already saw.",
+    "SignalBuffered has no derived event, because a buffered signal is not tied to a run revision.",
+    "ChildWaitSurvivesRestart failed once in the full Durable run, and its doc comment records a 10 ms race. It passes alone.",
+    "Tests whose fixtures only worked on the document path were changed: the FirstChildInbox kernel arm (it never ran the kernel) and the Fixture listen branch (now pinned to the flag). The WorkflowStarted-first sequence on kernel runs shifted the expected sequences of 4 test files.",
+    "The last small edits (dead parameter, scopes.json, docs) were checked with the build, Analyzers.Tests and the derived cases, not another full Durable run."
+   ],
+   "remaining": [
+    "The main part of 4.1 (admit supervised and special pools to the kernel) is still open, so 4.4 stays blocked."
+   ]
+  }
+ },
+ {
+  "label": "4.4 delete the document path",
+  "result": {
+   "status": "blocked",
+   "commit": "aa0d61e2 (unchanged; no new commit)",
+   "evidence": [
+    {
+     "clause": "Precondition (plan): replace, then delete. The kernel route serves every caller of the document path (4.1 to 4.3)",
+     "holds": false,
+     "proof": "EmbeddedWorkflowKernelService.ComputeGraphEligibility (src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelService.cs:524-599) still returns ineligible in three cases: a Step with Retry.MaxAttempts > 1, a Dispatch whose route HasSpecialBindings or RequiresSupervision, and a pool that is not a plain kernel pool. Then DurableCoordinator.Kernel.cs:58-61 returns null and the run takes the document path. The 4.1 notes say the main part of 4.1 (admission through the carrier lease) was not started."
+    },
+    {
+     "clause": "UseWorkflowKernel, the workflow document kinds and coordinator_record are gone",
+     "holds": false,
+     "proof": "Not attempted. Deleting them would break supervised and special pools and retry steps, which have no kernel route yet. The kernel start and the kernel cancellation are also in DurableCoordinator partials (DurableCoordinator.Kernel.cs, WorkflowRunCancellation.cs), so they must move before any delete."
+    },
+    {
+     "clause": "Standalone and supervised jobs still pass",
+     "holds": false,
+     "proof": "Today supervised jobs pass only on the document path. After the deletion they would have no route."
+    },
+    {
+     "clause": "Both samples read run and child state through the typed run client and pass --verify from the packed archives",
+     "holds": false,
+     "proof": "OrderExport passes DurableCoordinator and the supervisor into VerifyPreparationPathsAsync (ExportVerification.cs:102). PrAssurance registers DurableCoordinator (AssuranceHost.cs:97) and calls DecideApprovalAsync on it (AssuranceRepair.cs:54). Both use supervised or external-work pools, which only the document path serves."
+    },
+    {
+     "clause": "An architecture test finds one graph walk with no exception list",
+     "holds": false,
+     "proof": "This needs the deletion. Two walks exist today: the kernel and DurableCoordinator."
+    },
+    {
+     "clause": "A kernel run in ReviewRequired on the embedded host has a resolution, and the (OperatorHold, embedded) restart case passes",
+     "holds": false,
+     "proof": "Still deferred: tests/Shared/ExchangeCounter.cs:384 has the marker ResumeKernelRunAsync. migrate_run_v1 and abandon_run_v1 (migration 8) have no C# caller. EmbeddedWorkflowKernelStore.CancelKernelRunAsync acts only on Running and Waiting. This does not depend on 4.1, but it needs a new public operator verb: authorization, actor, reason, expected generation and revision, a closed outcome type, and PublicAPI entries. That is an API-shape decision under the U-9 checklist, so I did not invent it inside a blocked deletion."
+    },
+    {
+     "clause": "File budget of 150 against wip/pr3-a",
+     "holds": false,
+     "proof": "Current count: 52. 152 .cs files name DurableCoordinator, WorkflowActivationStore, DurableRecordStore, UseWorkflowKernel or coordinator_record: Durable 80, Durable.Tests 48, PrAssurance 7, OrderExport 3, others 14. The 17 files to delete (15 DurableCoordinator*.cs, DurableRecordStore.cs, WorkflowActivationStore.cs) hold about 10,660 lines. The deletion cannot fit in this PR. The plan's split rule applies: 4.4 and 4.5 go in their own PR."
+    }
+   ],
+   "openPoints": [
+    "The main part of 4.1 gates 4.4: supervised, isolated, quota, fairness, FIFO, share, batch and external-work pools, and retry steps, must run through the carrier lease. Until then the document path is the only route for them.",
+    "The kernel start (DurableCoordinator.Kernel.cs) and the kernel cancellation (WorkflowRunCancellation.cs) are in DurableCoordinator partials. They must move to a kernel-owned type before the deletion.",
+    "Embedded review resolution (U-12) is independent of 4.1, but it needs a decision on the API shape. A suggested shape: a sealed embedded operator verb that calls abandon_run_v1 and migrate_run_v1 through WorkflowKernel FencedCall, with an access interface and a closed outcome type, plus a restart case for (OperatorHold, Embedded) that replaces the ResumeKernelRunAsync deferral.",
+    "The deletion is about 152 referencing files plus the 52 already in this PR, so it needs the PR split that the plan describes (4.1 to 4.3, then 4.4 and 4.5)."
+   ],
+   "remaining": [
+    "All of task 4.4. It is blocked on the main part of 4.1.",
+    "The embedded ReviewRequired resolution and the (OperatorHold, Embedded) restart case. This can be dispatched separately after the API shape is decided."
+   ],
+   "filesChangedVsBase": 52,
+   "summary": "I entered the worktree ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr4-a (branch wip/pr4-a, HEAD aa0d61e2) and made no file changes and no commit. Task 4.4 is blocked, because its rule is \"replace, then delete\" and the kernel route does not yet serve every caller of the document path:\n- EmbeddedWorkflowKernelService.ComputeGraphEligibility still rejects retry steps and supervised or special-binding dispatches, and the main part of 4.1 (carrier-lease admission) was never done.\n- Both PostgreSQL samples depend on those pools, and they call DurableCoordinator directly.\n- The kernel start and the kernel cancellation are inside DurableCoordinator partials.\n\nThe deletion also reaches about 152 files, on top of the 52 already in this PR. That is over the budget, so the plan's split into a separate 4.4/4.5 PR applies.\n\nOne clause is independent of 4.1: the embedded resolution for a ReviewRequired kernel run and its (OperatorHold, Embedded) restart case. It needs a new public operator verb whose shape is an API decision, so I recorded a suggested shape and did not invent it. The notes are appended under \"Task 4.4\" in ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md. The file count against wip/pr3-a stays at 52."
+  }
+ },
+ {
+  "label": "4.5 remove the exceptions",
+  "result": {
+   "status": "blocked",
+   "commit": "aa0d61e2",
+   "evidence": [
+    {
+     "clause": "Exception list for the workflow path of Bifrost.Durable is empty",
+     "holds": false,
+     "proof": "Probe: removing all src/Bifrost.Durable/Workflow/ entries from eng/conventions/exceptions.json makes the Bifrost.Durable net10.0 build fail with BFI001, because EX-009..EX-017 name DurableCoordinator partials, DurableStartBatch, WorkflowAdmission, WorkflowRunCancellation, DurableRecordStore and WorkflowActivationStore, which task 4.4 has not deleted. The probe was reverted. The file also holds about 107 other Durable entries (EX-018..EX-115: allocator, effect journal, recovery, schedule journal, supervisor, history) that are not document-path files."
+    },
+    {
+     "clause": "U-1's text names one planner and the kernel protocol as the one durable route",
+     "holds": false,
+     "proof": "Not written: the document path still exists, so the text would be false."
+    },
+    {
+     "clause": "Inventory test finds no unclassified writer there",
+     "holds": false,
+     "proof": "Depends on the exceptions being removed or the files deleted; no change made."
+    }
+   ],
+   "openPoints": [
+    "4.5 is After 4.4, and 4.4 is blocked on the main part of 4.1 (carrier-lease admission for supervised, isolated, quota, fairness, FIFO, share, batch and external-work pools, and for retry steps).",
+    "The meaning of 'empty for the workflow path of Bifrost.Durable' needs a decision. About 107 non-document-path Durable entries (EX-018..EX-115) would also have to be converted or reclassified. Either 4.5 covers only EX-009..EX-017 plus entries that 4.4 makes dead, or the plan is extended.",
+    "The embedded ReviewRequired resolution verb and the (OperatorHold, Embedded) restart case still need an API decision (see 4.4 notes)."
+   ],
+   "remaining": [
+    "All of 4.5: remove EX-009..EX-017 (and any entry that 4.4 makes dead), update the U-1 text in docs/architecture/invariants/, .exarchos/invariants.md and CLAUDE.md, and add the inventory test. This follows 4.4."
+   ],
+   "filesChangedVsBase": 52,
+   "summary": "Task 4.5 is blocked and I made no commit. HEAD stays at aa0d61e2, the working tree is clean, and the PR still changes 52 files against wip/pr3-a.\n\nThe exception entries for the document-path files cannot be removed until 4.4 deletes those files, and 4.4 is itself blocked on the main part of 4.1. As a probe, I removed every `src/Bifrost.Durable/Workflow/` entry from `eng/conventions/exceptions.json`. The `Bifrost.Durable` net10.0 build then failed with BFI001 errors, because EX-009 to EX-017 name files that still exist and still run raw SQL. The build output showed only the failing project lines, not the individual BFI001 messages, so I did not read the failing files. I reverted the probe.\n\nI did not edit the U-1 text. It would name one planner and the kernel protocol as the only durable route, which is false while the document path still exists.\n\nThe exception list also holds about 107 other entries for `Bifrost.Durable` (EX-018 to EX-115). They cover the allocator, effect journal, recovery, schedule journal, supervisor store and history, and none are document-path files. If \"empty for the workflow path\" means all of them, the clause is far larger than 4.5's file list suggests. It needs a decision on its meaning.\n\nI appended a \"Task 4.5\" section with this to `~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md`."
+  }
+ },
+ {
+  "label": "gates",
+  "result": {
+   "buildErrors": 0,
+   "fastGatesExit": 0,
+   "schemaMigrationsExit": 0,
+   "filesChangedVsBase": 52,
+   "suites": [
+    {
+     "project": "tests/Bifrost.Durable.Tests",
+     "total": 1343,
+     "failed": 1,
+     "skipped": 66,
+     "failedTests": [
+      "ALiveHostTakesBackALeaseThatAnotherHostLostWithNoRestart (first run only; passed on rerun, 0 failed of 1343)"
+     ]
+    },
+    {
+     "project": "tests/Bifrost.Server.Tests",
+     "total": 275,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "tests/Bifrost.Services.Tests",
+     "total": 1011,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "tests/Bifrost.Generators.Tests",
+     "total": 838,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "tests/Bifrost.Tests",
+     "total": 435,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "tests/Bifrost.Testing.Tests",
+     "total": 31,
+     "failed": 1,
+     "skipped": 0,
+     "failedTests": [
+      "RestartRetainsRetryInputsAndCanResumeWithANewPayment (failed on both runs; asserts Assert.That(completed.NextTimer).IsNull() at WorkflowHarnessTests.cs:131, found 1/11/1970 00:00 UTC)"
+     ]
+    },
+    {
+     "project": "tests/Bifrost.Analyzers.Tests",
+     "total": 99,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "tests/Bifrost.Architecture.Tests",
+     "total": 89,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    },
+    {
+     "project": "tests/Bifrost.Agents.AgentFramework.Npgsql.Tests",
+     "total": 23,
+     "failed": 0,
+     "skipped": 0,
+     "failedTests": []
+    }
+   ],
+   "notes": "Worktree ~/Documents/code/lvlup-sw/strategos/.claude/worktrees/pr4-a, branch wip/pr4-a. No tracked file changed and no commit made.\n\n1. dotnet build bifrost.slnx: Build succeeded, 0 Warning(s), 0 Error(s).\n2. BASE_SHA=$(git rev-parse wip/pr3-a) scripts/ci/fast-gates.sh: exit 0. Log at ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/fast-gates.log.\n3. git diff --name-only wip/pr3-a HEAD: 52 files. git status --short is empty afterwards.\n4. Test services started with test-services.sh. No unrecognized schema shape was reported, so no bifrost_* schemas were dropped. Each project ran once with dotnet run --no-build, tail -15 and full logs in the scratchpad directory.\n   - Bifrost.Durable.Tests: first run had 1 failure, ALiveHostTakesBackALeaseThatAnotherHostLostWithNoRestart (lease assertion \"Expected to be true\"). Rerun: 1343 total, 0 failed. Flaky, not repeatable.\n   - Bifrost.Testing.Tests: RestartRetainsRetryInputsAndCanResumeWithANewPayment failed on the first run and on the rerun. Repeatable. Assertion at WorkflowHarnessTests.cs:131 expects NextTimer to be null, but it holds 1/11/1970 00:00 UTC.\n   - Other projects passed with no failures.\n5. DOTNET_ROOT=$HOME/.dotnet bash scripts/ci/durable-validation.sh schema-migrations: exit 0.\n\nThe Testing failure is a real repeatable defect in the branch, not a flake. The skipped count for the Durable rerun was not captured."
+  }
+ },
+ {
+  "label": "branch review",
+  "result": {
+   "verdict": "repair-needed",
+   "findings": [
+    {
+     "severity": "blocker",
+     "task": "4.1",
+     "file": "src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelService.cs",
+     "summary": "The main clause of 4.1 is not met. Supervised, isolated, quota, fairness, FIFO, share, batch and external-work pools, and steps with retry, still do not run on the kernel through the carrier lease. The carrier cases of 0.3 do not run through a new route, and no case observes a deadline that hand_off_v2 stores.",
+     "evidence": "The implementer notes (4.1 'Remaining' and 4.4 'Why blocked') say that ComputeGraphEligibility still returns ineligible for Retry.MaxAttempts > 1, for RequiresSupervision or HasSpecialBindings routes, and for pools that are not plain kernel pools. `git diff --name-only wip/pr3-a HEAD` shows no change to DurableDispatchRoutes.cs, AttemptSupervisor.cs, SupervisorStore.cs or migration 8. The notes also say that no embedded case grants a carrier hand-off, so the skew case never reaches hand_off_v2.",
+     "fix": "Each pool kind and each retry step must complete on the kernel through an allocator intent row and the carrier lease, and never through a queue row (DR-8). The 0.3 carrier cases and the stack 639 behavior must pass on that route. A skew case must observe the deadline that hand_off_v2 stores."
+    },
+    {
+     "severity": "blocker",
+     "task": "4.4",
+     "file": "src/Bifrost.Durable/Workflow/DurableCoordinator.cs",
+     "summary": "The document path is not deleted. UseWorkflowKernel, the document kinds and coordinator_record still exist, and the samples still use DurableCoordinator. No one-graph-walk architecture test exists. The embedded ReviewRequired resolution and the (OperatorHold, embedded) restart case are both missing.",
+     "evidence": "`grep -rn 'UseWorkflowKernel\\b' src --include=*.cs | wc -l` gives 7. `grep -rln coordinator_record src | wc -l` gives 7. The notes for 4.4 say 'BLOCKED, no commit'. migrate_run_v1 and abandon_run_v1 have no C# caller, and CancelKernelRunAsync acts only on Running and Waiting runs.",
+     "fix": "Delete the document path only after 4.1 is done. Move the kernel start and cancel entry points out of the DurableCoordinator partials first. Add an embedded operator verb with typed identities, an expected generation and revision, and a closed outcome, plus a restart case on a fresh host. Use a separate stacked PR, because the deletion needs about 150 more files."
+    },
+    {
+     "severity": "blocker",
+     "task": "4.5",
+     "file": "eng/conventions/exceptions.json",
+     "summary": "The workflow path of Bifrost.Durable still has many exceptions. The U-1 text is unchanged, and no inventory test was added.",
+     "evidence": "`grep -c 'src/Bifrost.Durable/Workflow/' eng/conventions/exceptions.json` gives 81. EX-009 to EX-017 still name the DurableCoordinator partials, DurableRecordStore and WorkflowActivationStore. The notes say that removing them gives BFI001 build errors.",
+     "fix": "After 4.4, the exception list for src/Bifrost.Durable/Workflow/ must be empty, or its scope must be decided explicitly in the plan. U-1 must name one planner and the kernel protocol as the one durable route, and an inventory test must find no unclassified writer."
+    },
+    {
+     "severity": "blocker",
+     "task": "4.2",
+     "file": "src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelStore.CompositionAndCompensation.cs",
+     "summary": "On a managed host, the managed gate adds an exchange to each transaction that the store owns: a waiting or composed start, the compensation receipt, and the fork quiesce. The clause 'adds no exchange' is therefore met only for the lane functions.",
+     "evidence": "Lines 148, 1130 and 1396 call `fence.StageAsync(tx, ...)` right after BeginTransactionAsync. In WorkflowKernel.Fence.cs, StageAsync runs its own `NpgsqlBatch.ExecuteNonQueryAsync` with `require_recovery_epoch_v1`, which is one more round trip before the first write. The notes confirm 'one more exchange for store-owned transactions'. TheManagedGateCarriesItsEpochInTheKernelCallAndAddsNoExchange measures only a 3-step sequential run.",
+     "fix": "On a managed host, every kernel write must carry the epoch check in an exchange that it already makes: the check goes with the first write statement of the transaction, or into a function argument. The exchange-count test must cover an approval or signal start, a compensation and a fork rollback on a managed host."
+    },
+    {
+     "severity": "major",
+     "task": "4.2",
+     "file": "src/Bifrost.Durable/Workflow/Recovery/KernelRecoveryFence.cs",
+     "summary": "The fence fails open. KernelPathEnabled sends work to the kernel when the gate type is supported, but each call looks up its fence by data source. A host with a recovery session whose data source has no enrolled fence therefore writes with no fence.",
+     "evidence": "WorkflowTransactions.KernelPathEnabled is `KernelFenceSupported && EmbeddedKernel is { IsReady: true }`, and KernelFenceSupported checks only the gate type. WorkflowKernel.RecoveryFence is `KernelRecoveryFence.Of(this.FencedDataSource)`, and a null fence gives `FencedCall.None`, which sends the command as is. The notes say 'A WorkflowTransactions built on another, unenrolled data source is unfenced'. The broken control of AFencedHostCommitsNothingAfterTheManagedEpochMoves ('fence not enrolled') commits after the epoch moves, so this path exists.",
+     "fix": "A kernel call on a host with a recovery session must refuse when it finds no fence (U-15: no silent fallback). Bind the fence to the session or the transactions object, not to a lookup by data source. Add a test in which the missing fence refuses and does not commit."
+    },
+    {
+     "severity": "major",
+     "task": "4.3",
+     "file": "src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelStore.History.cs",
+     "summary": "The derived history is not append-only. A sequence number is row_number over (rev, phase, at, tie, occ), so an event that commits later with an earlier (rev, phase) key moves the sequence numbers that a watcher already read. A cursor reader then skips that event and gets one event twice. Some kinds from the document path also have no derived event.",
+     "evidence": "KernelHistorySql gives `row_number() OVER (ORDER BY rev, phase, at, tie, occ)`. ChildSettled and ArmSettled rows key on parent_revision at phase 2, so a child or arm that settles after the parent has moved on (first-child selection) sorts before later positions. The notes state the risk: 'a late event ... could shift later sequences'. The parity test changed from `updates.Single()` to `updates[0]` plus 'others start with Workflow', so it now hides extra or duplicated entries. The document path has ChildSelected, ChildDrainRequested, SleepExpired, WorkflowSuperseded and SignalBuffered, and the derived SQL has none of them. StepDispatched always has attempt 1. The 4.1.0 workflow_history rows of in-flight kernel runs are no longer read, so those runs get a new sequence numbering after the upgrade.",
+     "fix": "A sequence must never change after a reader sees it. Derive it from a monotonic key that the commit fixes, or page by a stable composite cursor. History must have an event for each kind that the document path recorded, or the gap must be stated, and each retry attempt must have its own entry. Restore the exact-count assertion in the parity test."
+    },
+    {
+     "severity": "major",
+     "task": "4.1",
+     "file": "src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelService.cs",
+     "summary": "The embedded retry wake is still sent as an absolute instant (DatabaseNow + delay). DR-4 says the delay is stored as a duration and the kernel function adds it to its own clock sample. CapturedAt of a run start also still comes from the host clock.",
+     "evidence": "In the diff, near line 1761, `DateTimeOffset retryNow = this.DatabaseNow; wakeAtUtc = retryNow + retryDelay` is passed to park_timed_wait_v1. Design line 698 says 'A delay that the planner computes, such as a retry delay ... is stored as a duration, and the kernel function adds it to its own clock sample'. The notes list both as open points. The direct park statements in DirectStepExecutionService do pass `$3` as a duration.",
+     "fix": "No due time that a planner derives from a delay may carry the host's notion of now. park_timed_wait_v1 must take the delay as a duration and add it to its own sample after the lock. The run-start instant must come from the database."
+    },
+    {
+     "severity": "major",
+     "task": "4.1",
+     "file": "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.DatabaseClock.cs",
+     "summary": "The skew case has no permanent broken control. The rules require one for each test of a live decision.",
+     "evidence": "The notes say: 'The skew case has no permanent broken control in the suite. I ran the host-clock implementation by hand'.",
+     "fix": "The suite must run a host-clock implementation of the plan instant through a seam and show that it fails the skew case by 10 minutes."
+    },
+    {
+     "severity": "minor",
+     "task": "4.2",
+     "file": "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.RecoveryKernel.cs",
+     "summary": "No host-level case shows a refused lane hand-off or claim after the epoch moves. The fenced-host case uses the signal (wait-input) path only.",
+     "evidence": "In the notes: 'the lane functions are covered by \"every lane call carries the epoch\" plus the 3.1 SQL BFR01 cases, not by a host-level refused hand-off.'",
+     "fix": "After the epoch moves, a step hand-off and a claim on the fenced host must commit nothing. Show this at the host level."
+    },
+    {
+     "severity": "minor",
+     "task": "general",
+     "file": "tests/Bifrost.Testing.Tests/WorkflowHarnessTests.cs",
+     "summary": "RestartRetainsRetryInputsAndCanResumeWithANewPayment fails every time, but nothing in this diff causes it. Bifrost.Testing references only src/Bifrost, and this PR does not touch src/Bifrost. The failure is in the base.",
+     "evidence": "Bifrost.Testing.csproj has a ProjectReference to Bifrost only. `git diff --name-only wip/pr3-a HEAD` lists no file under src/Bifrost/ or src/Bifrost.Testing/. Start is UnixEpoch, so the left-over NextTimer of 1/11/1970 is Start+10 days, the signal timeout timer, which stays after the signal is consumed. The last commits to touch src/Bifrost are in PR 3 (5b391b37, task 3.11).",
+     "fix": "A consumed signal wait must remove its timeout timer from the harness clock. Fix this in the PR 3 layer, or record it as a known red, before PR 4 merges."
+    },
+    {
+     "severity": "minor",
+     "task": "general",
+     "file": "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.KernelRestingRecovery.cs",
+     "summary": "ALiveHostTakesBackALeaseThatAnotherHostLostWithNoRestart depends on elapsed time. It asserts that a 4 s lease is still live after a whole fixture start, so it fails when the host is slow. This file is not in the diff.",
+     "evidence": "Line 219 onward: a WaitProtocolKernel claims with `TimeSpan.FromSeconds(4)`, then RestartingFixtureAsync, then it asserts `lease_expires_at > clock_timestamp()`. It failed once in the gate run and passed on the rerun.",
+     "fix": "The case must not depend on how long the host takes to start. Use a lease that only the test expires, through an observed event or a database-time move."
+    },
+    {
+     "severity": "minor",
+     "task": "4.3",
+     "file": "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.KernelCallerTxAndOutbox.cs",
+     "summary": "The inner-write fault cuts were removed and replaced by one BeforeCommit cut. No host-kill case was added for the kernel decision paths that lost them. The clause 'the inner-crash tests kill the host instead' rests on kill tests from before this PR.",
+     "evidence": "`foreach (string cut in new[] { \"approval-decision\", \"terminal-receipt\", \"documents\" })` became `new[] { \"BeforeCommit\" }`. The FirstChildInboxDrainsEarlierSynchronousWinners kernel arm was deleted instead of being turned on now that the observer no longer keeps the kernel off.",
+     "fix": "Each removed cut must have a kernel case that kills the host between the decision and the relay or emission, and checks that the result is the same on a fresh host. The first-child inbox drain must run on the kernel."
+    },
+    {
+     "severity": "minor",
+     "task": "general",
+     "file": "~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md",
+     "summary": "The notes do not list the consumer-visible changes for the changelog. The kernel now runs with no opt-in on hosts with an observer or AddWorkflowHistory. Kernel history numbering changed (WorkflowStarted is sequence 1, and the 4.1.0 workflow_history rows are not read). Recovery-enrolled hosts now run the kernel.",
+     "evidence": "In the diff, ExplicitUseWorkflowKernel is removed and the RecordHistoryEnabled gates in DurableCoordinator.Kernel.cs are deleted. The PublicAPI change is one added member, RecoveryReferenceKind.PublishedProgram, which matches. No public member is removed.",
+     "fix": "Each behavior change that a consumer can see must be listed for the changelog and the consumer notice."
+    }
+   ],
+   "doneWhen": [
+    {
+     "task": "4.1 Admit supervised and special pools",
+     "met": false,
+     "gap": "Only B-17 and the database-clock part are done. B-17 is fixed correctly: supervisor_waiting=false goes in the same UPDATE, the lock comes first, then one sample, and the delay is a duration. Not done: carrier-lease admission of isolated, quota, fairness, FIFO, share, batch and external-work pools and retry steps; the stack 639 behavior; the 0.3 carrier cases through the new route; and observation of a hand_off_v2 deadline. The retry wake is still an absolute instant, and CapturedAt still comes from the host clock."
+    },
+    {
+     "task": "4.2 Run on recovery-enrolled hosts",
+     "met": false,
+     "gap": "Done: the fence refuses after the epoch moves, the independent gate takes one permit per batch with its own budget, and the inventory lists published programs and fails on a changed byte. Not done: the managed gate adds one exchange to each transaction that the store owns (waiting or composed start, compensation receipt, fork quiesce). The fence also fails open when no fence is enrolled for the data source."
+    },
+    {
+     "task": "4.3 Keep the observer and derive history",
+     "met": false,
+     "gap": "Done: the hot path has no history write, the derived SQL reads no state column, and observers run at BeforeBegin, BeforeCommit and AfterCommit. Not done: history is not complete or stable. Sequence numbers can move when an event commits late, several document-path kinds have no event (ChildSelected, SignalBuffered, SleepExpired), and every step has attempt 1. The inner cuts were removed, not turned into host-kill cases."
+    },
+    {
+     "task": "4.4 Delete the document path",
+     "met": false,
+     "gap": "Nothing was done, because 4.1 blocks it. UseWorkflowKernel, the document kinds and coordinator_record still exist. The samples still use DurableCoordinator. No one-graph-walk test exists. There is no ReviewRequired resolution on the embedded host and no (OperatorHold, embedded) restart case."
+    },
+    {
+     "task": "4.5 Remove the exceptions",
+     "met": false,
+     "gap": "Nothing was done. 81 exception entries still name src/Bifrost.Durable/Workflow/, the U-1 text is unchanged, and there is no inventory test."
+    }
+   ]
+  }
+ },
+ {
+  "label": "repair round",
+  "result": {
+   "status": "done",
+   "commit": "49880c49",
+   "filesChangedVsBase": 57,
+   "summary": "I made one repair commit, 49880c49, on wip/pr4-a (parent aa0d61e2). Nothing is pushed. All 4 blockers are confirmed. I fixed the 4.2 blocker. The 4.1, 4.4 and 4.5 blockers are confirmed and not fixed: the 4.1 carrier-lease admission is not done, and 4.4 and 4.5 wait on it. Of the 5 majors, 4 are fixed and the 4.3 history major is only partly fixed.\n\nWhat I fixed:\n1. **4.2 blocker (extra exchange on store-owned transactions).** The fence statement of a store-owned transaction now goes in the same batch as its first statement, so the managed gate adds no exchange. If that first statement is never sent, the commit is refused and the transaction is rolled back. This covers the waiting or composed start, the compensation receipt and the fork quiesce.\n2. **A defect the review did not report.** The kernel took the last two arguments of a call as the recovery epoch. start_children_v1 and commit_transition_v1 take more arguments after the epoch, so on a managed host a step into a fork or a subworkflow failed with an InvalidCastException and stayed Running. The epoch arguments are now tagged and found by the tag.\n3. **4.2 major (fence failed open).** A host whose kernel runs now refuses a kernel write with RecoveryGateException when its data source has no fence of its own session.\n4. **4.1 major (retry wake from the host clock).** A delayed retry now parks with a duration (p_delays), and park_timed_wait_v1 adds it to its own clock sample. CapturedAt of a kernel start now comes from the database clock. No migration changed.\n5. **4.1 major (no broken control for the skew case).** The skew case now has a permanent broken control: a test-only marker, HostClockPlanInstant, makes the planner use the host clock, and the case sees the 10-minute error.\n6. **4.3 major, part.** The parity test asserts the exact history list again.\n7. **Bifrost.Testing failure.** The local signal wait now disposes its timeout timer when a signal arrives, so RestartRetainsRetryInputsAndCanResumeWithANewPayment passes.\n\nVerification:\n- Build: 0 warnings, 0 errors.\n- Durable.Tests: 1348 total, 1281 passed, 66 skipped, 1 failed. The failure is ChildWaitSurvivesRestart, a document-path race recorded earlier in this PR's notes; it passed 3 of 3 runs alone.\n- Server.Tests: 275 of 275 passed.\n- Analyzers.Tests: 99 of 99 passed.\n- Architecture.Tests: 89 of 89 passed.\n- Bifrost.Tests: 435 of 435 passed.\n- Bifrost.Testing.Tests: 31 of 31 passed.\n- schema-migrations: exit 0.\n- Fast gates: exit 0 with BASE_SHA=wip/pr3-a, and exit 0 with BASE_SHA=HEAD~1.\n\nNo migration, shape digest, PublicAPI baseline, golden trace or count-gate literal changed. The diff against wip/pr3-a is 57 files. The summary, the consumer-visible changes and the open points are appended to ~/.cache/claude-tmp/claude-1000/s/260230038170/scratchpad/pr4-notes.md.",
+   "evidence": [
+    {
+     "clause": "Blocker 4.1 (EmbeddedWorkflowKernelService.cs): pools and retry steps do not run on the kernel through the carrier lease",
+     "holds": false,
+     "proof": "Confirmed, not fixed. ComputeGraphEligibility still rejects HasSpecialBindings, RequiresSupervision and Retry.MaxAttempts>1 graphs (EmbeddedWorkflowKernelService.cs lines 602-617). The fix needs the DR-8 intent route in migration 8, DurableDispatchRoutes, AttemptSupervisor and SupervisorStore. That is a whole task, not a repair round. The skew case reaches hand_off_lease_v2 and hand_off_cross_pool_v1, not hand_off_v2."
+    },
+    {
+     "clause": "Blocker 4.4 (DurableCoordinator.cs): document path not deleted, no embedded ReviewRequired verb",
+     "holds": false,
+     "proof": "Confirmed, not fixed. grep gives 7 UseWorkflowKernel and 7 coordinator_record files. It is blocked on 4.1 and needs about 150 more files, so it belongs in its own stacked PR. The ReviewRequired verb needs an API decision (U-9)."
+    },
+    {
+     "clause": "Blocker 4.5 (exceptions.json): workflow-path exceptions remain, U-1 unchanged, no inventory test",
+     "holds": false,
+     "proof": "Confirmed, not fixed. grep -c 'src/Bifrost.Durable/Workflow/' eng/conventions/exceptions.json gives 81. It waits on 4.4, and the plan must decide the scope of the entries that are not on the document path."
+    },
+    {
+     "clause": "Blocker 4.2 (CompositionAndCompensation.cs): the managed gate adds one exchange to store-owned transactions",
+     "holds": true,
+     "proof": "Confirmed and fixed. FencedCall.StageAsync now defers the fence statement. ScalarInTransactionAsync batches it with the first statement, and CommitAsync refuses a transaction whose fence was never sent. Test AStoreOwnedTransactionCarriesTheManagedEpochInItsFirstExchange(false|true) covers a signal-first start, a compensation and a fork-quiesce rollback on a managed host. 0 exchanges carry the check alone, and each first statement carries it. The broken control (ManagedFence.StagesSeparately) gives 3 or more such exchanges and is caught. Both cases pass."
+    },
+    {
+     "clause": "Major 4.2 (KernelRecoveryFence.cs): the fence fails open on an unenrolled data source",
+     "holds": true,
+     "proof": "Confirmed and fixed. WorkflowTransactions.KernelFenceSupported now requires a fence of the same gate for its data source, and throws RecoveryGateException when the kernel runs and none is found. Test AFencedHostCommitsNothingAfterTheManagedEpochMoves(unbound): the call refuses, the run and the signal table do not change, and the gate counts 0 kernel refusals. The broken control 'unfenced' commits after the move. The fenced case still refuses with BFR01 and follows the epoch."
+    },
+    {
+     "clause": "Major 4.3 (History.cs): derived history is not append-only, kinds are missing, parity assertion weakened",
+     "holds": false,
+     "proof": "Confirmed, partly fixed. The parity test asserts the exact list again: SignalConsumed,WorkflowSucceeded / SignalTimedOut,WorkflowSucceeded / CancellationRequested,WorkflowCancelled, plus the cursor of the second entry; 3 of 3 pass. Not fixed: the row_number sequence can still shift on a late ChildSettled or ArmSettled. A stable sequence needs an event key fixed at commit time under one lock for each run, which is a migration change in each event-writing function. Retry attempts and SignalBuffered, ChildSelected, ChildDrainRequested, SleepExpired and WorkflowSuperseded still have no entry."
+    },
+    {
+     "clause": "Major 4.1 (EmbeddedWorkflowKernelService.cs): retry wake sent as an absolute instant, CapturedAt from the host clock",
+     "holds": true,
+     "proof": "Confirmed and fixed. TryParkRetryBackoffAsync takes a TimeSpan and sends p_delays ($20); park_timed_wait_v1 already computes COALESCE(parked_at + delay, wake_at), so no migration changed. Both kernel start paths in DurableCoordinator.Kernel.cs use kernelService.DatabaseNow. Tests: TwoProducersForOnePlaceNeverLeakItOrSpendItTwice asserts not_before - updated_at = 01:00:00 exactly, and the skew case now also checks the start checkpoint (deadline from CapturedAt)."
+    },
+    {
+     "clause": "Major 4.1 (DatabaseClock tests): the skew case has no permanent broken control",
+     "holds": true,
+     "proof": "Confirmed and fixed. The internal marker HostClockPlanInstant, which only tests register, makes DatabaseNow use the host clock. AHostClockTenMinutesWrongMovesNoDeadlineThatAHandOffStores now has 4 cases: (three|cross) x (fixed|broken). The broken cases assert that each deadline is more than 1 h 9 min after the sample. 4 of 4 pass."
+    },
+    {
+     "clause": "Gate failure: Bifrost.Testing RestartRetainsRetryInputsAndCanResumeWithANewPayment",
+     "holds": true,
+     "proof": "Confirmed (it failed before the fix: NextTimer was 1/11/1970) and fixed. SignalMailbox.WaitForDeliveryAsync now owns its timeout timer through a CancellationTokenSource on the workflow clock and disposes it before it returns. Bifrost.Testing.Tests 31/31, Bifrost.Tests 435/435."
+    }
+   ],
+   "openPoints": [
+    "Not addressed: the minor about the elapsed-time lease case ALiveHostTakesBackALeaseThatAnotherHostLostWithNoRestart.",
+    "Not addressed: the minor about the missing host-level refused hand-off and claim after the epoch moves.",
+    "Not addressed: the minor about the removed inner-write fault cuts and the deleted FirstChildInbox kernel arm.",
+    "A fence withdrawn at shutdown can leave a pool kernel call that is already running unfenced; this is a shutdown window only.",
+    "The repair of the epoch-argument tag covers start_children_v1 and commit_transition_v1. Only the fork start from a lane is proven on a managed host; a commit_transition with Stop arguments on a managed host has no test of its own.",
+    "The count service has two more workflows (signal-first, comp-fork). No count-gate case uses them, and the DR-15 gates and literals pass unchanged."
+   ],
+   "remaining": [
+    "4.1 main part: admit supervised, isolated, quota, fairness, FIFO, share, batch and external-work pools, and retry steps, to the kernel through the allocator intent row and the carrier lease (DR-8); the 0.3 carrier cases; a skew case through hand_off_v2.",
+    "4.4: delete the document path in a separate stacked PR after 4.1, and add the embedded ReviewRequired operator verb and the (OperatorHold, embedded) restart case.",
+    "4.5: after 4.4, remove the workflow-path exceptions or decide their scope in the plan, update the U-1 text, and add the inventory test.",
+    "4.3: make the derived history sequence append-only with a commit-fixed key, add entries for each retry attempt and the missing kinds, or state the gap in the docs."
+   ]
+  }
+ }
+]
