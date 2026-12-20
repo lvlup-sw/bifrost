@@ -14,7 +14,7 @@ namespace Bifrost.Server.Tests;
 /// <summary>
 /// Task 3.2: a populated workflow store of v4.1.0 (migrations 1 to 3) keeps its runs, signals, checkpoints and
 /// deployments through the upgrade to the current store, and the exchange gate fails a code path that sends one more
-/// query than it is allowed.
+/// query than it is allowed. Since task 5.10 a server start refuses the older store, and the migrator upgrades it.
 /// </summary>
 public sealed class WorkflowStoreUpgradeTests
 {
@@ -33,6 +33,9 @@ public sealed class WorkflowStoreUpgradeTests
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(3L);
         await ExecuteAsync(source, Seed);
 
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(async () => await ServerWorkflowRuntime.InitializeStorageAsync(source));
+        await Assert.That(refused!.Message).Contains("A server start does not upgrade it");
+        await ApplyCurrentAsync(source, "workflow");
         await ServerWorkflowRuntime.InitializeStorageAsync(source);
         await ServerWorkflowRuntime.InitializeStorageAsync(source);
 
@@ -117,6 +120,14 @@ public sealed class WorkflowStoreUpgradeTests
         await using var workflowTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         await SchemaMigrator.ApplyAsync("workflow", LastReleasedMigration, workflowTx);
         await workflowTx.CommitAsync();
+    }
+
+    private static async Task ApplyCurrentAsync(NpgsqlDataSource dataSource, string store)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction);
+        await transaction.CommitAsync();
     }
 
     private static async Task<SchemaPlan> PlanAsync(NpgsqlDataSource dataSource)

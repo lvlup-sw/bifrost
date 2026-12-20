@@ -3,6 +3,7 @@ import csv
 import hashlib
 import json
 from pathlib import Path
+import re
 import runpy
 from tempfile import TemporaryDirectory
 import unittest
@@ -255,6 +256,31 @@ class Reports(unittest.TestCase):
             summaries[0]["saturated_runs"] = "0"
             with self.assertRaises(ValueError):
                 validate(self.out, summaries, 5, paced=True)
+
+
+class PortableArms(unittest.TestCase):
+    """The portable arms of the server bench (task 5.14): the driver, the orchestrator and the README name the same six arms."""
+
+    ARMS = ("portable", "approval", "signal", "crosspool", "tsworker", "mtls")
+    HERE = Path(__file__).parent
+
+    def test_the_orchestrator_names_the_six_arms(self):
+        self.assertEqual(compare.PORTABLE_SERVER_ARMS, self.ARMS)
+
+    def test_the_bench_serves_the_same_arms(self):
+        source = (self.HERE / "BifrostServerBench" / "PortableArms.cs").read_text(encoding="utf-8")
+        names = re.search(r"PortableArmNames = \[(.*?)\];", source).group(1)
+        self.assertEqual(tuple(re.findall(r'"(\w+)"', names)), self.ARMS)
+
+    def test_the_readme_describes_each_arm(self):
+        readme = (self.HERE / "README.md").read_text(encoding="utf-8")
+        for arm in self.ARMS:
+            self.assertIn(f"`bifrost-server-{arm}`", readme)
+
+    def test_the_tokens_select_an_arm_and_portable_all_selects_every_arm(self):
+        for tokens, expected in (({"approval"}, ["approval"]), ({"portable-all"}, list(self.ARMS)), ({"default", "workflow"}, [])):
+            chosen = [arm for arm in compare.PORTABLE_SERVER_ARMS if arm in tokens or "portable-all" in tokens]
+            self.assertEqual(chosen, expected)
 
 
 if __name__ == "__main__":

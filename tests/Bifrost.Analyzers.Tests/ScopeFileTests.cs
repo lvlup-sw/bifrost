@@ -264,7 +264,7 @@ public sealed class ScopeFileTests
     [Test]
     public async Task EachOwnerListsTheTablesThatItsSourceNames()
     {
-        var problems = TableProblems(RepositoryTables(), DurableSources());
+        var problems = TableProblems(RepositoryTables(), WorkflowPathSources());
 
         await Assert.That(problems).IsEmpty().Because(string.Join("\n", problems));
     }
@@ -278,11 +278,15 @@ public sealed class ScopeFileTests
         tables[Sweeper] = [.. tables[Sweeper].Where(name => name != "bifrost_server.workflow_queue"), "bifrost_server.workflow_nowhere"];
         tables["Bifrost.Durable.Workflow.Gone"] = ["bifrost_server.workflow_run"];
 
-        var problems = TableProblems(tables, DurableSources());
+        const string Store = "Bifrost.Server.ServerStepStore";
+        tables[Store] = [.. tables[Store].Where(name => name != "bifrost_effects.attempt_step_memo")];
+
+        var problems = TableProblems(tables, WorkflowPathSources());
 
         await Assert.That(problems).Contains(Sweeper + " names bifrost_server.workflow_queue in its source, and the scope file does not list it");
         await Assert.That(problems).Contains(Sweeper + " lists bifrost_server.workflow_nowhere, which its source does not name");
-        await Assert.That(problems).Contains("Bifrost.Durable.Workflow.Gone is declared by no source file of " + DurableProject);
+        await Assert.That(problems).Contains("Bifrost.Durable.Workflow.Gone is declared by no source file of " + DurableProject + " or " + ServerProject);
+        await Assert.That(problems).Contains(Store + " names bifrost_effects.attempt_step_memo in its source, and the scope file does not list it");
     }
 
     /// <summary>A raw command in a type of <c>Bifrost.Durable</c> that the scope file does not name fails, against the real scope entry and the real Npgsql symbols.</summary>
@@ -414,10 +418,264 @@ public sealed class ScopeFileTests
         await Assert.That(partial.Ids).IsEquivalentTo([BfiCatalog.Bfi009]);
     }
 
+    /// <summary>
+    /// Task 5.12: BFI001, BFI004, BFI007 and BFI009 are active for <c>Bifrost.Server</c>. BFI001 names the three server
+    /// stores as owners, each with its tables, and BFI009 names the lease fence status of the server memo and effect
+    /// routes as a closed outcome.
+    /// </summary>
+    [Test]
+    public async Task TheWorkflowPathRulesAreActiveForBifrostServerWithItsStores()
+    {
+        var problems = ScopeFile.TryParse(RepositoryScope.Text, RepositoryScope.ProductProjects, out var scope);
+
+        await Assert.That(problems).IsEmpty();
+        foreach (var id in new[] { BfiCatalog.Bfi001, BfiCatalog.Bfi004, BfiCatalog.Bfi007, BfiCatalog.Bfi009 })
+        {
+            await Assert.That(scope!.ActiveFor(id, ServerProject)).IsNotNull().Because(id + " is active for " + ServerProject);
+        }
+
+        var tables = RepositoryTables();
+        foreach (var owner in ServerOwners)
+        {
+            await Assert.That(scope!.Rules[BfiCatalog.Bfi001].Restrictions.Single().Owners).Contains(owner);
+            await Assert.That(tables[owner]).IsNotEmpty().Because(owner + " owns named tables");
+        }
+
+        await Assert.That(scope!.Rules[BfiCatalog.Bfi009].ClosedOutcomes).Contains("Bifrost.Server.LeaseFenceStatus");
+        await Assert.That(scope.Rules[BfiCatalog.Bfi001].Restrictions.Single().Owners).DoesNotContain("Bifrost.Server.ServerWorkflowRuntime")
+            .Because("the server host of the kernel is not a store; its files that still run SQL are recorded exceptions");
+    }
+
+    /// <summary>
+    /// Inside <c>Bifrost.Server</c> each recorded exception names one file of <c>ServerWorkflowRuntime</c>, for BFI001
+    /// only, with the expiry 4.2.0: the server is the workflow path, so the release cannot carry it. No file of a server
+    /// store is exempt.
+    /// </summary>
+    [Test]
+    public async Task TheExceptionsInsideBifrostServerNameOneFileOfTheServerRuntimeAndExpireAtTheRelease()
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(RepoRoot.File(ExceptionFile.RelativePath)));
+        var inside = document.RootElement.GetProperty("exceptions").EnumerateArray()
+            .Where(entry => entry.GetProperty("boundary").GetString()!.StartsWith("src/" + ServerProject + "/", StringComparison.Ordinal))
+            .ToList();
+        var ownerFiles = OwnerFiles(ServerSources());
+
+        await Assert.That(inside.Count).IsEqualTo(5);
+        foreach (var entry in inside)
+        {
+            string boundary = entry.GetProperty("boundary").GetString()!;
+            await Assert.That(boundary).EndsWith(".cs").Because(boundary + " names one file");
+            await Assert.That(File.Exists(Path.Combine(RepoRoot.Path, boundary))).IsTrue().Because(boundary + " exists");
+            await Assert.That(entry.GetProperty("module").GetString()).IsEqualTo("Bifrost.Server.ServerWorkflowRuntime");
+            await Assert.That(ownerFiles).DoesNotContain(boundary).Because(boundary + " declares an owner, and no file of an owner is exempt");
+            await Assert.That(entry.GetProperty("rules").EnumerateArray().Select(rule => rule.GetString()!).ToList()).IsEquivalentTo([BfiCatalog.Bfi001]);
+            await Assert.That(entry.GetProperty("expires").GetString()).IsEqualTo("4.2.0");
+            await Assert.That(entry.GetProperty("compensatingCheck").GetString()).IsNotEmpty();
+        }
+    }
+
+    /// <summary>
+    /// No file of <c>Bifrost.Server</c> that declares no owner writes a kernel table, except the recorded writes of the
+    /// server runtime in <see cref="ServerRuntimeKernelWrites"/>.
+    /// </summary>
+    [Test]
+    public async Task ANonOwnerOfTheServerWritesOnlyTheKernelTablesOfItsRecordedFiles()
+    {
+        var problems = KernelTableWriteProblems(ServerSources()).Except(ServerRuntimeKernelWrites, StringComparer.Ordinal).ToList();
+
+        await Assert.That(problems).IsEmpty().Because(string.Join("\n", problems));
+    }
+
+    /// <summary>Broken control: a new kernel-table write from a recorded runtime file or from another server file is reported.</summary>
+    [Test]
+    public async Task ANewKernelTableWriteInTheServerIsReported()
+    {
+        var sources = ServerSources();
+        string executor = sources.Keys.Single(file => file.EndsWith(Path.DirectorySeparatorChar + "HttpStepExecutor.cs", StringComparison.Ordinal));
+        sources[executor] += "\n// UPDATE bifrost_server.workflow_slot SET depth = 0";
+        string programs = sources.Keys.Single(file => file.EndsWith(Path.DirectorySeparatorChar + "ServerWorkflowRuntime.GroupCommit.cs", StringComparison.Ordinal));
+        sources[programs] += "\n// DELETE FROM bifrost_server.workflow_run";
+
+        var problems = KernelTableWriteProblems(sources).Except(ServerRuntimeKernelWrites, StringComparer.Ordinal).ToList();
+
+        await Assert.That(problems).IsEquivalentTo(
+        [
+            "src/Bifrost.Server/HttpStepExecutor.cs writes bifrost_server.workflow_slot and declares no owner",
+            "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs writes bifrost_server.workflow_run and declares no owner",
+        ]);
+    }
+
+    /// <summary>
+    /// A raw command in a server type that is not a store fails BFI001 against the real scope entry, also in a file of
+    /// <c>ServerWorkflowRuntime</c> that the exception list does not name, because the exception is by file.
+    /// </summary>
+    /// <param name="space">The namespace of the fixture type.</param>
+    /// <param name="type">The fixture type.</param>
+    /// <param name="path">The repo-relative path of the fixture source.</param>
+    [Test]
+    [Arguments("Bifrost.Server", "BifrostServerRoutes", "src/Bifrost.Server/Probe.cs")]
+    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/ServerWorkflowRuntime.Programs.cs")]
+    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/ServerWorkflowRuntime.Kernel.cs")]
+    public async Task ARawCommandOutsideTheServerStoresFailsAgainstTheRealDeclarations(string space, string type, string path)
+    {
+        var result = await RunRealAsync(BfiCatalog.Bfi001, RawCommandIn(space, type), path, ServerProject);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi001]);
+        await Assert.That(result.Diagnostics[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("Bifrost.Server.ServerStepStore");
+    }
+
+    /// <summary>The same command is valid in a server store, and in a recorded file of the server runtime.</summary>
+    /// <param name="space">The namespace of the fixture type.</param>
+    /// <param name="type">The fixture type.</param>
+    /// <param name="path">The repo-relative path of the fixture source.</param>
+    [Test]
+    [Arguments("Bifrost.Server", "ServerStepStore", "src/Bifrost.Server/Probe.cs")]
+    [Arguments("Bifrost.Server", "ServerDeploymentRegistry", "src/Bifrost.Server/Probe.cs")]
+    [Arguments("Bifrost.Server", "OperationsStore", "src/Bifrost.Server/Probe.cs")]
+    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/ServerWorkflowRuntime.Waits.cs")]
+    public async Task ARawCommandInAServerStoreOrARecordedRuntimeFileIsValid(string space, string type, string path)
+    {
+        var result = await RunRealAsync(BfiCatalog.Bfi001, RawCommandIn(space, type), path, ServerProject);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEmpty();
+    }
+
+    /// <summary>A server call that passes a default typed identity to the real wait protocol fails BFI004; an explicit absent claim and a real identity are valid.</summary>
+    /// <param name="expression">The call or construction.</param>
+    /// <param name="fails">Whether BFI004 must report it.</param>
+    [Test]
+    [Arguments("WorkflowKernel.WaitInput.Timer(run, WorkflowKernel.TimerInput.Sleep, visit, default(WorkflowKernel.WakeToken))", true)]
+    [Arguments("new WorkflowKernel.StepLeaseClaim(default, WorkflowKernel.LeaseId.From(System.Guid.NewGuid()))", true)]
+    [Arguments("WorkflowKernel.WaitInput.Timer(run, WorkflowKernel.TimerInput.Sleep, visit, wakeToken: null)", false)]
+    [Arguments("WorkflowKernel.WaitTarget.Approval(visit, WorkflowKernel.WakeToken.From(System.Guid.NewGuid()))", false)]
+    public async Task ADefaultIdentityFromTheServerAtTheRealWaitProtocolFails(string expression, bool fails)
+    {
+        var result = await RunRealAsync(BfiCatalog.Bfi004, $$"""
+            using Bifrost.Durable.Workflow.Kernel;
+
+            namespace Bifrost.Server;
+
+            internal static class ServerWaits
+            {
+                internal static object Make(WorkflowKernel.RunKey run, WorkflowKernel.VisitId visit) => {{expression}};
+            }
+            """, "src/Bifrost.Server/Probe.cs", ServerProject);
+
+        string[] expected = fails ? [BfiCatalog.Bfi004] : [];
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo(expected);
+    }
+
+    /// <summary>
+    /// A server successor matrix over the real position catalog is valid when it reaches every position. One that leaves
+    /// a position unreached, and a position declared outside a catalog, fail BFI007. The names come from the real
+    /// catalog, so a new position breaks the valid control until the matrix names it.
+    /// </summary>
+    [Test]
+    public async Task AServerSuccessorMatrixOverTheRealCatalogIsCheckedByBfi007()
+    {
+        var positions = Enum.GetNames(Type.GetType("Bifrost.Durable.Workflow.WorkflowDurablePosition, Bifrost.Durable", throwOnError: true)!);
+        static string Matrix(IEnumerable<string> names, string extra) => $$"""
+            using Bifrost.Conventions;
+            using Bifrost.Durable.Workflow;
+
+            namespace Bifrost.Server;
+
+            [DurableSuccessorMatrix(typeof(WorkflowDurablePosition))]
+            internal enum ServerHandOff
+            {
+                {{string.Join(",\n    ", names.Select(name => "[DurableSuccessor(WorkflowDurablePosition." + name + ")] To" + name))}},
+            }
+
+            internal enum ServerStray
+            {
+                {{extra}}
+            }
+            """;
+
+        var valid = await RunRealAsync(BfiCatalog.Bfi007, Matrix(positions, "None,"), "src/Bifrost.Server/Probe.cs", ServerProject);
+        var unreached = await RunRealAsync(BfiCatalog.Bfi007, Matrix(positions.Skip(1), "None,"), "src/Bifrost.Server/Probe.cs", ServerProject);
+        var stray = await RunRealAsync(BfiCatalog.Bfi007, Matrix(positions, "[DurablePosition(Evidence = typeof(string))] Parked,"), "src/Bifrost.Server/Probe.cs", ServerProject);
+
+        await Assert.That(valid.CompilerErrors).IsEmpty();
+        await Assert.That(valid.Ids).IsEmpty();
+        await Assert.That(unreached.CompilerErrors).IsEmpty();
+        await Assert.That(unreached.Ids).IsEquivalentTo([BfiCatalog.Bfi007]);
+        await Assert.That(unreached.Diagnostics[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains(positions[0]);
+        await Assert.That(stray.CompilerErrors).IsEmpty();
+        await Assert.That(stray.Ids).IsEquivalentTo([BfiCatalog.Bfi007]);
+    }
+
+    /// <summary>
+    /// A fallback arm over the server's lease fence status fails BFI009; a total match with one throwing arm for unnamed
+    /// values is valid. The member names come from the real enum, so a new status breaks the valid control until the
+    /// consumer handles it, as it breaks each route of the server.
+    /// </summary>
+    [Test]
+    public async Task AFallbackOverTheServerLeaseFenceStatusFails()
+    {
+        var names = Enum.GetNames(Type.GetType("Bifrost.Server.LeaseFenceStatus, Bifrost.Server", throwOnError: true)!);
+        static string Consumer(string body) => $$"""
+            namespace Bifrost.Server;
+
+            internal static class FenceRoutes
+            {
+                internal static int Status(LeaseFenceStatus status) => {{body}};
+            }
+            """;
+        string arms = string.Join(", ", names.Select((name, index) => "LeaseFenceStatus." + name + " => " + index));
+
+        var fallback = await RunRealAsync(BfiCatalog.Bfi009, Consumer("status switch { LeaseFenceStatus.Applied => 200, LeaseFenceStatus.Unauthorized => 401, LeaseFenceStatus.Forbidden => 403, _ => 409 }"), "src/Bifrost.Server/Probe.cs", ServerProject);
+        var total = await RunRealAsync(BfiCatalog.Bfi009, Consumer("status switch { " + arms + ", _ => throw new System.Diagnostics.UnreachableException() }"), "src/Bifrost.Server/Probe.cs", ServerProject);
+        var kernel = await RunRealAsync(BfiCatalog.Bfi009, ClosedConsumer("code switch { WorkflowKernel.WaitInputCode.Applied => 1, _ => 0 }"), "src/Bifrost.Server/Probe.cs", ServerProject);
+
+        await Assert.That(names).IsEquivalentTo(["Applied", "Unauthorized", "Forbidden", "StaleLease"]);
+        await Assert.That(fallback.CompilerErrors).IsEmpty();
+        await Assert.That(fallback.Ids).IsEquivalentTo([BfiCatalog.Bfi009]);
+        await Assert.That(total.CompilerErrors).IsEmpty();
+        await Assert.That(total.Ids).IsEmpty();
+        await Assert.That(kernel.Ids).IsEquivalentTo([BfiCatalog.Bfi009]);
+    }
+
     /// <summary>The fixture assembly name: <c>Bifrost.Durable</c> lets it see its internal declarations.</summary>
     private const string FixtureAssembly = "Bifrost.Durable.Tests";
 
     private const string DurableProject = "Bifrost.Durable";
+
+    private const string ServerProject = "Bifrost.Server";
+
+    /// <summary>
+    /// The fixture assembly name of the server fixtures: both <c>Bifrost.Durable</c> and <c>Bifrost.Server</c> grant it
+    /// their internals, as they grant them to <c>Bifrost.Server</c> itself, so a fixture sees the kernel declarations and
+    /// the server declarations that the server code uses.
+    /// </summary>
+    private const string ServerFixtureAssembly = "BifrostServerBench";
+
+    /// <summary>The owners that task 5.12 adds for <c>Bifrost.Server</c>: the memo and effect store, the deployment catalog and the operations store.</summary>
+    private static readonly string[] ServerOwners =
+    [
+        "Bifrost.Server.ServerStepStore",
+        "Bifrost.Server.ServerDeploymentRegistry",
+        "Bifrost.Server.OperationsStore",
+    ];
+
+    /// <summary>
+    /// The kernel-table writes that the recorded files of <c>ServerWorkflowRuntime</c> still make (EX-116 to EX-120). The
+    /// list can only shrink: a new write, in these files or in any other file of <c>Bifrost.Server</c>, fails.
+    /// </summary>
+    private static readonly string[] ServerRuntimeKernelWrites =
+    [
+        "src/Bifrost.Server/ServerWorkflowRuntime.cs writes bifrost_allocation.intent and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.cs writes bifrost_server.workflow_run and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs writes bifrost_allocation.intent and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs writes bifrost_server.workflow_queue and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs writes bifrost_server.workflow_run and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_allocation.intent and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_server.workflow_run and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Waits.cs writes bifrost_server.workflow_queue and declares no owner",
+    ];
 
     private static readonly Regex TableToken = new(@"\bbifrost_[a-z_]+\.[a-z_0-9]+\b", RegexOptions.CultureInvariant);
 
@@ -490,19 +748,20 @@ public sealed class ScopeFileTests
     /// Compiles a fixture against the real <c>Bifrost.Durable</c> assembly, under the real scope entry of one rule and
     /// the real exception list. Only the project of the entry changes, to the fixture assembly.
     /// </summary>
-    private static async Task<FixtureResult> RunRealAsync(string ruleId, string source, string path = "src/Bifrost.Durable/Workflow/Probe.cs")
+    private static async Task<FixtureResult> RunRealAsync(string ruleId, string source, string path = "src/Bifrost.Durable/Workflow/Probe.cs", string project = DurableProject)
     {
+        string assembly = project == ServerProject ? ServerFixtureAssembly : FixtureAssembly;
         var rule = JsonNode.Parse(RepositoryScope.Text)!["rules"]![ruleId]!.AsObject();
-        await Assert.That(rule["projects"]!.AsArray().Select(project => project!.GetValue<string>())).Contains(DurableProject);
+        await Assert.That(rule["projects"]!.AsArray().Select(name => name!.GetValue<string>())).Contains(project);
         var entry = (JsonObject)rule.DeepClone();
-        entry["projects"] = new JsonArray(FixtureAssembly);
+        entry["projects"] = new JsonArray(assembly);
         var scope = new JsonObject { ["rules"] = new JsonObject { [ruleId] = entry } }.ToJsonString();
         return await AnalyzerHarness.RunAsync(
             source,
             scope,
             exceptions: File.ReadAllText(RepoRoot.File(ExceptionFile.RelativePath)),
             sourcePath: path,
-            assemblyName: FixtureAssembly,
+            assemblyName: assembly,
             productReferences: true);
     }
 
@@ -515,14 +774,21 @@ public sealed class ScopeFileTests
             StringComparer.Ordinal);
     }
 
-    private static Dictionary<string, string> DurableSources() =>
-        Directory.EnumerateFiles(Path.Combine(RepoRoot.Path, "src", DurableProject), "*.cs", SearchOption.AllDirectories)
+    private static Dictionary<string, string> DurableSources() => Sources(DurableProject);
+
+    private static Dictionary<string, string> ServerSources() => Sources(ServerProject);
+
+    private static Dictionary<string, string> WorkflowPathSources() =>
+        DurableSources().Concat(ServerSources()).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+
+    private static Dictionary<string, string> Sources(string project) =>
+        Directory.EnumerateFiles(Path.Combine(RepoRoot.Path, "src", project), "*.cs", SearchOption.AllDirectories)
             .Where(file => !file.Split(Path.DirectorySeparatorChar).Any(part => part is "bin" or "obj"))
             .ToDictionary(file => file, File.ReadAllText, StringComparer.Ordinal);
 
     /// <summary>Gives the repo-relative paths of the files that declare an owner of BFI001 in its namespace.</summary>
     private static HashSet<string> OwnerFiles(IReadOnlyDictionary<string, string> sources) =>
-        WorkflowOwners.SelectMany(owner => FilesDeclaring(owner, sources)).Select(Relative).ToHashSet(StringComparer.Ordinal);
+        WorkflowOwners.Concat(ServerOwners).SelectMany(owner => FilesDeclaring(owner, sources)).Select(Relative).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
     /// Lists each file of <c>Bifrost.Durable</c> that writes a kernel table and declares no owner. A write to
@@ -594,7 +860,7 @@ public sealed class ScopeFileTests
             var files = sources.Values.Where(text => declaration.IsMatch(text) && inSpace.IsMatch(text)).ToList();
             if (files.Count == 0)
             {
-                problems.Add(owner + " is declared by no source file of " + DurableProject);
+                problems.Add(owner + " is declared by no source file of " + DurableProject + " or " + ServerProject);
                 continue;
             }
 

@@ -16,7 +16,11 @@ using NpgsqlTypes;
 
 namespace Bifrost.Server;
 
-/// <summary>Result of attempting a lease-fenced remote memo or effect write on <c>Bifrost.Server</c>.</summary>
+/// <summary>
+/// Result of attempting a lease-fenced remote memo or effect write on <c>Bifrost.Server</c>. It is a closed outcome
+/// (U-19, BFI009): each consumer handles every member, so a new member fails the build at each route.
+/// </summary>
+[Bifrost.Conventions.ClosedOutcome]
 public enum LeaseFenceStatus
 {
     /// <summary>The lease token matched the active unexpired allocator lease and the operation committed.</summary>
@@ -296,7 +300,7 @@ public sealed partial class ServerStepStore
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken) || !reader.GetBoolean(0))
         {
-            return (LeaseFenceStatus.StaleLease, null, null);
+            return (ServerAlertSignals.StaleResult(), null, null);
         }
 
         string storedText = reader.GetString(1);
@@ -342,7 +346,7 @@ public sealed partial class ServerStepStore
             !await MaterializeCarrierAsync(tx, claims, cancellationToken) &&
             !await LockActiveLeaseAsync(tx, claims, cancellationToken))
         {
-            return (LeaseFenceStatus.StaleLease, null);
+            return (ServerAlertSignals.StaleResult(), null);
         }
 
         await using var existingCmd = new NpgsqlCommand(
@@ -577,7 +581,7 @@ public sealed partial class ServerStepStore
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         if (!await LockActiveLeaseAsync(tx, claims, cancellationToken))
         {
-            return (LeaseFenceStatus.StaleLease, null);
+            return (ServerAlertSignals.StaleResult(), null);
         }
 
         await using var update = new NpgsqlCommand(
@@ -610,7 +614,7 @@ public sealed partial class ServerStepStore
         {
             if (!await reader.ReadAsync(cancellationToken))
             {
-                return (LeaseFenceStatus.StaleLease, null);
+                return (ServerAlertSignals.StaleResult(), null);
             }
 
             newRevision = reader.GetInt64(0);
@@ -852,7 +856,7 @@ public sealed partial class ServerStepStore
         bool valid = this.tokenCodec.TryValidate(leaseToken, this.clock.GetUtcNow(), out claims, out bool expired);
         if (!valid)
         {
-            return expired ? LeaseFenceStatus.StaleLease : LeaseFenceStatus.Unauthorized;
+            return expired ? ServerAlertSignals.StaleResult() : LeaseFenceStatus.Unauthorized;
         }
 
         if (!string.Equals(claims!.Tenant, expectedTenant, StringComparison.Ordinal))

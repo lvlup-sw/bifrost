@@ -118,6 +118,32 @@ public sealed class BifrostHandlerSdkOptions
         }
     }
 
+    /// <summary>
+    /// Gets or sets the id of <see cref="TransportSigningKey"/>. Outbound callbacks send it in
+    /// <see cref="BifrostHandlerTransportSecurity.KeyIdHeaderName"/>, and an inbound request that names it is verified with
+    /// <see cref="TransportSigningKey"/>. <see langword="null"/> sends no key id.
+    /// </summary>
+    public string? TransportSigningKeyId
+    {
+        get;
+        set
+        {
+            if (value is not null && !BifrostHandlerTransportSecurity.IsValidKeyId(value))
+            {
+                throw new ArgumentException("A transport key id has 1 to 64 ASCII letters, digits, '.', '_' or '-'.", nameof(value));
+            }
+
+            field = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets the other HMAC-SHA256 keys, by key id, that verify inbound requests during a key rotation. Add the new key
+    /// here before a peer signs with it, and remove the old key after no peer signs with it. Each key has at least 32 bytes.
+    /// </summary>
+    public IDictionary<string, ReadOnlyMemory<byte>> TransportVerificationKeys { get; } =
+        new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal);
+
     /// <summary>Gets or sets the maximum clock-skew and replay window tolerated for signed transport requests.</summary>
     public TimeSpan SignatureReplayWindow
     {
@@ -180,6 +206,7 @@ public sealed class BifrostHandlerRegistry
     private readonly List<string> serviceDefinitionsJson = [];
     private readonly List<HandlerBindingDescriptorV1> bindingDescriptors = [];
     private readonly List<HandlerWorkflowStartDescriptorV1> workflowStartDescriptors = [];
+    private readonly List<HandlerJobContractV1> jobContracts = [];
     private readonly List<IWorkflowStateUpcaster> upcasters = [];
 
     /// <summary>Registers a typed job handler invoked on <c>POST /bifrost/v1/steps:execute</c>.</summary>
@@ -368,6 +395,21 @@ public sealed class BifrostHandlerRegistry
         return this;
     }
 
+    /// <summary>
+    /// Registers a job contract that this worker was built against, and advertises it in <c>GET /bifrost/v1/discovery</c>
+    /// with the capability <c>portable-jobs.v1</c> (DR-11). A contract for a job that this worker serves states the schemas
+    /// of its handler. A contract for a job that this worker does not serve pins the schemas that its workflows need from
+    /// the deployment that serves the job. The server routes a step only to a deployment that states the same contract.
+    /// </summary>
+    /// <param name="contract">The job key and version, and the id and digest of the request and result schemas.</param>
+    /// <returns>This registry instance for chaining.</returns>
+    public BifrostHandlerRegistry AddJobContract(HandlerJobContractV1 contract)
+    {
+        ArgumentNullException.ThrowIfNull(contract);
+        this.jobContracts.Add(contract);
+        return this;
+    }
+
     /// <summary>Registers a <c>B3-lite</c> RFC 6901 JSON Pointer hint advertised in <c>GET /bifrost/v1/discovery</c>.</summary>
     /// <param name="bindingId">The portable binding identifier.</param>
     /// <param name="inputSchemas">The ordered portable input schema identifiers.</param>
@@ -477,9 +519,12 @@ public sealed class BifrostHandlerRegistry
                 .ToArray(),
             Bindings = this.bindingDescriptors.ToArray(),
             Upcasters = upcasterChain.ToDiscoveryDescriptors(),
-            Capabilities = enableFusedStepSession ? [FusedStepSessionCapability, ReusableStepSessionCapability] : null,
+            Capabilities = this.BuildCapabilities(enableFusedStepSession),
             WorkflowStarts = this.workflowStartDescriptors.Count > 0 ? this.workflowStartDescriptors.ToArray() : null,
+            JobContracts = this.jobContracts.Count > 0 ? this.jobContracts.ToArray() : null,
         };
+
+    internal const string PortableJobsCapability = "portable-jobs.v1";
 
     internal const string FusedStepSessionCapability = "fused-step-session.v1";
 
@@ -487,6 +532,19 @@ public sealed class BifrostHandlerRegistry
 
     private static string FormatVersionedKey(string name, int version) =>
         string.Create(CultureInfo.InvariantCulture, $"{name}@{version}");
+
+    /// <summary>Lists the transport capabilities, and adds <c>portable-jobs.v1</c> when the worker states a job contract.</summary>
+    private string[]? BuildCapabilities(bool enableFusedStepSession)
+    {
+        if (this.jobContracts.Count == 0)
+        {
+            return enableFusedStepSession ? [FusedStepSessionCapability, ReusableStepSessionCapability] : null;
+        }
+
+        return enableFusedStepSession
+            ? [FusedStepSessionCapability, ReusableStepSessionCapability, PortableJobsCapability]
+            : [PortableJobsCapability];
+    }
 
     internal sealed record RegisteredJobEntry(
         string JobName,
@@ -1707,15 +1765,22 @@ public static class BifrostHandlerSdkRegistration
 
             string? tsHeader = http.Request.Headers[BifrostHandlerTransportSecurity.TimestampHeaderName].ToString();
             string? sigHeader = http.Request.Headers[BifrostHandlerTransportSecurity.SignatureHeaderName].ToString();
-            bool valid = BifrostHandlerTransportSecurity.TryVerifySignature(
-                options.TransportSigningKey.Span,
-                tsHeader,
-                sigHeader,
-                http.Request.Method,
-                pathAndQuery,
-                bodyBytes,
-                nowUtc,
-                options.SignatureReplayWindow);
+            string? keyIdHeader = http.Request.Headers[BifrostHandlerTransportSecurity.KeyIdHeaderName].ToString();
+            bool valid = BifrostHandlerTransportSecurity.TrySelectVerificationKey(
+                    options.TransportSigningKey,
+                    options.TransportSigningKeyId,
+                    (IReadOnlyDictionary<string, ReadOnlyMemory<byte>>)options.TransportVerificationKeys,
+                    keyIdHeader,
+                    out var verificationKey) &&
+                BifrostHandlerTransportSecurity.TryVerifySignature(
+                    verificationKey.Span,
+                    tsHeader,
+                    sigHeader,
+                    http.Request.Method,
+                    pathAndQuery,
+                    bodyBytes,
+                    nowUtc,
+                    options.SignatureReplayWindow);
             if (!valid)
             {
                 return Results.StatusCode(StatusCodes.Status401Unauthorized);
@@ -1750,7 +1815,10 @@ public static class BifrostHandlerSdkRegistration
 
         if (!options.TransportSigningKey.IsEmpty)
         {
-            handler = new BifrostTransportSigningHandler(handler, options.TransportSigningKey, timeProvider);
+            handler = new BifrostTransportSigningHandler(handler, options.TransportSigningKey, timeProvider)
+            {
+                SigningKeyId = options.TransportSigningKeyId,
+            };
         }
 
         return new HttpClient(handler, disposeHandler: true)

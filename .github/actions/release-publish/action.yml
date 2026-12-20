@@ -27,6 +27,12 @@ runs:
       with:
         node-version: '24'
         package-manager-cache: false
+    - name: Check that npm can publish with trusted publishing
+      shell: bash
+      run: |
+        set -euo pipefail
+        npm_version=$(npm --version)
+        [[ $(printf '%s\n11.5.1\n' "$npm_version" | sort -V | head -n 1) == 11.5.1 ]] || { echo "::error::npm $npm_version is older than 11.5.1, the first release with trusted publishing."; exit 1; }
     - name: Recheck the current remote tag
       shell: bash
       run: bash eng/release/check-current-tag.sh

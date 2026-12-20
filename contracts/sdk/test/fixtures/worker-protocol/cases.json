@@ -1,0 +1,133 @@
+{
+  "description": "Handler-protocol cases that the C# worker (Bifrost.Server.Sdk) and the TypeScript worker (@lvlup-sw/bifrost) both pass. Each worker serves four jobs with the contracts below: echo@1 returns its input, fail@1 throws, yield@1 yields until 2100-01-01T00:00:00Z with the reason 'later', and memo@1 returns {\"value\": memo('sub', () => 'computed')}. The workers have no server address. A body is the attempt below with the members of 'with'. A session sends one line for each entry of 'lines'. Expected frames leave out heartbeats, and each expected member must be equal; members that end in 'AtUtc' are compared as instants. Tests: tests/Bifrost.Server.Tests (both workers) and contracts/sdk/test/worker.test.mjs (TypeScript).",
+  "contracts": [
+    { "jobName": "echo", "jobVersion": 1, "requestSchemaId": "echo.request", "requestSchemaDigest": "72acabf94d46c2decd12f172b9d6057a91e38fa956a44449436474de13c91d1d", "resultSchemaId": "echo.result", "resultSchemaDigest": "cb6f59658d1c5d1fda4ed693ecf7b641ef8890d5500c097b95ba42c835b06ada" },
+    { "jobName": "fail", "jobVersion": 1, "requestSchemaId": "fail.request", "requestSchemaDigest": "bb2afdae9916058b5f1cbbe3fe4148de61a839372646a28e235c38fcacc28c44", "resultSchemaId": "fail.result", "resultSchemaDigest": "02e797873acba0397d46f36cef9a8e26072baa1686891205a5fa253ede4156b7" },
+    { "jobName": "memo", "jobVersion": 1, "requestSchemaId": "memo.request", "requestSchemaDigest": "e71128f63552b7c29771121af5c83dc9635dd99ef24f8a13522c642fa1df8e49", "resultSchemaId": "memo.result", "resultSchemaDigest": "887fad4ad04c908a73bade25c4aac9218b0de7dcf219676b1c48517e712af04f" },
+    { "jobName": "yield", "jobVersion": 1, "requestSchemaId": "yield.request", "requestSchemaDigest": "0c6d64c538e0f55f4df327fe7748f6b0908c67fb8b1ab328056ba5ca9f437ba7", "resultSchemaId": "yield.result", "resultSchemaDigest": "b983feee6fc07103a552c1ca33ac8a0162c5163fd672f3668db3bf68614f8afe" }
+  ],
+  "attempt": {
+    "protocolVersion": "1.0",
+    "tenant": "tenant-cases",
+    "invocationId": "8b0f2c4e-1d2a-4c55-9a77-6f1e2d3c4b5a",
+    "workId": "2f6c1a9e-7b3d-4e21-8c5f-0a9b8c7d6e5f",
+    "effectScope": "scope-cases",
+    "leaseToken": "lease-cases",
+    "generation": 1,
+    "attempt": 1,
+    "jobName": "echo",
+    "jobVersion": 1,
+    "operationKey": "op-cases",
+    "deadlineUtc": "2100-01-01T00:00:00Z",
+    "input": { "order": 7 }
+  },
+  "cases": [
+    {
+      "name": "discovery lists the jobs, the contracts and the session capability",
+      "method": "GET",
+      "path": "/bifrost/v1/discovery",
+      "expect": { "status": 200, "jobs": ["echo@1", "fail@1", "memo@1", "yield@1"], "capabilities": ["reusable-step-session.v1", "portable-jobs.v1"], "jobContracts": 4 }
+    },
+    {
+      "name": "an attempt returns its result and the result schema",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:execute",
+      "with": { "jobName": "echo" },
+      "expect": { "status": 200, "frames": [{ "kind": "completed", "outcome": "succeeded", "result": { "order": 7 }, "resultSchemaId": "echo.result" }] }
+    },
+    {
+      "name": "an unknown job is 404",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:execute",
+      "with": { "jobName": "absent" },
+      "expect": { "status": 404 }
+    },
+    {
+      "name": "an empty body is 400",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:execute",
+      "raw": "",
+      "expect": { "status": 400 }
+    },
+    {
+      "name": "a metered operation policy is a conflict",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:execute",
+      "with": { "operationPolicy": "at-most-once", "operationActivationId": "activation-1" },
+      "expect": { "status": 409 }
+    },
+    {
+      "name": "metered execution is refused",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:executeMetered",
+      "with": {},
+      "expect": { "status": 403 }
+    },
+    {
+      "name": "a handler that throws fails the attempt, and the failure can be retried",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:execute",
+      "with": { "jobName": "fail" },
+      "expect": { "status": 200, "frames": [{ "kind": "completed", "outcome": "failed", "retryable": true }] }
+    },
+    {
+      "name": "a handler that yields gives back its lease until a later time",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:execute",
+      "with": { "jobName": "yield" },
+      "expect": { "status": 200, "frames": [{ "kind": "yield", "recheckAtUtc": "2100-01-01T00:00:00Z", "reason": "later" }] }
+    },
+    {
+      "name": "a memo in the snapshot is replayed and not computed",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:execute",
+      "with": { "jobName": "memo", "attempt": 2, "memoSnapshot": [{ "stepKey": "sub", "digest": "sha256:5bef571cf903a75d99d6d1cfa35bc113501f6d40463c3fe05019c45b5c7428c3", "value": "replayed" }] },
+      "expect": { "status": 200, "frames": [{ "kind": "completed", "outcome": "succeeded", "result": { "value": "replayed" } }] }
+    },
+    {
+      "name": "a new memo without a server fails the attempt",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:execute",
+      "with": { "jobName": "memo" },
+      "expect": { "status": 200, "frames": [{ "kind": "completed", "outcome": "failed", "retryable": true }] }
+    },
+    {
+      "name": "one session stream runs two attempts",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:session",
+      "lines": [{ "input": { "order": 1 } }, { "invocationId": "0c7e3b1a-5f2d-4a8b-9e6c-1d2f3a4b5c6d", "workId": "6d5c4b3a-2f1e-4d0c-8b9a-7e6f5d4c3b2a", "effectScope": "scope-cases-2", "input": { "order": 2 } }],
+      "expect": { "status": 200, "frames": [{ "kind": "completed", "outcome": "succeeded", "result": { "order": 1 } }, { "kind": "completed", "outcome": "succeeded", "result": { "order": 2 } }] }
+    },
+    {
+      "name": "a session survives a failed attempt",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:session",
+      "lines": [{ "jobName": "fail" }, { "input": { "order": 3 } }],
+      "expect": { "status": 200, "frames": [{ "kind": "completed", "outcome": "failed", "retryable": true }, { "kind": "completed", "outcome": "succeeded", "result": { "order": 3 } }] }
+    },
+    {
+      "name": "a session that starts with an unknown job is 404",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:session",
+      "lines": [{ "jobName": "absent" }],
+      "expect": { "status": 404 }
+    },
+    {
+      "name": "a continue command without a speculative continuation ends the session with a failure",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:session",
+      "lines": [
+        {},
+        { "$replace": { "protocolVersion": "1.0", "kind": "continue", "invocationId": "0c7e3b1a-5f2d-4a8b-9e6c-1d2f3a4b5c6d", "workId": "6d5c4b3a-2f1e-4d0c-8b9a-7e6f5d4c3b2a", "effectScope": "scope-cases-2", "leaseToken": "lease-cases", "generation": 1, "attempt": 1, "jobName": "echo", "jobVersion": 1, "operationKey": "op-cases-2", "deadlineUtc": "2100-01-01T00:00:00Z", "currentNode": "next", "expectedRunRevision": 2 } }
+      ],
+      "expect": { "status": 200, "frames": [{ "kind": "completed", "outcome": "succeeded" }, { "kind": "completed", "outcome": "failed", "retryable": false }] }
+    },
+    {
+      "name": "a later unknown job ends the session with a failure",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:session",
+      "lines": [{}, { "jobName": "absent" }],
+      "expect": { "status": 200, "frames": [{ "kind": "completed", "outcome": "succeeded" }, { "kind": "completed", "outcome": "failed", "retryable": false }] }
+    }
+  ]
+}

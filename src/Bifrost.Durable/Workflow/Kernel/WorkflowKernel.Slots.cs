@@ -2120,11 +2120,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         var entry = startBatch[i];
                         try
                         {
-                            var existing = await this.QueryWorkflowStateAsync(
+                            var existing = await this.QueryExistingStartAsync(
                                 entry.Tenant,
-                                entry.Run.WorkflowName,
-                                entry.Run.WorkflowVersion,
-                                entry.Run.Scope,
+                                entry.Run,
+                                entry.OperationKey,
                                 CancellationToken.None);
                             entry.Tcs.TrySetResult(existing!);
                         }

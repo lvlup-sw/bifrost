@@ -49,6 +49,8 @@ WARP_DLL = Path("src/benchmarks/Warp.Comparison/bin/Release/net10.0/Warp.Compari
 DEFAULT_BIFROST_MODES = "default,hosted,cold,strict4,window32"
 DEFAULT_BIFROST_POLICIES = "Fifo,Relaxed,KeyedRelaxed"
 DEFAULT_BIFROST_SERVER_MODES = "default,workflow"
+# The portable arms of BifrostServerBench (task 5.14). A token of --bifrost-server-modes selects one, and portable-all selects every one.
+PORTABLE_SERVER_ARMS = ("portable", "approval", "signal", "crosspool", "tsworker", "mtls")
 DEFAULT_EXTERNAL_MODES = "all"
 DEFAULT_DBOS_MODES = "dbos-default,dbos-local-w4,dbos-local-w32,dbos-keyed-local,dbos-keyed-poll10,dbos-workflow"
 DEFAULT_RESTATE_MODES = (
@@ -517,7 +519,7 @@ def main() -> None:
     parser.add_argument("--bifrost-latency-modes", default="hosted", help="Comma-separated hosted modes for paced Bifrost arrivals.")
     parser.add_argument("--bifrost-modes", default=DEFAULT_BIFROST_MODES, help="Bifrost dispatcher modes (or 'none' to skip).")
     parser.add_argument("--bifrost-policies", default=DEFAULT_BIFROST_POLICIES, help="Bifrost dispatch policies (or 'all').")
-    parser.add_argument("--bifrost-server-modes", default=DEFAULT_BIFROST_SERVER_MODES, help="Bifrost Server HTTP/2 loopback modes ('default,keyed,workflow', individual modes, or 'none' to skip).")
+    parser.add_argument("--bifrost-server-modes", default=DEFAULT_BIFROST_SERVER_MODES, help="Bifrost Server HTTP/2 loopback modes ('default,keyed,workflow', the portable arms 'portable,approval,signal,crosspool,tsworker,mtls' or 'portable-all', individual modes, or 'none' to skip). The portable arms use --bifrost-server-workflow-depths.")
     parser.add_argument("--bifrost-server-workflow-depths", default="64,2048,20000", help="Runs per Bifrost Server HTTP/2 workflow cell (or 'none' to skip).")
     parser.add_argument("--external-modes", default=DEFAULT_EXTERNAL_MODES, help="TickerQ / Hangfire modes (or 'none' to skip).")
     parser.add_argument("--restate-modes", default=DEFAULT_RESTATE_MODES, help="Restate modes (or 'none' to skip).")
@@ -624,6 +626,11 @@ def main() -> None:
         and args.bifrost_server_workflow_depths.lower() != "none"
         and ("workflow" in server_mode_tokens or "all" in server_mode_tokens)
     )
+    portable_arm_blocks = [
+        f"bifrost-server-{arm}"
+        for arm in PORTABLE_SERVER_ARMS
+        if run_bifrost_server_any and args.bifrost_server_workflow_depths.lower() != "none" and (arm in server_mode_tokens or "portable-all" in server_mode_tokens)
+    ]
     run_external = args.external_modes.lower() != "none"
     run_restate = args.restate_modes.lower() != "none"
     run_dbos = args.dbos_modes.lower() != "none"
@@ -649,7 +656,7 @@ def main() -> None:
     bifrost_dll = executable(BIFROST_PROJ, "bifrost", ROOT) if run_bifrost else None
     bifrost_workflow_dll = executable(BIFROST_WORKFLOW_PROJ, "bifrost-workflow", ROOT) if run_bifrost_workflow else None
     bifrost_server_dll = None
-    if run_bifrost_server_drain or run_bifrost_server_keyed or run_bifrost_server_workflow:
+    if run_bifrost_server_drain or run_bifrost_server_keyed or run_bifrost_server_workflow or portable_arm_blocks:
         bifrost_server_dll = executable(BIFROST_SERVER_PROJ, "bifrost-server", ROOT)
     external_dll = executable(EXTERNAL_PROJ, "external", EXTERNAL_PROJ.parent) if run_external or run_restate else None
 
@@ -714,6 +721,7 @@ def main() -> None:
             blocks.append("bifrost-server-keyed")
         if run_bifrost_server_workflow:
             blocks.append("bifrost-server-workflow")
+        blocks.extend(portable_arm_blocks)
         if run_external:
             blocks.append("external")
         if run_dbos:
@@ -789,6 +797,12 @@ def main() -> None:
                                 check=True,
                                 env=env,
                             )
+                        elif block in portable_arm_blocks:
+                            subprocess.run(
+                                [*pin, dotnet, str(bifrost_server_dll), pg.conn, block.removeprefix("bifrost-server-"), args.bifrost_server_workflow_depths, str(out / f"{block}.r{rnd}.csv")],
+                                check=True,
+                                env=env,
+                            )
                         elif block == "bifrost-server-latency":
                             subprocess.run(
                                 [*pin, dotnet, str(bifrost_server_dll), pg.conn, "latency", "64", str(out / f"bifrost-server-latency.r{rnd}.csv")],
@@ -836,6 +850,8 @@ def main() -> None:
     merge_rounds(out, "bifrost-server", args.repeats)
     merge_rounds(out, "bifrost-server-keyed", args.repeats)
     merge_rounds(out, "bifrost-server-workflow", args.repeats)
+    for arm in PORTABLE_SERVER_ARMS:
+        merge_rounds(out, f"bifrost-server-{arm}", args.repeats)
     merge_rounds(out, "external", args.repeats)
     for mode in inngest_modes:
         if mode != "inngest-latency":
@@ -1151,6 +1167,7 @@ def write_unified_csv(out: Path) -> None:
         out / "bifrost-server.csv",
         out / "bifrost-server-keyed.csv",
         out / "bifrost-server-workflow.csv",
+        *(out / f"bifrost-server-{arm}.csv" for arm in PORTABLE_SERVER_ARMS),
         out / "external.csv",
         out / "restate.csv",
         out / "dbos.csv",

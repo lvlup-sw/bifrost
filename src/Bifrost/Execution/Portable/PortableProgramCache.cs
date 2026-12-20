@@ -5,6 +5,7 @@
 // -----------------------------------------------------------------------
 
 using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using Bifrost.Services.Compilation;
 
 namespace Bifrost.Execution.Portable;
@@ -39,7 +40,12 @@ internal sealed class PortableProgramCache
     /// <summary>The version of the evaluator semantics. A change to the meaning of a program raises it, and no old entry is found again.</summary>
     public const int SemanticsVersion = 1;
 
+    /// <summary>The name of the counter of evictions. An alert rule reads it, and it has no label.</summary>
+    internal const string EvictionsName = "bifrost.workflow.program_cache.evictions";
+
     private const int Evicted = int.MinValue;
+
+    private static readonly Counter<long> EvictionCounter = new Meter("Bifrost.Dispatch.PostgreSql").CreateCounter<long>(EvictionsName, "{program}");
 
     private readonly ConcurrentDictionary<PortableProgramKey, Entry> entries = new();
     private readonly List<Entry> admitted = [];
@@ -219,6 +225,7 @@ internal sealed class PortableProgramCache
             if (!fits)
             {
                 this.entries.TryRemove(new KeyValuePair<PortableProgramKey, Entry>(entry.Key, entry));
+                EvictionCounter.Add(1);
                 return;
             }
 
@@ -281,6 +288,7 @@ internal sealed class PortableProgramCache
 
             this.admitted.Remove(oldest);
             this.entries.TryRemove(new KeyValuePair<PortableProgramKey, Entry>(oldest.Key, oldest));
+            EvictionCounter.Add(1);
             this.hostBytes -= oldest.Bytes;
             long remaining = this.tenantBytes.GetValueOrDefault(oldest.Key.Tenant) - oldest.Bytes;
             if (remaining <= 0)

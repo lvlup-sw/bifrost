@@ -579,6 +579,15 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     protected abstract ValueTask<TSnapshot?> QueryWorkflowStateAsync(
         string tenant, string workflowName, int workflowVersion, string scope, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Reads the run that a start found already stored for its scope. The default reads the run. A host whose starts
+    /// carry an operation key overrides it to refuse a start whose key differs from the key of the stored run, so a
+    /// changed request conflicts and is never answered with the run of another request (U-17).
+    /// </summary>
+    protected virtual ValueTask<TSnapshot?> QueryExistingStartAsync(
+        string tenant, Run run, string? operationKey, CancellationToken cancellationToken) =>
+        this.QueryWorkflowStateAsync(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, cancellationToken);
+
     protected abstract ValueTask<TSnapshot?> DrainBufferedSignalsAsync(
         string tenant, string workflowName, int workflowVersion, string scope, CancellationToken cancellationToken);
 

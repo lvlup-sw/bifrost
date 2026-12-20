@@ -1,0 +1,336 @@
+import assert from "node:assert/strict";
+import { createServer, connect } from "node:http2";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import * as sdk from "../dist/index.js";
+import { caseJobs, contractOf } from "./fixtures/host.mjs";
+
+const cases = JSON.parse(await readFile(new URL("./fixtures/worker-protocol/cases.json", import.meta.url), "utf8"));
+
+/** Sends one request over HTTP/2 and reads the status and the NDJSON frames or the JSON body. */
+const exchange = (url, method, path, { body, headers = {}, resetAfterFirstFrame = false } = {}) =>
+  new Promise((resolve, reject) => {
+    const session = connect(url);
+    session.on("error", reject);
+    const stream = session.request({ ":method": method, ":path": path, ...headers }, { endStream: body === undefined });
+    let status = 0;
+    let text = "";
+    stream.on("response", (response) => (status = response[":status"]));
+    stream.on("data", (chunk) => {
+      text += chunk.toString("utf8");
+      if (resetAfterFirstFrame && text.includes("\n")) {
+        stream.close(0x8);
+      }
+    });
+    const finish = () => {
+      session.close();
+      const lines = text.split("\n").filter((line) => line.trim().length > 0);
+      resolve({ status, text, frames: lines.flatMap((line) => (line.startsWith("{") ? [JSON.parse(line)] : [])) });
+    };
+    stream.on("end", finish);
+    stream.on("close", finish);
+    stream.on("error", () => undefined);
+    if (body !== undefined) {
+      stream.end(body);
+    }
+  });
+
+/** The body of a case. */
+const caseBody = (entry) => {
+  const one = (overrides) => JSON.stringify("$replace" in overrides ? overrides.$replace : { ...cases.attempt, ...overrides });
+  if ("raw" in entry) return entry.raw;
+  if ("lines" in entry) return entry.lines.map(one).join("\n") + "\n";
+  if ("with" in entry) return one(entry.with);
+  return undefined;
+};
+
+/** True when each expected member of a frame is equal. Members that end in `AtUtc` are instants. */
+const matches = (actual, expected) =>
+  Object.entries(expected).every(([member, value]) =>
+    member.endsWith("AtUtc") ? Date.parse(actual[member]) === Date.parse(value) : JSON.stringify(actual[member]) === JSON.stringify(value),
+  );
+
+/** Checks one case against the answer of a worker. */
+const checkCase = (entry, answer) => {
+  assert.equal(answer.status, entry.expect.status, entry.name);
+  if (entry.expect.frames !== undefined) {
+    const frames = answer.frames.filter((frame) => frame.kind !== "heartbeat");
+    assert.equal(frames.length, entry.expect.frames.length, `${entry.name}: ${answer.text}`);
+    entry.expect.frames.forEach((expected, index) => assert.ok(matches(frames[index], expected), `${entry.name}: frame ${index} is ${JSON.stringify(frames[index])}`));
+  }
+  if (entry.expect.jobs !== undefined) {
+    const manifest = JSON.parse(answer.text);
+    assert.deepEqual(manifest.jobs, entry.expect.jobs);
+    for (const capability of entry.expect.capabilities) assert.ok(manifest.capabilities.includes(capability), capability);
+    assert.equal(manifest.jobContracts.length, entry.expect.jobContracts);
+  }
+};
+
+/** Starts a worker for the duration of one test. */
+const withWorker = async (options, body) => {
+  const worker = sdk.createWorker({ deploymentName: "ts-test", heartbeatIntervalMs: 0, ...options });
+  const url = await worker.listen();
+  try {
+    return await body(url, worker);
+  } finally {
+    await worker.close();
+  }
+};
+
+/** A fake `Bifrost.Server` that answers memo and effect callbacks from a table of handlers. */
+const withServer = async (routes, body) => {
+  const calls = [];
+  const server = createServer();
+  server.on("stream", (stream, headers) => {
+    let text = "";
+    stream.on("data", (chunk) => (text += chunk));
+    stream.on("end", () => {
+      const route = headers[":path"].split("/").pop();
+      const request = text.length > 0 ? JSON.parse(text) : undefined;
+      calls.push({ route, request, headers });
+      const [status, answer] = (routes[route] ?? (() => [404, undefined]))(request, calls);
+      stream.respond({ ":status": status, "content-type": "application/json" });
+      stream.end(answer === undefined ? "" : JSON.stringify(answer));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    return await body(`http://127.0.0.1:${server.address().port}`, calls);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+};
+
+const attempt = (overrides) => JSON.stringify({ ...cases.attempt, ...overrides });
+
+test("the worker passes every handler-protocol case", async () => {
+  await withWorker({ jobs: caseJobs() }, async (url) => {
+    for (const entry of cases.cases) {
+      checkCase(entry, await exchange(url, entry.method, entry.path, { body: caseBody(entry) }));
+    }
+  });
+});
+
+test("a broken worker fails the cases: one that ignores the memo snapshot", async () => {
+  const jobs = caseJobs().map((job) =>
+    job.contract.jobName === "memo" ? { ...job, run: async () => ({ value: "computed" }) } : job,
+  );
+  await withWorker({ jobs }, async (url) => {
+    const entry = cases.cases.find((item) => item.name.startsWith("a memo in the snapshot"));
+    const answer = await exchange(url, entry.method, entry.path, { body: caseBody(entry) });
+    assert.throws(() => checkCase(entry, answer));
+  });
+});
+
+test("a memo is written under the lease once, and a refused write loses the lease", async () => {
+  let computed = 0;
+  const jobs = [
+    {
+      contract: contractOf("memo"),
+      run: async (_, context) => ({ value: await context.memo("sub", () => ++computed, { schemaId: "count.v1" }) }),
+    },
+  ];
+  await withServer(
+    { "memos:write": (request, calls) => (calls.length === 1 ? [200, { value: request.value, schemaId: "count.v1" }] : [409, undefined]) },
+    async (serverUrl, calls) => {
+      await withWorker({ jobs, serverUrl }, async (url) => {
+        const first = await exchange(url, "POST", "/bifrost/v1/steps:execute", { body: attempt({ jobName: "memo" }) });
+        assert.deepEqual(first.frames.at(-1).result, { value: 1 });
+        assert.equal(calls[0].request.leaseToken, cases.attempt.leaseToken);
+        assert.equal(calls[0].request.stepKey, "sub");
+        const second = await exchange(url, "POST", "/bifrost/v1/steps:execute", { body: attempt({ jobName: "memo" }) });
+        assert.equal(second.frames.at(-1).outcome, "failed");
+        assert.equal(second.frames.at(-1).failureCode, "LeaseLostError");
+        assert.equal(second.frames.at(-1).retryable, false);
+      });
+    },
+  );
+});
+
+test("an effect runs only with a granted permit, replays an observed result and stops in review", async () => {
+  let performed = 0;
+  const jobs = [
+    {
+      contract: contractOf("effect"),
+      run: (_, context) => context.effect("notify", "mail", { order: 1 }, () => ({ performed: ++performed })),
+    },
+  ];
+  const dispositions = ["granted", "already_observed", "quarantined_review_required"];
+  await withServer(
+    {
+      "effects:authorize": (_, calls) => {
+        const disposition = dispositions[calls.filter((call) => call.route === "effects:authorize").length - 1];
+        return [200, { disposition, permitId: "permit-1", fenceRevision: 1, recordedObservation: { performed: 41 } }];
+      },
+      "effects:observe": () => [200, { acknowledged: true, quarantined: false, recordedRevision: 2 }],
+    },
+    async (serverUrl, calls) => {
+      await withWorker({ jobs, serverUrl }, async (url) => {
+        const run = () => exchange(url, "POST", "/bifrost/v1/steps:execute", { body: attempt({ jobName: "effect" }) });
+        assert.deepEqual((await run()).frames.at(-1).result, { performed: 1 });
+        assert.deepEqual((await run()).frames.at(-1).result, { performed: 41 });
+        const held = (await run()).frames.at(-1);
+        assert.equal(held.failureCode, "EffectQuarantinedError");
+        assert.equal(held.retryable, false);
+        assert.equal(performed, 1);
+        const authorize = calls.find((call) => call.route === "effects:authorize").request;
+        assert.match(authorize.payloadDigest, /^sha256:[0-9a-f]{64}$/);
+        assert.equal(calls.filter((call) => call.route === "effects:observe")[0].request.outcome, "applied");
+      });
+    },
+  );
+});
+
+test("a failed effect is observed as uncertain", async () => {
+  const jobs = [
+    {
+      contract: contractOf("effect"),
+      run: (_, context) =>
+        context.effect("notify", "mail", {}, () => {
+          throw new Error("no answer");
+        }),
+    },
+  ];
+  await withServer(
+    {
+      "effects:authorize": () => [200, { disposition: "granted", permitId: "permit-2", fenceRevision: 1 }],
+      "effects:observe": () => [200, { acknowledged: true, quarantined: true, recordedRevision: 2 }],
+    },
+    async (serverUrl, calls) => {
+      await withWorker({ jobs, serverUrl }, async (url) => {
+        const answer = await exchange(url, "POST", "/bifrost/v1/steps:execute", { body: attempt({ jobName: "effect" }) });
+        assert.equal(answer.frames.at(-1).outcome, "failed");
+        const observe = calls.find((call) => call.route === "effects:observe").request;
+        assert.equal(observe.outcome, "uncertain");
+        assert.equal(observe.reason, "no answer");
+      });
+    },
+  );
+});
+
+test("the deadline aborts the attempt, also when the handler ignores the signal", async () => {
+  const reasons = [];
+  const jobs = [
+    {
+      contract: contractOf("slow"),
+      run: (_, context) => {
+        context.signal.addEventListener("abort", () => reasons.push(context.signal.reason.name));
+        return new Promise((resolve) => setTimeout(() => resolve({ late: true }), 2000));
+      },
+    },
+  ];
+  await withWorker({ jobs }, async (url, worker) => {
+    const deadlineUtc = new Date(Date.now() + 300).toISOString();
+    const started = Date.now();
+    const answer = await exchange(url, "POST", "/bifrost/v1/steps:execute", { body: attempt({ jobName: "slow", deadlineUtc }) });
+    assert.ok(Date.now() - started < 1500, "the frame came at the deadline, not when the handler finished");
+    assert.equal(answer.frames.at(-1).failureCode, "DeadlineExceededError");
+    assert.equal(answer.frames.at(-1).retryable, false);
+    assert.deepEqual(reasons, ["DeadlineExceededError"]);
+    assert.equal(worker.counters.expiredAttempts, 1);
+  });
+});
+
+test("a stream reset cancels the attempt and writes no terminal frame", async () => {
+  let aborted;
+  const entered = Promise.withResolvers();
+  const jobs = [
+    {
+      contract: contractOf("hold"),
+      run: (_, context) => {
+        context.heartbeat("started");
+        entered.resolve();
+        return new Promise((_, reject) =>
+          context.signal.addEventListener("abort", () => {
+            aborted = context.signal.reason;
+            reject(aborted);
+          }),
+        );
+      },
+    },
+  ];
+  await withWorker({ jobs }, async (url, worker) => {
+    const answer = await exchange(url, "POST", "/bifrost/v1/steps:execute", { body: attempt({ jobName: "hold" }), resetAfterFirstFrame: true });
+    await entered.promise;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(aborted instanceof sdk.AttemptCancelledError);
+    assert.deepEqual(answer.frames.map((frame) => frame.kind), ["heartbeat"]);
+    assert.equal(worker.counters.cancelledAttempts, 1);
+  });
+});
+
+test("a context of an ended attempt sends nothing on its session stream", async () => {
+  let kept;
+  const outcomes = [];
+  const jobs = [
+    {
+      contract: contractOf("keep"),
+      run: (_, context) => {
+        if (kept === undefined) {
+          kept = context;
+          return { step: 1 };
+        }
+        try {
+          kept.heartbeat("stale-from-attempt-1");
+          outcomes.push("sent");
+        } catch (error) {
+          outcomes.push(error.name);
+        }
+        context.heartbeat("live-attempt-2");
+        return { step: 2 };
+      },
+    },
+  ];
+  await withWorker({ jobs }, async (url, worker) => {
+    const body = attempt({ jobName: "keep" }) + "\n" + attempt({ jobName: "keep" }) + "\n";
+    const answer = await exchange(url, "POST", "/bifrost/v1/steps:session", { body });
+    assert.equal(answer.status, 200);
+    assert.equal(worker.counters.sessionStreams, 1);
+    assert.deepEqual(answer.frames.filter((frame) => frame.kind === "completed").map((frame) => frame.result.step), [1, 2]);
+    assert.deepEqual(answer.frames.filter((frame) => frame.kind === "heartbeat").map((frame) => frame.progressDetail), ["live-attempt-2"]);
+    assert.deepEqual(outcomes, ["AttemptEndedError"]);
+    await assert.rejects(kept.memo("late", () => 1), sdk.AttemptEndedError);
+    await assert.rejects(kept.effect("late", "mail", {}, () => 1), sdk.AttemptEndedError);
+  });
+});
+
+test("with HMAC keys each request is signed, keys rotate by id, and no session is served", async () => {
+  const active = Buffer.alloc(32, 1);
+  const previous = Buffer.alloc(32, 2);
+  const transport = { signingKey: active, signingKeyId: "k2", verificationKeys: { k1: previous } };
+  await withWorker({ jobs: caseJobs(), transport }, async (url, worker) => {
+    const path = "/bifrost/v1/discovery";
+    const signed = (key, id) => {
+      const seconds = Math.floor(Date.now() / 1000);
+      const headers = { "x-bifrost-timestamp": String(seconds), "x-bifrost-signature": sdk.transportSignature(key, seconds, "GET", path, new Uint8Array()) };
+      return id === undefined ? headers : { ...headers, "x-bifrost-key-id": id };
+    };
+    assert.equal((await exchange(url, "GET", path)).status, 401);
+    assert.equal((await exchange(url, "GET", path, { headers: signed(active) })).status, 200);
+    assert.equal((await exchange(url, "GET", path, { headers: signed(previous, "k1") })).status, 200);
+    assert.equal((await exchange(url, "GET", path, { headers: signed(previous) })).status, 401);
+    assert.equal((await exchange(url, "GET", path, { headers: signed(active, "k9") })).status, 401);
+    assert.ok(!worker.manifest.capabilities.includes(sdk.reusableSessionCapability));
+    assert.equal((await exchange(url, "POST", "/bifrost/v1/steps:session", { body: attempt({}) + "\n" })).status, 400);
+  });
+});
+
+test("the client checks each answer with the contract schema and reports a refusal", async () => {
+  await withServer(
+    {
+      "workflows:start": () => [201, { runId: "not-a-snapshot" }],
+      "workflows:signal": () => [409, { error: "conflict" }],
+    },
+    async (serverUrl) => {
+      const client = new sdk.BifrostClient({ url: serverUrl, tenant: "tenant-a" });
+      try {
+        const start = { workflowName: "w", scope: "s", initialState: { schemaId: "x", schemaVersion: 1, digest: "sha256:" + "0".repeat(64), encoding: "inline", maxInlineBytes: 1024, payload: {} } };
+        await assert.rejects(client.startWorkflow(start), (error) => error.name === "ZodError");
+        await assert.rejects(client.signalWorkflow({ workflowName: "w", scope: "s", signalName: "go", deduplicationId: "d1" }), (error) => error instanceof sdk.BifrostRequestError && error.status === 409);
+        assert.throws(() => client.decideApproval("a1", { decisionId: "d1", outcome: "Maybe" }));
+      } finally {
+        client.close();
+      }
+    },
+  );
+});

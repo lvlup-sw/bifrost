@@ -746,7 +746,7 @@ An operator has two ways out, on both hosts:
 
 `resume` and `restart` across programs ask a worker for the next state, so they refuse a portable run.
 
-**Open after PR 3.** `migrate_run_v1` and `abandon_run_v1` exist, but no host verb calls them yet, and the embedded host has no resolution of a kernel run in `ReviewRequired`. So a decision failure that PR 3 moves to review has no recovery path on the embedded host (U-12). Task 4.4 closes this before any release: the restart case of (`OperatorHold`, embedded), which `RecoveryCases` defers to 4.4, must pass then.
+**Closed in PR 5 (task 5.11).** Both hosts call `migrate_run_v1` and `abandon_run_v1`. The embedded host has `DurableCoordinator.MigrateReviewedRunAsync` and `AbandonReviewedRunAsync`, and the server has the routes `workflows:migrate` and `workflows:abandon`. A run in review has a recovery path on both hosts (U-12), and the restart case of (`OperatorHold`, embedded) runs.
 
 **Open after PR 3.** The planner gives the deadline function the instant of the host clock as the recorded instant of the outcome. A deadline that the function derives from that instant reaches `hand_off_v2` and `hand_off_cross_pool_v1` as an absolute value, so a wrong host clock moves it. The fix is a recorded instant that comes from the database: the clock sample of the last call of the kernel plus the monotonic time since then. Sending a duration instead would move a deadline that the author wrote as an absolute instant. Task 4.1 closes this with a skew case for the hand-off and cross-pool paths.
 
