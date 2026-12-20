@@ -2682,6 +2682,14 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
     /// 14 NotDue: the timer or the parent input is not ready. 15 Invalid: a payload or a proposal that cannot be read.
     /// </para>
     /// <para>
+    /// A signal item whose run row or generation row another session holds is Busy only when the stored signal row cannot
+    /// answer it (U-17). After the clock sample, and with no lock and no write, the function reads the signal row with the
+    /// same delivery id: other content is 8 Conflict, and a consumed signal is 2 Duplicate with its cursor. These are the
+    /// first two answers of the locked path, and they depend only on that row, whose identity and content do not change. So
+    /// a replay of a signal that a busy run consumed gets its receipt, and a changed replay conflicts. A signal that is
+    /// stored and not consumed stays Busy, because its locked answer depends on the run.
+    /// </para>
+    /// <para>
     /// A proposal with the status <c>ReviewRequired</c> is a decision failure: the input is kept (the signal stays
     /// buffered, the decision stays saved), the run moves to review, and the reason is a side record of kind 5. A snapshot
     /// has the status, node, state, loops, staged dispatch, origin, deployment, digest and format of the run, the visit, and
@@ -3069,18 +3077,37 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                         o_code := CASE WHEN EXISTS (
                             SELECT 1 FROM bifrost_allocation.generation AS g WHERE g.tenant = it.tenant AND g.scope = v_gscope)
                             THEN 7 ELSE 10 END;
-                        RETURN NEXT;
-                        CONTINUE;
+                    ELSE
+                        v_gen := v_g_gens[v_at];
                     END IF;
-
-                    v_gen := v_g_gens[v_at];
                 END IF;
 
-                IF array_position(v_r_pos, it.pos) IS NULL THEN
+                IF o_code IS NULL AND array_position(v_r_pos, it.pos) IS NULL THEN
                     o_code := CASE WHEN EXISTS (
                         SELECT 1 FROM bifrost_server.workflow_run AS wr
                         WHERE wr.tenant = it.tenant AND wr.workflow_name = it.wf_name AND wr.workflow_version = it.wf_ver AND wr.scope = it.scope)
                         THEN 7 ELSE 10 END;
+                END IF;
+
+                IF o_code = 7 AND it.kind = 2 THEN
+                    SELECT s.payload_schema, s.payload_sha256, s.cursor_id, s.consumed, s.signal_name
+                    INTO v_sig_schema, v_sig_sha, v_sig_cursor, v_sig_consumed, v_sig_name
+                    FROM bifrost_server.workflow_signal AS s
+                    WHERE s.tenant = it.tenant AND s.workflow_name = it.wf_name AND s.workflow_version = it.wf_ver
+                      AND s.scope = it.scope AND s.deduplication_id = it.input_id;
+                    IF FOUND THEN
+                        IF v_sig_name <> it.input_name
+                           OR (v_sig_schema <> '' AND COALESCE(it.input_schema, '') <> '' AND v_sig_schema <> it.input_schema)
+                           OR (v_sig_sha <> '' AND COALESCE(it.input_sha, '') <> '' AND v_sig_sha <> it.input_sha) THEN
+                            o_code := 8;
+                        ELSIF v_sig_consumed THEN
+                            o_code := 2;
+                            o_visit_id := v_sig_cursor;
+                        END IF;
+                    END IF;
+                END IF;
+
+                IF o_code IS NOT NULL THEN
                     RETURN NEXT;
                     CONTINUE;
                 END IF;
