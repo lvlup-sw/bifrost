@@ -97,7 +97,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(runtime.ServedPools.ToArray()).IsEquivalentTo(new[] { "default", "narrow" });
 
         long crossPool = counter.Count("hand_off_cross_pool_v1(");
-        long queuedClaims = counter.Count("claim_queued_leases_v2(");
+        long queuedClaims = runtime.KernelQueueClaimExchanges;
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart("narrow-flow", "a", count: 0));
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart("narrow-flow", "b", count: 0));
         await gate.WaitForInFlightAsync("slow", 1);
@@ -115,7 +115,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(gate.Max("slow")).IsEqualTo(1);
         await Assert.That(gate.Calls("slow")).IsEqualTo(2);
         await Assert.That(counter.Count("hand_off_cross_pool_v1(") - crossPool).IsBetween(1L, 2L);
-        await Assert.That(counter.Count("claim_queued_leases_v2(") - queuedClaims).IsGreaterThanOrEqualTo(1L);
+        await Assert.That(runtime.KernelQueueClaimExchanges - queuedClaims).IsGreaterThanOrEqualTo(1L);
 
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart("wide-flow", "c", count: 0));
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart("wide-flow", "d", count: 0));
@@ -209,7 +209,7 @@ public sealed partial class ServerDeploymentRegistryTests
         foreach (string scope in new[] { "warm-up", "counted" })
         {
             long crossPool = counter.Count("hand_off_cross_pool_v1(");
-            long queuedClaims = counter.Count("claim_queued_leases_v2(");
+            long queuedClaims = runtime.KernelQueueClaimExchanges;
             long sameExchange = counter.Count("hand_off_v2(");
             int attempts = shipper.Count("attempt");
             await runtime.StartWorkflowAsync(PortableTenant, PortableStart("relay-flow", scope, count: 0));
@@ -223,7 +223,7 @@ public sealed partial class ServerDeploymentRegistryTests
             await Assert.That(counter.Count("hand_off_v2(") - sameExchange).IsEqualTo(0L).Because(scope);
             if (scope == "counted")
             {
-                await Assert.That(counter.Count("claim_queued_leases_v2(") - queuedClaims).IsEqualTo(0L);
+                await Assert.That(runtime.KernelQueueClaimExchanges - queuedClaims).IsEqualTo(0L);
             }
         }
     }
@@ -253,7 +253,7 @@ public sealed partial class ServerDeploymentRegistryTests
         }
 
         long mark = counter.Exchanges;
-        long lanes = PortableLaneCalls(counter);
+        long lanes = PortableLaneCalls(runtime, counter);
         long snapshots = counter.Count("read_workflow_snapshots_v1(");
         long crossPool = counter.Count("hand_off_cross_pool_v1(");
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart("chain-flow", "counted", count: 0));
@@ -262,7 +262,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(finished!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
         await Assert.That(StateCount(finished)).IsEqualTo(3);
         string log = string.Join('\n', counter.Log.Skip((int)mark).Select(static line => line.Length <= 110 ? line : line[..110]));
-        await Assert.That(PortableLaneCalls(counter) - lanes).IsEqualTo(4L).Because(log);
+        await Assert.That(PortableLaneCalls(runtime, counter) - lanes).IsEqualTo(4L).Because(log);
         await Assert.That(counter.Count("read_workflow_snapshots_v1(") - snapshots).IsEqualTo(0L).Because(log);
         await Assert.That(counter.Count("hand_off_cross_pool_v1(") - crossPool).IsEqualTo(0L).Because(log);
     }

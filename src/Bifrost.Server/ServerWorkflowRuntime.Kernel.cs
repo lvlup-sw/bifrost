@@ -51,7 +51,7 @@ public sealed partial class ServerWorkflowRuntime
     /// </summary>
     internal long KernelLaneBusyRetryCount => this.kernel.BusyRetryCount;
 
-    internal long KernelQueueClaimExchanges => this.kernel.QueueClaimExchanges;
+    internal long KernelQueueClaimExchanges => this.lanes.Sum(static lane => lane.Kernel.QueueClaimExchanges);
 
     /// <summary>
     /// Registers the limits of a pool with the kernel of the default lane. When the pool is a served lane, that lane takes

@@ -129,7 +129,7 @@ public sealed partial class ServerDeploymentRegistryTests
         }
 
         long mark = counter.Exchanges;
-        long lanes = PortableLaneCalls(counter);
+        long lanes = PortableLaneCalls(runtime, counter);
         long snapshots = counter.Count("read_workflow_snapshots_v1(");
         long evaluations = runtime.RemoteBindingBatchCount;
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart("chain-flow", "counted", count: 0));
@@ -138,7 +138,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(finished!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
         await Assert.That(StateCount(finished)).IsEqualTo(3);
         string log = string.Join('\n', counter.Log.Skip((int)mark).Select(static line => line.Length <= 110 ? line : line[..110]));
-        await Assert.That(PortableLaneCalls(counter) - lanes).IsEqualTo(4L).Because(log);
+        await Assert.That(PortableLaneCalls(runtime, counter) - lanes).IsEqualTo(4L).Because(log);
         await Assert.That(counter.Count("read_workflow_snapshots_v1(") - snapshots).IsEqualTo(0L).Because(log);
         await Assert.That(runtime.RemoteBindingBatchCount - evaluations).IsEqualTo(0L);
     }
@@ -255,11 +255,11 @@ public sealed partial class ServerDeploymentRegistryTests
         "hand_off_lease_v2(",
         "hand_off_v2(",
         "finish_carriers_v2(",
-        "claim_queued_leases_v2(",
         "hand_off_cross_pool_v1(",
     ];
 
-    private static long PortableLaneCalls(ExchangeCounter counter) => PortableLaneFunctions.Sum(counter.Count);
+    private static long PortableLaneCalls(ServerWorkflowRuntime runtime, ExchangeCounter counter) =>
+        PortableLaneFunctions.Sum(counter.Count) + runtime.KernelQueueClaimExchanges;
 
     /// <summary>The program host of <see cref="StartClientHostAsync"/>, with each statement of its data source counted.</summary>
     /// <param name="connectionString">The database.</param>
