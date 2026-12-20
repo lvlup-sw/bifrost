@@ -465,10 +465,11 @@ public sealed partial class WorkflowCoordinatorTests
 
                 var fusedUpdates = await fusedAdmitted.Run.ReadHistoryAsync(cancellationToken: ct).ToListAsync(ct);
                 await Assert.That(fusedUpdates.Select(u => (u.Cursor.Sequence, u.Kind, u.Node)).SequenceEqual([
-                    (1L, "StepDispatched", "first"),
-                    (2L, "StepDispatched", "second"),
-                    (3L, "StepDispatched", "third"),
-                    (4L, "WorkflowSucceeded", "fused"),
+                    (1L, "WorkflowStarted", "fused"),
+                    (2L, "StepDispatched", "first"),
+                    (3L, "StepDispatched", "second"),
+                    (4L, "StepDispatched", "third"),
+                    (5L, "WorkflowSucceeded", "fused"),
                 ])).IsTrue();
 
                 var compensatedAdmitted = (WorkflowStartResult<int>.Accepted)await client.StartAsync(compensatedHandle, 5, "comp-1", ct);
@@ -480,7 +481,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(compensatedCompletion).IsEqualTo(new WorkflowCompletion<int>.Succeeded(25));
 
                 var compensatedUpdates = await compensatedAdmitted.Run.ReadHistoryAsync(cancellationToken: ct).ToListAsync(ct);
-                await Assert.That(compensatedUpdates.First().Kind).IsEqualTo("StepDispatched");
+                await Assert.That(compensatedUpdates.First().Kind).IsEqualTo("WorkflowStarted");
 
                 var store = host.Services.GetRequiredService<DurableRecordStore>();
                 await using (var query = store.QuerySession())
@@ -527,7 +528,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(reconnectedFused).IsNotNull();
                 await Assert.That(await reconnectedFused!.WaitForCompletionAsync(ct)).IsEqualTo(new WorkflowCompletion<int>.Succeeded(35));
                 var watchedFused = await reconnectedFused.WatchAsync(pageSize: 2, cancellationToken: ct).ToListAsync(ct);
-                await Assert.That(watchedFused.Count).IsEqualTo(4);
+                await Assert.That(watchedFused.Count).IsEqualTo(5);
                 await Assert.That(watchedFused[^1].Kind).IsEqualTo("WorkflowSucceeded");
 
                 var fusedReplay = (WorkflowStartResult<int>.Accepted)await freshClient.StartAsync(fusedHandle, 5, "fused-1", ct);

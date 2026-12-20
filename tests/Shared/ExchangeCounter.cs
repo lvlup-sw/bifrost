@@ -382,6 +382,7 @@ internal static class RecoveryCases
             [("AwaitingParticipants", CountHost.Server)] = new("5.1", "StartChildrenAsync"),
             [("DeliveryPending", CountHost.Server)] = new("5.1", "ClaimEmissionRelaysAsync"),
             [("OperatorHold", CountHost.Embedded)] = new("4.4", "ResumeKernelRunAsync"),
+            [("CarriedStep", CountHost.Server)] = new("5.5", "ClaimCarriedStepsAsync"),
         };
 
     /// <summary>Gets the names of the positions of the declaration and the stale callback case.</summary>

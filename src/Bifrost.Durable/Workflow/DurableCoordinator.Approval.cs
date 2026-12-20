@@ -143,7 +143,7 @@ public sealed partial class DurableCoordinator
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentOutOfRangeException.ThrowIfEqual(cursorId, Guid.Empty);
-        if (incoming is null && !transactions.RecoveryEnabled && (transactions.Observer is null || transactions.KernelPathEnabled))
+        if (incoming is null && transactions.KernelFenceSupported && (transactions.Observer is null || transactions.KernelPathEnabled))
         {
             var kernelResolved = await EmbeddedWorkflowKernelStore.TryResolveKernelApprovalAsync(
                 transactions,

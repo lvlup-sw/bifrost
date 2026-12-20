@@ -77,6 +77,8 @@ internal abstract partial class WorkflowKernel
         var pools = new string[count];
         var schemas = new string[count];
         var loops = new string?[count];
+        var carriers = new string?[count];
+        bool anyCarrier = false;
         for (int index = 0; index < count; index++)
         {
             ChildRunStart child = runs[index];
@@ -99,6 +101,8 @@ internal abstract partial class WorkflowKernel
             pools[index] = child.Pool ?? pool;
             schemas[index] = child.StateSchema;
             loops[index] = child.LoopsJson;
+            carriers[index] = child.Carrier?.Json;
+            anyCarrier |= child.Carrier is not null;
         }
 
         await using var cmd = new NpgsqlCommand(StartChildrenCallSql);
@@ -109,8 +113,8 @@ internal abstract partial class WorkflowKernel
         AddScalar(cmd, NpgsqlDbType.Text, start.Parent.Scope);
         AddScalar(cmd, NpgsqlDbType.Bigint, start.Generation.Value);
         AddScalar(cmd, NpgsqlDbType.Integer, start.Revision.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, start.Claim?.Work.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, start.Claim?.Lease.Value);
+        AddScalar(cmd, NpgsqlDbType.Uuid, start.Claim?.Work.Value ?? start.CarrierClaim?.Work.Value);
+        AddScalar(cmd, NpgsqlDbType.Uuid, start.Claim?.Lease.Value ?? start.CarrierClaim?.Lease.Value);
         AddScalar(cmd, NpgsqlDbType.Smallint, start.Composition.Kind);
         AddScalar(cmd, NpgsqlDbType.Uuid, start.Composition.Visit.Value);
         AddScalar(cmd, NpgsqlDbType.Text, start.Node);
@@ -141,11 +145,15 @@ internal abstract partial class WorkflowKernel
         AddScalar(cmd, NpgsqlDbType.Boolean, true);
         AddScalar(cmd, NpgsqlDbType.Boolean, start.WaitForLock);
         sides.AddTo(cmd);
-        AddScalar(cmd, NpgsqlDbType.Text, start.RecoveryEpoch?.Installation);
-        AddScalar(cmd, NpgsqlDbType.Bigint, start.RecoveryEpoch?.Epoch);
+        AddRecoveryEpoch(cmd, start.RecoveryEpoch);
         AddArray(cmd, NpgsqlDbType.Text, loops);
         AddScalar(cmd, NpgsqlDbType.Uuid, start.Consumed?.Value);
         AddScalar(cmd, NpgsqlDbType.Text, start.MembersJson);
+        cmd.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Jsonb,
+            Value = anyCarrier ? carriers : DBNull.Value,
+        });
 
         try
         {
@@ -158,6 +166,10 @@ internal abstract partial class WorkflowKernel
         catch (PostgresException exception) when (exception.SqlState == ChildNotSettledSqlState)
         {
             return new StoredChildrenStartResult(WaitInputCode.Stale, default, null, null);
+        }
+        catch (PostgresException exception) when (exception.SqlState == CarrierRefusedSqlState)
+        {
+            return new StoredChildrenStartResult(WaitInputCode.Busy, default, null, null);
         }
         catch (PostgresException exception) when (IsItemFault(exception))
         {
@@ -290,6 +302,18 @@ internal abstract partial class WorkflowKernel
         /// <summary>Gets the state schema of a child, which its link records.</summary>
         internal string StateSchema { get; init; } = string.Empty;
 
+        /// <summary>
+        /// Gets the allocator intent of the first dispatch of the new run when its pool needs a carrier, or null (task 4.1,
+        /// DR-8). The run then gets that intent and its pending row in the commit, and no start queue row.
+        /// </summary>
+        internal CarrierIntent? Carrier { get; init; }
+
+        /// <summary>
+        /// Gets the dispatch of the first position of the new run, or null for a first position that is not a dispatch. The
+        /// host builds <see cref="Carrier"/> from it when the pool of that dispatch needs a carrier. It is not sent.
+        /// </summary>
+        internal Bifrost.Execution.Continuation.DispatchIntent? FirstDispatch { get; init; }
+
         /// <summary>A child of a subworkflow node.</summary>
         internal static ChildRunStart Child(RunKey run, Guid runId, ChildCallId call, InvocationId invocation, string deploymentId, string graphDigest, string stateJson, string? itemKey = null) =>
             new()
@@ -359,6 +383,12 @@ internal abstract partial class WorkflowKernel
         /// <summary>Gets the step lease that the caller holds, or null for a run that holds no lease.</summary>
         internal StepLeaseClaim? Claim { get; init; }
 
+        /// <summary>
+        /// Gets the carrier lease that the caller holds for a carried step, or null (task 4.1, DR-8). The claim is then the
+        /// open allocator intent of the generation scope with that work and lease, and the commit completes that intent.
+        /// </summary>
+        internal CarrierLeaseClaim? CarrierClaim { get; init; }
+
         /// <summary>Gets what the parent waits for.</summary>
         internal required Composition Composition { get; init; }
 
@@ -413,9 +443,30 @@ internal abstract partial class WorkflowKernel
                 throw new ArgumentException("A start of children needs a parent key, a generation and a revision.");
             }
 
-            if (this.Revision.Value == 0 && (this.CallerTransaction is null || this.Claim is not null))
+            if (this.Revision.Value == 0 && (this.CallerTransaction is null || this.Claim is not null || this.CarrierClaim is not null))
             {
                 throw new ArgumentException("Only the transaction that seeded a run starts its first children, and it holds no lease.");
+            }
+
+            if (this.CarrierClaim is { } carrier)
+            {
+                if (this.Claim is not null || this.Consumed is not null)
+                {
+                    throw new ArgumentException("A step holds a kernel lease or a carrier lease, and a refill of a child set holds neither.");
+                }
+
+                RequireId(carrier.Work.Value, nameof(this.CarrierClaim));
+                RequireId(carrier.Lease.Value, nameof(this.CarrierClaim));
+            }
+
+            foreach (ChildRunStart child in this.Children)
+            {
+                if (child.Carrier is { } childCarrier &&
+                    (child.Node is null || childCarrier.Request.InvocationId != child.Invocation.Value || childCarrier.Request.Tenant != this.Parent.Tenant ||
+                     childCarrier.Request.Generation != 1 || childCarrier.Request.Pool != (child.Pool ?? this.Pool)))
+                {
+                    throw new ArgumentException("The carrier of a child is the intent of its first dispatch: its invocation, the tenant, generation 1 and its pool.");
+                }
             }
 
             if (this.Claim is { } claim)

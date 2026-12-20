@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Services;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -358,6 +360,7 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
         short[] codes;
         try
         {
+            await using var fence = await WorkflowKernel.EnterFenceAsync(KernelRecoveryFence.Of(this.dataSource), cancellationToken);
             await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             foreach (var relay in relays)
@@ -370,15 +373,17 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
             Interlocked.Increment(ref this.statementCount);
             var ids = relays.Select(relay => relay.EmissionId).ToArray();
             codes = await SqlDeliveryAndEmissionStore.SettleEmissionRelaysAsync(
-                transaction, this.serviceSchema, ids, this.Owner, cancellationToken);
+                transaction, this.serviceSchema, ids, this.Owner, fence, cancellationToken);
             Interlocked.Increment(ref this.statementCount);
             if (codes.All(code => code == 1))
             {
                 await transaction.CommitAsync(cancellationToken);
+                await fence.CommittedAsync();
             }
             else
             {
                 await transaction.RollbackAsync(cancellationToken);
+                await fence.NoMutationAsync();
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

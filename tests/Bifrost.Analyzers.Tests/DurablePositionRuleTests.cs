@@ -93,6 +93,8 @@ public sealed class DurablePositionRuleTests
                 internal sealed record WaitSnapshot;
                 internal sealed record RunSnapshot;
                 internal sealed record WaitRegistration;
+                internal sealed record CarriedStep;
+                internal void ClaimCarriedStepsAsync() { }
                 internal void ClaimQueuedLeasesAsync() { }
                 internal void ReadTimedHorizonAsync() { }
                 internal void ClaimExpiredLeasesAsync() { }

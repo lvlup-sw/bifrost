@@ -210,7 +210,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var nextEffectScopes = new string[count];
         var stagedJsons = new string[count];
         var nextLeaseIds = new Guid[count];
-        DateTimeOffset[]? nextDeadlines = null;
+        DateTimeOffset?[]? nextDeadlines = null;
         var nextPayloadObjects = new TPayload[count];
         var rotatedTimes = new DateTimeOffset?[count];
         var asCarrier = new bool[count];
@@ -218,12 +218,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         KernelSideArrays? sideRecords = null;
         List<int>? carrierRows = null;
         List<int>? kernelRows = null;
-        DateTimeOffset approxNowUtc = DateTimeOffset.UtcNow;
+        TimeProvider? hostDeadlineClock = this.CarrierDeadlineFromHostClock;
 
-        DateTimeOffset ParseCarrierDeadline(int index) =>
+        DateTimeOffset? ParseCarrierDeadline(int index) =>
             DateTimeOffset.TryParse(batch[index].Continuation.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDeadline)
                 ? parsedDeadline
-                : approxNowUtc.AddHours(1);
+                : hostDeadlineClock?.GetUtcNow().AddHours(1);
 
         for (int i = 0; i < count; i++)
         {
@@ -244,7 +244,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 {
                     carrierRows = new List<int>(count);
                     kernelRows = new List<int>(count);
-                    nextDeadlines = new DateTimeOffset[count];
+                    nextDeadlines = new DateTimeOffset?[count];
                     for (int earlier = 0; earlier < i; earlier++)
                     {
                         kernelRows.Add(earlier);
@@ -356,7 +356,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = rows is null ? nextLeaseIds : Pick(nextLeaseIds, rows) });
                 if (!kernel)
                 {
-                    cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = rows is null ? nextDeadlines! : Pick(nextDeadlines!, rows) });
+                    cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, Value = rows is null ? nextDeadlines! : Pick(nextDeadlines!, rows) });
                 }
 
                 cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
@@ -370,10 +370,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 }
 
                 bool withSideRecords = sideRecords is not null && sideRecords.TryAddParameters(cmd.Parameters, rows);
+                await using var call = await this.EnterFenceAsync(CancellationToken.None);
                 if (kernel)
                 {
                     cmd.CommandText = withSideRecords ? HandOffLeaseWithSideRecordsCallSql : HandOffLeaseCallSql;
-                    await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
+                    await using var fenced = await call.ReadFunctionAsync(cmd, CancellationToken.None);
+                    var reader = fenced.Reader;
                     while (await reader.ReadAsync(CancellationToken.None))
                     {
                         int ord = reader.GetInt32(0);
@@ -381,6 +383,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         if (code == ResultApplied)
                         {
                             rotatedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(2, CancellationToken.None);
+                            this.ObserveDatabaseTime(rotatedTimes[ord]!.Value);
                             appliedCount++;
                         }
                         else if (code == ResultBusy)
@@ -397,6 +400,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     if (held.Count > 0)
                     {
                         await tx.RollbackAsync();
+                        await call.NoMutationAsync();
                         List<int> free = [];
                         foreach (int ord in rows ?? [.. ords])
                         {
@@ -419,16 +423,20 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     }
 
                     var stagedRotations = new List<(int Ord, DateTimeOffset RotatedAt)>(rows?.Count ?? count);
-                    await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
-                    while (await reader.ReadAsync(CancellationToken.None))
+                    await using (var fenced = await call.ReadFunctionAsync(cmd, CancellationToken.None))
                     {
-                        int ord = reader.GetInt32(0);
-                        DateTimeOffset rotatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, CancellationToken.None);
-                        stagedRotations.Add((ord, rotatedAt));
+                        var reader = fenced.Reader;
+                        while (await reader.ReadAsync(CancellationToken.None))
+                        {
+                            int ord = reader.GetInt32(0);
+                            DateTimeOffset rotatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, CancellationToken.None);
+                            this.ObserveDatabaseTime(rotatedAt);
+                            stagedRotations.Add((ord, rotatedAt));
+                        }
                     }
 
-                    await reader.CloseAsync();
                     await tx.CommitAsync();
+                    await call.CommittedAsync();
                     for (int r = 0; r < stagedRotations.Count; r++)
                     {
                         var (ord, rotatedAt) = stagedRotations[r];
@@ -446,7 +454,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
                 if (appliedCount < expectedKernelCount)
                 {
-                    nextDeadlines ??= new DateTimeOffset[count];
+                    nextDeadlines ??= new DateTimeOffset?[count];
                     for (int i = 0; i < count; i++)
                     {
                         if (rotatedTimes[i] is null && !asCarrier[i] && !busy[i])
@@ -491,10 +499,19 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     /// <see cref="HandOffCrossPoolCallSql"/>: one exchange.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The call frees the place of the source pool. When <paramref name="target"/> holds a reserved place and the target
     /// pool has room, the successor gets its lease in the same commit and the result is
     /// <see cref="CrossPoolHandoffOutcome.Admitted"/>. If not, the successor gets a queue row in the target pool. The
     /// caller owns the reserved place: it keeps the place only for an admitted successor.
+    /// </para>
+    /// <para>
+    /// The carrier route of DR-8. A step whose grant is not a kernel lease holds a carrier lease on an allocator intent
+    /// row: its expected claim is <see cref="HandOffSource.Carrier"/>, and the call completes that intent in place of the
+    /// slot release. A target with <see cref="CrossPoolTarget.Carrier"/> gets the allocator intent row of its successor
+    /// in the same commit, and the result is <see cref="CrossPoolHandoffOutcome.Carried"/>: never a queue row and never a
+    /// kernel lease. The target can be the source pool: a same-pool successor that needs a carrier also takes this call.
+    /// </para>
     /// </remarks>
     internal Task<CrossPoolHandoffOutcome> EnqueueCrossPoolHandoffAsync(
         AllocatedWorkGrant currentGrant,
@@ -505,14 +522,60 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         object? directRunToken,
         CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(currentGrant);
+        ArgumentNullException.ThrowIfNull(currentLease);
+        HandOffSource source = currentGrant.KernelLease
+            ? HandOffSource.Kernel(new StepLeaseClaim(WorkId.From(currentGrant.WorkId), LeaseId.From(currentLease.LeaseId)))
+            : HandOffSource.Carrier(new CarrierLeaseClaim(CarrierWorkId.From(currentGrant.WorkId), LeaseId.From(currentLease.LeaseId)));
+        return this.EnqueueCrossPoolHandoffAsync(currentGrant, source, run, continuation, target, directRunToken, cancellationToken);
+    }
+
+    /// <summary>
+    /// Commits a step whose successor runs in another pool or needs a carrier, under the typed expected claim
+    /// <paramref name="source"/>: a kernel lease or a carrier lease (U-10, U-13). See the overload that takes a grant.
+    /// </summary>
+    /// <remarks>
+    /// A carrier intent must name the tenant, the generation and the pool of the item, it must be bound to the pending
+    /// limits and the dispatch policy of the target, and its invocation must be the prepared invocation of
+    /// <paramref name="continuation"/>, which the staged dispatch of the successor names. A disagreement is a defect of
+    /// the caller and throws before anything is sent.
+    /// </remarks>
+    internal Task<CrossPoolHandoffOutcome> EnqueueCrossPoolHandoffAsync(
+        AllocatedWorkGrant currentGrant,
+        HandOffSource source,
+        Run run,
+        Transition continuation,
+        CrossPoolTarget target,
+        object? directRunToken,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(currentGrant);
+        ArgumentNullException.ThrowIfNull(source);
         ArgumentException.ThrowIfNullOrEmpty(target.Pool);
+        ArgumentNullException.ThrowIfNull(continuation);
+        if (target.Carrier is { } carrier &&
+            (carrier.Request.Tenant != currentGrant.Tenant ||
+             carrier.Request.Generation != run.Generation ||
+             carrier.Request.Pool != target.Pool ||
+             carrier.Request.InvocationId == Guid.Empty ||
+             carrier.Pending != target.PendingLimits ||
+             !carrier.Limits.Equals(target.AllocationLimits)))
+        {
+            throw new ArgumentException("The carrier intent must name the tenant, the generation and the pool of the step, and the limits of its target.", nameof(target));
+        }
+
+        if (target.Carrier is { } bound && continuation.PreparedInvocationId != bound.Request.InvocationId)
+        {
+            throw new ArgumentException("The carrier intent must carry the prepared invocation of the transition.", nameof(target));
+        }
+
         if (cancellationToken.IsCancellationRequested)
         {
             return Task.FromCanceled<CrossPoolHandoffOutcome>(cancellationToken);
         }
 
         var tcs = new TaskCompletionSource<CrossPoolHandoffOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var item = new PendingCrossPoolHandoff(currentGrant, currentLease, run, continuation, target, directRunToken, tcs);
+        var item = new PendingCrossPoolHandoff(currentGrant, source, run, continuation, target, directRunToken, tcs);
         bool leader = false;
         Interlocked.Increment(ref this.laneDepth);
         lock (this.crossPoolGate)
@@ -669,6 +732,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var tenantLimits = new int[count];
         var outcomes = new CrossPoolHandoffOutcome?[count];
         var busy = new bool[count];
+        var sourceCarriers = new bool[count];
+        var carriers = new string?[count];
+        bool anyCarrier = false;
         KernelSideArrays? sideRecords = null;
 
         for (int i = 0; i < count; i++)
@@ -687,8 +753,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             scopes[i] = entry.Run.Scope;
             expectedGens[i] = entry.Run.Generation;
             expectedRevs[i] = entry.Continuation.ExpectedRunRevision;
-            workIds[i] = entry.CurrentGrant.WorkId;
-            prevLeaseIds[i] = entry.CurrentLease.LeaseId;
+            (workIds[i], prevLeaseIds[i], sourceCarriers[i]) = entry.Source.Match(
+                static kernel => (kernel.Work.Value, kernel.Lease.Value, false),
+                static carrier => (carrier.Work.Value, carrier.Lease.Value, true));
+            anyCarrier |= sourceCarriers[i];
             nextNodes[i] = entry.Continuation.NextNode!;
             stateJsons[i] = entry.Continuation.StateJson;
             loopsJsons[i] = entry.Continuation.LoopsJson;
@@ -701,6 +769,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             nextWorkIds[i] = Guid.CreateVersion7();
             nextLeaseIds[i] = Guid.CreateVersion7();
             nextInvocationIds[i] = entry.Continuation.PreparedInvocationId ?? Guid.CreateVersion7();
+            carriers[i] = entry.Target.Carrier?.Json;
+            anyCarrier |= carriers[i] is not null;
             workflowCapacities[i] = entry.Target.PendingLimits.Pool;
             tenantCapacities[i] = entry.Target.PendingLimits.PerTenant;
             poolLimits[i] = entry.Target.AllocationLimits.Pool;
@@ -753,12 +823,22 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = tenantLimits });
             cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
             cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = true });
-            cmd.CommandText = sideRecords is not null && sideRecords.TryAddParameters(cmd.Parameters, included: null)
-                ? HandOffCrossPoolWithSideRecordsCallSql
-                : HandOffCrossPoolCallSql;
-
-            await using (var reader = await cmd.ExecuteReaderAsync(CancellationToken.None))
+            bool withSideRecords = sideRecords is not null && sideRecords.TryAddParameters(cmd.Parameters, included: null);
+            if (anyCarrier)
             {
+                cmd.Parameters.Add(new NpgsqlParameter<bool[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Boolean, TypedValue = sourceCarriers });
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Jsonb, Value = carriers });
+                cmd.CommandText = HandOffCrossPoolCarrierCallSql(withSideRecords);
+            }
+            else
+            {
+                cmd.CommandText = withSideRecords ? HandOffCrossPoolWithSideRecordsCallSql : HandOffCrossPoolCallSql;
+            }
+
+            await using var call = await this.EnterFenceAsync(CancellationToken.None);
+            await using (var fenced = await call.ReadFunctionAsync(cmd, CancellationToken.None))
+            {
+                var reader = fenced.Reader;
                 while (await reader.ReadAsync(CancellationToken.None))
                 {
                     int ord = reader.GetInt32(0);
@@ -769,6 +849,13 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         continue;
                     }
 
+                    if (code == ResultCarrierPoolMismatch || code == ResultCarrierPendingOverloaded)
+                    {
+                        outcomes[ord] = CrossPoolHandoffOutcome.Refused(
+                            code == ResultCarrierPoolMismatch ? CarrierRefusal.PoolMismatch : CarrierRefusal.PendingOverloaded);
+                        continue;
+                    }
+
                     if (code != ResultApplied)
                     {
                         outcomes[ord] = CrossPoolHandoffOutcome.NotApplied;
@@ -776,6 +863,13 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     }
 
                     var entry = batch[ord];
+                    if (reader.GetBoolean(5))
+                    {
+                        this.ObserveDatabaseTime(await reader.GetFieldValueAsync<DateTimeOffset>(3, CancellationToken.None));
+                        outcomes[ord] = CrossPoolHandoffOutcome.Carried(InvocationId.From(nextInvocationIds[ord]));
+                        continue;
+                    }
+
                     bool admitted = reader.GetBoolean(2);
                     if (!admitted || !entry.Target.Reserved || await reader.IsDBNullAsync(4, CancellationToken.None))
                     {
@@ -784,6 +878,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     }
 
                     DateTimeOffset committedAt = await reader.GetFieldValueAsync<DateTimeOffset>(3, CancellationToken.None);
+                    this.ObserveDatabaseTime(committedAt);
                     DateTimeOffset expiresAt = await reader.GetFieldValueAsync<DateTimeOffset>(4, CancellationToken.None);
                     var nextPayload = entry.Continuation.CreatePayload(
                         entry.Run,

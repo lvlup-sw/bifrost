@@ -185,7 +185,14 @@ public sealed partial class WorkflowCoordinatorTests
         if (outcome == "overdue") await ExpireInvoicePaymentAsync(fresh.ServiceProvider, ct);
         await ResolveInvoiceAsync(run, outcome, ct);
         var updates = await run.WatchAsync(checkpoint, pageSize: 1, cancellationToken: ct).ToListAsync(ct);
-        var last = updates.Single();
+        var last = updates[0];
+        await Assert.That(string.Join(",", updates.Select(static update => update.Kind))).IsEqualTo(outcome switch
+        {
+            "paid" => "SignalConsumed,WorkflowSucceeded",
+            "overdue" => "SignalTimedOut,WorkflowSucceeded",
+            _ => "CancellationRequested,WorkflowCancelled",
+        }).Because("the watch after the checkpoint gets exactly the resolution and the terminal entry, each once");
+        await Assert.That(updates[1].Cursor).IsEqualTo(new WorkflowCursor(id, checkpoint!.Sequence + 2));
         await Assert.That(last.Cursor).IsEqualTo(new WorkflowCursor(id, checkpoint!.Sequence + 1));
         await Assert.That(last.Kind).IsEqualTo(outcome switch
         {
@@ -232,14 +239,49 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
+    /// <summary>
+    /// Moves the open signal wait of the kernel run past its deadline, then expires it through the coordinator. The run
+    /// and the wait come from the rows of the kernel.
+    /// </summary>
     private static async Task ExpireInvoicePaymentAsync(IServiceProvider services, CancellationToken ct)
     {
-        await using var session = services.GetRequiredService<DurableRecordStore>().LightweightSession();
-        var wait = await session.Query<WorkflowSignalCursorDocument>().SingleAsync(ct);
-        session.Store(wait with { Deadline = wait.OpenedAt - TimeSpan.FromMinutes(1) });
-        await session.SaveChangesAsync(ct);
+        var transactions = services.GetRequiredService<WorkflowTransactions>();
+        await using var connection = await transactions.DataSource.OpenConnectionAsync(ct);
+        Guid cursorId;
+        Guid wakeToken;
+        Guid runId;
+        string tenant;
+        string scope;
+        await using var expire = new NpgsqlCommand(
+            """
+            UPDATE bifrost_server.workflow_signal_cursor AS c
+            SET timeout_at = c.opened_at - interval '1 minute'
+            FROM bifrost_server.workflow_run AS wr
+            WHERE c.status = 'Pending'
+              AND c.tenant = $1
+              AND c.service_schema = $2
+              AND wr.tenant = c.tenant AND wr.workflow_name = c.workflow_name
+              AND wr.workflow_version = c.workflow_version AND wr.scope = c.scope
+            RETURNING c.cursor_id, c.wake_token, wr.run_id, wr.tenant, wr.scope
+            """,
+            connection);
+        expire.Parameters.AddWithValue(services.GetRequiredService<RemoteJobPrincipal>().TenantId);
+        expire.Parameters.AddWithValue(transactions.DocumentStore.Options.DatabaseSchemaName);
+        await using (var reader = await expire.ExecuteReaderAsync(ct))
+        {
+            await Assert.That(await reader.ReadAsync(ct)).IsTrue();
+            cursorId = reader.GetGuid(0);
+            wakeToken = reader.GetGuid(1);
+            runId = reader.GetGuid(2);
+            tenant = reader.GetString(3);
+            scope = reader.GetString(4);
+        }
+
+        var header = await EmbeddedWorkflowKernelStore.TryReadKernelRunHeaderByRunIdAsync(
+            connection, null, transactions.DocumentStore.Options.DatabaseSchemaName, tenant, scope, runId, ct);
         var coordinator = services.GetRequiredService<DurableCoordinator>();
-        var expiration = await coordinator.ExpireSignalAsync(new(wait.Run, wait.Id, wait.WakeToken!.Value), cancellationToken: ct);
+        var expiration = await coordinator.ExpireSignalAsync(
+            new(EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(header!).Run, cursorId, wakeToken), cancellationToken: ct);
         await Assert.That(expiration.Receipt!.Outcome).IsEqualTo(DurableSignalOutcome.TimedOut);
     }
 }

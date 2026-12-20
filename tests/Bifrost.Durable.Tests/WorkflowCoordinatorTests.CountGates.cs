@@ -601,6 +601,9 @@ public sealed partial class WorkflowCoordinatorTests
             .Dispatch("s1", work, d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kcp.rep", KCompReplace, "gate"))
             .Signal("gate", "saga.resume", number, "kcp.sig", KcpSignal, signaled: "done")
             .End("done");
+        definition.Workflow("signal-first", 1, number)
+            .Signal("gate", "saga.resume", number, "kcp.sig", KcpSignal, signaled: "done")
+            .End("done");
         definition.Workflow("signal2", 1, number)
             .Dispatch("s1", work, d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kcp.rep", KCompReplace, "gate"))
             .Signal("gate", "saga.resume", number, "kcp.sig", KcpSignal, signaled: "gate2")
@@ -618,6 +621,17 @@ public sealed partial class WorkflowCoordinatorTests
             .Subworkflow("call", leaf, "kcp.child.in", KcpChildIn, "kcp.child.out", KcpChildOut, next: "done")
             .End("done");
         definition.Workflow("fork-mixed", 1, number)
+            .Fork("split", "z-arm", "a-arm")
+            .Step("z-arm", "kcp.z", ForkZ, "join")
+            .Dispatch("a-arm", work, d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kcp.rep", KCompReplace, "join"))
+            .JoinAll("join", "done", "kcp.merge.mixed", Merge, "z-arm", "a-arm")
+            .End("done");
+        definition.Workflow("comp-fork", 1, number)
+            .Dispatch(
+                "s1",
+                work,
+                d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kcp.rep", KCompReplace, "split"),
+                p => p.Compensate("undo", "kcp.undo", KcpUndo))
             .Fork("split", "z-arm", "a-arm")
             .Step("z-arm", "kcp.z", ForkZ, "join")
             .Dispatch("a-arm", work, d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kcp.rep", KCompReplace, "join"))
@@ -790,7 +804,11 @@ public sealed partial class WorkflowCoordinatorTests
             bool evidence = false,
             int maxInFlight = 8,
             int otherPoolCapacity = 8,
-            TimeSpan? pollInterval = null)
+            TimeSpan? pollInterval = null,
+            TimeProvider? clock = null,
+            Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? bindings = null,
+            Action<IServiceCollection>? services = null,
+            Action<IServiceCollection>? lateServices = null)
         {
             CountBench? self = null;
             work ??= async (_, input, _, token) =>
@@ -817,7 +835,7 @@ public sealed partial class WorkflowCoordinatorTests
                 tenant,
                 "kcg-pool-" + prefix,
                 useWorkflowKernel: true,
-                InvokeCompositionProtocolBindings,
+                bindings ?? InvokeCompositionProtocolBindings,
                 [
                     ("work", work),
                     ("other", async (_, input, _, token) =>
@@ -835,7 +853,10 @@ public sealed partial class WorkflowCoordinatorTests
                 evidence: evidence ? new ReadingEvidence() : null,
                 history: false,
                 jobPool: name => name == "other" ? ("kcg-other-" + prefix, otherPoolCapacity) : null,
-                pollInterval: pollInterval);
+                pollInterval: pollInterval,
+                clock: clock,
+                services: services,
+                lateServices: lateServices);
             var bench = new CountBench(database, prefix, counted, observer, host) { Tenant = tenant };
             self = bench;
             bench.Operations = ExchangeCounter.Open(database.ConnectionString);

@@ -94,6 +94,30 @@ public sealed partial class ManagedRecoveryRuntimeGate
         return new RecoveryGateException("The managed recovery epoch moved. Retry under the renewed epoch.");
     }
 
+    private long kernelRefusals;
+
+    /// <summary>Gets the number of kernel calls that the epoch fence of their function refused on this host.</summary>
+    internal long KernelRefusals => Interlocked.Read(ref this.kernelRefusals);
+
+    /// <summary>
+    /// Refuses a call of the workflow kernel that the epoch fence of its function refused (SQLSTATE <c>BFR01</c>), and
+    /// lets this host follow the moved epoch. The kernel call committed nothing. The gate checks the epoch row, and
+    /// renews only when no renewal moved it past the epoch that the call carried, as for a stale permit.
+    /// </summary>
+    internal async Task<RecoveryGateException> RefuseKernelCallAsync(RecoveryEpoch observed, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(observed);
+        Refusals.Add(1);
+        Interlocked.Increment(ref this.kernelRefusals);
+        var (stale, _) = await this.CheckAsync(observed, cancellationToken);
+        if (stale is not null && this.CurrentEpoch == observed)
+        {
+            await this.RenewAsync(preflight: false, cancellationToken);
+        }
+
+        return new RecoveryGateException("The managed recovery epoch moved before the kernel call committed. Retry under the renewed epoch.");
+    }
+
     /// <summary>Drains the permits in flight, then joins or moves the installation epoch with compare-and-swap.</summary>
     /// <remarks>
     /// The whole renewal has a deadline of <see cref="RenewalBound"/>. A renewal that passes it does not adopt its epoch.

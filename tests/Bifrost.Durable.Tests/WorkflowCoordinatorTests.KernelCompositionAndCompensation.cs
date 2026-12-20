@@ -826,7 +826,10 @@ public sealed partial class WorkflowCoordinatorTests
         IDurableCompensationEvidence? evidence = null,
         bool history = true,
         Func<string, (string Pool, int Capacity)?>? jobPool = null,
-        TimeSpan? pollInterval = null)
+        TimeSpan? pollInterval = null,
+        TimeProvider? clock = null,
+        Action<IServiceCollection>? services = null,
+        Action<IServiceCollection>? lateServices = null)
     {
         var serializers = JsonSerializerOptions.Web;
         var schemas = new DurableWorkflowSchemas
@@ -872,9 +875,15 @@ public sealed partial class WorkflowCoordinatorTests
             .ConfigureLogging(logging => logging.ClearProviders())
             .UseWolverine(options =>
             {
+                services?.Invoke(options.Services);
                 options.Services.AddSingleton<IDurableWorkflowStartPolicy, KernelTestAllowAllStartPolicy>();
                 options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
+                if (clock is not null)
+                {
+                    options.Services.AddSingleton(clock);
+                }
+
                 options.Services.AddSingleton<IRemoteWorkflowVisitAccess>(new RemoteVisitAccess());
                 options.Services.AddBifrostDurableRemoteJobAdmission();
                 if (history)
@@ -923,6 +932,8 @@ public sealed partial class WorkflowCoordinatorTests
                         Schema);
                     builder.Bind(jobHandle, handler);
                 }
+
+                lateServices?.Invoke(options.Services);
             })
             .Build();
     }

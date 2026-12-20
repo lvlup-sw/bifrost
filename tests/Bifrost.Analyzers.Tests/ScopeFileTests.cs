@@ -286,6 +286,7 @@ public sealed class ScopeFileTests
     [Test]
     [Arguments("WorkflowKernel.WaitInput.Timer(run, WorkflowKernel.TimerInput.Sleep, visit, default(WorkflowKernel.WakeToken))", true)]
     [Arguments("new WorkflowKernel.StepLeaseClaim(default, WorkflowKernel.LeaseId.From(System.Guid.NewGuid()))", true)]
+    [Arguments("new WorkflowKernel.CarrierLeaseClaim(default, WorkflowKernel.LeaseId.From(System.Guid.NewGuid()))", true)]
     [Arguments("WorkflowKernel.WaitTarget.Approval(visit, default(WorkflowKernel.WakeToken))", true)]
     [Arguments("WorkflowKernel.WaitInput.Timer(run, WorkflowKernel.TimerInput.Sleep, visit, wakeToken: null)", false)]
     [Arguments("WorkflowKernel.WaitTarget.Approval(visit, WorkflowKernel.WakeToken.From(System.Guid.NewGuid()))", false)]
@@ -307,11 +308,15 @@ public sealed class ScopeFileTests
         await Assert.That(result.Ids).IsEquivalentTo(expected);
     }
 
-    /// <summary>A swapped pair of typed identities does not compile against the real kernel declarations; the right order is the control.</summary>
+    /// <summary>
+    /// A swapped pair of typed identities does not compile against the real kernel declarations; the right order is the
+    /// control. A step work id in place of the carrier work id of a carrier claim does not compile either.
+    /// </summary>
     /// <param name="swapped">The swapped expression.</param>
     /// <param name="control">The same expression in the right order.</param>
     [Test]
     [Arguments("new WorkflowKernel.StepLeaseClaim(lease, work)", "new WorkflowKernel.StepLeaseClaim(work, lease)")]
+    [Arguments("new WorkflowKernel.CarrierLeaseClaim(work, lease)", "new WorkflowKernel.CarrierLeaseClaim(WorkflowKernel.CarrierWorkId.From(work.Value), lease)")]
     [Arguments("WorkflowKernel.WaitTarget.Approval(wake, visit)", "WorkflowKernel.WaitTarget.Approval(visit, wake)")]
     [Arguments("WorkflowKernel.WaitInput.Timer(run, WorkflowKernel.TimerInput.Sleep, wake, visit)", "WorkflowKernel.WaitInput.Timer(run, WorkflowKernel.TimerInput.Sleep, visit, wake)")]
     public async Task ASwappedPairOfIdentitiesDoesNotCompile(string swapped, string control)

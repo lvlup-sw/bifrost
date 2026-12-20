@@ -1376,6 +1376,12 @@ internal sealed partial class DirectStepExecutionService(
         await tx.CommitAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Parks a step's own allocator row for a delayed retry. It locks the unsettled row, samples
+    /// <c>clock_timestamp()</c> once after the lock, and applies only under a lease that is later than the sample.
+    /// It writes <c>supervisor_waiting = false</c> because the fast path leaves that column null, and the check
+    /// <c>intent_check4</c> refuses a due retry on such a row (defect B-17).
+    /// </summary>
     private const string ParkDirectIntentForTimedRetrySql = """
         WITH locked AS MATERIALIZED (
             SELECT i.fast_lease_id, i.admitted_at AS granted_at
@@ -1396,7 +1402,8 @@ internal sealed partial class DirectStepExecutionService(
                 lease_id = NULL,
                 lease_expires_at = NULL,
                 external_recheck_at = eligible.now + $3,
-                supervisor_retry_at = eligible.now + $3
+                supervisor_retry_at = eligible.now + $3,
+                supervisor_waiting = false
             FROM eligible
             WHERE i.tenant = $1
               AND i.work_id = $2
@@ -1425,6 +1432,12 @@ internal sealed partial class DirectStepExecutionService(
     /// A lease that expires during the lock wait changes no row, so the caller schedules no wake. The lock is the
     /// one that the update takes, so the statement holds no stronger lock than before.
     /// </summary>
+    /// <remarks>
+    /// The parking also writes <c>supervisor_waiting = false</c>, as <see cref="ParkDirectIntentForTimedRetrySql"/>
+    /// does. The fast path leaves that column null, and the check <c>intent_check4</c> accepts a due retry only when
+    /// the column is false, so without it each parking of a row that the fast path wrote failed with SQLSTATE 23514
+    /// (defect B-17). A parked retry is not a supervised wait, so false is the true value.
+    /// </remarks>
     private const string ParkDirectCarrierForTimedRetrySql = """
         WITH locked_carrier AS MATERIALIZED (
             SELECT i.lease_expires_at
@@ -1443,7 +1456,8 @@ internal sealed partial class DirectStepExecutionService(
         SET lease_id = NULL,
             lease_expires_at = NULL,
             external_recheck_at = live_carrier.now + $3,
-            supervisor_retry_at = live_carrier.now + $3
+            supervisor_retry_at = live_carrier.now + $3,
+            supervisor_waiting = false
         FROM live_carrier
         WHERE i.tenant = $1
           AND i.work_id = $2

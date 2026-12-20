@@ -3,6 +3,7 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 
 namespace Bifrost.Durable.Workflow;
@@ -38,77 +39,50 @@ internal sealed partial record WorkflowBatchGroup
             (item.Disposition != BatchDisposition.Succeeded || readers.Accepts(schema, digest, item.Value)));
     }
 
-    internal static async Task SettleAsync(WorkflowTransactionContext context, WorkflowVisitDocument visit, AllocationOutcomeKind kind,
-        JsonElement? payload, CancellationToken token)
+    /// <summary>
+    /// Settles a batch group after its outcome is recorded on its carrier intent in the same transaction (task 4.1 step
+    /// (v-e)). The settlement is one call of the kernel owner (<see cref="WorkflowKernel.SettleBatchGroupAsync"/>): it
+    /// locks the carrier, the partition, the group and its members in one order, samples the database clock one time after
+    /// the locks, and gives each member that was pending one closed result. A group that was settled before is left as it
+    /// is. A stale claim or a group that does not match the outcome writes nothing and rolls the transaction back.
+    /// </summary>
+    /// <param name="context">The transaction that recorded the outcome.</param>
+    /// <param name="visit">The visit of the group.</param>
+    /// <param name="kind">The outcome kind that the transaction recorded.</param>
+    /// <param name="payload">The result of the handler, or null.</param>
+    /// <param name="token">The cancellation token.</param>
+    /// <returns>The settlement.</returns>
+    internal static async Task<WorkflowKernel.BatchGroupSettlement> SettleAsync(WorkflowTransactionContext context, WorkflowVisitDocument visit,
+        AllocationOutcomeKind kind, JsonElement? payload, CancellationToken token)
     {
-        var group = await LockGroupAsync(context, visit.Id, token);
-        if (group.Template.Visit.Intent.Address != visit.Visit.Intent.Address || group.Open || group.CheckAt is not null)
-            throw new InvalidOperationException("The allocator outcome does not match this batch.");
-        if (group.Settled) return;
-        var items = await group.LoadAsync(context, token);
-        var now = await DurableCoordinator.DatabaseNowAsync(context, token);
+        var group = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, visit.Id, token) ??
+            throw new InvalidOperationException("Missing group for this batch.");
         var results = kind == AllocationOutcomeKind.Succeeded && payload is { ValueKind: JsonValueKind.Array } value
             ? value.Deserialize(DurableDefaultJsonContext.Default.BatchOutputs) : default;
-        var byId = group.Started is { } active && BatchRules.Valid(active, results)
-            ? results.ToDictionary(item => item.Id) : null;
-        var retry = ImmutableArray.CreateBuilder<Guid>();
         var retryId = Guid.NewGuid();
-        int bytes = 0;
-        bool review = false;
-        foreach (var member in items.Where(item => item.Pending))
+        var retry = new WorkflowBatchGroup(retryId, group.Budget, group.Partition, group.Key, group.Policy,
+            VisitFor(group.Template, retryId), [], 0, default)
         {
-            var outcome = byId?.GetValueOrDefault(member.Id);
-            WorkflowBatchItem updated;
-            if (outcome?.Disposition == BatchDisposition.Retry && member.Attempts < group.Policy.MaxAttempts &&
-                !member.CancelRequested && member.Receipt.AdmissionDeadline > now)
-            {
-                retry.Add(member.Id);
-                bytes = checked(bytes + member.Payload.Length);
-                updated = member with { Group = retryId, State = JobStateV1.RetryScheduled, Reason = outcome.Reason };
-            }
-            else
-            {
-                var state = outcome?.Disposition switch
-                {
-                    BatchDisposition.Succeeded => JobStateV1.Succeeded,
-                    BatchDisposition.Failed => JobStateV1.Failed,
-                    BatchDisposition.Retry => member.CancelRequested ? JobStateV1.Cancelled : JobStateV1.Failed,
-                    null when group.Started is null && kind == AllocationOutcomeKind.Cancelled => JobStateV1.Cancelled,
-                    _ => JobStateV1.ReviewRequired,
-                };
-                review |= state == JobStateV1.ReviewRequired;
-                updated = member with
-                {
-                    Pending = false, State = state,
-                    Value = state == JobStateV1.Succeeded ? outcome!.Value.GetRawText() : null,
-                    Reason = outcome?.Reason ?? (state == JobStateV1.ReviewRequired ? "Missing or uncertain batch result." :
-                        outcome?.Disposition == BatchDisposition.Retry ? "Member no longer eligible for retry." : null),
-                };
-            }
-
-            await Supervisor.SqlSupervisorAndBatchStore.StoreBatchItemAsync(context, updated, token);
-        }
-
-        if (retry.Count > 0)
+            Parent = group.Id, CanReplay = group.CanReplay, Open = false, Reason = BatchFlushReason.Retry,
+        };
+        var retention = group.Template.Route.Limits.ReceiptRetention;
+        var claim = new WorkflowKernel.BatchGroupClaim(visit.Visit.Intent.Address,
+            WorkflowKernel.CarrierWorkId.From(visit.Visit.WorkId ?? Guid.Empty), kind);
+        var settled = await WorkflowKernel.SettleBatchGroupAsync(context.Transaction, Supervisor.SqlSupervisorAndBatchStore.SchemaOf(context),
+            claim, results, retryId, JsonSerializer.Serialize(retry, DurableDefaultJsonContext.Default.WorkflowBatchGroup),
+            retention, token);
+        switch (settled.Code)
         {
-            await Supervisor.SqlSupervisorAndBatchStore.InsertBatchGroupAsync(
-                context,
-                new WorkflowBatchGroup(retryId, group.Budget, group.Partition, group.Key, group.Policy,
-                    VisitFor(group.Template, retryId), retry.ToImmutable(), bytes, now)
-                {
-                    Parent = group.Id, CanReplay = group.CanReplay, Open = false, Reason = BatchFlushReason.Retry, CheckAt = now,
-                },
-                token);
+            case WorkflowKernel.BatchSettleCode.Applied:
+                await context.ObserveWriteAsync("batch-settled", token);
+                return settled;
+            case WorkflowKernel.BatchSettleCode.AlreadySettled:
+                return settled;
+            case WorkflowKernel.BatchSettleCode.Stale:
+            case WorkflowKernel.BatchSettleCode.Mismatch:
+                throw new InvalidOperationException("The allocator outcome does not match this batch.");
+            default:
+                throw new InvalidOperationException($"Unknown batch settlement code {settled.Code}.");
         }
-
-        await Supervisor.SqlSupervisorAndBatchStore.StoreBatchGroupAsync(
-            context,
-            group with
-            {
-                Settled = true, HasReview = review,
-                CleanupAt = !review && retry.Count == 0 ? group.RetentionEnd(now) : null,
-            },
-            token);
-        await context.ObserveWriteAsync("batch-settled", token);
     }
 }

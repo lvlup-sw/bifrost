@@ -781,6 +781,71 @@ public sealed partial class PostgresAllocator
         AllocationLimits limits, CancellationToken cancellationToken, bool adoptExisting, bool sharePool = false) =>
         this.RecordWorkflowIntentCoreAsync(transaction, request, pending, priority, limits, cancellationToken, adoptExisting, sharePool);
 
+    /// <summary>
+    /// Configures the pool row of a workflow pool, as the first reservation of the allocator does, with no intent: the
+    /// pending limits, the relaxed topology, the ordering identity and the fairness limits. A pool that already has this
+    /// configuration does not change. A pool with another configuration, or with direct work that must drain first,
+    /// throws, as a reservation does. The embedded kernel calls it at start for a pool that needs a carrier, so the kernel
+    /// functions that check the pool configuration find it (DR-8).
+    /// </summary>
+    /// <param name="transaction">The transaction.</param>
+    /// <param name="pool">The pool.</param>
+    /// <param name="pending">The pending limits of the pool.</param>
+    /// <param name="limits">The limits and dispatch policy of the pool.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task that completes when the pool row has the configuration.</returns>
+    internal async Task ConfigureWorkflowPoolAsync(
+        NpgsqlTransaction transaction, string pool, WorkflowPendingLimits pending, AllocationLimits limits, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentException.ThrowIfNullOrEmpty(pool);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.Pool);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.PerTenant);
+        var topology = limits.RelaxedPriority?.Bind();
+        var fairness = limits.FairnessKey;
+        int relaxedVersion = topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion;
+        int sizingInput = topology?.SizingInput ?? 0;
+        bool explicitSizing = topology?.ExplicitSizing ?? false;
+        int stripeCount = topology?.StripeCount ?? 0;
+        if (limits.ContinuationBurst != 0) ValidateLimits(limits);
+        string orderingIdentity = limits.OrderingIdentity;
+        var (poolRowExists, alreadyConfigured) = await VerifyWorkflowPoolAsync(
+            transaction, LockAndVerifyWorkflowPoolSql, pool, pending,
+            relaxedVersion, sizingInput, explicitSizing, stripeCount, orderingIdentity, fairness, cancellationToken);
+        if (alreadyConfigured)
+        {
+            return;
+        }
+
+        var configuration = new AllocationRequest(string.Empty, string.Empty, 1, Guid.Empty, pool, string.Empty, string.Empty, DateTimeOffset.MaxValue)
+        {
+            FairnessKey = fairness is null ? null : string.Empty,
+        };
+        if (!poolRowExists)
+        {
+            await this.LockPoolAsync(transaction, configuration, cancellationToken);
+        }
+
+        await CheckFairnessPolicyAsync(transaction, configuration, fairness, cancellationToken);
+        await using (var configure = Command(transaction, ConfigureWorkflowPoolSql))
+        {
+            AddTextParam(configure, pool);
+            AddIntParam(configure, pending.Pool);
+            AddIntParam(configure, pending.PerTenant);
+            AddIntParam(configure, relaxedVersion);
+            AddIntParam(configure, sizingInput);
+            AddBoolParam(configure, explicitSizing);
+            AddIntParam(configure, stripeCount);
+            AddTextParam(configure, orderingIdentity);
+            if (await configure.ExecuteNonQueryAsync(cancellationToken) != 1)
+            {
+                throw new InvalidOperationException("The workflow pool has different pending limits or topology, or needs to drain direct work first.");
+            }
+        }
+
+        await CheckWorkflowTopologyAsync(transaction, pool, topology, orderingIdentity, cancellationToken);
+    }
+
     private async Task<IntentStatus> RecordWorkflowIntentCoreAsync(
         NpgsqlTransaction transaction, AllocationRequest request, WorkflowPendingLimits pending, int priority,
         AllocationLimits limits, CancellationToken cancellationToken, bool adoptExisting, bool sharePool = false)
