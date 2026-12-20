@@ -51,6 +51,8 @@ public sealed partial class ServerWorkflowRuntime
     /// </summary>
     internal long KernelLaneBusyRetryCount => this.kernel.BusyRetryCount;
 
+    internal long KernelQueueClaimExchanges => this.kernel.QueueClaimExchanges;
+
     /// <summary>
     /// Registers the limits of a pool with the kernel of the default lane. When the pool is a served lane, that lane takes
     /// the same limits, so that its queued drain, its wait inputs and the hand-offs into it reserve under the one set of

@@ -46,16 +46,6 @@ public sealed partial class WorkflowCoordinatorTests
         "hand_off_cross_pool_v1(",
     ];
 
-    private static readonly string[] LaneFunctions =
-    [
-        "claim_queued_leases_v2(",
-        "hand_off_lease_v2(",
-        "hand_off_v2(",
-        "advance_leases_v2(",
-        "finish_carriers_v2(",
-        "hand_off_cross_pool_v1(",
-    ];
-
     /// <summary>
     /// A count job with no case fails by its name. The control gives the check a job that nobody measures, and the
     /// check must name it.
@@ -301,7 +291,7 @@ public sealed partial class WorkflowCoordinatorTests
     /// <summary>
     /// A step into another pool takes one exchange when the target has room: the cross-pool hand-off, which also grants the
     /// lease of the next step, so no claim follows. When the target has no room the hand-off is still one exchange, and
-    /// one claim follows when a place frees. The control is the claim count of the first step, which every run has.
+    /// one claim follows when a place frees. The control queues the first step in both cases by holding the local slots until admission.
     /// </summary>
     /// <param name="room">True when the target pool has a free place.</param>
     /// <returns>A task that completes when the test ends.</returns>
@@ -320,9 +310,9 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         long handOffs = bench.Exchanges.Count("hand_off_cross_pool_v1(");
-        long claims = bench.Exchanges.Count("claim_queued_leases_v2(");
+        long claims = bench.QueueClaimCalls;
         long mark = bench.Exchanges.Exchanges;
-        var run = await bench.StartAsync("cross");
+        var run = await bench.StartQueuedAsync("cross");
         if (room)
         {
             await bench.WaitForStatusAsync(run.Receipt.Scope, "Succeeded");
@@ -335,13 +325,13 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await Assert.That(bench.Exchanges.Count("hand_off_cross_pool_v1(") - handOffs).IsEqualTo(1L).Because(string.Join('\n', bench.Exchanges.Log.Skip((int)mark)));
-        await Assert.That(bench.Exchanges.Count("claim_queued_leases_v2(") - claims).IsEqualTo(room ? 1L : 2L);
+        await Assert.That(bench.QueueClaimCalls - claims).IsEqualTo(room ? 1L : 2L);
     }
 
     private const double BenchmarkRunsPerSecond = 4000.0;
 
     private static readonly System.Text.RegularExpressions.Regex TimedLoopStatement =
-        new("wolverine_|stamp_held_settlements_v1", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        new(@"wolverine_|stamp_held_settlements_v1|claim_due_waits_v1|claim_expired_leases_v2|SELECT MIN\(wq\.not_before\)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private static readonly SemaphoreSlim BatchGate = new(1, 1);
     private static BatchMeasure? batchResult;
@@ -565,10 +555,11 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync();
         string pool = "adm-" + Guid.NewGuid().ToString("N")[..8];
-        await CountGates.StartBuffersAsync(bench.Observer, pool, "warm");
-        long empty = await CountGates.StartBuffersAsync(bench.Observer, pool, "empty");
-        await CountGates.AddDueRowsAsync(bench.Observer, pool, 10_000);
-        long loaded = await CountGates.StartBuffersAsync(bench.Observer, pool, "loaded");
+        await using var session = await bench.Observer.OpenConnectionAsync();
+        await CountGates.StartBuffersAsync(session, pool, "warm");
+        long empty = await CountGates.StartBuffersAsync(session, pool, "empty");
+        await CountGates.AddDueRowsAsync(session, pool, 10_000);
+        long loaded = await CountGates.StartBuffersAsync(session, pool, "loaded");
 
         await Assert.That(loaded - empty).IsEqualTo(0L).Because($"buffers with no rows {empty}, with 10,000 rows {loaded}");
     }
@@ -669,11 +660,11 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     /// <summary>
-    /// A call of a kernel function by a run. The deadline sweeper calls <c>stamp_held_settlements_v1</c> on each pass, at a
-    /// fixed rate and for no run, so it is not a call of the run and is not counted.
+    /// Kernel calls of a foreground run. The pool scans due waits and expired leases on a timer.
+    /// Count queued claims separately because a poll can also pick up the run under test.
     /// </summary>
     private static readonly System.Text.RegularExpressions.Regex KernelCall =
-        new(@"bifrost_server\.(?!stamp_held_settlements_v)[a-z_]+_v[0-9]+\(", System.Text.RegularExpressions.RegexOptions.Compiled);
+        new(@"bifrost_server\.(?!(?:stamp_held_settlements|claim_due_waits|claim_expired_leases|claim_queued_leases)_v)[a-z_]+_v[0-9]+\(", System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>
     /// The services of the host, except its kernel service. A coordinator on these services finds no pool kernel, so each wait call
@@ -781,13 +772,24 @@ public sealed partial class WorkflowCoordinatorTests
         public NpgsqlDataSource Observer { get; }
 
         /// <summary>Gets the number of exchanges so far that called one of the lane functions of the kernel.</summary>
-        public long LaneCalls => LaneFunctions.Sum(function => this.Exchanges.Count(function));
+        public long LaneCalls => this.FinishCalls + this.QueueClaimCalls;
+
+        public long QueueClaimCalls => this.Primary.QueueClaimExchanges + this.Other.QueueClaimExchanges;
+
+        private EmbeddedWorkflowKernelService.EmbeddedPoolKernel Primary => this.Pool("kcg-pool-");
+
+        private EmbeddedWorkflowKernelService.EmbeddedPoolKernel Other => this.Pool("kcg-other-");
+
+        private EmbeddedWorkflowKernelService.EmbeddedPoolKernel Pool(string name) =>
+            this.Services.GetRequiredService<EmbeddedWorkflowKernelService>().TryGetPoolKernel(name + this.prefix, out var pool)
+                ? pool
+                : throw new InvalidOperationException("The count bench has no kernel for " + name + this.prefix);
 
         /// <summary>Gets the number of exchanges so far that called a lane function that finishes or hands off a step, which excludes the claims.</summary>
         public long FinishCalls => FinishFunctions.Sum(function => this.Exchanges.Count(function));
 
         /// <summary>Gets the number of exchanges so far that called any function of the kernel.</summary>
-        public long KernelCalls => this.Exchanges.CountMatching(KernelCall);
+        public long KernelCalls => this.Exchanges.CountMatching(KernelCall) + this.QueueClaimCalls;
 
         /// <summary>Gets the exchanges of the calls that a case makes through <see cref="Coordinator"/>, all of them on its own data source.</summary>
         public long OperationCalls => this.Operations.Exchanges;
@@ -901,6 +903,31 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
+        /// <summary>Hold the local slots through admission so the first step has to claim from the queue.</summary>
+        public async Task<CountRun> StartQueuedAsync(string workflow)
+        {
+            var tracker = this.Primary.SlotTracker;
+            int capacity = tracker.MaxInFlight;
+            int held = 0;
+            try
+            {
+                while (held < capacity)
+                {
+                    held += tracker.TryReserve(capacity - held);
+                    if (held < capacity)
+                    {
+                        await Task.Delay(1, this.Token);
+                    }
+                }
+
+                return await this.StartAsync(workflow);
+            }
+            finally
+            {
+                tracker.Release(held);
+            }
+        }
+
         public async Task<CountRun> StartAsync(string workflow, int input = 1)
         {
             var runs = this.scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
@@ -919,6 +946,10 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var started = await this.StartAsync(workflow);
             await this.WaitForStatusAsync(started.Receipt.Scope, "Succeeded");
+            while (this.Primary.SlotTracker.InFlight != 0 || this.Other.SlotTracker.InFlight != 0)
+            {
+                await Task.Delay(1, this.Token);
+            }
         }
 
         public async Task<Guid> PendingApprovalAsync(string runScope) =>
