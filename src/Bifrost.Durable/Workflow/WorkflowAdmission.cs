@@ -223,8 +223,7 @@ public sealed partial class DurableCoordinator
         if (audience is StartAudience.Receipt or StartAudience.Typed &&
             !candidateLoaded &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
-            transactions.KernelPathEnabled &&
-            grant.Generation == 1)
+            transactions.KernelPathEnabled)
         {
             int currentMode = grant.Scope is null
                 ? 1
@@ -317,7 +316,8 @@ public sealed partial class DurableCoordinator
                             request.Delivery,
                             cancellationToken);
                         if (existingByDelivery is not null &&
-                            !string.Equals(existingByDelivery.Scope, scope, StringComparison.Ordinal))
+                            (existingByDelivery.Generation != grant.Generation ||
+                             !string.Equals(existingByDelivery.Scope, scope, StringComparison.Ordinal)))
                         {
                             return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
                         }
@@ -413,8 +413,7 @@ public sealed partial class DurableCoordinator
 
         if (!transactions.RecoveryEnabled &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
-            transactions.KernelPathEnabled &&
-            grant.Generation == 1)
+            transactions.KernelPathEnabled)
         {
             Guid runDocId = WorkflowRunDocument.Key(request.Proposed);
             var kernelCallerResult = await DurableTracing.TraceWorkflowStartAsync(
@@ -572,7 +571,7 @@ public sealed partial class DurableCoordinator
                     saved.Run.Workflow.Name,
                     saved.Run.Workflow.Version,
                     saved.Run.Scope,
-                    token);
+                    token, saved.Run.Generation);
                 if (kernelPrior is not null &&
                     string.Equals(kernelPrior.ServiceSchema, transactions.DocumentStore.Options.DatabaseSchemaName ?? string.Empty, StringComparison.Ordinal))
                 {

@@ -73,9 +73,12 @@
             ],
             "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelStore": [
               "bifrost_allocation.generation",
+              "bifrost_allocation.intent",
               "bifrost_allocation.open_work",
+              "bifrost_allocation.work_history",
               "bifrost_allocation.pool",
               "bifrost_allocation.workflow_pending",
+              "bifrost_server.open_generation_v1",
               "bifrost_server.release_slot_v2",
               "bifrost_server.workflow_activation",
               "bifrost_server.workflow_approval",
@@ -88,11 +91,13 @@
               "bifrost_server.workflow_compensation_receipt",
               "bifrost_server.workflow_delivery_receipt",
               "bifrost_server.workflow_emission_receipt",
+              "bifrost_server.workflow_history_key",
               "bifrost_server.workflow_join_barrier",
               "bifrost_server.workflow_operator_event",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_rollback",
               "bifrost_server.workflow_run",
+              "bifrost_server.workflow_run_generations",
               "bifrost_server.workflow_signal",
               "bifrost_server.workflow_signal_cursor",
               "bifrost_server.workflow_slot",
@@ -113,7 +118,8 @@
               "bifrost_server.settle_emission_relays_v1",
               "bifrost_server.workflow_delivery_receipt",
               "bifrost_server.workflow_emission_receipt",
-              "bifrost_server.workflow_run"
+              "bifrost_server.workflow_run",
+              "bifrost_server.workflow_run_generations"
             ],
             "Bifrost.Durable.Workflow.WorkflowPendingDeadlineSweeper": [
               "bifrost_allocation.workflow_pending",

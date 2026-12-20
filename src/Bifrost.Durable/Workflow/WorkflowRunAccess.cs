@@ -128,7 +128,7 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
         if (document is null)
         {
             var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
-                transactions.DataSource, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken);
+                transactions.DataSource, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken, run.Generation);
             if (kernelRow is not null && string.Equals(kernelRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal))
             {
                 document = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow) with
@@ -176,7 +176,7 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
             run.Workflow.Name,
             run.Workflow.Version,
             run.Scope,
-            cancellationToken);
+            cancellationToken, run.Generation);
         if (kernelRow is null || !string.Equals(kernelRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal))
         {
             throw new UnauthorizedAccessException("Workflow unavailable.");

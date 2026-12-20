@@ -261,9 +261,18 @@ internal static partial class EmbeddedWorkflowKernelStore
           AND wr.scope = $4
         """;
 
+    private const string ReadKernelRunByGenerationSql =
+        "SELECT " + KernelRunProjectionColumns + """
+         FROM bifrost_server.workflow_run_generations AS wr
+        WHERE wr.tenant = $1
+          AND wr.workflow_name = $2
+          AND wr.workflow_version = $3
+          AND wr.scope = $4 AND wr.generation = $5
+        """;
+
     private const string ReadKernelRunByRunIdSql =
         "SELECT " + KernelRunProjectionColumns + """
-         FROM bifrost_server.workflow_run AS wr
+         FROM bifrost_server.workflow_run_generations AS wr
         WHERE wr.service_schema = $1
           AND wr.tenant = $2
           AND wr.scope = $3
@@ -272,7 +281,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
     private const string ReadKernelRunByDeliveryIdSql =
         "SELECT " + KernelRunProjectionColumns + """
-         FROM bifrost_server.workflow_run AS wr
+         FROM bifrost_server.workflow_run_generations AS wr
         WHERE wr.service_schema = $1
           AND wr.tenant = $2
           AND wr.workflow_name = $3
@@ -641,18 +650,23 @@ internal static partial class EmbeddedWorkflowKernelStore
         string workflowName,
         int workflowVersion,
         string scope,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long? generation = null)
     {
         if (!await IsWorkflowSchemaPresentAsync(dataSource, connection, transaction, cancellationToken))
         {
             return null;
         }
 
-        await using var cmd = new NpgsqlCommand(ReadKernelRunByKeySql, connection, transaction);
+        await using var cmd = new NpgsqlCommand(generation.HasValue ? ReadKernelRunByGenerationSql : ReadKernelRunByKeySql, connection, transaction);
         cmd.Parameters.AddWithValue(tenant);
         cmd.Parameters.AddWithValue(workflowName);
         cmd.Parameters.AddWithValue(workflowVersion);
         cmd.Parameters.AddWithValue(scope);
+        if (generation.HasValue)
+        {
+            cmd.Parameters.AddWithValue(generation.Value);
+        }
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
@@ -669,10 +683,11 @@ internal static partial class EmbeddedWorkflowKernelStore
         string workflowName,
         int workflowVersion,
         string scope,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long? generation = null)
     {
         await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        return await TryReadKernelRunAsync(dataSource, conn, null, tenant, workflowName, workflowVersion, scope, cancellationToken);
+        return await TryReadKernelRunAsync(dataSource, conn, null, tenant, workflowName, workflowVersion, scope, cancellationToken, generation);
     }
 
     internal static async ValueTask<StoredKernelRunRow?> TryReadKernelRunByRunIdAsync(

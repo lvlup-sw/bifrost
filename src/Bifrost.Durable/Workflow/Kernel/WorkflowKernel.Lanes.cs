@@ -302,6 +302,9 @@ internal sealed record PinnedSelection
     /// <summary>Gets the selection with no pinned choice.</summary>
     internal static PinnedSelection None { get; } = new();
 
+    /// <summary>Identifies the route whose limits govern this grant when the pool serves different caps.</summary>
+    internal (string Graph, Bifrost.Services.VersionedKey Job)? Route { get; init; }
+
     /// <summary>Gets the dependency resource that the trusted resource selector chose, or null for none.</summary>
     internal string? DependencyKey { get; init; }
 
@@ -322,7 +325,7 @@ internal sealed record PinnedSelection
 
     /// <summary>Gets a value indicating whether no choice is pinned.</summary>
     internal bool IsEmpty =>
-        this.DependencyKey is null && this.Operations.Count == 0 && this.ExternalWork is null && this.Submission is null &&
+        this.Route is null && this.DependencyKey is null && this.Operations.Count == 0 && this.ExternalWork is null && this.Submission is null &&
         this.FairnessKey is null && this.InheritedEffectId is null;
 
     /// <summary>
@@ -366,6 +369,13 @@ internal sealed record PinnedSelection
     internal void Write(System.Text.Json.Utf8JsonWriter writer)
     {
         writer.WriteStartObject();
+        if (this.Route is { } route)
+        {
+            writer.WriteString("graph", route.Graph);
+            writer.WriteString("job", route.Job.Name);
+            writer.WriteNumber("version", route.Job.Version);
+        }
+
         if (this.DependencyKey is { } dependency)
         {
             writer.WriteString("dk", dependency);
@@ -460,6 +470,9 @@ internal sealed record PinnedSelection
 
             return new PinnedSelection
             {
+                Route = element.TryGetProperty("graph", out var graph)
+                    ? (graph.GetString()!, new Bifrost.Services.VersionedKey(element.GetProperty("job").GetString()!, element.GetProperty("version").GetInt32()))
+                    : null,
                 DependencyKey = element.TryGetProperty("dk", out var dk) ? dk.GetString() : null,
                 Operations = operations,
                 ExternalWork = element.TryGetProperty("xt", out var xt)

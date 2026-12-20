@@ -781,6 +781,9 @@ internal abstract partial class WorkflowKernel
         return new CarrierIntake(taken, earliest, probe[0] == 1);
     }
 
+    internal virtual AllocationLimits? ResolveGrantLimits(string pool, PinnedSelection selection, AllocationLimits limits) =>
+        selection.Route is null ? limits : null;
+
     /// <summary>
     /// Grants the next intent of the pool when it carries a kernel run, in one transaction. False when nothing of a kernel
     /// run waits, or the head of the pool is the intent of a document run or cannot be granted now.
@@ -824,9 +827,11 @@ internal abstract partial class WorkflowKernel
 
                 if (CarrierIntent.TryReadKernelSelection(payload, out var pinned))
                 {
-                    return new WorkflowGrantAuthorization(
-                        limits,
-                        this.CarrierIntakeIgnoresPinnedSelection ? DateTimeOffset.MaxValue : pinned.LatestExternalAdmission);
+                    return this.ResolveGrantLimits(pool, pinned, limits) is { } authorized
+                        ? new WorkflowGrantAuthorization(
+                            authorized,
+                            this.CarrierIntakeIgnoresPinnedSelection ? DateTimeOffset.MaxValue : pinned.LatestExternalAdmission)
+                        : null;
                 }
 
                 return this.CarrierIntakeTakesAnyIntent ? new WorkflowGrantAuthorization(limits, DateTimeOffset.MaxValue) : null;

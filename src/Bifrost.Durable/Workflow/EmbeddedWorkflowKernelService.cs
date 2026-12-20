@@ -93,6 +93,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private DurableRecordStore? documentStore;
     private WorkflowActivationCatalog? activations;
     private DurableDispatchRoutes? routes;
+    private bool manualSupervision;
     private IStepExecutor? stepExecutor;
     private IDurableResultReader? resultReader;
     private IWorkerEffectPlan? effectPlan;
@@ -263,38 +264,28 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         var explicitOptions = rootServices.GetService<StepExecutionOptions>();
         var pollingPolicy = rootServices.GetService<SupervisorPollingPolicy>();
-        if (explicitOptions is null && pollingPolicy is null && rootServices.GetService<ManualSupervisionMarker>() is not null)
-        {
-            return;
-        }
-
+        this.manualSupervision = pollingPolicy is null && rootServices.GetService<ManualSupervisionMarker>() is not null;
         var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();
         bool hasCustomReconciler = await DurableDispatchRoutes.HasCustomWorkerEffectReconcilerAsync(rootServices);
         string[] directPools = [];
         string[] supervisedPools = [];
-        if (this.dispatcherRoles.Length > 0 &&
-            resolvedRoutes is not null &&
-            resolvedExecutor is not null &&
-            resolvedReader is not null &&
-            directHub is not null)
+        if (this.dispatcherRoles.Length > 0 && resolvedRoutes is not null && resolvedReader is not null)
         {
             var graphs = this.dispatcherRoles.Select(role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
-            directPools = resolvedRoutes.DirectPoolsFor(
-                graphs,
-                customLaunchers,
-                recoveryEnabled: false,
-                resolvedActivations,
-                hasCustomReconciler,
-                kernelTimedRetries: true);
-            if (pollingPolicy is not null && rootServices.GetService<RecoveryRuntimeSession>() is null)
+            bool canExecuteDirectly = resolvedExecutor is not null && directHub is not null &&
+                (!this.manualSupervision || explicitOptions is not null);
+            if (canExecuteDirectly)
             {
-                supervisedPools = resolvedRoutes.SupervisedPoolsFor(
-                    graphs,
-                    customLaunchers,
-                    recoveryEnabled: false,
-                    resolvedActivations,
-                    hasCustomReconciler,
-                    kernelTimedRetries: true);
+                directPools = resolvedRoutes.DirectPoolsFor(
+                    graphs, customLaunchers, recoveryEnabled: false, resolvedActivations, hasCustomReconciler, kernelTimedRetries: true);
+            }
+
+            if (pollingPolicy is not null || this.manualSupervision)
+            {
+                supervisedPools = canExecuteDirectly
+                    ? resolvedRoutes.SupervisedPoolsFor(
+                        graphs, customLaunchers, recoveryEnabled: false, resolvedActivations, hasCustomReconciler, kernelTimedRetries: true)
+                    : resolvedRoutes.PoolsFor(graphs);
             }
         }
 
@@ -336,13 +327,13 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         foreach (string pool in directPools)
         {
-            if (resolvedRoutes!.GetBatchLimits(pool) is not { } allocLimits ||
-                resolvedRoutes.GetUniformPendingLimits(pool) is not { } pendingLimits)
+            if (resolvedRoutes!.GetUniformPendingLimits(pool) is not { } pendingLimits)
             {
                 continue;
             }
 
-            bool needsCarrier = NeedsCarrier(allocLimits);
+            var allocLimits = resolvedRoutes.LimitsInPool(pool).MaxBy(static limits => limits.Pool);
+            bool needsCarrier = NeedsCarrier(allocLimits) || resolvedRoutes.RequiresRouteCarrier(pool);
             if (needsCarrier
                 ? !await EmbeddedWorkflowKernelStore.TryConfigureCarrierPoolAsync(resolvedDataSource, pool, pendingLimits, allocLimits, cancellationToken)
                 : !await EmbeddedWorkflowKernelStore.TrySeedKernelPoolAsync(resolvedDataSource, conn, pool, pendingLimits, allocLimits, cancellationToken))
@@ -732,7 +723,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
                     case NodeKind.Dispatch:
                         if (this.routes is null ||
-                            this.stepExecutor is null ||
                             this.resultReader is null ||
                             node.Dispatch is not { } dispatch ||
                             this.routes.Find(graphDigest, dispatch.Job) is not { } route ||
@@ -1131,6 +1121,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             if (!poolKernel.Supervised)
             {
                 await this.TakeCarriedStepsAsync(poolKernel, refreshTimedHorizon, cancellationToken);
+            }
+            else if (this.manualSupervision)
+            {
+                await this.AdmitManualStepsAsync(poolKernel, cancellationToken);
             }
 
             return;
@@ -2966,6 +2960,55 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     }
 
     /// <summary>The allocator whose grant and claim the supervisor uses for an intent of a kernel run.</summary>
+    private static Task<(DispatchAddress? Address, AdmissionResult Result)> GrantSupervisedIntentAsync(
+        NpgsqlTransaction transaction, EmbeddedPoolKernel poolKernel, IReadOnlyCollection<HostActivationCheck> roles,
+        CancellationToken cancellationToken)
+    {
+        var limits = poolKernel.ConfiguredAllocationLimits;
+        return SupervisedGrantAllocator.GrantAuthorizedWorkflowAsync(
+            transaction,
+            poolKernel.PoolName,
+            limits,
+            async (address, token) =>
+            {
+                string? payload = await WorkflowKernel.ReadIntentPayloadAsync(transaction, address, token);
+                if (!CarrierIntent.TryReadKernelSelection(payload, out var pinned) ||
+                    await WorkflowKernel.ReadKernelRunPinAsync(transaction, address.Tenant, payload, token) is not { } pin ||
+                    !ServesRun(roles, pin.DeploymentId, pin.GraphDigest))
+                {
+                    return null;
+                }
+
+                return (pinned.Route is null || pinned.Route.Value.Graph == pin.GraphDigest) &&
+                    poolKernel.ResolveGrantLimits(poolKernel.PoolName, pinned, limits) is { } authorized
+                    ? new WorkflowGrantAuthorization(authorized, pinned.LatestExternalAdmission)
+                    : null;
+            },
+            cancellationToken,
+            poolKernel.CarrierPoolCeiling);
+    }
+
+    /// <summary>Admits the work of a manual supervisor without acquiring the caller's launch lease.</summary>
+    private async Task AdmitManualStepsAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
+    {
+        await using var connection = await this.dataSource!.OpenConnectionAsync(cancellationToken);
+        for (int i = 0; i < poolKernel.CarrierPoolCeiling; i++)
+        {
+            await using var fence = await WorkflowKernel.EnterFenceAsync(this.recoveryFence, cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await fence.StageAsync(transaction, cancellationToken);
+            var (_, result) = await GrantSupervisedIntentAsync(transaction, poolKernel, this.dispatcherRoles, cancellationToken);
+            if (result.Receipt is null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                await fence.NoMutationAsync();
+                break;
+            }
+
+            await fence.CommitAsync(transaction, cancellationToken);
+        }
+    }
+
     private static readonly PostgresAllocator SupervisedGrantAllocator = new();
 
     /// <summary>Tells whether <paramref name="pool"/> is a supervised pool whose kernel runs carry their steps on this host.</summary>
@@ -3002,25 +3045,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return null;
         }
 
-        var limits = poolKernel.ConfiguredAllocationLimits;
-        var (selected, result) = await SupervisedGrantAllocator.GrantAuthorizedWorkflowAsync(
-            transaction,
-            pool,
-            limits,
-            async (address, token) =>
-            {
-                string? payload = await WorkflowKernel.ReadIntentPayloadAsync(transaction, address, token);
-                if (!CarrierIntent.TryReadKernelSelection(payload, out var pinned) ||
-                    await WorkflowKernel.ReadKernelRunPinAsync(transaction, address.Tenant, payload, token) is not { } pin ||
-                    !ServesRun(roles, pin.DeploymentId, pin.GraphDigest))
-                {
-                    return null;
-                }
-
-                return new WorkflowGrantAuthorization(limits, pinned.LatestExternalAdmission);
-            },
-            cancellationToken,
-            poolKernel.CarrierPoolCeiling);
+        var (selected, result) = await GrantSupervisedIntentAsync(transaction, poolKernel, roles, cancellationToken);
         if (selected is not { } granted || result.Receipt is not { } receipt)
         {
             return null;
@@ -3505,7 +3530,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         bool continuation,
         TimeSpan? firstGrantDelay = null) =>
         transition.NextIntent is { } next
-            ? this.CarrierFor(target, tenant, run, next, transition.StagedInheritedEffectId, continuation, firstGrantDelay)
+            ? this.CarrierFor(target, tenant, run, next, transition.StagedInheritedEffectId, continuation, firstGrantDelay, transition.WorkClass)
             : null;
 
     /// <summary>
@@ -3518,6 +3543,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// <param name="run">The run key.</param>
     /// <param name="next">The dispatch of the step.</param>
     /// <param name="inheritedEffectId">The worker effect identity that the step inherits, or null.</param>
+    /// <param name="workClass">The class authorized at workflow ingress, if present.</param>
     /// <param name="continuation">True for a successor of a step, false for the first step of a run.</param>
     /// <param name="firstGrantDelay">The least delay of the first grant, or null.</param>
     /// <returns>The intent, or null when the step needs no carrier.</returns>
@@ -3528,7 +3554,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         DispatchIntent next,
         Guid? inheritedEffectId,
         bool continuation,
-        TimeSpan? firstGrantDelay = null)
+        TimeSpan? firstGrantDelay = null,
+        WorkflowWorkClass? workClass = null)
     {
         ArgumentNullException.ThrowIfNull(next);
         if (!target.NeedsCarrier || this.routes is not { } dispatchRoutes ||
@@ -3537,7 +3564,15 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return null;
         }
 
-        var limits = target.ConfiguredAllocationLimits;
+        var route = dispatchRoutes.Find(run.GraphDigest, next.Job)
+            ?? throw new InvalidOperationException("The step requires its pinned dispatch route.");
+        var limits = route.Limits;
+        var selection = dispatchRoutes.PinKernelSelection(next, inheritedEffectId);
+        if (target.PinRoute)
+        {
+            selection = selection with { Route = (run.GraphDigest, next.Job) };
+        }
+
         TimeSpan window = next.AdmissionDeadline - this.DatabaseNow;
         if (window <= TimeSpan.Zero)
         {
@@ -3557,7 +3592,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             target.PoolName,
             limits,
             continuation,
-            dispatchRoutes.PinKernelSelection(next, inheritedEffectId));
+            selection) with { WorkClass = route.AllocationClassFor(workClass) };
         TimeSpan? pinnedDelay = request.FirstGrantAfter is { } firstGrant
             ? (firstGrant > this.DatabaseNow ? firstGrant - this.DatabaseNow : TimeSpan.Zero)
             : null;
@@ -3566,11 +3601,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             : pinnedDelay;
         return CarrierIntent.For(
             request,
-            target.ConfiguredPendingLimits,
+            route.Pending,
             limits,
             window,
             grantDelay,
-            dispatchRoutes.Find(run.GraphDigest, next.Job)?.Priority ?? 0);
+            route.Priority);
     }
 
     /// <summary>
@@ -3950,6 +3985,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.workerPool = new EmbeddedPoolWorkerBridge(this, host, slotTracker, LocalSlotToken);
             this.QueueDeniedStarts = true;
             this.CarrierPoolCeiling = poolCeiling;
+            this.PinRoute = poolCeiling > 0 && host.routes?.LimitsInPool(pool).Distinct().Skip(1).Any() == true;
             this.Supervised = supervised;
         }
 
@@ -3962,6 +3998,19 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         /// composition and no compensation (task 4.1, step iv).
         /// </summary>
         internal bool NeedsCarrier => this.CarrierPoolCeiling > 0;
+
+        internal bool PinRoute { get; }
+
+        internal override AllocationLimits? ResolveGrantLimits(string pool, PinnedSelection selection, AllocationLimits limits)
+        {
+            if (selection.Route is not { } key)
+            {
+                return this.PinRoute ? null : limits;
+            }
+
+            var route = this.host.routes?.Find(key.Graph, key.Job);
+            return route?.Pool == pool ? route.Limits : null;
+        }
 
         /// <summary>Gets the admission ceiling of a pool that needs a carrier, or 0 for a plain kernel pool.</summary>
         internal int CarrierPoolCeiling { get; }
@@ -3997,7 +4046,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         /// </summary>
         internal void WakeCarrierIntake()
         {
-            if (this.Supervised)
+            if (this.Supervised && !this.host.manualSupervision)
             {
                 return;
             }

@@ -325,11 +325,12 @@ public sealed partial class WorkflowCoordinatorTests
             await enteredGen1Step2.Task.WaitAsync(ct);
 
             var gen2Run = gen1Run with { Generation = 2 };
-            var gen2FirstIntent = await host.Coordinator.StartAsync(gen2Run, Json(100), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+            var gen2Inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+            var gen2FirstIntent = await host.Coordinator.StartAsync(gen2Run, Json(100), gen2Inputs, ct);
             await Assert.That(gen2FirstIntent).IsNotNull();
 
             string? gen1KernelStatus = (string?)await host.ExecuteEffectFixtureSqlAsync(
-                "SELECT status FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2",
+                "SELECT status FROM bifrost_server.workflow_run_generations WHERE tenant = $1 AND scope = $2 AND generation = 1",
                 gen1Run.Tenant,
                 gen1Run.Scope);
             await Assert.That(gen1KernelStatus).IsEqualTo("Superseded")
@@ -341,9 +342,23 @@ public sealed partial class WorkflowCoordinatorTests
                 "superseded gen1 open kernel slots drained",
                 async () => await OpenKernelSlotCountAsync(baseConn, gen1Run) == 0 ? Guid.NewGuid() : (Guid?)null);
 
-            var gen2Settled = await WaitForSettledRunAsync(host, gen2Run, useWorkflowKernel: false, ct);
+            var gen2Settled = await WaitForSettledRunAsync(host, gen2Run, useWorkflowKernel: true, ct);
             await Assert.That(gen2Settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(gen2Settled.State.GetInt32()).IsEqualTo(130);
+
+            var history = new WorkflowHistoryReader(host.Documents);
+            var oldPage = await history.ReadAsync(gen1Run.Tenant, gen1Run.Scope, WorkflowRunDocument.Key(gen1Run), cancellationToken: ct);
+            var newPage = await history.ReadAsync(gen2Run.Tenant, gen2Run.Scope, WorkflowRunDocument.Key(gen2Run), cancellationToken: ct);
+            await Assert.That(oldPage!.Entries.Count(entry => entry.Kind == "StepDispatched")).IsEqualTo(2);
+            await Assert.That(newPage!.Entries.Count(entry => entry.Kind == "StepDispatched")).IsEqualTo(3);
+            var replay = await host.Coordinator.StartAsync(gen2Run, Json(100), gen2Inputs, ct);
+            await Assert.That(replay?.InvocationId).IsEqualTo(gen2FirstIntent!.InvocationId);
+            await Assert.ThrowsAsync<WorkflowStartConflictException>(() => host.Coordinator.StartAsync(gen2Run, Json(99), gen2Inputs, ct));
+            await Assert.That(await host.Coordinator.StartAsync(gen1Run, Json(99), gen2Inputs, ct)).IsNull();
+            var generations = (long)(await host.ExecuteEffectFixtureSqlAsync(
+                "SELECT count(*) FROM bifrost_server.workflow_run_generations WHERE tenant = $1 AND scope = $2",
+                gen1Run.Tenant, gen1Run.Scope))!;
+            await Assert.That(generations).IsEqualTo(2L);
 
             var fenceFlushRun = host.NewRun();
             await Assert.That(await host.Coordinator.StartAsync(fenceFlushRun, Json(1000), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();

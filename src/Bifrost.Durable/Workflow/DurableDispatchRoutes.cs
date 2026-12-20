@@ -105,7 +105,9 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
 
     internal RetryPolicy? StandaloneRetry { get; init; }
 
-    internal PoolWorkClass AllocationClass => WorkClass switch
+    internal PoolWorkClass AllocationClass => this.AllocationClassFor(null);
+
+    internal PoolWorkClass AllocationClassFor(WorkflowWorkClass? requested) => (requested ?? this.WorkClass) switch
     {
         WorkflowWorkClass.Batch => PoolWorkClass.Batch,
         WorkflowWorkClass.Interactive => PoolWorkClass.Interactive,
@@ -449,6 +451,12 @@ public sealed class DurableDispatchRoutes
     internal int? GetPoolCeiling(string physicalPool) =>
         this.poolCeilings.TryGetValue(physicalPool, out int ceiling) ? ceiling : null;
 
+    internal bool RequiresRouteCarrier(string physicalPool) =>
+        this.GetBatchLimits(physicalPool) is null ||
+        this.routes.Values.Any(route => route.Pool == physicalPool &&
+            (route.Pending.RoutePerTenant is not null || route.Pending.ClassWatermarks is not null ||
+             route.Pending.TenantClassWatermarks is not null));
+
     // A batch grant binds one set of limits per statement, so it serves only pools whose routes agree on them and admit
     // no external work, whose cutoff the batch SQL cannot apply per row.
     internal AllocationLimits? GetBatchLimits(string physicalPool) => this.batchLimits.GetOrAdd(physicalPool, this.ResolveBatchLimits);
@@ -463,10 +471,7 @@ public sealed class DurableDispatchRoutes
                 continue;
             }
 
-            if (route.Pending.RoutePerTenant is not null ||
-                route.Pending.ClassWatermarks is not null ||
-                route.Pending.TenantClassWatermarks is not null ||
-                (pending is not null && pending != route.Pending))
+            if (pending is { } prior && (prior.Pool != route.Pending.Pool || prior.PerTenant != route.Pending.PerTenant))
             {
                 return null;
             }
@@ -986,8 +991,8 @@ public sealed class DurableDispatchRoutes
 
     /// <summary>
     /// Gives the limits of a supervised pool whose every route the supervisor can carry for a kernel run (task 4.1 step
-    /// (v-d)), or null. The limits come from the routes: every route of the pool must state the same dispatch policy and
-    /// the same pending limits, because one carrier intent binds one of each. A batch route (task 4.1 step (v-e)) needs only
+    /// (v-d)), or null. Routes share the ordering policy and physical pending limits. Each grant uses the selected
+    /// route's caps and retention. A batch route (task 4.1 step (v-e)) needs only
     /// those: the kernel never carries a step of its job (BF121), and the groups of its submissions keep their own launch
     /// rules and settle under the carrier protocol (<c>settle_batch_group_v1</c>), so its other bindings refuse nothing.
     /// </summary>
@@ -1009,16 +1014,18 @@ public sealed class DurableDispatchRoutes
                 continue;
             }
 
-            if ((route.Batch is null && !this.SupervisedKernelCarries(key, route)) ||
-                (limits is { } seen && seen != route.Limits))
+            if (route.Batch is null && !this.SupervisedKernelCarries(key, route))
             {
                 return null;
             }
 
-            limits = route.Limits;
+            if (limits is null || limits.Value.Pool < route.Limits.Pool)
+            {
+                limits = route.Limits;
+            }
         }
 
-        return limits is { } uniform ? (pending, uniform) : null;
+        return limits is { } policy ? (pending, policy) : null;
     }
 
     internal string? ProjectFairnessKey(string graphDigest, VersionedKey job, ReadOnlySpan<byte> input) =>

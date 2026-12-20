@@ -110,6 +110,42 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    public async Task ManualSupervisorPagesKernelLaunchHistoryAcrossRetries()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
+            supervisedRetry: true, useWorkflowKernel: true, configureProducer: services => services.AddWorkflowHistory());
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var run = fixture.NewRun();
+        var intent = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var work = await fixture.WaitForAsync("manual kernel grant", async () => await fixture.ExecuteEffectFixtureSqlAsync(
+            "SELECT work_id FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $2",
+            run.Tenant, intent.InvocationId) as Guid?);
+        await Assert.That(await fixture.ReadVisitAsync(intent.InvocationId)).IsNull();
+        var claim = (await supervisor.ClaimAsync(intent.Address, work))!;
+        var reader = new WorkflowHistoryReader(fixture.Documents);
+        Task<WorkflowHistoryPage?> Read(long after = 0) => reader.ReadAsync(run.Tenant, run.Scope, WorkflowRunDocument.Key(run), after);
+        var initial = (await Read())!.Entries;
+        await Assert.That(initial[^1].Kind).IsEqualTo("StepDispatched");
+        var first = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        var reserved = (await Read(initial[^1].Sequence))!.Entries.Single();
+        await Assert.That(reserved.Kind).IsEqualTo("WorkerReserved");
+        await Assert.That(reserved.OccurrenceId).IsEqualTo(first);
+        await Assert.That(reserved.Attempt).IsEqualTo(1);
+        runner.Fail(first);
+        await supervisor.AdvanceAsync(claim);
+        var second = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        runner.Fail(second);
+        await supervisor.AdvanceAsync(claim);
+        var entries = (await Read(reserved.Sequence))!.Entries.Where(row => row.Kind.StartsWith("Worker", StringComparison.Ordinal)).ToArray();
+        await Assert.That(entries.Select(row => row.Kind)).IsEquivalentTo(["WorkerClosed", "WorkerReserved", "WorkerClosed"], CollectionOrdering.Matching);
+        await Assert.That(entries.Select(row => row.Attempt!.Value)).IsEquivalentTo([1, 2, 2], CollectionOrdering.Matching);
+        await Assert.That(entries.Select(row => row.OccurrenceId)).IsEquivalentTo([first, second, second], CollectionOrdering.Matching);
+        await Assert.That(entries[0].Detail).IsEqualTo("Failed");
+    }
+
+    [Test]
     public async Task RunHistoryDistinguishesEveryRetriedWorkerLaunch()
     {
         var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };

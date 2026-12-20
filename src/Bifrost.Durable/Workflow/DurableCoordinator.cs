@@ -144,8 +144,7 @@ public sealed partial class DurableCoordinator(
         var id = WorkflowRunDocument.Key(run);
         if (allowKernel &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
-            transactions.KernelPathEnabled &&
-            run.Generation == 1)
+            transactions.KernelPathEnabled)
         {
             return DurableTracing.TraceWorkflowStartAsync(
                 run.Workflow.Name,

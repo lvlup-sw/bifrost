@@ -135,7 +135,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         string? initialStateJsonOverride = null)
     {
         Guid runId = transition.DeterministicRunId ?? Guid.CreateVersion7();
-        var nowUtc = transactions.Clock.GetUtcNow();
+        var nowUtc = transactions.EmbeddedKernel!.DatabaseNow;
         var planned = PlanKernelStart(transactions, activations, routes, poolName, transition, nowUtc);
         if (planned is null)
         {
@@ -222,7 +222,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             initialStateJson,
             transition.LoopsJson,
             cancellationToken,
-            generationAlreadyInserted: true);
+            openedAt: nowUtc);
         if (!seeded)
         {
             return (NotApplied, []);
@@ -297,6 +297,21 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// <summary>The terminal message of a start that ends: its end node, emission id and message schema.</summary>
     private sealed record KernelStartMessage(string End, Guid EmissionId, string Schema);
 
+    internal static async Task<DateTimeOffset?> OpenGenerationAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, string tenant, string scope, long generation,
+        string serviceSchema, WorkflowKernel.FencedCall fence, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT bifrost_server.open_generation_v1($1, $2, $3, $4)", connection, transaction);
+        command.Parameters.AddWithValue(tenant);
+        command.Parameters.AddWithValue(scope);
+        command.Parameters.AddWithValue(generation);
+        command.Parameters.AddWithValue(serviceSchema);
+        return await fence.ScalarInTransactionAsync(command, cancellationToken) is DateTime at
+            ? new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc))
+            : null;
+    }
+
     private static async Task<bool> SeedZeroRevisionKernelRunInTxAsync(
         NpgsqlConnection conn,
         NpgsqlTransaction tx,
@@ -309,34 +324,20 @@ internal static partial class EmbeddedWorkflowKernelStore
         string initialStateJson,
         string initialLoopsJson,
         CancellationToken cancellationToken,
-        bool generationAlreadyInserted = false,
+        DateTimeOffset? openedAt = null,
         WorkflowKernel.FencedCall? fence = null)
     {
         fence ??= WorkflowKernel.FencedCall.None;
-        if (!generationAlreadyInserted)
+        openedAt ??= await OpenGenerationAsync(conn, tx, tenant, run.Scope, run.Generation, serviceSchema, fence, cancellationToken);
+        if (!openedAt.HasValue)
         {
-            await using var genCmd = new NpgsqlCommand(
-                """
-                INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
-                VALUES ($1, $2, $3)
-                ON CONFLICT (tenant, scope) DO NOTHING
-                RETURNING generation
-                """,
-                conn,
-                tx);
-            genCmd.Parameters.AddWithValue(tenant);
-            genCmd.Parameters.AddWithValue(run.Scope);
-            genCmd.Parameters.AddWithValue(run.Generation);
-            if (await fence.ScalarInTransactionAsync(genCmd, cancellationToken) is null)
-            {
-                return false;
-            }
+            return false;
         }
 
         await using var insCmd = new NpgsqlCommand(
             """
             WITH timing AS (
-                SELECT clock_timestamp() AS now
+                SELECT $14::timestamptz AS now
             ),
             ins AS (
                 INSERT INTO bifrost_server.workflow_run
@@ -375,6 +376,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         insCmd.Parameters.AddWithValue(originJson ?? string.Empty);
         insCmd.Parameters.AddWithValue(initialStateJson);
         insCmd.Parameters.AddWithValue(initialLoopsJson);
+        insCmd.Parameters.AddWithValue(openedAt.Value);
         return Convert.ToInt32(await fence.ScalarInTransactionAsync(insCmd, cancellationToken), CultureInfo.InvariantCulture) > 0;
     }
 
