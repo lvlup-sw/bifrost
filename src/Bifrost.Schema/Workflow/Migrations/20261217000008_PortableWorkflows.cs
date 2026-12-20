@@ -7402,7 +7402,14 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
         $replace$;
         """;
 
+    /// <summary>
+    /// Scope ownership and archived generations. A run that starts with a wide dispatch needs room for three
+    /// updates on its original page even while a recovery sweep holds a snapshot of the first version. Reserve
+    /// three quarters of the page so a terminal update need not maintain every run index.
+    /// </summary>
     private const string Generations = """
+        ALTER TABLE bifrost_server.workflow_run SET (fillfactor = 24);
+
         ALTER TABLE bifrost_server.workflow_run
             DROP CONSTRAINT workflow_run_pkey,
             ADD PRIMARY KEY (tenant, scope, workflow_name, workflow_version),
