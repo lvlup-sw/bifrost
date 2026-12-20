@@ -103,6 +103,13 @@ public sealed partial class DurableCoordinator
                 cancellationToken);
             if (kernelResolved is not null)
             {
+                if (incoming is not null && kernelResolved.Receipt is { } receipt && receipt.Id == cursorId &&
+                    receipt.Run.Tenant == run.Tenant && receipt.Run.Scope == run.Scope && receipt.Run.Generation == run.Generation)
+                {
+                    return await transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, cursorId, incoming,
+                        new RecoveryScope(run.Tenant, run.Scope), (_, _) => Task.FromResult(kernelResolved), cancellationToken);
+                }
+
                 return kernelResolved;
             }
         }

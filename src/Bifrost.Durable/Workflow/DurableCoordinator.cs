@@ -210,13 +210,20 @@ public sealed partial class DurableCoordinator(
         return DurableTracing.TraceWorkflowResumeAsync(
             notice,
             incoming,
-            () => transactions.ExecuteScopedAsync(
-                ExecutionTransaction.Resume, invocation, incoming, new RecoveryScope(notice.Address.Tenant, notice.Address.Scope),
-                (context, ct) => this.ResumeCoreAsync(context, notice, ct), cancellationToken));
+            async () =>
+            {
+                DispatchIntent? buffered = null;
+                var result = await transactions.ExecuteScopedAsync(
+                    ExecutionTransaction.Resume, invocation, incoming, new RecoveryScope(notice.Address.Tenant, notice.Address.Scope),
+                    (context, ct) => this.ResumeCoreAsync(context, notice, intent => buffered = intent, ct), cancellationToken);
+                return buffered is not null && result.Mutation is { } mutation
+                    ? result with { Mutation = mutation with { NextIntent = buffered } }
+                    : result;
+            });
     }
 
     private async Task<ContinuationDecision> ResumeCoreAsync(
-        WorkflowTransactionContext context, OutcomeNotification notice, CancellationToken cancellationToken)
+        WorkflowTransactionContext context, OutcomeNotification notice, Action<DispatchIntent> onDispatch, CancellationToken cancellationToken)
     {
         var address = notice.Address;
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId,
@@ -241,7 +248,8 @@ public sealed partial class DurableCoordinator(
             return new(ContinuationDisposition.Ignored);
         }
 
-        if (transactions.EmbeddedKernel is { AcceptsManualAdmission: true } kernel &&
+        if (transactions.EmbeddedKernel is { IsReady: true } kernel &&
+            (kernel.AcceptsManualAdmission || receipt.Outcome.Kind == AllocationOutcomeKind.Cancelled) &&
             await EmbeddedWorkflowKernelStore.ReadManualIntentAsync(context.Transaction, address, cancellationToken) is { } carrier)
         {
             if (await kernel.ReadSupervisedStepAsync(context.Transaction, address, notice.WorkId, lockRun: true, cancellationToken, requireActivation: true) is not { } step ||
@@ -250,16 +258,58 @@ public sealed partial class DurableCoordinator(
                 return new(ContinuationDisposition.Ignored);
             }
 
-            var committed = await ReadOutcomeAsync(context, step.Payload.Intent, notice, receipt, cancellationToken);
+            var committed = await ReadOutcomeAsync(context.Documents, step.Payload.Intent, notice, receipt, cancellationToken);
             if (committed is null)
             {
                 return Reconcile("The committed success result could not be verified.");
             }
 
-            var planned = PlanCommittedKernelOutcome(activations, routes, step.Payload, committed, receipt.Outcome, receipt.RecordedAt, out var selected);
-            if (planned is null || selected?.Mutation is not { } mutation)
+            var payload = step.Payload;
+            ContinuationDecision? decision = null;
+            var planned = payload.CompensationStaged is null
+                ? PlanCommittedKernelOutcome(activations, routes, payload, committed, receipt.Outcome, receipt.RecordedAt, out decision)
+                : null;
+            if (payload.CompensationStaged is not null ||
+                planned is { IsSettled: true, Status: "Failed" } &&
+                activations.FindPinned(payload.RunIdentity.ActivationId, payload.RunIdentity.GraphDigest)?.FindWorkflow(payload.RunIdentity.Workflow)
+                    is { } table && table.Nodes.Values.Any(node => node.Compensation is not null))
             {
-                return selected ?? Reconcile("The current activation could not plan the carrier outcome.");
+                var rollback = await EmbeddedWorkflowKernelStore.CompleteManualRollbackAsync(
+                    context, transactions, activations, routes, kernel, pool, step, committed, receipt.Outcome, receipt.RecordedAt, cancellationToken);
+                if (rollback is not null)
+                {
+                    if (!rollback.Applied)
+                    {
+                        return Reconcile("The rollback cursor changed before the outcome could commit.");
+                    }
+
+                    var next = rollback.FirstIntent;
+                    var before = step.View.Visit;
+                    return new(ContinuationDisposition.Selected, new(before,
+                        before with { Phase = DispatchPhase.Completed, LastOutcomeRevision = receipt.Revision },
+                        payload.State, next?.Node, next?.CursorId, next));
+                }
+            }
+
+            if (planned is null || decision?.Mutation is not { } mutation)
+            {
+                return decision ?? Reconcile("The current activation could not plan the carrier outcome.");
+            }
+
+            if (mutation.After.Phase == DispatchPhase.AwaitingReview)
+            {
+                return decision;
+            }
+
+            if (receipt.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
+                activations.FindPinned(payload.RunIdentity.ActivationId, payload.RunIdentity.GraphDigest)?.FindWorkflow(payload.RunIdentity.Workflow)
+                    is { } completedTable &&
+                completedTable.Nodes.TryGetValue(payload.Intent.Node, out var completedNode) && completedNode.Compensation is not null &&
+                await EmbeddedWorkflowKernelStore.ReadKernelLedgerEntryAsync(transactions.DataSource,
+                    new ScopedCompensationEvidenceProvider(transactions.Services), payload.RunIdentity, payload.Intent.Node,
+                    payload.Intent.InvocationId, notice.WorkId, payload.EffectId, cancellationToken) is { } entry)
+            {
+                planned.Carry([entry]);
             }
 
             var header = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
@@ -269,23 +319,23 @@ public sealed partial class DurableCoordinator(
                 ? JsonSerializer.Serialize(stored, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin)
                 : null;
             var applied = await EmbeddedWorkflowKernelStore.CommitManualOutcomeAsync(
-                context, transactions, activations, routes, pool, step.Run, step.ExpectedRevision, origin, planned, receipt.RecordedAt, cancellationToken);
+                context, transactions, activations, routes, pool, step.Run, step.ExpectedRevision, origin, planned, receipt.RecordedAt, onDispatch, cancellationToken);
             return applied.Applied
-                ? selected with { Mutation = mutation with { NextIntent = applied.FirstIntent } }
+                ? decision with { Mutation = mutation with { NextIntent = applied.FirstIntent } }
                 : Reconcile("The run changed before the outcome could commit.");
         }
 
         return new(ContinuationDisposition.Ignored);
     }
 
-    private static async Task<CommittedDispatchOutcome?> ReadOutcomeAsync(
-        WorkflowTransactionContext context, DispatchIntent intent, OutcomeNotification notice,
+    internal static async Task<CommittedDispatchOutcome?> ReadOutcomeAsync(
+        DurableRecordSession documents, DispatchIntent intent, OutcomeNotification notice,
         AllocationOutcomeReceipt receipt, CancellationToken cancellationToken)
     {
         var outcome = receipt.Outcome;
         if (outcome.Kind == AllocationOutcomeKind.Succeeded)
         {
-            var record = await context.Documents.LoadAsync<WorkflowResultDocument>(
+            var record = await documents.LoadAsync<WorkflowResultDocument>(
                 WorkflowResultDocument.Key(notice.WorkId, receipt.Revision), cancellationToken);
             if (record is null || record.Address != notice.Address || record.ActivationId != intent.Run.ActivationId ||
                 record.Schema != intent.ResultSchema || record.Digest != outcome.ResultReference)

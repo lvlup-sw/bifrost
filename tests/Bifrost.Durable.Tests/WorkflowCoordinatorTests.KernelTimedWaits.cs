@@ -556,7 +556,27 @@ public sealed partial class WorkflowCoordinatorTests
                 ct);
             Guid firstWorkId = await firstFailedAttempt1.Task.WaitAsync(ct);
             {
-                await WaitForQueueKindAsync(source, tenant, firstStarted.Receipt, expectedQueueKind: 1, ct);
+                if (plainPool)
+                {
+                    await WaitForQueueKindAsync(source, tenant, firstStarted.Receipt, expectedQueueKind: 1, ct);
+                }
+                else
+                {
+                    await using var parked = source.CreateCommand(
+                        """
+                        SELECT EXISTS (SELECT 1 FROM bifrost_allocation.intent
+                            WHERE tenant=$1 AND work_id=$2 AND scope=$3 AND lease_id IS NULL AND outcome_kind IS NULL
+                              AND supervisor_retry_at=external_recheck_at AND supervisor_retry_at>clock_timestamp())
+                        """);
+                    parked.Parameters.AddWithValue(tenant);
+                    parked.Parameters.AddWithValue(firstWorkId);
+                    parked.Parameters.AddWithValue(firstStarted.Receipt.Scope);
+                    while (await parked.ExecuteScalarAsync(ct) is not true)
+                    {
+                        await Task.Delay(10, ct);
+                    }
+                }
+
                 var historySvc = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
                 var parkedPage = (await historySvc.FindAttemptHistoryAsync(principal, jobKey, firstWorkId, 0, 20, ct))!;
                 parkedAttemptCount = parkedPage.Entries.Count();

@@ -151,7 +151,7 @@ public sealed class RecoveryInventoryAssemblyTests
         {
             string instance = snapshotRole == RecoverySnapshotRole.Protected ? "protected_fixture" : "isolated_fixture";
             return ValueTask.FromResult<RecoverySnapshotWitness?>(new(target, snapshotRole, instance, $"observed-{instance}", target.Position,
-                this.Horizon, new("fixture_documents", ["fixture_documents", "bifrost_allocation", "bifrost_server", "fixture_bus"], ["fixture_application"]),
+                this.Horizon, new("fixture_documents", ["fixture_documents", "bifrost_allocation", "fixture_bus"], ["fixture_application"]),
                 WorkloadWritesSettled: true, SourceDenied: snapshotRole == RecoverySnapshotRole.Isolated));
         }
 

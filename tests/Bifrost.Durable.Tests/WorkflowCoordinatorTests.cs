@@ -735,7 +735,7 @@ public sealed partial class WorkflowCoordinatorTests
             WorkflowForkArmAddress? arm = EmbeddedWorkflowKernelStore.TryParseForkArmScope(
                 intent.Run.Scope, out _, out var fork, out int index) ? new(fork, index) : null;
             WorkflowVisitDocument? projected = null;
-            if (visit.WorkId.HasValue && await EmbeddedWorkflowKernelStore.TryResolveKernelWorkByInvocationIdAsync(
+            if (await EmbeddedWorkflowKernelStore.TryResolveKernelWorkByInvocationIdAsync(
                 inspector, documentSchema, tenant, invocation, default) is { } work)
             {
                 projected = await EmbeddedWorkflowKernelStore.ReadCarrierViewAsync(this.Documents, routes, work, visit, null, default);
@@ -881,7 +881,28 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
                 inspector, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, CancellationToken.None, run.Generation);
-            return row is null || row.ServiceSchema != documentSchema ? null : EmbeddedWorkflowKernelStore.ToRunSnapshot(row);
+            if (row is null || row.ServiceSchema != documentSchema)
+            {
+                return null;
+            }
+
+            var snapshot = EmbeddedWorkflowKernelStore.ToRunSnapshot(row);
+            await using var query = inspector.CreateCommand(
+                """
+                SELECT step_ord, node_key, invocation_id, work_id, outcome_revision, effect_id, fork_id, arm_index, rolled_back
+                FROM bifrost_server.workflow_compensation_ledger WHERE run_id=$1 ORDER BY step_ord
+                """);
+            query.Parameters.AddWithValue(row.RunId);
+            var entries = ImmutableArray.CreateBuilder<CompletedVisitEntry>();
+            await using var reader = await query.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                entries.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetGuid(2), reader.GetGuid(3), reader.GetInt64(4),
+                    reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetGuid(6), reader.IsDBNull(7) ? null : reader.GetInt32(7),
+                    reader.GetBoolean(8)));
+            }
+
+            return snapshot with { CompletedVisits = entries.ToImmutable() };
         }
 
         public Task<KernelRunSnapshot?> ReadRunOrKernelAsync(WorkflowRunIdentity run) => this.ReadRunAsync(run);

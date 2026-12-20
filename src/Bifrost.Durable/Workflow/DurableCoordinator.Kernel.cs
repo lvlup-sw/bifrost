@@ -253,7 +253,7 @@ public sealed partial class DurableCoordinator
             execution.Table.Nodes.TryGetValue(immediateCoordEnd, out var immediateCoordEndDef) &&
             immediateCoordEndDef.Emit is not null;
 
-        if (kernelService.ManualDispatch || partition is not null || run.Generation > 1 || hasImmediateCoordEmission ||
+        if (kernelService.AcceptsManualAdmission || partition is not null || run.Generation > 1 || hasImmediateCoordEmission ||
             transition.WaitKind != KernelWaitKind.None || transition.Status == "Failed")
         {
             var insertedOutcome = await EmbeddedWorkflowKernelStore.TryInsertWaitingOrComposedKernelStartAsync(
@@ -644,12 +644,12 @@ public sealed partial class DurableCoordinator
             cancellationToken);
         if (row is not null)
         {
+            string expectedSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
             if (row.Generation != requested.Generation)
             {
-                return (false, null);
+                return (row.Generation > requested.Generation && row.ServiceSchema == expectedSchema, null);
             }
 
-            string expectedSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
             var existingRun = new WorkflowRunIdentity(
                 row.Tenant,
                 row.Scope,
@@ -674,10 +674,15 @@ public sealed partial class DurableCoordinator
                 throw new WorkflowStartConflictException();
             }
 
-            if (row.Origin?.FirstInvocationId is not { } firstInvId ||
-                row.Origin?.FirstCursorId is not { } firstCursorId)
+            if (row.Origin?.FirstInvocationId is not { } firstInvId)
             {
                 return (true, null);
+            }
+
+            if (row.Origin.FirstCursorId is not { } firstCursorId)
+            {
+                var host = EmbeddedWorkflowKernelStore.KernelWaitHost.For(transactions, activations, routes, existingRun, context.Transaction);
+                return (true, await EmbeddedWorkflowKernelStore.ReconstructKernelIntentAsync(host, row.Tenant, firstInvId, cancellationToken));
             }
 
             var activation = WorkflowProgramResolver.For(activations).FindPinnedActivation(row.Tenant, row.ActivationId, row.GraphDigest);

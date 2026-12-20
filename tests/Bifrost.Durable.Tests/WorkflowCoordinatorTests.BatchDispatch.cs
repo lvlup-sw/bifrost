@@ -119,7 +119,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         var visit = (await fixture.ReadVisitAsync(intent.InvocationId))!;
         await Assert.That(visit.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingAdmission);
-        await Assert.That(visit.WakeAt).IsEqualTo(intent.AdmissionDeadline);
+        await Assert.That(visit.WakeAt).IsEqualTo(intent.AdmissionDeadline.AddTicks(-(intent.AdmissionDeadline.Ticks % 10)));
         await Assert.That(visit.CapacityRetry).IsTrue();
         await Assert.That(await fixture.FindReceiptAsync(intent)).IsNull();
 

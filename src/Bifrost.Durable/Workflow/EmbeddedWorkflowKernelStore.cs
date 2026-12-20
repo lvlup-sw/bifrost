@@ -588,7 +588,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             new AllocationReceipt(address.InvocationId, reader.GetGuid(1), await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken)));
     }
 
-    private const string ReadKernelRunByKeySql =
+    internal const string ReadKernelRunByKeySql =
         "SELECT " + KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_run AS wr
         WHERE wr.tenant = $1
@@ -1102,11 +1102,12 @@ internal static partial class EmbeddedWorkflowKernelStore
             """
             SELECT work_id, revision, outcome_kind::integer,
                    EXISTS (SELECT 1 FROM bifrost_allocation.reconciliation_case AS c
-                           WHERE c.service_schema = $5 AND c.case_id = $6 AND c.opened_at >= i.deadline)
+                           WHERE c.service_schema = $5 AND c.case_id = $6 AND c.opened_at >= i.deadline),
+                   EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g WHERE g.tenant=$1 AND g.scope=$3 AND g.generation>$4)
             FROM bifrost_allocation.intent AS i
             WHERE tenant = $1 AND invocation_id = $2 AND scope = $3 AND generation = $4
             UNION ALL
-            SELECT NULL::uuid, 0::bigint, NULL::integer, true FROM bifrost_server.workflow_admission_hold
+            SELECT NULL::uuid, 0::bigint, NULL::integer, true, false FROM bifrost_server.workflow_admission_hold
             WHERE tenant = $1 AND invocation_id = $2 AND scope = $3 AND generation = $4 AND recovered_at IS NULL
             """);
         query.Parameters.AddWithValue(intent.Run.Tenant);
@@ -1128,6 +1129,11 @@ internal static partial class EmbeddedWorkflowKernelStore
             if (id.HasValue && !resumed && phase != DispatchPhase.AwaitingReview)
             {
                 phase = DispatchPhase.AwaitingOutcome;
+            }
+
+            if (!resumed && reader.GetBoolean(4))
+            {
+                phase = DispatchPhase.Superseded;
             }
 
             return new DispatchVisit(intent, phase, id, resumed ? reader.GetInt64(1) : 0);
@@ -1343,7 +1349,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                     RETURNING work_id, revision
                 ), recorded AS (
                     INSERT INTO bifrost_allocation.outcome (tenant, work_id, revision, outcome_kind, reason, recorded_at)
-                    SELECT $1, work_id, revision, 3, $5, r.updated_at FROM closed
+                    SELECT $1, closed.work_id, closed.revision, 3, $5, r.updated_at FROM closed
                     CROSS JOIN bifrost_server.workflow_run r WHERE r.run_id=$6
                 )
                 DELETE FROM bifrost_allocation.workflow_pending WHERE tenant=$1 AND invocation_id=$2

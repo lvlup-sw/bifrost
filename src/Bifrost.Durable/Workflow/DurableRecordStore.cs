@@ -135,6 +135,7 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
             "SELECT payload::text FROM bifrost_allocation.application_record WHERE service_schema = $1 AND record_kind = $2 AND record_id = $3",
             "SELECT payload::text FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND invocation_id = $2",
             "SELECT payload::text FROM bifrost_allocation.work_result WHERE service_schema = $1 AND result_id = $2",
+            EmbeddedWorkflowKernelStore.ReadKernelRunByKeySql,
         ];
         for (int i = 0; i < statements.Length; i++)
         {
@@ -147,6 +148,13 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
             else if (i == 2)
             {
                 cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text });
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text });
+            }
+            else if (i == 3)
+            {
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text });
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text });
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer });
                 cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text });
             }
             else

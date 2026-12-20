@@ -86,10 +86,10 @@ public sealed partial class WorkflowCoordinatorTests
         var proof = new OutcomeNotification(intent.Address, work.WorkId, outcome.Receipt!.Revision);
         fixture.ProveEffect(proof);
 
-        var original = (await fixture.ReadVisitAsync(intent.InvocationId))!;
         using (var change = fixture.Documents.LightweightSession())
         {
-            change.Store(original with { Visit = original.Visit with { Intent = intent with { InputSchema = "different.input" } } });
+            var result = await change.LoadAsync<WorkflowResultDocument>(WorkflowResultDocument.Key(work.WorkId, proof.Revision));
+            change.Store(result! with { Schema = "different.result" });
             await change.SaveChangesAsync();
         }
 

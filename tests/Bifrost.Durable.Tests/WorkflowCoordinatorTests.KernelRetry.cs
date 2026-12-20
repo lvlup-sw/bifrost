@@ -1260,15 +1260,18 @@ public sealed partial class WorkflowCoordinatorTests
         await using var conn = await source.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand(
             """
-            SELECT active_work_id
-            FROM bifrost_server.workflow_run
-            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+            SELECT coalesce(r.active_work_id, i.work_id)
+            FROM bifrost_server.workflow_run AS r
+            LEFT JOIN bifrost_allocation.intent AS i ON i.tenant=r.tenant AND i.scope=r.scope
+                AND i.generation=r.generation AND i.invocation_id=$5
+            WHERE r.tenant = $1 AND r.workflow_name = $2 AND r.workflow_version = $3 AND r.scope = $4
             """,
             conn);
         cmd.Parameters.AddWithValue(tenant);
         cmd.Parameters.AddWithValue(receipt.Workflow);
         cmd.Parameters.AddWithValue(receipt.Version);
         cmd.Parameters.AddWithValue(receipt.Scope);
+        cmd.Parameters.AddWithValue(receipt.FirstInvocation ?? Guid.Empty);
         return await cmd.ExecuteScalarAsync(ct) is Guid g ? g : Guid.Empty;
     }
 

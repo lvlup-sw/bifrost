@@ -331,10 +331,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         string serviceSchema = resolvedDocuments.Options.DatabaseSchemaName;
         await using var conn = await resolvedDataSource.OpenConnectionAsync(cancellationToken);
         EmbeddedWorkflowKernelStore.MarkWorkflowSchemaReady(resolvedDataSource);
-        foreach (var activation in resolvedActivations.Activations)
+        bool configureInScope = this.AcceptsManualAdmission && this.recoveryFence is not null;
+        if (!configureInScope)
         {
-            await EmbeddedWorkflowKernelStore.EnsureKernelActivationRecordedAsync(
-                resolvedDataSource, conn, null, serviceSchema, activation.Manifest, cancellationToken);
+            foreach (var activation in resolvedActivations.Activations)
+            {
+                await EmbeddedWorkflowKernelStore.EnsureKernelActivationRecordedAsync(
+                    resolvedDataSource, conn, null, serviceSchema, activation.Manifest, cancellationToken);
+            }
         }
 
         this.ObserveDatabaseTime(await EmbeddedWorkflowKernelStore.ReadDatabaseTimeAsync(conn, cancellationToken));
@@ -378,7 +382,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         foreach (string pool in supervisedPools)
         {
             if (resolvedRoutes!.SupervisedKernelPoolLimits(pool) is not { } supervisedLimits ||
-                !await EmbeddedWorkflowKernelStore.TryConfigureCarrierPoolAsync(resolvedDataSource, pool, supervisedLimits.Pending, supervisedLimits.Limits, cancellationToken))
+                !configureInScope && !await EmbeddedWorkflowKernelStore.TryConfigureCarrierPoolAsync(resolvedDataSource, pool, supervisedLimits.Pending, supervisedLimits.Limits, cancellationToken))
             {
                 continue;
             }
@@ -405,7 +409,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             int ctrlCap = Math.Max(128, configuredMaxInFlight);
             var ctrlPending = new WorkflowPendingLimits { Pool = 65_536, PerTenant = 65_536 };
             var ctrlLimits = new AllocationLimits { Pool = ctrlCap, PerTenant = ctrlCap };
-            if (await EmbeddedWorkflowKernelStore.TrySeedKernelPoolAsync(resolvedDataSource, conn, ctrlPool, ctrlPending, ctrlLimits, cancellationToken))
+            if (configureInScope || await EmbeddedWorkflowKernelStore.TrySeedKernelPoolAsync(resolvedDataSource, conn, ctrlPool, ctrlPending, ctrlLimits, cancellationToken))
             {
                 DirectPoolSlotTracker ctrlTracker;
                 if (directHub is not null)
@@ -463,6 +467,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             try
             {
                 await Task.WhenAll(remaining);
+            }
+            catch (RecoveryGateException) when (this.executionCts?.IsCancellationRequested == true)
+            {
             }
             catch (OperationCanceledException)
             {
@@ -2181,7 +2188,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 if (payload.CompensationStaged is { } compStaged)
                 {
                     trackedLease.InTransition = true;
-                    bool compApplied = await EmbeddedWorkflowKernelStore.CompleteKernelCompensationStepAsync(
+                    var compApplied = await EmbeddedWorkflowKernelStore.CompleteKernelCompensationStepAsync(
                         this,
                         poolKernel,
                         this.dataSource!,
@@ -2199,7 +2206,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         this.routes,
                         this.DatabaseNow,
                         stoppingToken);
-                    if (compApplied)
+                    if (compApplied.Applied)
                     {
                         localSlotOwned = false;
                         poolKernel.SlotTracker.Release(1);
@@ -2668,7 +2675,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         if (payload.CompensationStaged is { } compStaged)
         {
             holder?.Tracked.InTransition = true;
-            bool compensated = await EmbeddedWorkflowKernelStore.CompleteKernelCompensationStepAsync(
+            var compensated = await EmbeddedWorkflowKernelStore.CompleteKernelCompensationStepAsync(
                 this,
                 restKernel,
                 this.dataSource!,
@@ -2687,7 +2694,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 this.DatabaseNow,
                 cancellationToken,
                 carrierClaim: claim.Claim);
-            return compensated ? this.RestedSettlement(restKernel) : this.NotAppliedSettlement();
+            return compensated.Applied ? this.RestedSettlement(restKernel) : this.NotAppliedSettlement();
         }
 
         WorkflowActivation? activation = this.activations!.Find(payload.RunIdentity.ActivationId ?? string.Empty);
