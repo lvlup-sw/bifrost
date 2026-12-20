@@ -393,8 +393,8 @@ public sealed partial class ServerDeploymentRegistryTests
         string json = $$$$"""
             {"formatVersion":4,"serviceKey":"accounts",
              "schemas":[{"id":"{{{{PortableSchema}}}}","digest":"{{{{PortableShapeDigest}}}}","shape":{{{{PortableShape}}}}}],
-             "pools":[{"key":"main","ordering":"FirstInFirstOut","capacity":8,"perTenantConcurrency":8,"minimumCapacity":1,"maximumCapacity":8}],
-             "jobs":[{"key":{"name":"add","version":1},"pool":"main","inputSchema":"{{{{PortableSchema}}}}","resultSchema":"{{{{PortableSchema}}}}","recovery":"Idempotent","receiptRetention":"PT86400S","handler":"accounts.add"}],
+             "pools":[{"key":"default","ordering":"FirstInFirstOut","capacity":8,"perTenantConcurrency":8,"minimumCapacity":1,"maximumCapacity":8}],
+             "jobs":[{"key":{"name":"add","version":1},"pool":"default","inputSchema":"{{{{PortableSchema}}}}","resultSchema":"{{{{PortableSchema}}}}","recovery":"Idempotent","receiptRetention":"PT86400S","handler":"accounts.add"}],
              "workflows":[{{{{workflows}}}}],
              "schedules":[],"requiredCapabilities":[],"roleContracts":[],"imports":[]}
             """;

@@ -2173,10 +2173,10 @@ public sealed class ServerRecoveryAndSoakTests
             kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
         });
 
+        builder.Services.AddSingleton<IServerHandlerEndpointResolver>(new LoopbackWorkerEndpoint(workerBaseUri));
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
             opts.UseInsecureDevelopmentDefaults();
-            opts.DefaultHandlerBaseUri = workerBaseUri;
             opts.DefaultPoolCapacity = 32;
             opts.StepLeaseDuration = stepLeaseDuration ?? StepLeaseDuration;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
@@ -3302,10 +3302,10 @@ public sealed class ServerRecoveryAndSoakTests
             kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
         });
 
+        builder.Services.AddSingleton<IServerHandlerEndpointResolver>(new LoopbackWorkerEndpoint(workerBaseUri));
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
             opts.UseInsecureDevelopmentDefaults();
-            opts.DefaultHandlerBaseUri = workerBaseUri;
             opts.DefaultPoolCapacity = poolCapacity;
             opts.StepLeaseDuration = stepLeaseDuration;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);

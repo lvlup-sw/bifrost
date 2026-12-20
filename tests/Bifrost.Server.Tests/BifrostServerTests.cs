@@ -2663,10 +2663,10 @@ public sealed partial class BifrostServerTests
             });
         });
 
+        builder.Services.AddSingleton<IServerHandlerEndpointResolver>(new LoopbackWorkerEndpoint(workerBaseUri));
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
             opts.UseInsecureDevelopmentDefaults();
-            opts.DefaultHandlerBaseUri = workerBaseUri;
             opts.DefaultPoolCapacity = poolCapacity;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
         });

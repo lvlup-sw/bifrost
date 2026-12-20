@@ -49,7 +49,7 @@ public sealed class BifrostServerOptions
     /// <remarks>Read it from pg_control_system() on the intended workload cluster. Null preserves synchronous startup.</remarks>
     public string? DeferredStartupSystemIdentifier { get; set; }
 
-    /// <summary>Gets or sets the default handler base URI used when a job or deployment has no specific endpoint override.</summary>
+    /// <summary>Gets or sets the default handler base URI used by an unpinned job with no registered endpoint.</summary>
     public Uri? DefaultHandlerBaseUri { get; set; }
 
     /// <summary>
@@ -181,7 +181,7 @@ public sealed class BifrostServerOptions
     /// <summary>
     /// Gets the pools that the server serves in addition to <see cref="DefaultPool"/>, with the capacity of each (DR-12).
     /// Each pool has its own dispatcher, lanes, limits and timed waits. A step of a published program runs in the pool
-    /// that the program states for its job when the server serves that pool, and in <see cref="DefaultPool"/> when not.
+    /// that the program states for its job. Publication rejects jobs whose pool the server does not serve.
     /// </summary>
     public IReadOnlyDictionary<string, int> AdditionalPools => this.additionalPools;
 
@@ -576,9 +576,11 @@ public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolv
     public Uri ResolveEndpoint(string tenant, string? deploymentId, string? jobKey = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
-        if (!string.IsNullOrWhiteSpace(deploymentId) && this.byDeployment.TryGetValue((tenant, deploymentId), out var depUri))
+        if (!string.IsNullOrWhiteSpace(deploymentId))
         {
-            return depUri;
+            return this.byDeployment.TryGetValue((tenant, deploymentId), out var depUri)
+                ? depUri
+                : throw new InvalidOperationException($"No Handler SDK endpoint is registered for tenant '{tenant}' and pinned deployment '{deploymentId}'.");
         }
 
         if (!string.IsNullOrWhiteSpace(jobKey) && this.byJob.TryGetValue((tenant, jobKey), out var jobUri))

@@ -964,10 +964,10 @@ public sealed partial class BifrostServerTests
         var sourceBuilder = new NpgsqlDataSourceBuilder(connectionString);
         sourceBuilder.UseLoggerFactory(loggers);
         var source = sourceBuilder.Build();
+        builder.Services.AddSingleton<IServerHandlerEndpointResolver>(new LoopbackWorkerEndpoint(workerBaseUri));
         builder.Services.AddBifrostServer(_ => source, opts =>
         {
             opts.UseInsecureDevelopmentDefaults();
-            opts.DefaultHandlerBaseUri = workerBaseUri;
             opts.DefaultPoolCapacity = poolCapacity;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
         });

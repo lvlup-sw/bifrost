@@ -468,26 +468,25 @@ public sealed partial class ServerWorkflowRuntime
 
     /// <summary>
     /// Gives the pool that the program states for a job when this host serves it, or null for the default pool (DR-12).
-    /// A host that serves only its default pool reads nothing.
     /// </summary>
     private string? ServedPoolOf(ServerProgram program, VersionedKey job)
     {
-        if (this.lanes.Length == 1)
-        {
-            return null;
-        }
-
         foreach (var definition in program.Service.Graph.Jobs)
         {
             if (definition.Key == job)
             {
-                return definition.Pool is { } pool && this.lanesByPool.ContainsKey(pool) && !string.Equals(pool, this.defaultLane.Name, StringComparison.Ordinal)
+                if (definition.Pool is not { } pool || string.Equals(pool, this.defaultLane.Name, StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                return this.lanesByPool.ContainsKey(pool)
                     ? pool
-                    : null;
+                    : throw new InvalidOperationException($"The server does not serve pool '{pool}' for job '{job.Name}'.");
             }
         }
 
-        return null;
+        throw new InvalidOperationException($"The pinned program has no job '{job.Name}' at version {job.Version}.");
     }
 
     private static ImmutableDictionary<string, int> LoopsOf(IReadOnlyDictionary<string, int>? loops) =>

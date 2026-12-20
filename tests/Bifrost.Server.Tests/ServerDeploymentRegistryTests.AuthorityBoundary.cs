@@ -377,8 +377,8 @@ public sealed partial class ServerDeploymentRegistryTests
             {"formatVersion":4,"serviceKey":"accounts",
              "schemas":[{"id":"{{{{VaultSchema}}}}","digest":"{{{{VaultShapeDigest}}}}","shape":{{{{VaultShape}}}}},
                         {"id":"{{{{CountSchema}}}}","digest":"{{{{CountShapeDigest}}}}","shape":{{{{CountShape}}}}}],
-             "pools":[{"key":"main","ordering":"FirstInFirstOut","capacity":8,"perTenantConcurrency":8,"minimumCapacity":1,"maximumCapacity":8}],
-             "jobs":[{"key":{"name":"add","version":1},"pool":"main","inputSchema":"{{{{CountSchema}}}}","resultSchema":"{{{{CountSchema}}}}","recovery":"Idempotent","receiptRetention":"PT86400S","handler":"accounts.add"}],
+             "pools":[{"key":"default","ordering":"FirstInFirstOut","capacity":8,"perTenantConcurrency":8,"minimumCapacity":1,"maximumCapacity":8}],
+             "jobs":[{"key":{"name":"add","version":1},"pool":"default","inputSchema":"{{{{CountSchema}}}}","resultSchema":"{{{{CountSchema}}}}","recovery":"Idempotent","receiptRetention":"PT86400S","handler":"accounts.add"}],
              "workflows":[{"key":{"name":"vault-flow","version":1},"stateSchema":"{{{{VaultSchema}}}}","entry":"one","steps":[
                {{{{VaultDispatch("one", "two")}}}},
                {{{{VaultDispatch("two", "finish")}}}},

@@ -408,18 +408,22 @@ internal sealed class ProgramRegistry
     private readonly NpgsqlDataSource dataSource;
     private readonly AuthorizeProgramOperation? policy;
     private readonly ProgramPublicationLimits limits;
+    private readonly IReadOnlySet<string>? servedPools;
 
     /// <summary>Initializes a new instance of the <see cref="ProgramRegistry"/> class.</summary>
     /// <param name="dataSource">The database of the <c>workflow</c> store.</param>
     /// <param name="policy">The publication policy, or null. Without one, every write is <c>Forbidden</c>.</param>
     /// <param name="limits">The limits of each tenant, or null for <see cref="ProgramPublicationLimits.Default"/>.</param>
-    internal ProgramRegistry(NpgsqlDataSource dataSource, AuthorizeProgramOperation? policy, ProgramPublicationLimits? limits = null)
+    /// <param name="servedPools">Pools this server dispatches, or null for a registry without a host.</param>
+    internal ProgramRegistry(NpgsqlDataSource dataSource, AuthorizeProgramOperation? policy,
+        ProgramPublicationLimits? limits = null, IReadOnlySet<string>? servedPools = null)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         this.dataSource = dataSource;
         this.policy = policy;
         this.limits = limits ?? ProgramPublicationLimits.Default;
         this.limits.Validate();
+        this.servedPools = servedPools;
     }
 
     /// <summary>
@@ -466,6 +470,17 @@ internal sealed class ProgramRegistry
         if (CompileProgram(document) is not { } program)
         {
             return new ProgramPublishOutcome.Invalid("The bytes are not a valid format 4 program whose digest is the SHA-256 of the bytes.");
+        }
+
+        if (this.servedPools is not null)
+        {
+            foreach (var job in program.Graph.Jobs)
+            {
+                if (job.Pool is { } pool && !this.servedPools.Contains(pool))
+                {
+                    return new ProgramPublishOutcome.Invalid($"The server does not serve pool '{pool}' for job '{job.Key.Name}'.");
+                }
+            }
         }
 
         var unproved = UnprovedActions(program, proved);

@@ -426,11 +426,11 @@ public sealed partial class BifrostServerTests
             .AddScheme<AuthenticationSchemeOptions, ApprovalGrantAuthHandler>("ApprovalBearer", _ => { });
         builder.Services.AddAuthorization();
 
+        builder.Services.AddSingleton<IServerHandlerEndpointResolver>(new LoopbackWorkerEndpoint(workerBaseUri));
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
             opts.UseInsecureDevelopmentDefaults();
             opts.TenantClaimType = "bifrost:tenant";
-            opts.DefaultHandlerBaseUri = workerBaseUri;
             opts.DefaultPoolCapacity = 32;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
         });

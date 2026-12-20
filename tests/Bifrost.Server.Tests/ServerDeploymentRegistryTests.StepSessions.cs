@@ -254,9 +254,9 @@ public sealed partial class ServerDeploymentRegistryTests
         string json = $$$$"""
             {"formatVersion":4,"serviceKey":"accounts",
              "schemas":[{"id":"{{{{PortableSchema}}}}","digest":"{{{{PortableShapeDigest}}}}","shape":{{{{PortableShape}}}}}],
-             "pools":[{"key":"main","ordering":"FirstInFirstOut","capacity":8,"perTenantConcurrency":8,"minimumCapacity":1,"maximumCapacity":8}],
-             "jobs":[{"key":{"name":"add","version":1},"pool":"main","inputSchema":"{{{{PortableSchema}}}}","resultSchema":"{{{{PortableSchema}}}}","recovery":"Idempotent","receiptRetention":"PT86400S","handler":"accounts.add"},
-                     {"key":{"name":"bump","version":1},"pool":"main","inputSchema":"{{{{PortableSchema}}}}","resultSchema":"{{{{PortableSchema}}}}","recovery":"Idempotent","receiptRetention":"PT86400S","handler":"accounts.bump"}],
+             "pools":[{"key":"default","ordering":"FirstInFirstOut","capacity":8,"perTenantConcurrency":8,"minimumCapacity":1,"maximumCapacity":8}],
+             "jobs":[{"key":{"name":"add","version":1},"pool":"default","inputSchema":"{{{{PortableSchema}}}}","resultSchema":"{{{{PortableSchema}}}}","recovery":"Idempotent","receiptRetention":"PT86400S","handler":"accounts.add"},
+                     {"key":{"name":"bump","version":1},"pool":"default","inputSchema":"{{{{PortableSchema}}}}","resultSchema":"{{{{PortableSchema}}}}","recovery":"Idempotent","receiptRetention":"PT86400S","handler":"accounts.bump"}],
              "workflows":[{"key":{"name":"alternating-flow","version":1},"stateSchema":"{{{{PortableSchema}}}}","entry":"a1","steps":[
                {{{{Dispatch("a1", "b1", "finish", Result())}}}},
                {{{{Bump("b1", "a2")}}}},

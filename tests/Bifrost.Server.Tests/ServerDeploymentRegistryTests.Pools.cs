@@ -21,6 +21,42 @@ namespace Bifrost.Server.Tests;
 /// </summary>
 public sealed partial class ServerDeploymentRegistryTests
 {
+    [Test]
+    public async Task APinnedDeploymentCannotUseAnotherTenantsEndpointAJobOrTheDefault()
+    {
+        var fallback = new Uri("https://default.invalid");
+        var job = new Uri("https://job.invalid");
+        var pinned = new Uri("https://pinned.invalid");
+        var endpoints = new ServerHandlerEndpointRegistry(fallback);
+        endpoints.RegisterJob("one", "add@1", job);
+        endpoints.RegisterDeployment("two", "dep", pinned);
+        await Assert.That(() => endpoints.ResolveEndpoint("one", "dep", "add@1")).Throws<InvalidOperationException>();
+        endpoints.SetTenantSyncCallback((_, _) => Task.CompletedTask);
+        await Assert.That(() => endpoints.ResolveEndpointAsync("one", "dep", "add@1").AsTask()).Throws<InvalidOperationException>();
+        await Assert.That(endpoints.ResolveEndpoint("one", null, "add@1")).IsEqualTo(job);
+        await Assert.That(endpoints.ResolveEndpoint("one", null)).IsEqualTo(fallback);
+        endpoints.SetTenantSyncCallback((tenant, _) =>
+        {
+            endpoints.RegisterDeployment(tenant, "dep", pinned);
+            return Task.CompletedTask;
+        });
+        await Assert.That(await endpoints.ResolveEndpointAsync("one", "dep", "add@1")).IsEqualTo(pinned);
+    }
+
+    [Test]
+    public async Task PublicationRefusesAnUnservedSuccessorPool()
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var server = await StartPortableHostAsync(db.ConnectionString, counter: null);
+        var program = PoolProgram(("add", "default"), ("slow", "unserved"));
+        using var http = PublisherClient(server.BaseUri);
+        using var response = await http.PostAsync("/bifrost/v1/programs:publish", JsonContent(
+            new ProgramPublishRequestV1 { Format = 4, Digest = program.Digest, Document = program.PortableJson }));
+        await Assert.That(response.StatusCode).IsEqualTo(System.Net.HttpStatusCode.BadRequest);
+        await Assert.That(await response.Content.ReadAsStringAsync()).Contains("unserved");
+        await PublishAsync(server.BaseUri, PoolProgram(("add", "default"), ("slow", "default")));
+    }
+
     /// <summary>
     /// A pool of capacity one runs one step at a time, while the default pool of the same server runs two at the same
     /// time. The run that finds the small pool full gets a queue row in that pool from its cross-pool call (two hand-offs at the same time can share one call), and a

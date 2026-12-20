@@ -1393,7 +1393,8 @@ public static class BifrostServerRegistration
         services.TryAddSingleton(provider => new ProgramRegistry(
             dataSourceResolver(provider),
             ProgramPolicyOf(options, provider.GetRequiredService<IHttpContextAccessor>()),
-            provider.GetService<ProgramPublicationLimits>()));
+            provider.GetService<ProgramPublicationLimits>(),
+            options.AdditionalPools.Keys.Append(options.DefaultPool).ToHashSet(StringComparer.Ordinal)));
         services.TryAddSingleton(provider => new ServerProgramPlanner(
             provider.GetRequiredService<ProgramRegistry>(),
             provider.GetService<TimeProvider>()));
