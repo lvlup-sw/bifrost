@@ -75,6 +75,7 @@
               "bifrost_allocation.generation",
               "bifrost_allocation.intent",
               "bifrost_allocation.open_work",
+              "bifrost_allocation.outcome",
               "bifrost_allocation.work_history",
               "bifrost_allocation.pool",
               "bifrost_allocation.workflow_pending",

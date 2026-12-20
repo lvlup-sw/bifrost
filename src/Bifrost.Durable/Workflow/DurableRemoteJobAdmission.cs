@@ -359,14 +359,16 @@ internal sealed partial class DurableRemoteJobAdmission(DurableRecordStore docum
             return stored;
         }
 
-        var reader = new DurableWorkflowRunReader(documents, activations);
-        if (await reader.ReadDispatchAsync(tenant, invocationId, cancellationToken) is not { } dispatch ||
-            dispatchRoutes.Find(dispatch.Intent.Run.GraphDigest, dispatch.Intent.Job) is not { } route)
+        var work = await EmbeddedWorkflowKernelStore.TryResolveKernelWorkByInvocationIdAsync(
+            database, documents.SchemaName, tenant, invocationId, cancellationToken);
+        if (work is null || DurableCoordinator.ReconstructKernelIntentStatic(activations, work) is not { } intent ||
+            intent.InvocationId != invocationId || intent.Run.Tenant != tenant)
         {
             return null;
         }
 
-        return new WorkflowVisitDocument(invocationId, dispatch, route) { IsKernelProjection = true };
+        var dispatch = await EmbeddedWorkflowKernelStore.ReadDispatchVisitAsync(documents, work, intent, cancellationToken);
+        return await EmbeddedWorkflowKernelStore.ReadCarrierViewAsync(documents, dispatchRoutes, work, dispatch, caller, cancellationToken);
     }
 
     private async Task<Guid?> FindInvocationAsync(string tenant, Guid workId, CancellationToken cancellationToken)
