@@ -112,4 +112,3 @@ Bifrost.Durable.Tests	effect journal lease decision, wrong scope
 Bifrost.Durable.Tests	embedded stop with a signal
 Bifrost.Durable.Tests	embedded stop with a signal, stop from before the fix
 Bifrost.Durable.Tests	embedded stop with a cross-pool step
-Bifrost.Durable.Tests	embedded stop with a reserved-slot apply

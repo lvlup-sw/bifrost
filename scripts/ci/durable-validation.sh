@@ -54,13 +54,23 @@ finish() {
 
 # Run the lock-wait cases of the durable and server test projects. Fail when the database is missing or
 # when a project has no case that saw its write blocked.
+# The filter names each test method of the files that call LockWaitHarness, because many cases are in classes
+# whose names do not contain LockWait.
+lock_wait_filter() {
+  local project=$1 methods
+  methods=$(grep -rlE --include='*.cs' 'LockWaitHarness\.(RunAsync|Run)\b' "tests/Bifrost.$project.Tests" \
+    | xargs grep -ohE 'public async Task [A-Za-z0-9_]+' | sed 's/public async Task //' | sort -u | paste -sd'|')
+  [[ -n "$methods" ]] || die "Bifrost.$project.Tests has no lock-wait test"
+  printf '/*/*/*/(%s)' "$methods"
+}
+
 verify_lock_wait_cases() {
   local ledger="$work/lock-wait-ledger.tsv" project
   [[ -n "${BIFROST_ALLOCATION_TEST_CONN:-}" ]] || die 'The lock-wait cases need BIFROST_ALLOCATION_TEST_CONN'
   : >"$ledger"
   for project in Durable Server; do
     BIFROST_LOCK_WAIT_LEDGER="$ledger" dotnet "tests/Bifrost.$project.Tests/bin/Release/net10.0/Bifrost.$project.Tests.dll" \
-      --treenode-filter '/*/*/*LockWait*/*'
+      --treenode-filter "$(lock_wait_filter "$project")"
     require_lock_wait_cases "$ledger" "Bifrost.$project.Tests"
   done
 }
