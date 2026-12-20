@@ -291,7 +291,7 @@ public sealed partial class WorkflowCoordinatorTests
     /// <summary>
     /// A step into another pool takes one exchange when the target has room: the cross-pool hand-off, which also grants the
     /// lease of the next step, so no claim follows. When the target has no room the hand-off is still one exchange, and
-    /// one claim follows when a place frees. The control is the claim count of the first step, which every run has.
+    /// one claim follows when a place frees. The control queues the first step in both cases by holding the local slots until admission.
     /// </summary>
     /// <param name="room">True when the target pool has a free place.</param>
     /// <returns>A task that completes when the test ends.</returns>
@@ -312,7 +312,7 @@ public sealed partial class WorkflowCoordinatorTests
         long handOffs = bench.Exchanges.Count("hand_off_cross_pool_v1(");
         long claims = bench.QueueClaimCalls;
         long mark = bench.Exchanges.Exchanges;
-        var run = await bench.StartAsync("cross");
+        var run = await bench.StartQueuedAsync("cross");
         if (room)
         {
             await bench.WaitForStatusAsync(run.Receipt.Scope, "Succeeded");
@@ -878,6 +878,31 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 await bench.DisposeAsync();
                 throw;
+            }
+        }
+
+        /// <summary>Hold the local slots through admission so the first step has to claim from the queue.</summary>
+        public async Task<CountRun> StartQueuedAsync(string workflow)
+        {
+            var tracker = this.Primary.SlotTracker;
+            int capacity = tracker.MaxInFlight;
+            int held = 0;
+            try
+            {
+                while (held < capacity)
+                {
+                    held += tracker.TryReserve(capacity - held);
+                    if (held < capacity)
+                    {
+                        await Task.Delay(1, this.Token);
+                    }
+                }
+
+                return await this.StartAsync(workflow);
+            }
+            finally
+            {
+                tracker.Release(held);
             }
         }
 
