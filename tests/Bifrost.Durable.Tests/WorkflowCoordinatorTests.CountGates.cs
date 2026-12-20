@@ -71,20 +71,19 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ASameRunOfThreeStepsTakesFourLaneCallsAndReadsNoSnapshot()
     {
         await using var bench = await CountBench.StartAsync();
-        using var hold = await bench.HoldPoolSweepsAsync();
         await bench.RunToEndAsync("three");
 
         long before = bench.LaneCalls;
         long snapshots = bench.Exchanges.Count("read_workflow_snapshots_v1");
         long mark = bench.Exchanges.Exchanges;
-        await bench.RunToEndAsync("three");
+        await bench.RunDirectToEndAsync("three");
         long calls = bench.LaneCalls - before;
 
         await Assert.That(calls).IsEqualTo(4L).Because(string.Join('\n', bench.Exchanges.Log.Skip((int)mark)));
         await Assert.That(bench.Exchanges.Count("read_workflow_snapshots_v1") - snapshots).IsEqualTo(0L);
         await Assert.That(await bench.CountAsync("SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1")).IsEqualTo(0L);
         before = bench.LaneCalls;
-        await bench.RunToEndAsync("bare");
+        await bench.RunDirectToEndAsync("bare");
         await Assert.That(bench.LaneCalls - before).IsEqualTo(2L);
     }
 
@@ -98,14 +97,13 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task SixPureNodesAddNoExchange()
     {
         await using var bench = await CountBench.StartAsync();
-        using var hold = await bench.HoldPoolSweepsAsync();
         await bench.RunToEndAsync("bare");
         long calls = bench.KernelCalls;
         long lanes = bench.LaneCalls;
-        await bench.RunToEndAsync("bare");
+        await bench.RunDirectToEndAsync("bare");
         long bare = bench.KernelCalls - calls;
         calls = bench.KernelCalls;
-        await bench.RunToEndAsync("pure6");
+        await bench.RunDirectToEndAsync("pure6");
 
         await Assert.That(bench.KernelCalls - calls - bare).IsEqualTo(0L);
         await Assert.That(bench.LaneCalls - lanes).IsEqualTo(4L);
@@ -124,12 +122,11 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ACompensableJobCommitsInOneExchangeAndInTwoWithAnEvidenceProvider(bool evidence)
     {
         await using var bench = await CountBench.StartAsync(evidence: evidence);
-        using var hold = await bench.HoldPoolSweepsAsync();
         await bench.RunToEndAsync("comp");
         long lanes = bench.LaneCalls;
         long reads = bench.Exchanges.Count("/*evidence*/");
         long mark = bench.Exchanges.Exchanges;
-        await bench.RunToEndAsync("comp");
+        await bench.RunDirectToEndAsync("comp");
         long completion = bench.LaneCalls - lanes - 1 + (bench.Exchanges.Count("/*evidence*/") - reads);
 
         await Assert.That(completion).IsEqualTo(evidence ? 2L : 1L).Because(string.Join('\n', bench.Exchanges.Log.Skip((int)mark)));
@@ -168,7 +165,6 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task AStepEntersAWaitInOneExchange()
     {
         await using var bench = await CountBench.StartAsync();
-        using var hold = await bench.HoldPoolSweepsAsync();
         var first = await bench.StartAsync("signal");
         await bench.WaitForStatusAsync(first.Receipt.Scope, "Waiting");
         await bench.WaitForReleasedSlotsAsync();
@@ -176,7 +172,7 @@ public sealed partial class WorkflowCoordinatorTests
         long handOffs = bench.FinishCalls - bench.Exchanges.Count("advance_leases_v2(");
         long starts = bench.Exchanges.Count("advance_leases_v2(");
         long mark = bench.Exchanges.Exchanges;
-        var second = await bench.StartAsync("signal");
+        var second = await bench.StartWithFreeSlotsAsync("signal");
         await bench.WaitForStatusAsync(second.Receipt.Scope, "Waiting");
         await bench.WaitForReleasedSlotsAsync();
 
@@ -927,9 +923,22 @@ public sealed partial class WorkflowCoordinatorTests
             return new CountRun(receipt, identity);
         }
 
-        public async Task RunToEndAsync(string workflow)
+        /// <summary>Reserve the admission window only. Once the start has committed, the pool can reclaim work normally.</summary>
+        public async Task<CountRun> StartWithFreeSlotsAsync(string workflow)
         {
-            var started = await this.StartAsync(workflow);
+            using var hold = await this.HoldPoolSweepsAsync();
+            await this.WaitForReleasedSlotsAsync();
+            return await this.StartAsync(workflow);
+        }
+
+        public async Task RunDirectToEndAsync(string workflow) =>
+            await this.WaitForEndAsync(await this.StartWithFreeSlotsAsync(workflow));
+
+        public async Task RunToEndAsync(string workflow) =>
+            await this.WaitForEndAsync(await this.StartAsync(workflow));
+
+        private async Task WaitForEndAsync(CountRun started)
+        {
             await this.WaitForStatusAsync(started.Receipt.Scope, "Succeeded");
             await this.WaitForReleasedSlotsAsync();
         }
