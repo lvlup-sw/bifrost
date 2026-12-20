@@ -421,6 +421,7 @@ public sealed partial class WorkflowCoordinatorTests
             private readonly IHost host;
             private readonly int failingInput;
             private readonly TimeSpan retryDelay;
+            private readonly bool fifo;
             private readonly TimeSpan lease;
             private readonly TaskCompletionSource fail = new(TaskCreationOptions.RunContinuationsAsynchronously);
             private readonly TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -450,6 +451,7 @@ public sealed partial class WorkflowCoordinatorTests
                 this.Prefix = prefix;
                 this.failingInput = carried ? 15 : 5;
                 this.retryDelay = retryDelay;
+                this.fifo = fifo;
                 this.lease = lease;
                 this.host = BuildHost(role.ConnectionString, tenant, prefix, retryDelay, lease, fifo, this.HandleAsync);
             }
@@ -715,7 +717,7 @@ public sealed partial class WorkflowCoordinatorTests
                 bool fifo,
                 Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> handler)
             {
-                CompiledService service = CompileTwoStepRetryWorkflow(retryDelay);
+                CompiledService service = CompileTwoStepRetryWorkflow(retryDelay, fifo);
                 WorkflowDeployment deployment = Deployment(service);
                 var schemas = new DurableWorkflowSchemas { Documents = prefix + "doc", Messages = prefix + "msg", Queues = prefix + "queue" };
                 var routes = new DurableDispatchRoutes(
@@ -749,12 +751,18 @@ public sealed partial class WorkflowCoordinatorTests
             /// retry with a delay parks the row. The workflow with a delay ends with a pure step that has a retry
             /// policy. Since task 4.1 the kernel admits such a step, so that run also takes the kernel route.
             /// </summary>
-            private static CompiledService CompileTwoStepRetryWorkflow(TimeSpan retryDelay)
+            private static CompiledService CompileTwoStepRetryWorkflow(TimeSpan retryDelay, bool fifo)
             {
                 bool delayed = retryDelay > TimeSpan.Zero;
                 var definition = Service.Create("durable-proof");
                 var number = new Schema<int>(Schema);
-                var job = definition.Job("execute", 1, number, number).In(definition.Pool("logical"));
+                var logical = definition.Pool("logical");
+                if (fifo)
+                {
+                    logical.OrderBy(PoolOrdering.FirstInFirstOut);
+                }
+
+                var job = definition.Job("execute", 1, number, number).In(logical);
                 job.Recovery(JobRecovery.Idempotent);
                 job.Handler("durable.execute");
                 var workflow = definition.Workflow("flow", 1, number)
@@ -823,7 +831,7 @@ public sealed partial class WorkflowCoordinatorTests
                 TimeSpan deadline = TestTiming.Deadline(TimeSpan.FromSeconds(60));
                 await using AsyncServiceScope scope = this.host.Services.CreateAsyncScope();
                 var client = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
-                CompiledService service = CompileTwoStepRetryWorkflow(this.retryDelay);
+                CompiledService service = CompileTwoStepRetryWorkflow(this.retryDelay, this.fifo);
                 var started = (WorkflowStartResult<int>.Accepted)await client.StartAsync(RunHandle(service), 5, "lease-case").AsTask().WaitAsync(deadline);
                 this.run = started.Run;
                 await this.entered.Task.WaitAsync(deadline);

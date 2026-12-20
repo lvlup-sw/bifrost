@@ -38,7 +38,7 @@ public sealed partial class WorkflowCoordinatorTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
         string schema = "p" + Guid.NewGuid().ToString("N");
-        var compiled = CompileThreeStepWorkflow();
+        var compiled = CompileThreeStepWorkflow(fifo);
         var completed = new ConcurrentDictionary<int, int>();
         var effects = new ConcurrentQueue<(int Input, Guid EffectId, string Host)>();
         var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -349,7 +349,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var host = await StartCarrierHostAsync(CompileThreeStepWorkflow(), schema, async (input, context, token) =>
+            await using var host = await StartCarrierHostAsync(CompileThreeStepWorkflow(fifo), schema, async (input, context, token) =>
             {
                 if (input == 15)
                 {
@@ -410,7 +410,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var host = await StartCarrierHostAsync(CompileThreeStepWorkflow(), schema, async (input, _, token) =>
+            await using var host = await StartCarrierHostAsync(CompileThreeStepWorkflow(fifo), schema, async (input, _, token) =>
             {
                 if (input == 15)
                 {
@@ -482,7 +482,7 @@ public sealed partial class WorkflowCoordinatorTests
         try
         {
             await using var host = await StartCarrierHostAsync(
-                CompileThreeStepWorkflow(),
+                CompileThreeStepWorkflow(fifo),
                 schema,
                 async (input, _, token) =>
                 {

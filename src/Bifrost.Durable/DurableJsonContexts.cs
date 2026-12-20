@@ -119,8 +119,10 @@ internal sealed record EmbeddedKernelStagedDispatch(
     [property: JsonPropertyName("ie"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? InheritedEffectId = null,
     [property: JsonPropertyName("et"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkflowEffectTransfer? EffectTransfer = null,
     [property: JsonPropertyName("po"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PreviousStepOutcome = null,
-    [property: JsonPropertyName("h"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Handler = null,
-    [property: JsonPropertyName("hd"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? HandlerDigest = null,
+    [property: JsonPropertyName("aw"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? AdmissionWake = null,
+    [property: JsonPropertyName("at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? AdmissionToken = null,
+    [property: JsonPropertyName("ac"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CapacityRetry = false,
+    [property: JsonPropertyName("wi"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? WorkerIndex = null,
     [property: JsonPropertyName("ts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TerminalStatus = null)
 {
     /// <summary>

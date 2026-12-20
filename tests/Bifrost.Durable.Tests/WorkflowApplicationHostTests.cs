@@ -55,7 +55,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(false)]
     public async Task ApplicationHostTypedRunCanReopenReplayAndCancel(bool fifo)
     {
-        var service = CompileThreeStepWorkflow();
+        var service = CompileThreeStepWorkflow(fifo);
         var deployment = Deployment(service);
         string prefix = "p" + Guid.NewGuid().ToString("N");
         string tenant = Guid.NewGuid().ToString("N");

@@ -416,11 +416,16 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
-    private static CompiledService CompileThreeStepWorkflow()
+    private static CompiledService CompileThreeStepWorkflow(bool fifo = false)
     {
         var definition = Service.Create("durable-proof");
         var number = new Schema<int>(Schema);
         var pool = definition.Pool("logical");
+        if (fifo)
+        {
+            pool.OrderBy(PoolOrdering.FirstInFirstOut);
+        }
+
         var job = definition.Job("execute", 1, number, number).In(pool);
         job.Handler("durable.execute");
         definition.Workflow("flow", 1, number)

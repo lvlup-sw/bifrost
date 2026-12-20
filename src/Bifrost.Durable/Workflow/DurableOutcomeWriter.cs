@@ -461,19 +461,6 @@ public sealed partial class DurableOutcomeWriter(
             await context.ObserveWriteAsync("workflow-result", cancellationToken);
         }
 
-        if (manual is not null)
-        {
-            var manualNotice = new OutcomeNotification(address, workId, receipt.Revision);
-            await context.SendTracedAsync(new DurableOutcomeMessage(manualNotice));
-            await context.ObserveWriteAsync("outcome-notice", cancellationToken);
-            if (transactions.FastPathEnabled && transactions.EagerBridge?.CanEagerResume(intent.Run) == true)
-            {
-                context.StageEagerOutcomeResume(manualNotice);
-            }
-
-            return committed;
-        }
-
         if (committed.Status == OutcomeStatus.Applied && observed.CurrentOutcome is null && observed.ActiveGeneration == address.Generation && transactions.CapacityWakes is { } wakes)
         {
             await wakes.NotifyAsync(context, document, allocatorWorkId, this.dispatcher, allocator, refill ? transactions.RefillSlot : null, cancellationToken);
@@ -509,7 +496,7 @@ public sealed partial class DurableOutcomeWriter(
             return false;
         }
 
-        if (activations?.Find(activationId) is { } active)
+        if ((activations ?? transactions.Services.GetService(typeof(WorkflowActivationCatalog)) as WorkflowActivationCatalog)?.Find(activationId) is { } active)
         {
             return InferenceCompletion.RequiresEvidence(active.Manifest, intent.Job);
         }

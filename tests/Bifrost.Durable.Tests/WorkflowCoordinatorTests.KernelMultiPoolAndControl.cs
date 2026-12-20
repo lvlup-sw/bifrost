@@ -254,13 +254,13 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var fifoObs = await RunThreePoolPipelineArmAsync(imperative, deadline, plainPool: false, ct);
+        var windowedObs = await RunThreePoolPipelineArmAsync(imperative, deadline, plainPool: false, ct);
         var kernelObs = await RunThreePoolPipelineArmAsync(imperative, deadline, plainPool: true, ct);
 
-        await Assert.That(kernelObs.FirstCompletion).IsEqualTo(fifoObs.FirstCompletion);
-        await Assert.That(kernelObs.FirstSnapshot).IsEqualTo(fifoObs.FirstSnapshot);
-        await Assert.That(kernelObs.SecondCompletion).IsEqualTo(fifoObs.SecondCompletion);
-        await Assert.That(kernelObs.SecondSnapshot).IsEqualTo(fifoObs.SecondSnapshot);
+        await Assert.That(kernelObs.FirstCompletion).IsEqualTo(windowedObs.FirstCompletion);
+        await Assert.That(kernelObs.FirstSnapshot).IsEqualTo(windowedObs.FirstSnapshot);
+        await Assert.That(kernelObs.SecondCompletion).IsEqualTo(windowedObs.SecondCompletion);
+        await Assert.That(kernelObs.SecondSnapshot).IsEqualTo(windowedObs.SecondSnapshot);
         await Assert.That(kernelObs.FirstSnapshot.State.Value).IsEqualTo(1111);
         await Assert.That(kernelObs.SecondSnapshot.State.Value).IsEqualTo(1211);
         await Assert.That(kernelObs.IngestActiveWhileSecondQueuedOnCompute).IsEqualTo(0);
@@ -284,12 +284,12 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var fifoObs = await RunZeroDispatchArmAsync(imperative, initialValue, deadline, plainPool: false, ct);
+        var windowedObs = await RunZeroDispatchArmAsync(imperative, initialValue, deadline, plainPool: false, ct);
         var kernelObs = await RunZeroDispatchArmAsync(imperative, initialValue, deadline, plainPool: true, ct);
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(fifoObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(fifoObs.Snapshot);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(fifoObs.TerminalOutcome);
+        await Assert.That(kernelObs.Completion).IsEqualTo(windowedObs.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(windowedObs.Snapshot);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(windowedObs.TerminalOutcome);
         await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(EdgeKind.Success);
         await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
@@ -302,20 +302,20 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var fifoObs = await RunCancelCleanupArmAsync(deadline, plainPool: false, ct);
+        var windowedObs = await RunCancelCleanupArmAsync(deadline, plainPool: false, ct);
         var kernelObs = await RunCancelCleanupArmAsync(deadline, plainPool: true, ct);
 
         await Assert.That(kernelObs.Snapshot.State)
-            .IsEqualTo(fifoObs.Snapshot.State);
+            .IsEqualTo(windowedObs.Snapshot.State);
         await Assert.That(kernelObs.Snapshot.State.Status).IsEqualTo("cleaned-up");
         await Assert.That(kernelObs.Snapshot.State.Value).IsEqualTo(1525);
         await Assert.That(kernelObs.Snapshot.State.CancelReason)
             .IsEqualTo("An authorized stop withdrew work before its first worker launch.");
-        await Assert.That(fifoObs.Snapshot.State.CancelReason)
+        await Assert.That(windowedObs.Snapshot.State.CancelReason)
             .IsEqualTo("An authorized stop withdrew work before its first worker launch.");
         await Assert.That(kernelObs.AuditDecisionReason).IsEqualTo("stop-and-cleanup");
-        await Assert.That(fifoObs.AuditDecisionReason).IsEqualTo("stop-and-cleanup");
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(fifoObs.TerminalOutcome);
+        await Assert.That(windowedObs.AuditDecisionReason).IsEqualTo("stop-and-cleanup");
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(windowedObs.TerminalOutcome);
         await Assert.That(kernelObs.ReplayStopStatus).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         await Assert.That(kernelObs.CleanupSettleCalls).IsEqualTo(1);
         await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
@@ -634,7 +634,7 @@ public sealed partial class WorkflowCoordinatorTests
         var routes = new DurableDispatchRoutes(
             [service.Dispatcher],
             [
-                new DurableJobRoute(service.Digest, new VersionedKey(KernelMultiPoolCatalog.Ingest.Key, KernelMultiPoolCatalog.Ingest.Version), poolA, new() { Pool = 8, PerTenant = 4, FirstInFirstOut = !plainPool })
+                new DurableJobRoute(service.Digest, new VersionedKey(KernelMultiPoolCatalog.Ingest.Key, KernelMultiPoolCatalog.Ingest.Version), poolA, new() { Pool = 8, PerTenant = 4, MaximumAdmissionWindow = plainPool ? null : TimeSpan.FromHours(1) })
                 {
                     Pending = new() { Pool = 32, PerTenant = 16 },
                     WorkClass = WorkflowWorkClass.Interactive,
@@ -644,7 +644,7 @@ public sealed partial class WorkflowCoordinatorTests
                     Pending = new() { Pool = 32, PerTenant = 16 },
                     WorkClass = WorkflowWorkClass.Batch,
                 },
-                new DurableJobRoute(service.Digest, new VersionedKey(KernelMultiPoolCatalog.Settle.Key, KernelMultiPoolCatalog.Settle.Version), poolC, new() { Pool = 8, PerTenant = 4, FirstInFirstOut = !plainPool })
+                new DurableJobRoute(service.Digest, new VersionedKey(KernelMultiPoolCatalog.Settle.Key, KernelMultiPoolCatalog.Settle.Version), poolC, new() { Pool = 8, PerTenant = 4, MaximumAdmissionWindow = plainPool ? null : TimeSpan.FromHours(1) })
                 {
                     Pending = new() { Pool = 32, PerTenant = 16 },
                 },

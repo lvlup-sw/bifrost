@@ -14,6 +14,7 @@ using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
+using Bifrost.Services.Compilation;
 using Bifrost.Durable.Workflow.Recovery;
 using Npgsql;
 using NpgsqlTypes;
@@ -252,6 +253,62 @@ internal static partial class EmbeddedWorkflowKernelStore
         wr.stop_decision_id
         """;
 
+    /// <summary>Checks each newly leased intent against its service, generation and pinned deployment before committing the batch.</summary>
+    internal static async Task<IReadOnlyList<Supervisor.SupervisedClaim>?> ReadGrantedCarriersAsync(
+        WorkflowTransactionContext context, IReadOnlyList<AllocatedWorkGrant> grants,
+        IReadOnlyCollection<HostActivationCheck> roles, CancellationToken cancellationToken)
+    {
+        var names = new string[grants.Count];
+        var versions = new int[grants.Count];
+        var scopes = new string[grants.Count];
+        for (int n = 0; n < grants.Count; n++)
+        {
+            if (grants[n].Lease is not { } lease ||
+                !CarrierIntent.TryReadKernelPayload(lease.Payload, out names[n], out versions[n], out scopes[n]) ||
+                !CarrierIntent.TryReadKernelSelection(lease.Payload, out _))
+            {
+                return null;
+            }
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT g.idx, i.generation, r.deployment_id, r.graph_digest
+            FROM unnest($1::text[], $2::uuid[], $3::text[], $4::integer[], $5::text[], $6::uuid[], $7::uuid[])
+                 WITH ORDINALITY AS g(tenant, invocation, name, version, scope, work, lease, idx)
+            JOIN bifrost_allocation.intent i ON i.tenant=g.tenant AND i.invocation_id=g.invocation
+                AND i.scope=g.scope AND i.work_id=g.work AND i.lease_id=g.lease AND i.outcome_kind IS NULL
+            JOIN bifrost_server.workflow_run r ON r.tenant=g.tenant AND r.workflow_name=g.name
+                AND r.workflow_version=g.version AND r.scope=g.scope AND r.service_schema=$8
+                AND r.status='Running' AND r.generation=i.generation AND (r.staged_dispatch->>'i')::uuid=g.invocation
+            JOIN bifrost_allocation.generation gen ON gen.tenant=r.tenant AND gen.scope=r.scope AND gen.generation=r.generation
+            ORDER BY g.idx
+            """, context.Transaction.Connection, context.Transaction);
+        cmd.Parameters.AddWithValue(grants.Select(g => g.Tenant).ToArray());
+        cmd.Parameters.AddWithValue(grants.Select(g => g.InvocationId).ToArray());
+        cmd.Parameters.AddWithValue(names);
+        cmd.Parameters.AddWithValue(versions);
+        cmd.Parameters.AddWithValue(scopes);
+        cmd.Parameters.AddWithValue(grants.Select(g => g.WorkId).ToArray());
+        cmd.Parameters.AddWithValue(grants.Select(g => g.Lease!.LeaseId).ToArray());
+        cmd.Parameters.AddWithValue(context.Documents.DocumentStore.SchemaName);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        var claims = new List<Supervisor.SupervisedClaim>(grants.Count);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            int index = claims.Count;
+            if (reader.GetInt64(0) != index + 1 || !EmbeddedWorkflowKernelService.ServesRun(roles, reader.GetString(2), reader.GetString(3)))
+            {
+                return null;
+            }
+
+            var grant = grants[index];
+            claims.Add(new(new(grant.Tenant, scopes[index], reader.GetInt64(1), grant.InvocationId), grant.WorkId, grant.Lease!.LeaseId));
+        }
+
+        return claims.Count == grants.Count ? claims : null;
+    }
+
     internal static async Task<DateTimeOffset> DatabaseNowAsync(WorkflowTransactionContext context, CancellationToken cancellationToken)
     {
         await using var query = new NpgsqlCommand("SELECT clock_timestamp()", context.Transaction.Connection, context.Transaction);
@@ -298,6 +355,60 @@ internal static partial class EmbeddedWorkflowKernelStore
         capCmd.Parameters.AddWithValue(poolCap);
         capCmd.Parameters.AddWithValue(tenantCap);
         return await capCmd.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    /// <summary>The caller holds the generation, run, pool, intent and reservation through admission inspection.</summary>
+    internal static async Task ScheduleAdmissionAsync(
+        WorkflowTransactionContext context, DurableAdmissionMessage message, TimeSpan? delay, bool capacityRetry,
+        CancellationToken cancellationToken)
+    {
+        var address = message.Address;
+        var token = Guid.NewGuid();
+        await using var cmd = new NpgsqlCommand(
+            """
+            WITH sample AS MATERIALIZED (SELECT clock_timestamp() AS at)
+            UPDATE bifrost_server.workflow_run AS r
+            SET staged_dispatch = r.staged_dispatch || jsonb_build_object(
+                'aw', least(i.deadline, (r.staged_dispatch->>'u')::timestamptz, sample.at + $7::interval),
+                'at', $6::uuid, 'ac', $8::boolean)
+            FROM bifrost_allocation.intent AS i CROSS JOIN sample
+            WHERE r.tenant = $1 AND r.scope = $2 AND r.generation = $3 AND r.service_schema = $4
+              AND r.status = 'Running' AND (r.staged_dispatch->>'i')::uuid = $5
+              AND i.tenant = r.tenant AND i.invocation_id = $5 AND i.work_id IS NULL
+            RETURNING (r.staged_dispatch->>'aw')::timestamptz
+            """, context.Transaction.Connection, context.Transaction);
+        cmd.Parameters.AddWithValue(address.Tenant);
+        cmd.Parameters.AddWithValue(address.Scope);
+        cmd.Parameters.AddWithValue(address.Generation);
+        cmd.Parameters.AddWithValue(context.Documents.DocumentStore.SchemaName);
+        cmd.Parameters.AddWithValue(address.InvocationId);
+        cmd.Parameters.AddWithValue(token);
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = (object?)delay ?? DBNull.Value });
+        cmd.Parameters.AddWithValue(capacityRetry);
+        if (await cmd.ExecuteScalarAsync(cancellationToken) is DateTime next)
+        {
+            var due = new DateTimeOffset(next);
+            await context.ScheduleTracedAsync(message with { WakeAt = due, WakeToken = token }, due);
+            await context.ObserveWriteAsync("admission-retry", cancellationToken);
+        }
+    }
+
+    internal static async Task<bool> AllowsCapacityWakeAsync(
+        WorkflowTransactionContext context, DispatchAddress address, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT NOT (staged_dispatch ? 'at') OR (staged_dispatch->>'ac')::boolean
+            FROM bifrost_server.workflow_run
+            WHERE tenant = $1 AND scope = $2 AND generation = $3 AND service_schema = $4
+                AND status = 'Running' AND (staged_dispatch->>'i')::uuid = $5
+            """, context.Transaction.Connection, context.Transaction);
+        command.Parameters.AddWithValue(address.Tenant);
+        command.Parameters.AddWithValue(address.Scope);
+        command.Parameters.AddWithValue(address.Generation);
+        command.Parameters.AddWithValue(context.Documents.DocumentStore.SchemaName);
+        command.Parameters.AddWithValue(address.InvocationId);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     internal static async Task<AdmissionStatus?> CheckManualAdmissionAsync(
@@ -357,7 +468,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             return null;
         }
 
-        await using var cmd = new NpgsqlCommand("SELECT " + KernelRunProjectionColumns + """
+        await using var cmd = new NpgsqlCommand("SELECT " + KernelRunProjectionColumns + " " + """
              FROM bifrost_server.workflow_run AS wr
              JOIN bifrost_allocation.intent AS i ON i.tenant = wr.tenant AND i.invocation_id = $6
                AND i.scope = wr.scope AND i.generation = wr.generation AND i.work_id IS NULL
@@ -1105,6 +1216,151 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         return await ReadStoredKernelRunColumnsAsync(reader, 0, cancellationToken);
+    }
+
+    internal sealed record CancellationPlan(int Revision, string Pool, KernelRollbackStep? Step, bool Refused);
+
+    /// <summary>Evaluates compensation outside the transaction. The revision guards the ledger and dispatch at commit.</summary>
+    internal static async Task<CancellationPlan?> PlanCancellationAsync(
+        WorkflowTransactions transactions, WorkflowActivationCatalog activations, DurableDispatchRoutes routes,
+        WorkflowRunIdentity run, Guid decision, string actor, string reason, bool compensate, CancellationToken cancellationToken)
+    {
+        var source = transactions.DataSource;
+        var row = await TryReadKernelRunAsync(source, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken, run.Generation);
+        if (row is null || row.ServiceSchema != transactions.DocumentStore.SchemaName || ToRunSnapshot(row).Run != run)
+        {
+            return null;
+        }
+
+        var unchanged = new CancellationPlan(row.Revision, string.Empty, null, true);
+        if (row.Status is not ("Running" or "Waiting") || ToRunSnapshot(row).Rollback is not null)
+        {
+            return unchanged;
+        }
+
+        var pending = await ReadPendingKernelLedgerAsync(source, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken);
+        if (pending.Count == 0)
+        {
+            return unchanged with { Refused = false };
+        }
+
+        var now = row.UpdatedAt;
+        var origin = row.Origin is null ? null : JsonSerializer.Serialize(row.Origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+        if (!compensate || DurableCoordinator.CreateKernelExecutionStatic(activations, run, origin, now) is not { } execution)
+        {
+            return unchanged;
+        }
+
+        string pool = ResolveDefaultKernelPool(transactions, activations, run);
+        var step = PlanKernelRollbackStep(execution, routes, pool, run, row.Revision, ParseState(row.StateJson),
+            ParseLoopsJson(row.LoopsJson), pending, new KernelRollbackIdentity(decision, actor, reason, "Cancelled"), now);
+        return new(row.Revision, pool, step, false);
+    }
+
+    /// <summary>After generation, lock the current run and its carrier before deciding whether cancellation can win.</summary>
+    internal static async Task<StoredKernelRunRow?> ApplyCancellationAsync(
+        WorkflowTransactionContext context, WorkflowTransactions transactions, WorkflowRunIdentity run,
+        long active, Guid decision, string actor, string reason, CancellationPlan? plan, CancellationToken token)
+    {
+        var tx = context.Transaction;
+        string schema = transactions.DocumentStore.SchemaName;
+        if (plan is null)
+        {
+            return null;
+        }
+
+        if (active == run.Generation)
+        {
+            await using var locked = new NpgsqlCommand(
+                "SELECT 1 FROM bifrost_server.workflow_run WHERE run_id=$1 AND service_schema=$2 FOR NO KEY UPDATE",
+                tx.Connection, tx);
+            locked.Parameters.AddWithValue(DurableWorkflowRunReader.Key(run));
+            locked.Parameters.AddWithValue(schema);
+            await locked.ExecuteScalarAsync(token);
+        }
+
+        var row = await ReadAsync();
+        if (row is null || row.ServiceSchema != schema || ToRunSnapshot(row).Run != run)
+        {
+            return null;
+        }
+
+        if (active != run.Generation || row.Revision != plan.Revision || plan.Refused || row.Status is not ("Running" or "Waiting"))
+        {
+            return row;
+        }
+
+        if (ToRunSnapshot(row).CurrentInvocation is { } invocation)
+        {
+            await using var inspect = new NpgsqlCommand(
+                """
+                SELECT lease_id IS NOT NULL OR outcome_kind IS NOT NULL OR ever_leased IS TRUE OR external_recheck_at IS NOT NULL
+                FROM bifrost_allocation.intent
+                WHERE tenant=$1 AND invocation_id=$2 AND scope=$3 AND generation=$4
+                FOR UPDATE
+                """, tx.Connection, tx);
+            inspect.Parameters.AddWithValue(run.Tenant);
+            inspect.Parameters.AddWithValue(invocation);
+            inspect.Parameters.AddWithValue(run.Scope);
+            inspect.Parameters.AddWithValue(run.Generation);
+            if (await inspect.ExecuteScalarAsync(token) is true)
+            {
+                return row;
+            }
+        }
+
+        const string before = "workflow_cancellation";
+        await tx.SaveAsync(before, token);
+        if (plan.Step is { } step)
+        {
+            var key = new WorkflowKernel.Run(row.WorkflowName, row.WorkflowVersion, row.Scope, row.ActivationId, row.GraphDigest, row.Generation);
+            var applied = await CommitKernelTransitionAsync(
+                ControlKernelFor(transactions.DataSource, schema, plan.Pool), plan.Pool, run.Tenant, key, row.Revision, null,
+                step.Transition, step.Marks, tx, token, rollback: step.Row, retryDelay: step.RetryDelay, carriers: transactions.EmbeddedKernel);
+            if (!applied.Applied)
+            {
+                await tx.RollbackAsync(before, token);
+                return row;
+            }
+
+            await StageManualAdmissionsAsync(context, transactions, applied, null, token);
+        }
+        else if (await CancelKernelRunAsync(transactions.DataSource, tx, schema, run, active, decision, actor, reason, token) is not { Status: "Cancelled" })
+        {
+            await tx.RollbackAsync(before, token);
+            return row;
+        }
+
+        if (ToRunSnapshot(row).CurrentInvocation is { } withdrawn)
+        {
+            await using var release = new NpgsqlCommand(
+                """
+                WITH closed AS (
+                    UPDATE bifrost_allocation.intent
+                    SET outcome_kind=3, revision=revision+1
+                    WHERE tenant=$1 AND invocation_id=$2 AND generation=$3 AND scope=$4
+                        AND outcome_kind IS NULL AND work_id IS NOT NULL
+                    RETURNING work_id, revision
+                ), recorded AS (
+                    INSERT INTO bifrost_allocation.outcome (tenant, work_id, revision, outcome_kind, reason, recorded_at)
+                    SELECT $1, work_id, revision, 3, $5, r.updated_at FROM closed
+                    CROSS JOIN bifrost_server.workflow_run r WHERE r.run_id=$6
+                )
+                DELETE FROM bifrost_allocation.workflow_pending WHERE tenant=$1 AND invocation_id=$2
+                """, tx.Connection, tx);
+            release.Parameters.AddWithValue(run.Tenant);
+            release.Parameters.AddWithValue(withdrawn);
+            release.Parameters.AddWithValue(run.Generation);
+            release.Parameters.AddWithValue(run.Scope);
+            release.Parameters.AddWithValue(reason);
+            release.Parameters.AddWithValue(row.RunId);
+            await release.ExecuteNonQueryAsync(token);
+        }
+
+        return await ReadAsync();
+
+        ValueTask<StoredKernelRunRow?> ReadAsync() => TryReadKernelRunAsync(transactions.DataSource,
+            tx.Connection!, tx, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, token, run.Generation);
     }
 
     internal static async Task<StoredKernelRunRow?> CancelKernelRunAsync(

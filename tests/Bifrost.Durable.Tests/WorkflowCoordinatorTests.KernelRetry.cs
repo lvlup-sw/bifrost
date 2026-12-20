@@ -183,7 +183,7 @@ internal sealed class ImperativeRetryWorkflow : IWorkflow<KernelRetryOrder>
 /// Differential parity suite for issue #575 Stage 1A: zero-backoff bounded retry, <see cref="NonRetryableJobException"/>
 /// propagation, <see cref="IWorkerEffectPlan"/> reconciliation parity, crash-recovery attempt ceilings, caller-transaction
 /// direct-pool dispatch, and non-terminal <c>EdgeKind.Failure</c> continuations across fluent <see cref="Workflow{TState}"/>
-/// and imperative <see cref="DurableBodyAttribute"/> workflows on FIFO and plain pools.
+/// and imperative <see cref="DurableBodyAttribute"/> workflows on windowed and plain pools.
 /// </summary>
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -202,24 +202,24 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var fifoResult = await RunTransientRetryParityArmAsync(imperative, transientFailures, deadline, plainPool: false, ct);
+        var windowedResult = await RunTransientRetryParityArmAsync(imperative, transientFailures, deadline, plainPool: false, ct);
         var kernelResult = await RunTransientRetryParityArmAsync(imperative, transientFailures, deadline, plainPool: true, ct);
 
-        await Assert.That(kernelResult.Completion).IsEqualTo(fifoResult.Completion);
-        await Assert.That(kernelResult.Snapshot).IsEqualTo(fifoResult.Snapshot);
+        await Assert.That(kernelResult.Completion).IsEqualTo(windowedResult.Completion);
+        await Assert.That(kernelResult.Snapshot).IsEqualTo(windowedResult.Snapshot);
         await Assert.That(kernelResult.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-        await Assert.That(kernelResult.TerminalOutcome).IsEqualTo(fifoResult.TerminalOutcome);
+        await Assert.That(kernelResult.TerminalOutcome).IsEqualTo(windowedResult.TerminalOutcome);
         await Assert.That(kernelResult.Revision).IsEqualTo(3L);
-        await Assert.That(kernelResult.Revision).IsEqualTo(fifoResult.Revision);
+        await Assert.That(kernelResult.Revision).IsEqualTo(windowedResult.Revision);
         await Assert.That(kernelResult.DispatchedNodes.SequenceEqual(["primary", "secondary"])).IsTrue();
-        await Assert.That(kernelResult.DispatchedNodes.SequenceEqual(fifoResult.DispatchedNodes)).IsTrue();
+        await Assert.That(kernelResult.DispatchedNodes.SequenceEqual(windowedResult.DispatchedNodes)).IsTrue();
         await Assert.That(kernelResult.PrimaryAttempts).IsEqualTo(transientFailures + 1);
-        await Assert.That(kernelResult.PrimaryAttempts).IsEqualTo(fifoResult.PrimaryAttempts);
+        await Assert.That(kernelResult.PrimaryAttempts).IsEqualTo(windowedResult.PrimaryAttempts);
         await Assert.That(kernelResult.MemoSubstepExecutions).IsEqualTo(1);
-        await Assert.That(fifoResult.MemoSubstepExecutions).IsEqualTo(1);
+        await Assert.That(windowedResult.MemoSubstepExecutions).IsEqualTo(1);
         await Assert.That(kernelResult.LivePrimaryAttemptHistoryCount).IsEqualTo(transientFailures + 1);
-        await Assert.That(fifoResult.SettledPrimaryAttemptHistoryCountV1).IsEqualTo(transientFailures + 1);
-        await Assert.That(fifoResult.SettledPrimaryAttemptHistoryCountV2).IsEqualTo(transientFailures + 2);
+        await Assert.That(windowedResult.SettledPrimaryAttemptHistoryCountV1).IsEqualTo(transientFailures + 1);
+        await Assert.That(windowedResult.SettledPrimaryAttemptHistoryCountV2).IsEqualTo(transientFailures + 2);
         await Assert.That(kernelResult.SettledSecondaryAttemptHistoryCountV1).IsEqualTo(1);
         await Assert.That(kernelResult.SettledSecondaryAttemptHistoryCountV2).IsEqualTo(2);
         await Assert.That(kernelResult.SideRecordCount).IsEqualTo(0);
@@ -239,7 +239,7 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var fifoResult = await RunExhaustionOrFinalFailureArmAsync(
+        var windowedResult = await RunExhaustionOrFinalFailureArmAsync(
             imperative,
             recoverOnFailure,
             finalFailureMessage: null,
@@ -254,17 +254,17 @@ public sealed partial class WorkflowCoordinatorTests
             plainPool: true,
             ct);
 
-        await Assert.That(kernelResult.Completion).IsEqualTo(fifoResult.Completion);
-        await Assert.That(kernelResult.Snapshot).IsEqualTo(fifoResult.Snapshot);
-        await Assert.That(kernelResult.TerminalOutcome).IsEqualTo(fifoResult.TerminalOutcome);
-        await Assert.That(kernelResult.Revision).IsEqualTo(fifoResult.Revision);
-        await Assert.That(kernelResult.DispatchedNodes.SequenceEqual(fifoResult.DispatchedNodes)).IsTrue();
+        await Assert.That(kernelResult.Completion).IsEqualTo(windowedResult.Completion);
+        await Assert.That(kernelResult.Snapshot).IsEqualTo(windowedResult.Snapshot);
+        await Assert.That(kernelResult.TerminalOutcome).IsEqualTo(windowedResult.TerminalOutcome);
+        await Assert.That(kernelResult.Revision).IsEqualTo(windowedResult.Revision);
+        await Assert.That(kernelResult.DispatchedNodes.SequenceEqual(windowedResult.DispatchedNodes)).IsTrue();
         await Assert.That(kernelResult.PrimaryAttempts).IsEqualTo(3);
-        await Assert.That(fifoResult.PrimaryAttempts).IsEqualTo(3);
+        await Assert.That(windowedResult.PrimaryAttempts).IsEqualTo(3);
         await Assert.That(kernelResult.AttemptHistoryCountV1).IsEqualTo(3);
-        await Assert.That(fifoResult.AttemptHistoryCountV1).IsEqualTo(3);
+        await Assert.That(windowedResult.AttemptHistoryCountV1).IsEqualTo(3);
         await Assert.That(kernelResult.PrimaryJobState).IsEqualTo(JobStateV1.Failed);
-        await Assert.That(fifoResult.PrimaryJobState).IsEqualTo(JobStateV1.Failed);
+        await Assert.That(windowedResult.PrimaryJobState).IsEqualTo(JobStateV1.Failed);
         await Assert.That(kernelResult.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelResult.AllocatorIntentCount).IsEqualTo(0L);
 
@@ -274,7 +274,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(kernelResult.Revision).IsEqualTo(3L);
             await Assert.That(kernelResult.DispatchedNodes.SequenceEqual(["primary", "fallback"])).IsTrue();
             await Assert.That(kernelResult.FallbackAttempts).IsEqualTo(2);
-            await Assert.That(fifoResult.FallbackAttempts).IsEqualTo(2);
+            await Assert.That(windowedResult.FallbackAttempts).IsEqualTo(2);
             await Assert.That(kernelResult.Snapshot.State.Status).IsEqualTo("recovered");
             await Assert.That(kernelResult.Snapshot.State.Value).IsEqualTo(81);
         }
@@ -303,7 +303,7 @@ public sealed partial class WorkflowCoordinatorTests
         string expectedBounded = SupervisorStore.BoundFinalReason(oversizedReason);
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var fifoResult = await RunExhaustionOrFinalFailureArmAsync(
+        var windowedResult = await RunExhaustionOrFinalFailureArmAsync(
             imperative,
             recoverOnFailure,
             finalFailureMessage: oversizedReason,
@@ -319,16 +319,16 @@ public sealed partial class WorkflowCoordinatorTests
             ct);
 
         await Assert.That(kernelResult.PrimaryAttempts).IsEqualTo(1);
-        await Assert.That(fifoResult.PrimaryAttempts).IsEqualTo(1);
+        await Assert.That(windowedResult.PrimaryAttempts).IsEqualTo(1);
         await Assert.That(kernelResult.AttemptHistoryCountV1).IsEqualTo(1);
-        await Assert.That(fifoResult.AttemptHistoryCountV1).IsEqualTo(1);
+        await Assert.That(windowedResult.AttemptHistoryCountV1).IsEqualTo(1);
         await Assert.That(kernelResult.Snapshot.State.FailureReason).IsEqualTo(expectedBounded);
         await Assert.That(kernelResult.Snapshot.State.FailureReason!.Length).IsEqualTo(256);
-        await Assert.That(kernelResult.Completion).IsEqualTo(fifoResult.Completion);
-        await Assert.That(kernelResult.Snapshot).IsEqualTo(fifoResult.Snapshot);
-        await Assert.That(kernelResult.TerminalOutcome).IsEqualTo(fifoResult.TerminalOutcome);
-        await Assert.That(kernelResult.Revision).IsEqualTo(fifoResult.Revision);
-        await Assert.That(kernelResult.DispatchedNodes.SequenceEqual(fifoResult.DispatchedNodes)).IsTrue();
+        await Assert.That(kernelResult.Completion).IsEqualTo(windowedResult.Completion);
+        await Assert.That(kernelResult.Snapshot).IsEqualTo(windowedResult.Snapshot);
+        await Assert.That(kernelResult.TerminalOutcome).IsEqualTo(windowedResult.TerminalOutcome);
+        await Assert.That(kernelResult.Revision).IsEqualTo(windowedResult.Revision);
+        await Assert.That(kernelResult.DispatchedNodes.SequenceEqual(windowedResult.DispatchedNodes)).IsTrue();
         await Assert.That(kernelResult.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelResult.AllocatorIntentCount).IsEqualTo(0L);
     }
@@ -349,18 +349,18 @@ public sealed partial class WorkflowCoordinatorTests
             : new KernelRetryDeclaredEffectPlan();
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var fifoReview = await RunEffectPlanQuarantineArmAsync(imperative, plan, deadline, plainPool: false, ct);
+        var windowedReview = await RunEffectPlanQuarantineArmAsync(imperative, plan, deadline, plainPool: false, ct);
         var kernelReview = await RunEffectPlanQuarantineArmAsync(imperative, plan, deadline, plainPool: true, ct);
 
         await Assert.That(kernelReview.Invocations).IsEqualTo(1);
-        await Assert.That(fifoReview.Invocations).IsEqualTo(1);
+        await Assert.That(windowedReview.Invocations).IsEqualTo(1);
         await Assert.That(kernelReview.Snapshot.Completion).IsNull();
-        await Assert.That(fifoReview.Snapshot.Completion).IsNull();
-        await Assert.That(kernelReview.Snapshot).IsEqualTo(fifoReview.Snapshot);
+        await Assert.That(windowedReview.Snapshot.Completion).IsNull();
+        await Assert.That(kernelReview.Snapshot).IsEqualTo(windowedReview.Snapshot);
         await Assert.That(kernelReview.Snapshot.State.Status).IsEqualTo("prepared");
         await Assert.That(kernelReview.Snapshot.State.Value).IsEqualTo(11);
         await Assert.That(kernelReview.JobState).IsEqualTo(JobStateV1.ReviewRequired);
-        await Assert.That(fifoReview.JobState).IsEqualTo(JobStateV1.ReviewRequired);
+        await Assert.That(windowedReview.JobState).IsEqualTo(JobStateV1.ReviewRequired);
         await Assert.That(kernelReview.HistoryTailKind).IsEqualTo("WorkflowReviewRequired");
         await Assert.That(kernelReview.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelReview.AllocatorIntentCount).IsEqualTo(0L);
@@ -369,12 +369,12 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task KernelRetryCallerTransactionStartRetriesOnPlainAndFifoPools(bool imperative)
+    public async Task KernelRetryCallerTransactionStartRetriesOnPlainAndWindowedPools(bool imperative)
     {
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
         var ct = timeout.Token;
         string prefix = "p" + Guid.NewGuid().ToString("N");
-        string fifoPrefix = "f" + Guid.NewGuid().ToString("N");
+        string windowedPrefix = "f" + Guid.NewGuid().ToString("N");
         string tenant = "tenant-test";
         string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
         var service = KernelRetryCatalog.CompiledService;
@@ -481,19 +481,19 @@ public sealed partial class WorkflowCoordinatorTests
 
             await host.StopAsync(ct);
 
-            using var fifoHost = BuildKernelRetryHost(
+            using var windowedHost = BuildKernelRetryHost(
                 source,
-                fifoPrefix,
+                windowedPrefix,
                 tenant,
                 plainPool: false,
                 effectPlan: new FixtureRerunEffectPlan(),
                 handler: retryHandler);
 
-            await fifoHost.Services.MigrateBifrostWorkflowStorageAsync(ct);
-            await fifoHost.StartAsync(ct);
+            await windowedHost.Services.MigrateBifrostWorkflowStorageAsync(ct);
+            await windowedHost.StartAsync(ct);
 
             WorkflowRunIdentity txRunIdentity;
-            await using (var txScope = fifoHost.Services.CreateAsyncScope())
+            await using (var txScope = windowedHost.Services.CreateAsyncScope())
             await using (var conn = await source.OpenConnectionAsync(ct))
             {
                 await using var tx = await conn.BeginTransactionAsync(ct);
@@ -522,7 +522,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(await run!.WaitForCompletionAsync(ct)).IsTypeOf<WorkflowCompletion<KernelRetryOrder>.Succeeded>();
             }
 
-            var fifoStore = fifoHost.Services.GetRequiredService<DurableRecordStore>();
+            var windowedStore = windowedHost.Services.GetRequiredService<DurableRecordStore>();
             var settledTxDoc = EmbeddedWorkflowKernelStore.ToRunSnapshot(
                 (await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
                     source, tenant, txRunIdentity.Workflow.Name, txRunIdentity.Workflow.Version, txRunIdentity.Scope, ct))!);
@@ -538,8 +538,8 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(settledTxDoc.Revision).IsEqualTo(3);
             await Assert.That(txFinalState).IsEqualTo(kernelSucceeded.State);
 
-            int fifoLaunches = await SqlSupervisorAndBatchStore.CountAllLaunchesAsync(fifoStore, ct);
-            await Assert.That(fifoLaunches).IsEqualTo(0);
+            int windowedLaunches = await SqlSupervisorAndBatchStore.CountAllLaunchesAsync(windowedStore, ct);
+            await Assert.That(windowedLaunches).IsEqualTo(0);
 
             await using (var checkConn = await source.OpenConnectionAsync(ct))
             {
@@ -551,12 +551,12 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That((long)(await txKernelCmd.ExecuteScalarAsync(ct))!).IsEqualTo(1L);
             }
 
-            await fifoHost.StopAsync(ct);
+            await windowedHost.StopAsync(ct);
         }
         finally
         {
             await DropCarrierSchemasAsync(prefix);
-            await DropCarrierSchemasAsync(fifoPrefix);
+            await DropCarrierSchemasAsync(windowedPrefix);
         }
     }
 
@@ -782,7 +782,7 @@ public sealed partial class WorkflowCoordinatorTests
                 service.Digest,
                 job.Key,
                 prefix,
-                new() { Pool = 8, PerTenant = 8, FirstInFirstOut = !plainPool })
+                new() { Pool = 8, PerTenant = 8, MaximumAdmissionWindow = plainPool ? null : TimeSpan.FromHours(1) })
             {
                 Pending = new() { Pool = 32, PerTenant = 16 },
             })]);
@@ -1459,7 +1459,7 @@ public sealed partial class WorkflowCoordinatorTests
                     service.Digest,
                     job.Key,
                     prefix,
-                    new() { Pool = slotCount, PerTenant = slotCount, FirstInFirstOut = !plainPool })
+                    new() { Pool = slotCount, PerTenant = slotCount, MaximumAdmissionWindow = plainPool ? null : TimeSpan.FromHours(1) })
                 {
                     Pending = new() { Pool = 2048, PerTenant = 2048 },
                 })]);

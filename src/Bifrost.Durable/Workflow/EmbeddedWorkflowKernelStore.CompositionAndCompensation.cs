@@ -386,6 +386,14 @@ internal static partial class EmbeddedWorkflowKernelStore
                 return;
             }
 
+            if (context.BatchDispatch && transactions.DispatchRoutes?.Find(intent.Run.GraphDigest, intent.Job) is { } batchRoute &&
+                transactions.DispatchRoutes.GetBatchLimits(batchRoute.Pool) is not null)
+            {
+                await ScheduleAdmissionAsync(context, new(intent.Address), null, true, cancellationToken);
+                context.StagePoolWake(batchRoute.Pool);
+                return;
+            }
+
             if (transactions.FastPathEnabled && transactions.EagerBridge is { } bridge &&
                 transactions.DispatchRoutes?.Find(intent.Run.GraphDigest, intent.Job) is { } route &&
                 bridge.CanEagerAdmit(new WorkflowVisitDocument(

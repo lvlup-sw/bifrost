@@ -696,7 +696,10 @@ public sealed partial class WorkflowCoordinatorTests
             await using var command = inspector.CreateCommand(
                 """
                 SELECT r.tenant, h.recovered_at IS NULL AND h.invocation_id IS NOT NULL,
-                       h.wake_token, p.invocation_id IS NOT NULL, i.fairness_key, i.is_continuation
+                       CASE WHEN p.invocation_id IS NOT NULL THEN coalesce((r.staged_dispatch->>'at')::uuid, h.wake_token) END,
+                       p.invocation_id IS NOT NULL, i.fairness_key, i.is_continuation,
+                       CASE WHEN p.invocation_id IS NOT NULL THEN (r.staged_dispatch->>'aw')::timestamptz END,
+                       p.invocation_id IS NOT NULL AND coalesce((r.staged_dispatch->>'ac')::boolean, false)
                 FROM bifrost_server.workflow_run_generations AS r
                 JOIN bifrost_server.workflow_checkpoint AS c ON c.run_id = r.run_id
                 LEFT JOIN bifrost_server.workflow_admission_hold AS h ON h.tenant = r.tenant AND h.invocation_id = $2
@@ -718,7 +721,8 @@ public sealed partial class WorkflowCoordinatorTests
             bool pending = row.GetBoolean(3);
             string? fairness = row.IsDBNull(4) ? null : row.GetString(4);
             bool continuation = !row.IsDBNull(5) && row.GetBoolean(5);
-            await row.DisposeAsync();
+            DateTimeOffset? due = row.IsDBNull(6) ? null : row.GetFieldValue<DateTimeOffset>(6);
+            bool capacity = row.GetBoolean(7);
             var reader = this.Services.GetRequiredService<DurableWorkflowRunReader>();
             if (await reader.ReadDispatchAsync(tenant, invocation) is not { } visit)
             {
@@ -729,10 +733,11 @@ public sealed partial class WorkflowCoordinatorTests
             var route = this.Services.GetRequiredService<DurableDispatchRoutes>().Find(intent.Run.GraphDigest, intent.Job)!;
             WorkflowForkArmAddress? arm = EmbeddedWorkflowKernelStore.TryParseForkArmScope(
                 intent.Run.Scope, out _, out var fork, out int index) ? new(fork, index) : null;
-            return new WorkflowVisitDocument(invocation, visit, route, ForkArm: arm, WakeToken: wake,
+            return new WorkflowVisitDocument(invocation, visit, route, ForkArm: arm, WakeToken: wake, WakeAt: due,
                 PendingReserved: pending, PendingOverloaded: overloaded)
             {
                 FairnessKey = fairness,
+                CapacityRetry = capacity,
                 IsContinuation = continuation,
             };
         }
@@ -837,7 +842,6 @@ public sealed partial class WorkflowCoordinatorTests
                 this.Services.GetRequiredService<WorkflowActivationCatalog>(), parent.Run,
                 row.IsDBNull(5) ? null : row.GetString(5), row.GetFieldValue<DateTimeOffset>(4))!;
             bool parked = row.GetBoolean(6);
-            await row.DisposeAsync();
             var fork = DurableCoordinator.FindCachedFork(execution.Table, node)!;
             var arms = ImmutableArray.CreateBuilder<WorkflowForkArmState>(fork.Arms.Length);
             for (int index = 0; index < fork.Arms.Length; ++index)

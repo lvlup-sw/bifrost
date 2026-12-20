@@ -489,19 +489,19 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
         string workflowKey = imperative ? "imperative-three-signal-fifo" : "fluent-three-signal-fifo";
-        var fifoObs = await RunThreeSignalFifoArmAsync(workflowKey, deadline, plainPool: false);
+        var windowedObs = await RunThreeSignalFifoArmAsync(workflowKey, deadline, plainPool: false);
         var kernelObs = await RunThreeSignalFifoArmAsync(workflowKey, deadline, plainPool: true);
 
         await Assert.That(kernelObs.FirstSignalDisposition).IsEqualTo(WorkflowSignalDisposition.Buffered);
         await Assert.That(kernelObs.DuplicateDisposition).IsEqualTo(WorkflowSignalDisposition.Duplicate);
         await Assert.That(kernelObs.ConflictDisposition).IsEqualTo(WorkflowSignalDisposition.Conflict);
-        await Assert.That(kernelObs.Completion).IsEqualTo(fifoObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(fifoObs.Snapshot);
+        await Assert.That(kernelObs.Completion).IsEqualTo(windowedObs.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(windowedObs.Snapshot);
         await Assert.That(kernelObs.Snapshot.State.OrderScore).IsEqualTo(102030L);
         await Assert.That(kernelObs.Snapshot.State.Value).IsEqualTo(175);
         await Assert.That(kernelObs.Snapshot.State.Status).IsEqualTo("settled");
-        await Assert.That(kernelObs.Revision).IsEqualTo(fifoObs.Revision);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(fifoObs.TerminalOutcome);
+        await Assert.That(kernelObs.Revision).IsEqualTo(windowedObs.Revision);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(windowedObs.TerminalOutcome);
         await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
     }
@@ -519,13 +519,13 @@ public sealed partial class WorkflowCoordinatorTests
         string workflowKey = deliverBeforeTimeout
             ? (imperative ? "imperative-active-signal" : "fluent-active-signal")
             : (imperative ? "imperative-signal-timeout" : "fluent-signal-timeout");
-        var fifoObs = await RunActiveSignalOrTimeoutArmAsync(workflowKey, deliverBeforeTimeout, deadline, plainPool: false);
+        var windowedObs = await RunActiveSignalOrTimeoutArmAsync(workflowKey, deliverBeforeTimeout, deadline, plainPool: false);
         var kernelObs = await RunActiveSignalOrTimeoutArmAsync(workflowKey, deliverBeforeTimeout, deadline, plainPool: true);
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(fifoObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(fifoObs.Snapshot);
-        await Assert.That(kernelObs.Revision).IsEqualTo(fifoObs.Revision);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(fifoObs.TerminalOutcome);
+        await Assert.That(kernelObs.Completion).IsEqualTo(windowedObs.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(windowedObs.Snapshot);
+        await Assert.That(kernelObs.Revision).IsEqualTo(windowedObs.Revision);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(windowedObs.TerminalOutcome);
         await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
 
@@ -558,7 +558,7 @@ public sealed partial class WorkflowCoordinatorTests
         string workflowKey = isTimeout
             ? (imperative ? "imperative-approval-timeout" : "fluent-approval-timeout")
             : (imperative ? "imperative-approval-gate" : "fluent-approval-gate");
-        var fifoObs = await RunApprovalGateArmAsync(workflowKey, mode, deadline, plainPool: false);
+        var windowedObs = await RunApprovalGateArmAsync(workflowKey, mode, deadline, plainPool: false);
         var kernelObs = await RunApprovalGateArmAsync(workflowKey, mode, deadline, plainPool: true);
 
         if (!isTimeout)
@@ -567,12 +567,12 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(kernelObs.UnauthorizedRejected).IsTrue();
         }
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(fifoObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(fifoObs.Snapshot);
-        await Assert.That(kernelObs.Revision).IsEqualTo(fifoObs.Revision);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(fifoObs.TerminalOutcome);
+        await Assert.That(kernelObs.Completion).IsEqualTo(windowedObs.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(windowedObs.Snapshot);
+        await Assert.That(kernelObs.Revision).IsEqualTo(windowedObs.Revision);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(windowedObs.TerminalOutcome);
         string expectedStatus = mode switch { "approve" => "Approved", "reject" => "Rejected", _ => "TimedOut" };
-        foreach (var observed in new[] { kernelObs, fifoObs })
+        foreach (var observed in new[] { kernelObs, windowedObs })
         {
             await Assert.That(observed.ResolvedApprovalStatus).IsEqualTo(expectedStatus);
             await Assert.That(observed.Snapshot.State.OrderScore).IsEqualTo(mode == "approve" ? 1L : 0L);
@@ -588,12 +588,12 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task KernelStartDirectlyAtApprovalOpensPendingTicketAndCompletesWithoutDispatch()
     {
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
-        var fifoObs = await RunStartAtApprovalArmAsync(deadline, plainPool: false);
+        var windowedObs = await RunStartAtApprovalArmAsync(deadline, plainPool: false);
         var kernelObs = await RunStartAtApprovalArmAsync(deadline, plainPool: true);
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(fifoObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(fifoObs.Snapshot);
-        await Assert.That(kernelObs.Revision).IsEqualTo(fifoObs.Revision);
+        await Assert.That(kernelObs.Completion).IsEqualTo(windowedObs.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(windowedObs.Snapshot);
+        await Assert.That(kernelObs.Revision).IsEqualTo(windowedObs.Revision);
         await Assert.That(kernelObs.Snapshot.State.OrderScore).IsEqualTo(7L);
         await Assert.That(kernelObs.Snapshot.State.Value).IsEqualTo(60);
         await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
@@ -993,7 +993,7 @@ public sealed partial class WorkflowCoordinatorTests
                 service.Digest,
                 job.Key,
                 poolName,
-                new() { Pool = 8, PerTenant = 4, FirstInFirstOut = !plainPool })
+                new() { Pool = 8, PerTenant = 4, MaximumAdmissionWindow = plainPool ? null : TimeSpan.FromHours(1) })
             {
                 Pending = new() { Pool = 32, PerTenant = 16 },
             })]);

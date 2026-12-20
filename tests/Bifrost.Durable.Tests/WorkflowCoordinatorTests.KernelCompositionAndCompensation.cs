@@ -36,15 +36,15 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var service = CompileKernelSubworkflowParityService();
 
-        var fifoObs = await ExecuteSubworkflowParityArmAsync(service, plainPool: false, childFails, ct);
+        var windowedObs = await ExecuteSubworkflowParityArmAsync(service, plainPool: false, childFails, ct);
         var kernelObs = await ExecuteSubworkflowParityArmAsync(service, plainPool: true, childFails, ct);
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(fifoObs.Completion);
-        await Assert.That(kernelObs.Snapshot.State).IsEqualTo(fifoObs.Snapshot.State);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(fifoObs.TerminalOutcome);
+        await Assert.That(kernelObs.Completion).IsEqualTo(windowedObs.Completion);
+        await Assert.That(kernelObs.Snapshot.State).IsEqualTo(windowedObs.Snapshot.State);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(windowedObs.TerminalOutcome);
         await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
-        await Assert.That(fifoObs.SideRecordCount).IsEqualTo(0);
+        await Assert.That(windowedObs.SideRecordCount).IsEqualTo(0);
     }
 
     [Test]
@@ -54,18 +54,18 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var service = CompileKernelFirstChildParityService();
 
-        var fifoObs = await ExecuteFirstChildParityArmAsync(service, plainPool: false, ct);
+        var windowedObs = await ExecuteFirstChildParityArmAsync(service, plainPool: false, ct);
         var kernelObs = await ExecuteFirstChildParityArmAsync(service, plainPool: true, ct);
 
-        await Assert.That(kernelObs.FinalState).IsEqualTo(fifoObs.FinalState);
+        await Assert.That(kernelObs.FinalState).IsEqualTo(windowedObs.FinalState);
         await Assert.That(kernelObs.FinalState).IsEqualTo(2134);
         await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(fifoObs.TerminalOutcome);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(windowedObs.TerminalOutcome);
         await Assert.That(kernelObs.MaxConcurrentObserved).IsLessThanOrEqualTo(2);
         await Assert.That(kernelObs.FirstSelectionWinnerKey).IsEqualTo("B");
-        await Assert.That(kernelObs.FirstSelectionWinnerKey).IsEqualTo(fifoObs.FirstSelectionWinnerKey);
+        await Assert.That(kernelObs.FirstSelectionWinnerKey).IsEqualTo(windowedObs.FirstSelectionWinnerKey);
         await Assert.That(kernelObs.SelectionChainLength).IsEqualTo(4);
-        await Assert.That(kernelObs.SelectionChainLength).IsEqualTo(fifoObs.SelectionChainLength);
+        await Assert.That(kernelObs.SelectionChainLength).IsEqualTo(windowedObs.SelectionChainLength);
         await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
     }
@@ -77,11 +77,11 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var service = CompileKernelFourArmForkJoinService();
 
-        var fifoObs = await ExecuteFourArmForkJoinArmAsync(service, plainPool: false, twoHosts: false, ct);
+        var windowedObs = await ExecuteFourArmForkJoinArmAsync(service, plainPool: false, twoHosts: false, ct);
         var kernelRaceObs = await ExecuteFourArmForkJoinArmAsync(service, plainPool: true, twoHosts: true, ct);
 
-        await Assert.That(kernelRaceObs.Completion).IsEqualTo(fifoObs.Completion);
-        await Assert.That(kernelRaceObs.FinalState).IsEqualTo(fifoObs.FinalState);
+        await Assert.That(kernelRaceObs.Completion).IsEqualTo(windowedObs.Completion);
+        await Assert.That(kernelRaceObs.FinalState).IsEqualTo(windowedObs.FinalState);
         await Assert.That(kernelRaceObs.FinalState).IsEqualTo(11_223_349);
         await Assert.That(kernelRaceObs.PostJoinExecutionCount).IsEqualTo(1);
         await Assert.That(kernelRaceObs.SideRecordCount).IsEqualTo(0);
@@ -95,14 +95,14 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var service = CompileKernelSagaCompensationService();
 
-        var fifoObs = await ExecuteReverseCompensationSagaArmAsync(service, plainPool: false, ct);
+        var windowedObs = await ExecuteReverseCompensationSagaArmAsync(service, plainPool: false, ct);
         var kernelObs = await ExecuteReverseCompensationSagaArmAsync(service, plainPool: true, ct);
 
         await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(EdgeKind.Failure);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(fifoObs.TerminalOutcome);
-        await Assert.That(kernelObs.FinalState).IsEqualTo(fifoObs.FinalState);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(windowedObs.TerminalOutcome);
+        await Assert.That(kernelObs.FinalState).IsEqualTo(windowedObs.FinalState);
         await Assert.That(kernelObs.UnwindOrders).IsEquivalentTo([3, 1]);
-        await Assert.That(kernelObs.UnwindOrders.SequenceEqual(fifoObs.UnwindOrders)).IsTrue();
+        await Assert.That(kernelObs.UnwindOrders.SequenceEqual(windowedObs.UnwindOrders)).IsTrue();
         await Assert.That(kernelObs.RollbackCompleted).IsTrue();
         await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
@@ -866,7 +866,7 @@ public sealed partial class WorkflowCoordinatorTests
                 service.Digest,
                 job.Key,
                 jobPool?.Invoke(job.Key.Name)?.Pool ?? poolName,
-                new() { Pool = jobPool?.Invoke(job.Key.Name)?.Capacity ?? maxInFlight, PerTenant = jobPool?.Invoke(job.Key.Name)?.Capacity ?? maxInFlight, FirstInFirstOut = !plainPool })
+                new() { Pool = jobPool?.Invoke(job.Key.Name)?.Capacity ?? maxInFlight, PerTenant = jobPool?.Invoke(job.Key.Name)?.Capacity ?? maxInFlight, MaximumAdmissionWindow = plainPool ? null : TimeSpan.FromHours(1) })
             {
                 Pending = new() { Pool = 64, PerTenant = 64 },
             })]);

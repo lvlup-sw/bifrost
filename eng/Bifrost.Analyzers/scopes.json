@@ -81,6 +81,7 @@
               "bifrost_allocation.generation",
               "bifrost_allocation.intent",
               "bifrost_allocation.open_work",
+              "bifrost_allocation.outcome",
               "bifrost_allocation.pool",
               "bifrost_allocation.reconciliation_case",
               "bifrost_allocation.work_history",

@@ -166,18 +166,18 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var fifoObs = await RunTimedRetrySlotReleaseArmAsync(imperative, deadline, plainPool: false, ct);
+        var windowedObs = await RunTimedRetrySlotReleaseArmAsync(imperative, deadline, plainPool: false, ct);
         var kernelObs = await RunTimedRetrySlotReleaseArmAsync(imperative, deadline, plainPool: true, ct);
 
-        await Assert.That(kernelObs.FirstCompletion).IsEqualTo(fifoObs.FirstCompletion);
-        await Assert.That(kernelObs.FirstSnapshot).IsEqualTo(fifoObs.FirstSnapshot);
-        await Assert.That(kernelObs.SecondCompletion).IsEqualTo(fifoObs.SecondCompletion);
+        await Assert.That(kernelObs.FirstCompletion).IsEqualTo(windowedObs.FirstCompletion);
+        await Assert.That(kernelObs.FirstSnapshot).IsEqualTo(windowedObs.FirstSnapshot);
+        await Assert.That(kernelObs.SecondCompletion).IsEqualTo(windowedObs.SecondCompletion);
         await Assert.That(kernelObs.SecondCompletedBeforeFirstRetry).IsTrue();
-        await Assert.That(fifoObs.SecondCompletedBeforeFirstRetry).IsTrue();
+        await Assert.That(windowedObs.SecondCompletedBeforeFirstRetry).IsTrue();
         await Assert.That(kernelObs.FirstAttempts).IsEqualTo(2);
-        await Assert.That(fifoObs.FirstAttempts).IsEqualTo(2);
+        await Assert.That(windowedObs.FirstAttempts).IsEqualTo(2);
         await Assert.That(kernelObs.FirstMemoExecutions).IsEqualTo(1);
-        await Assert.That(fifoObs.FirstMemoExecutions).IsEqualTo(1);
+        await Assert.That(windowedObs.FirstMemoExecutions).IsEqualTo(1);
         await Assert.That(kernelObs.ParkedAttemptHistoryCount).IsEqualTo(1);
         await Assert.That(kernelObs.SettledAttemptHistoryCount).IsEqualTo(2);
         await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
@@ -193,17 +193,17 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var fifoObs = await RunSleepWorkflowParityArmAsync(imperative, deadline, plainPool: false, ct);
+        var windowedObs = await RunSleepWorkflowParityArmAsync(imperative, deadline, plainPool: false, ct);
         var kernelObs = await RunSleepWorkflowParityArmAsync(imperative, deadline, plainPool: true, ct);
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(fifoObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(fifoObs.Snapshot);
+        await Assert.That(kernelObs.Completion).IsEqualTo(windowedObs.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(windowedObs.Snapshot);
         await Assert.That(kernelObs.Snapshot.State.Status).IsEqualTo("settled");
         await Assert.That(kernelObs.Snapshot.State.Value).IsEqualTo(58);
         await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(fifoObs.TerminalOutcome);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(windowedObs.TerminalOutcome);
         await Assert.That(kernelObs.ComputeInvocations).IsEqualTo(1);
-        await Assert.That(fifoObs.ComputeInvocations).IsEqualTo(1);
+        await Assert.That(windowedObs.ComputeInvocations).IsEqualTo(1);
         await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
         await Assert.That(kernelObs.RemainingQueueRows).IsEqualTo(0L);
@@ -703,7 +703,7 @@ public sealed partial class WorkflowCoordinatorTests
                 service.Digest,
                 job.Key,
                 prefix,
-                new() { Pool = Math.Max(4, perTenantLimit), PerTenant = perTenantLimit, FirstInFirstOut = !plainPool })
+                new() { Pool = Math.Max(4, perTenantLimit), PerTenant = perTenantLimit, MaximumAdmissionWindow = plainPool ? null : TimeSpan.FromHours(1) })
             {
                 Pending = new() { Pool = 32, PerTenant = 16 },
             })]);

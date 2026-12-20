@@ -331,6 +331,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         string serviceSchema = resolvedDocuments.Options.DatabaseSchemaName;
         await using var conn = await resolvedDataSource.OpenConnectionAsync(cancellationToken);
         EmbeddedWorkflowKernelStore.MarkWorkflowSchemaReady(resolvedDataSource);
+        foreach (var activation in resolvedActivations.Activations)
+        {
+            await EmbeddedWorkflowKernelStore.EnsureKernelActivationRecordedAsync(
+                resolvedDataSource, conn, null, serviceSchema, activation.Manifest, cancellationToken);
+        }
+
         this.ObserveDatabaseTime(await EmbeddedWorkflowKernelStore.ReadDatabaseTimeAsync(conn, cancellationToken));
 
         foreach (string pool in directPools)
@@ -2948,7 +2954,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// <summary>The allocator whose grant and claim the supervisor uses for an intent of a kernel run.</summary>
     private static Task<(DispatchAddress? Address, AdmissionResult Result)> GrantSupervisedIntentAsync(
         NpgsqlTransaction transaction, EmbeddedPoolKernel poolKernel, IReadOnlyCollection<HostActivationCheck> roles,
-        CancellationToken cancellationToken, DispatchAddress? expected = null)
+        CancellationToken cancellationToken, DispatchAddress? expected = null,
+        Func<DispatchAddress, CancellationToken, ValueTask<bool>>? authorize = null)
     {
         var limits = poolKernel.ConfiguredAllocationLimits;
         return SupervisedGrantAllocator.GrantAuthorizedWorkflowAsync(
@@ -2970,6 +2977,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     return null;
                 }
 
+                if (authorize is not null && !await authorize(address, token))
+                {
+                    return null;
+                }
+
                 return (pinned.Route is null || pinned.Route.Value.Graph == pin.GraphDigest) &&
                     poolKernel.ResolveGrantLimits(poolKernel.PoolName, pinned, limits) is { } authorized
                     ? new WorkflowGrantAuthorization(authorized, pinned.LatestExternalAdmission)
@@ -2977,6 +2989,51 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             },
             cancellationToken,
             poolKernel.CarrierPoolCeiling);
+    }
+
+    internal async Task<(DispatchAddress? Address, AdmissionResult Result)> GrantManualWinnerAsync(
+        WorkflowTransactionContext context, string pool, DispatchAddress source, CancellationToken cancellationToken)
+    {
+        if (!this.TryGetPoolKernel(pool, out var kernel))
+        {
+            return (null, new(AdmissionStatus.UnknownInvocation));
+        }
+
+        IRecoveryMutationPermit? permit = null;
+        var next = await GrantSupervisedIntentAsync(context.Transaction, kernel, this.dispatcherRoles, cancellationToken,
+            authorize: async (selected, ct) =>
+            {
+                if (selected == source)
+                {
+                    return true;
+                }
+
+                if (!await EmbeddedWorkflowKernelStore.AllowsCapacityWakeAsync(context, selected, ct))
+                {
+                    return false;
+                }
+
+                try
+                {
+                    permit = await context.EnlistChildScopeAsync(
+                        new(selected.Tenant, selected.Scope), selected.InvocationId, ct, RecoveryMutation.Claim);
+                    return true;
+                }
+                catch (RecoveryGateException failure) when (failure.ScopeQuarantined)
+                {
+                    return false;
+                }
+            });
+        if (next.Result.Receipt is null)
+        {
+            await context.ReleaseRolledBackChildScopeAsync(permit);
+        }
+        else
+        {
+            await context.ObserveWriteAsync("workflow-link", cancellationToken);
+        }
+
+        return next;
     }
 
     internal async Task<AdmissionResult> AdmitManualStepAsync(
@@ -3087,13 +3144,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// <param name="workId">The carrier work of the claim.</param>
     /// <param name="lockRun">True to read the run row <c>FOR NO KEY UPDATE</c>.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
+    /// <param name="requireActivation">Refuse a resume if the deployment that owns the step is unavailable.</param>
     /// <returns>The carried step, or null when the claim carries no kernel run that is still carried.</returns>
     internal async Task<KernelSupervisedStep?> ReadSupervisedStepAsync(
         NpgsqlTransaction transaction,
         DispatchAddress address,
         Guid workId,
         bool lockRun,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool requireActivation = false)
     {
         ArgumentNullException.ThrowIfNull(transaction);
         if (!this.isReady || this.routes is null)
@@ -3102,6 +3160,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         var carrier = await WorkflowKernel.ReadSupervisedCarrierAsync(transaction.Connection!, transaction, address, workId, lockRun, cancellationToken);
+        if (requireActivation && carrier is not null &&
+            this.activations?.FindPinned(carrier.Step.Run.DeploymentId, carrier.Step.Run.GraphDigest) is null)
+        {
+            throw new InvalidOperationException("The workflow activation is unavailable.");
+        }
+
         return carrier is null ? null : this.ProjectSupervisedStep(carrier, address, workId);
     }
 
@@ -3182,7 +3246,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     }
 
     /// <summary>Tells whether a dispatcher role of the host serves the run with the pinned activation and graph digest.</summary>
-    private static bool ServesRun(IReadOnlyCollection<HostActivationCheck> roles, string deploymentId, string graphDigest)
+    internal static bool ServesRun(IReadOnlyCollection<HostActivationCheck> roles, string deploymentId, string graphDigest)
     {
         foreach (var role in roles)
         {

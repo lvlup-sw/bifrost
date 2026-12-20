@@ -244,7 +244,7 @@ public sealed partial class DurableCoordinator(
         if (transactions.EmbeddedKernel is { ManualDispatch: true } kernel &&
             await EmbeddedWorkflowKernelStore.ReadManualIntentAsync(context.Transaction, address, cancellationToken) is { } carrier)
         {
-            if (await kernel.ReadSupervisedStepAsync(context.Transaction, address, notice.WorkId, lockRun: true, cancellationToken) is not { } step ||
+            if (await kernel.ReadSupervisedStepAsync(context.Transaction, address, notice.WorkId, lockRun: true, cancellationToken, requireActivation: true) is not { } step ||
                 !kernel.TryGetPoolKernel(carrier.Pool, out var pool))
             {
                 return new(ContinuationDisposition.Ignored);

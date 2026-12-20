@@ -17,6 +17,8 @@ public sealed partial class DurableCoordinator
     {
         var decision = Guid.NewGuid();
         const string reason = "Workflow cancellation requested.";
+        var plan = await EmbeddedWorkflowKernelStore.PlanCancellationAsync(
+            transactions, activations, routes, run, decision, actor, reason, compensate, cancellationToken);
         bool notifyKernelCancelled = false;
         var result = await transactions.ExecuteScopedAsync<RunPosition>(ExecutionTransaction.Resume, decision, null,
             new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
@@ -27,16 +29,8 @@ public sealed partial class DurableCoordinator
                     throw new UnauthorizedAccessException("Workflow unavailable.");
                 }
 
-                var kernelRow = await EmbeddedWorkflowKernelStore.CancelKernelRunAsync(
-                    transactions.DataSource,
-                    context.Transaction,
-                    transactions.DocumentStore.Options.DatabaseSchemaName,
-                    run,
-                    active.Value,
-                    decision,
-                    actor,
-                    reason,
-                    ct);
+                var kernelRow = await EmbeddedWorkflowKernelStore.ApplyCancellationAsync(
+                    context, transactions, run, active.Value, decision, actor, reason, plan, ct);
                 if (kernelRow is null)
                 {
                     throw new UnauthorizedAccessException("Workflow unavailable.");

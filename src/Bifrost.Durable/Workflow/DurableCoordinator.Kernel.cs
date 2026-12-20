@@ -2085,7 +2085,12 @@ public sealed partial class DurableCoordinator
             deterministicRunId: null,
             originJson: null,
             targetPool: nextTargetPool,
-            previousStepOutcome: currentPrevOutcome);
+            previousStepOutcome: currentPrevOutcome)
+        {
+            WorkerIndex = execution.Activation.Manifest.Workers.Length > 1 && nextIntent.Executable is { } worker
+                ? execution.Activation.Manifest.Workers.IndexOf(worker)
+                : null,
+        };
     }
 
     internal sealed class EmbeddedKernelTransition : WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.Transition
@@ -2258,7 +2263,11 @@ public sealed partial class DurableCoordinator
                 this.waitTimeout)
             {
                 Failure = this.Failure,
+                WorkerIndex = this.WorkerIndex,
             };
+
+        /// <summary>Index in the immutable activation manifest for traces. A single worker needs no discriminator.</summary>
+        internal int? WorkerIndex { get; init; }
 
         internal WorkflowRunIdentity RunIdentity => this.runIdentity;
 
@@ -2358,8 +2367,7 @@ public sealed partial class DurableCoordinator
                         intent.InvocationId,
                         EmbeddedKernelStagedDispatch.CompactKey(intent.InvocationId, intent.OperationKey),
                         intent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
-                        Handler: intent.Executable?.Handler ?? intent.Job.Name,
-                        HandlerDigest: intent.Executable?.HandlerDigest,
+                        WorkerIndex: this.WorkerIndex,
                         PreviousStepOutcome: this.previousStepOutcome),
                     DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
                 : (this.sleepNode is not null && this.nextCursorId is { } scid
