@@ -51,6 +51,8 @@ public sealed partial class ServerWorkflowRuntime
     /// </summary>
     internal long KernelLaneBusyRetryCount => this.kernel.BusyRetryCount;
 
+    internal long KernelQueueClaimExchanges => this.kernel.QueueClaimExchanges;
+
     internal void RegisterKernelPool(
         string pool,
         WorkflowPendingLimits? pendingLimits = null,

@@ -31,7 +31,6 @@ public sealed partial class BifrostServerTests
         "hand_off_lease_v2(",
         "hand_off_v2(",
         "finish_carriers_v2(",
-        "claim_queued_leases_v2(",
         "hand_off_cross_pool_v1(",
     ];
 
@@ -137,12 +136,12 @@ public sealed partial class BifrostServerTests
         }
 
         await RunAsync("warm");
-        long before = ServerLaneCalls(counter);
+        long before = ServerLaneCalls(runtime, counter);
         long snapshots = counter.Count("read_workflow_snapshots_v1(");
         long mark = counter.Exchanges;
         await RunAsync("measured");
 
-        await Assert.That(ServerLaneCalls(counter) - before).IsEqualTo(4L).Because(string.Join('\n', counter.Log.Skip((int)mark).Select(static line => line.Length <= 110 ? line : line[..110])));
+        await Assert.That(ServerLaneCalls(runtime, counter) - before).IsEqualTo(4L).Because(string.Join('\n', counter.Log.Skip((int)mark).Select(static line => line.Length <= 110 ? line : line[..110])));
         await Assert.That(counter.Count("read_workflow_snapshots_v1(") - snapshots).IsEqualTo(0L);
         await Assert.That(await CountRowsAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1", "tenant-count")).IsEqualTo(0L);
     }
@@ -434,7 +433,8 @@ public sealed partial class BifrostServerTests
 
     private static long ServerWaitCalls(ExchangeCounter counter) => counter.CountMatching(ServerWaitCall);
 
-    private static long ServerLaneCalls(ExchangeCounter counter) => ServerLaneFunctions.Sum(counter.Count);
+    private static long ServerLaneCalls(ServerWorkflowRuntime runtime, ExchangeCounter counter) =>
+        ServerLaneFunctions.Sum(counter.Count) + runtime.KernelQueueClaimExchanges;
 
     private static string ServerLog(ExchangeCounter counter, long since) =>
         string.Join('\n', counter.Log.Skip((int)since).Select(static line => line.Length <= 110 ? line : line[..110]));

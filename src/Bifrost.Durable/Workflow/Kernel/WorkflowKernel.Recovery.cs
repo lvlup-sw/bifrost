@@ -179,13 +179,19 @@ internal abstract partial class WorkflowKernel
         return taken;
     }
 
+    private long queueClaimExchanges;
+
+    /// <summary>Counts each lane claim and each poll that took work, once per statement regardless of batch size.</summary>
+    internal long QueueClaimExchanges => Interlocked.Read(ref this.queueClaimExchanges);
+
     internal async Task<List<RecoveredStep>> ClaimQueuedLeasesOnConnectionAsync(
         NpgsqlConnection conn,
         string pool,
         WorkflowPendingLimits pendingLimits,
         AllocationLimits allocationLimits,
         int limit,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool polling = false)
     {
         var claimed = new List<RecoveredStep>();
         if (limit <= 0)
@@ -209,6 +215,11 @@ internal abstract partial class WorkflowKernel
         while (await reader.ReadAsync(cancellationToken))
         {
             claimed.Add(await this.ReadClaimedStepRowAsync(reader, recovered: false, cancellationToken));
+        }
+
+        if (!polling || claimed.Count != 0)
+        {
+            Interlocked.Increment(ref this.queueClaimExchanges);
         }
 
         return claimed;
@@ -243,7 +254,7 @@ internal abstract partial class WorkflowKernel
                 pending,
                 alloc,
                 maxTotal - all.Count,
-                cancellationToken);
+                cancellationToken, polling: true);
             all.AddRange(claimed);
         }
 

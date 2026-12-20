@@ -46,16 +46,6 @@ public sealed partial class WorkflowCoordinatorTests
         "hand_off_cross_pool_v1(",
     ];
 
-    private static readonly string[] LaneFunctions =
-    [
-        "claim_queued_leases_v2(",
-        "hand_off_lease_v2(",
-        "hand_off_v2(",
-        "advance_leases_v2(",
-        "finish_carriers_v2(",
-        "hand_off_cross_pool_v1(",
-    ];
-
     /// <summary>
     /// A count job with no case fails by its name. The control gives the check a job that nobody measures, and the
     /// check must name it.
@@ -320,7 +310,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         long handOffs = bench.Exchanges.Count("hand_off_cross_pool_v1(");
-        long claims = bench.Exchanges.Count("claim_queued_leases_v2(");
+        long claims = bench.QueueClaimCalls;
         long mark = bench.Exchanges.Exchanges;
         var run = await bench.StartAsync("cross");
         if (room)
@@ -335,13 +325,13 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await Assert.That(bench.Exchanges.Count("hand_off_cross_pool_v1(") - handOffs).IsEqualTo(1L).Because(string.Join('\n', bench.Exchanges.Log.Skip((int)mark)));
-        await Assert.That(bench.Exchanges.Count("claim_queued_leases_v2(") - claims).IsEqualTo(room ? 1L : 2L);
+        await Assert.That(bench.QueueClaimCalls - claims).IsEqualTo(room ? 1L : 2L);
     }
 
     private const double BenchmarkRunsPerSecond = 4000.0;
 
     private static readonly System.Text.RegularExpressions.Regex TimedLoopStatement =
-        new("wolverine_|stamp_held_settlements_v1", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        new(@"wolverine_|stamp_held_settlements_v1|claim_due_waits_v1|claim_expired_leases_v2|SELECT MIN\(wq\.not_before\)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private static readonly SemaphoreSlim BatchGate = new(1, 1);
     private static BatchMeasure? batchResult;
@@ -655,11 +645,11 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     /// <summary>
-    /// A call of a kernel function by a run. The deadline sweeper calls <c>stamp_held_settlements_v1</c> on each pass, at a
-    /// fixed rate and for no run, so it is not a call of the run and is not counted.
+    /// Kernel calls of a foreground run. The pool scans due waits and expired leases on a timer.
+    /// Count queued claims separately because a poll can also pick up the run under test.
     /// </summary>
     private static readonly System.Text.RegularExpressions.Regex KernelCall =
-        new(@"bifrost_server\.(?!stamp_held_settlements_v)[a-z_]+_v[0-9]+\(", System.Text.RegularExpressions.RegexOptions.Compiled);
+        new(@"bifrost_server\.(?!(?:stamp_held_settlements|claim_due_waits|claim_expired_leases|claim_queued_leases)_v)[a-z_]+_v[0-9]+\(", System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>
     /// The services of the host, except its kernel service. A coordinator on these services finds no pool kernel, so each wait call
@@ -767,13 +757,24 @@ public sealed partial class WorkflowCoordinatorTests
         public NpgsqlDataSource Observer { get; }
 
         /// <summary>Gets the number of exchanges so far that called one of the lane functions of the kernel.</summary>
-        public long LaneCalls => LaneFunctions.Sum(function => this.Exchanges.Count(function));
+        public long LaneCalls => this.FinishCalls + this.QueueClaimCalls;
+
+        public long QueueClaimCalls => this.Primary.QueueClaimExchanges + this.Other.QueueClaimExchanges;
+
+        private EmbeddedWorkflowKernelService.EmbeddedPoolKernel Primary => this.Pool("kcg-pool-");
+
+        private EmbeddedWorkflowKernelService.EmbeddedPoolKernel Other => this.Pool("kcg-other-");
+
+        private EmbeddedWorkflowKernelService.EmbeddedPoolKernel Pool(string name) =>
+            this.Services.GetRequiredService<EmbeddedWorkflowKernelService>().TryGetPoolKernel(name + this.prefix, out var pool)
+                ? pool
+                : throw new InvalidOperationException("The count bench has no kernel for " + name + this.prefix);
 
         /// <summary>Gets the number of exchanges so far that called a lane function that finishes or hands off a step, which excludes the claims.</summary>
         public long FinishCalls => FinishFunctions.Sum(function => this.Exchanges.Count(function));
 
         /// <summary>Gets the number of exchanges so far that called any function of the kernel.</summary>
-        public long KernelCalls => this.Exchanges.CountMatching(KernelCall);
+        public long KernelCalls => this.Exchanges.CountMatching(KernelCall) + this.QueueClaimCalls;
 
         /// <summary>Gets the exchanges of the calls that a case makes through <see cref="Coordinator"/>, all of them on its own data source.</summary>
         public long OperationCalls => this.Operations.Exchanges;
@@ -898,6 +899,10 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var started = await this.StartAsync(workflow);
             await this.WaitForStatusAsync(started.Receipt.Scope, "Succeeded");
+            while (this.Primary.SlotTracker.InFlight != 0 || this.Other.SlotTracker.InFlight != 0)
+            {
+                await Task.Delay(1, this.Token);
+            }
         }
 
         public async Task<Guid> PendingApprovalAsync(string runScope) =>
