@@ -94,6 +94,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private WorkflowActivationCatalog? activations;
     private DurableDispatchRoutes? routes;
     private bool manualSupervision;
+
+    internal bool ManualDispatch { get; private set; }
+
     private IStepExecutor? stepExecutor;
     private IDurableResultReader? resultReader;
     private IWorkerEffectPlan? effectPlan;
@@ -280,7 +283,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     graphs, customLaunchers, recoveryEnabled: false, resolvedActivations, hasCustomReconciler, kernelTimedRetries: true);
             }
 
-            if (pollingPolicy is not null || this.manualSupervision)
+            this.ManualDispatch = !canExecuteDirectly && pollingPolicy is null && !this.manualSupervision;
+            if (pollingPolicy is not null || this.manualSupervision || this.ManualDispatch)
             {
                 supervisedPools = canExecuteDirectly
                     ? resolvedRoutes.SupervisedPoolsFor(
@@ -2962,7 +2966,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// <summary>The allocator whose grant and claim the supervisor uses for an intent of a kernel run.</summary>
     private static Task<(DispatchAddress? Address, AdmissionResult Result)> GrantSupervisedIntentAsync(
         NpgsqlTransaction transaction, EmbeddedPoolKernel poolKernel, IReadOnlyCollection<HostActivationCheck> roles,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, DispatchAddress? expected = null)
     {
         var limits = poolKernel.ConfiguredAllocationLimits;
         return SupervisedGrantAllocator.GrantAuthorizedWorkflowAsync(
@@ -2971,6 +2975,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             limits,
             async (address, token) =>
             {
+                if (expected is not null && address != expected)
+                {
+                    return null;
+                }
+
                 string? payload = await WorkflowKernel.ReadIntentPayloadAsync(transaction, address, token);
                 if (!CarrierIntent.TryReadKernelSelection(payload, out var pinned) ||
                     await WorkflowKernel.ReadKernelRunPinAsync(transaction, address.Tenant, payload, token) is not { } pin ||
@@ -2986,6 +2995,30 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             },
             cancellationToken,
             poolKernel.CarrierPoolCeiling);
+    }
+
+    internal async Task<AdmissionResult> AdmitManualStepAsync(
+        NpgsqlTransaction transaction, DispatchAddress address, bool defer, bool grantNext, CancellationToken cancellationToken)
+    {
+        var pending = await EmbeddedWorkflowKernelStore.ReadManualIntentAsync(transaction, address, cancellationToken);
+        if (pending is not { } intent || !this.TryGetPoolKernel(intent.Pool, out var kernel))
+        {
+            return new(AdmissionStatus.UnknownInvocation);
+        }
+
+        if (intent.Receipt is not null)
+        {
+            return new(AdmissionStatus.Duplicate, intent.Receipt);
+        }
+
+        if (defer)
+        {
+            return new(AdmissionStatus.Full);
+        }
+
+        var (selected, result) = await GrantSupervisedIntentAsync(
+            transaction, kernel, this.dispatcherRoles, cancellationToken, grantNext ? null : address);
+        return selected == address ? result : new(AdmissionStatus.Full);
     }
 
     /// <summary>Admits the work of a manual supervisor without acquiring the caller's launch lease.</summary>

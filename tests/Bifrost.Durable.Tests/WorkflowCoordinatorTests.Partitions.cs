@@ -9,6 +9,41 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
+    public async Task PartitionedKernelDispatchCommitsOnlyOnceAndReleasesOwnership()
+    {
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
+        var ct = timeout.Token;
+        await using var fixture = await Fixture.StartAsync(service: CompileThreeStepWorkflow(), useWorkflowKernel: true);
+        var actor = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "authenticated" };
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var winner = fixture.NewRun();
+        var other = fixture.NewRun();
+        Task<DispatchIntent?> Start(WorkflowRunIdentity run) =>
+            fixture.Coordinator.StartPartitionedAsync(actor, "invoices", run, Json(5), inputs, ct);
+        var step = (await Start(winner))!;
+        await Assert.That((await Start(winner))!.InvocationId).IsEqualTo(step.InvocationId);
+        await Assert.ThrowsAsync<WorkflowPartitionBusyException>(() => Start(other));
+        for (int index = 1; index <= 3; index++)
+        {
+            await Assert.That(await fixture.ReadVisitAsync(step.InvocationId)).IsNull();
+            var notice = await CompleteDispatchAsync(fixture, step, true, index);
+            var resumed = await fixture.Coordinator.ResumeAsync(notice, cancellationToken: ct);
+            await Assert.That(resumed.Disposition).IsEqualTo(ContinuationDisposition.Selected);
+            var duplicate = await fixture.Coordinator.ResumeAsync(notice, cancellationToken: ct);
+            await Assert.That(duplicate.Disposition).IsEqualTo(ContinuationDisposition.Ignored);
+            if (index < 3)
+            {
+                step = resumed.Mutation!.NextIntent!;
+                await Assert.ThrowsAsync<WorkflowPartitionBusyException>(() => Start(other));
+            }
+        }
+
+        var settled = await WaitForSettledRunAsync(fixture, winner, useWorkflowKernel: true, ct);
+        await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+        await Assert.That((await Start(other))!.Run.Scope).IsEqualTo(other.Scope);
+    }
+
+    [Test]
     public async Task PartitionOwnerSurvivesParking()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));

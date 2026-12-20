@@ -246,14 +246,15 @@ internal static partial class EmbeddedWorkflowKernelStore
         DurableDispatchRoutes? routes,
         string poolName,
         DurableCoordinator.EmbeddedKernelTransition transition,
-        DateTimeOffset nowUtc)
+        DateTimeOffset nowUtc, int revision = 0, string? originJson = null)
     {
+        originJson ??= transition.RunOriginJson;
         KernelCompositionPlan? composition = null;
         var effective = transition;
         var wakes = new List<IOutboxFlushHandle>();
         if (EntersComposition(transition))
         {
-            composition = PlanKernelComposition(activations, routes, transactions.TerminalMessages, poolName, 0, transition.RunOriginJson, transition, nowUtc);
+            composition = PlanKernelComposition(activations, routes, transactions.TerminalMessages, poolName, revision, originJson, transition, nowUtc);
             switch (composition)
             {
                 case KernelCompositionPlan.Start started:
@@ -268,7 +269,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
         }
 
-        var projected = ProjectKernelTerminalMessage(transactions.TerminalMessages, activations, effective, transition.RunOriginJson, 1);
+        var projected = ProjectKernelTerminalMessage(transactions.TerminalMessages, activations, effective, originJson, checked(revision + 1));
         if (projected is not { } message)
         {
             return new KernelStartPlan(composition, [], null, wakes);
@@ -284,6 +285,43 @@ internal static partial class EmbeddedWorkflowKernelStore
         wakes.Add(message.Wake);
         return new KernelStartPlan(
             composition, [message.Record], new KernelStartMessage(effective.TerminalEndNode!, message.EmissionId, message.Schema), wakes);
+    }
+
+    internal static async Task<KernelAppliedTransitionOutcome> CommitManualOutcomeAsync(
+        WorkflowTransactionContext context, WorkflowTransactions transactions, WorkflowActivationCatalog activations,
+        DurableDispatchRoutes routes, EmbeddedWorkflowKernelService.EmbeddedPoolKernel kernel,
+        WorkflowKernel.Run run, int revision, string? origin, DurableCoordinator.EmbeddedKernelTransition transition,
+        DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var plan = PlanKernelStart(transactions, activations, routes, kernel.PoolName, transition, now, revision, origin);
+        if (plan is null)
+        {
+            return NotApplied;
+        }
+
+        var applied = await CommitKernelTransitionAsync(
+            kernel, kernel.PoolName, transition.RunIdentity.Tenant, run, revision, null, transition, plan.Records,
+            context.Transaction, cancellationToken, plannedComposition: plan.Composition, carriers: transactions.EmbeddedKernel);
+        if (applied.Applied)
+        {
+            foreach (var wake in plan.Wakes)
+            {
+                WorkflowTransactions.RegisterPostCommitFlushHandle(context, wake);
+            }
+
+            WorkflowTransactions.RegisterPostCommitFlushHandle(context, new CommittedKernelWake(transactions, applied));
+        }
+
+        return applied;
+    }
+
+    private sealed class CommittedKernelWake(WorkflowTransactions transactions, KernelAppliedTransitionOutcome applied) : IOutboxFlushHandle
+    {
+        public Task FlushAsync(CancellationToken cancellationToken = default)
+        {
+            NotifyKernelAfterTransitionCommit(transactions, applied);
+            return Task.CompletedTask;
+        }
     }
 
     /// <summary>The plan of the first transition of a start.</summary>
@@ -377,7 +415,14 @@ internal static partial class EmbeddedWorkflowKernelStore
         insCmd.Parameters.AddWithValue(initialStateJson);
         insCmd.Parameters.AddWithValue(initialLoopsJson);
         insCmd.Parameters.AddWithValue(openedAt.Value);
-        return Convert.ToInt32(await fence.ScalarInTransactionAsync(insCmd, cancellationToken), CultureInfo.InvariantCulture) > 0;
+        try
+        {
+            return Convert.ToInt32(await fence.ScalarInTransactionAsync(insCmd, cancellationToken), CultureInfo.InvariantCulture) > 0;
+        }
+        catch (PostgresException error) when (error is { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "workflow_run_partition_idx" })
+        {
+            throw new WorkflowPartitionBusyException();
+        }
     }
 
     internal static async Task<WorkflowChildSelection?> TryReadKernelChildSelectionAsync(

@@ -184,6 +184,7 @@ public sealed partial class DurableCoordinator
         WorkflowActivationInputs inputs,
         string? ingressActor,
         WorkflowWorkClass? workClass,
+        string? partition,
         CancellationToken cancellationToken)
     {
         var currentActivation = activations.Current;
@@ -237,7 +238,7 @@ public sealed partial class DurableCoordinator
             firstIntent?.InvocationId,
             firstIntent?.CursorId,
             EmbeddedKernelStagedDispatch.CompactKey(firstIntent?.InvocationId, firstIntent?.OperationKey),
-            SubmittedState: initialState, ExecutionDeadline: inputs.ExecutionDeadline);
+            SubmittedState: initialState, ExecutionDeadline: inputs.ExecutionDeadline, Partition: partition);
         string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
 
         var transition = plannedStart.WithStartIdentity(runDocumentId, originJson);
@@ -252,7 +253,7 @@ public sealed partial class DurableCoordinator
             execution.Table.Nodes.TryGetValue(immediateCoordEnd, out var immediateCoordEndDef) &&
             immediateCoordEndDef.Emit is not null;
 
-        if (run.Generation > 1 || hasImmediateCoordEmission ||
+        if (partition is not null || run.Generation > 1 || hasImmediateCoordEmission ||
             transition.WaitKind != KernelWaitKind.None || transition.Status == "Failed")
         {
             var insertedOutcome = await EmbeddedWorkflowKernelStore.TryInsertWaitingOrComposedKernelStartAsync(
@@ -679,6 +680,7 @@ public sealed partial class DurableCoordinator
         WorkflowRunIdentity requested,
         JsonElement initialState,
         WorkflowActivationInputs inputs,
+        string? partition,
         CancellationToken cancellationToken)
     {
         var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
@@ -712,7 +714,8 @@ public sealed partial class DurableCoordinator
                 : new WorkflowActivationInputs(row.StartedAt, "{}");
 
             using var savedInitialDoc = JsonDocument.Parse(row.InitialStateJson);
-            if (!string.Equals(row.ServiceSchema, expectedSchema, StringComparison.Ordinal) ||
+            if (row.Origin?.Partition != partition ||
+                !string.Equals(row.ServiceSchema, expectedSchema, StringComparison.Ordinal) ||
                 existingRun with { ActivationId = requested.ActivationId } != requested ||
                 (requested.ActivationId is not null && !string.Equals(row.ActivationId, requested.ActivationId, StringComparison.Ordinal)) ||
                 !JsonElement.DeepEquals(savedInitialDoc.RootElement, initialState) ||
@@ -1035,6 +1038,39 @@ public sealed partial class DurableCoordinator
         DateTimeOffset now,
         bool resultAlreadyCloned = false)
     {
+        var notice = new OutcomeNotification(current.Intent.Address, workId, 1);
+        var committed = outcome.Kind == AllocationOutcomeKind.Succeeded
+            ? new CommittedDispatchOutcome(
+                notice,
+                EdgeKind.Success,
+                current.Intent.ResultSchema,
+                resultAlreadyCloned ? result!.Value : result!.Value.Clone())
+            : new CommittedDispatchOutcome(
+                notice,
+                outcome.Kind switch
+                {
+                    AllocationOutcomeKind.Failed => EdgeKind.Failure,
+                    AllocationOutcomeKind.Cancelled => EdgeKind.Cancelled,
+                    AllocationOutcomeKind.Superseded => EdgeKind.Superseded,
+                    AllocationOutcomeKind.ReviewRequired => EdgeKind.ReviewRequired,
+                    _ => EdgeKind.Failure,
+                },
+                Detail: outcome.Reason);
+        return PlanCommittedKernelOutcome(activations, routes, current, committed, outcome, now, out _);
+    }
+
+    private static EmbeddedKernelTransition? PlanCommittedKernelOutcome(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        EmbeddedKernelStepPayload current,
+        CommittedDispatchOutcome committed,
+        AllocationOutcome outcome,
+        DateTimeOffset now,
+        out ContinuationDecision? decision)
+    {
+        decision = null;
+        var notice = committed.Notification;
+        var workId = notice.WorkId;
         var activation = WorkflowProgramResolver.For(activations).FindPinnedActivation(current.RunIdentity.Tenant, current.RunIdentity.ActivationId, current.RunIdentity.GraphDigest);
         if (activation is null)
         {
@@ -1058,33 +1094,15 @@ public sealed partial class DurableCoordinator
             plan.IngressActor,
             current.WorkClass);
 
-        var notice = new OutcomeNotification(current.Intent.Address, workId, 1);
-        var committed = outcome.Kind == AllocationOutcomeKind.Succeeded
-            ? new CommittedDispatchOutcome(
-                notice,
-                EdgeKind.Success,
-                current.Intent.ResultSchema,
-                resultAlreadyCloned ? result!.Value : result!.Value.Clone())
-            : new CommittedDispatchOutcome(
-                notice,
-                outcome.Kind switch
-                {
-                    AllocationOutcomeKind.Failed => EdgeKind.Failure,
-                    AllocationOutcomeKind.Cancelled => EdgeKind.Cancelled,
-                    AllocationOutcomeKind.Superseded => EdgeKind.Superseded,
-                    AllocationOutcomeKind.ReviewRequired => EdgeKind.ReviewRequired,
-                    _ => EdgeKind.Failure,
-                },
-                Detail: outcome.Reason);
         var visit = new DispatchVisit(current.Intent, DispatchPhase.AwaitingOutcome) { WorkId = workId };
-        var decision = execution.Planner.Plan(
+        decision = execution.Planner.Plan(
             notice,
             new ContinuationObservation(
                 current.ExpectedRunRevision,
                 current.RunIdentity.Generation,
                 visit,
                 current.State,
-                CurrentWorkRevision: 1,
+                CurrentWorkRevision: notice.Revision,
                 committed));
         if (decision.Mutation is not { } mutation)
         {

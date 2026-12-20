@@ -112,7 +112,7 @@ public sealed partial class DurableCoordinator(
             throw new UnauthorizedAccessException("The workflow ingress identity is outside the admitted tenant or actor scope.");
         }
 
-        var intent = await this.StartAuthorizedAsync(run, initialState, inputs, principal.ActorId, cancellationToken, allowKernel: false);
+        var intent = await this.StartAuthorizedAsync(run, initialState, inputs, principal.ActorId, cancellationToken);
         if (intent is null || intent.Run with { ActivationId = run.ActivationId } != run)
         {
             return null;
@@ -126,7 +126,7 @@ public sealed partial class DurableCoordinator(
 
     private Task<DispatchIntent?> StartAuthorizedAsync(
         WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs, string? ingressActor,
-        CancellationToken cancellationToken, WorkflowWorkClass? workClass = null, bool allowKernel = true, string? partition = null)
+        CancellationToken cancellationToken, WorkflowWorkClass? workClass = null, string? partition = null)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(inputs);
@@ -142,8 +142,7 @@ public sealed partial class DurableCoordinator(
         }
 
         var id = WorkflowRunDocument.Key(run);
-        if (allowKernel &&
-            transactions.EmbeddedKernel is { IsReady: true } kernelService &&
+        if (transactions.EmbeddedKernel is { IsReady: true } kernelService &&
             transactions.KernelPathEnabled)
         {
             return DurableTracing.TraceWorkflowStartAsync(
@@ -161,6 +160,7 @@ public sealed partial class DurableCoordinator(
                         inputs,
                         ingressActor,
                         workClass,
+                        partition,
                         cancellationToken);
                     if (handled)
                     {
@@ -172,7 +172,7 @@ public sealed partial class DurableCoordinator(
                         id,
                         null,
                         new RecoveryScope(run.Tenant, run.Scope),
-                        (context, ct) => this.StartCoreAsync(context, id, run, initialState, inputs, ingressActor, ct, workClass: workClass),
+                        (context, ct) => this.StartCoreAsync(context, id, run, initialState, inputs, ingressActor, ct, workClass: workClass, partition: partition),
                         cancellationToken);
                 });
         }
@@ -248,10 +248,9 @@ public sealed partial class DurableCoordinator(
         if (!skipExistingRunCheck)
         {
             var (kernelFound, kernelFirstIntent) = await this.TryResolveExistingKernelCoordinatorStartAsync(
-                context, requested, initialState, inputs, cancellationToken);
+                context, requested, initialState, inputs, partition, cancellationToken);
             if (kernelFound)
             {
-                if (partition is not null) throw new WorkflowStartConflictException();
                 return kernelFirstIntent;
             }
         }
@@ -363,6 +362,40 @@ public sealed partial class DurableCoordinator(
         if (receipt.Revision > notice.Revision)
         {
             return new(ContinuationDisposition.Ignored);
+        }
+
+        if (transactions.EmbeddedKernel is { ManualDispatch: true } kernel &&
+            await EmbeddedWorkflowKernelStore.ReadManualIntentAsync(context.Transaction, address, cancellationToken) is { } carrier)
+        {
+            if (await kernel.ReadSupervisedStepAsync(context.Transaction, address, notice.WorkId, lockRun: true, cancellationToken) is not { } step ||
+                !kernel.TryGetPoolKernel(carrier.Pool, out var pool))
+            {
+                return new(ContinuationDisposition.Ignored);
+            }
+
+            var committed = await ReadOutcomeAsync(context, step.Payload.Intent, notice, receipt, cancellationToken);
+            if (committed is null)
+            {
+                return Reconcile("The committed success result could not be verified.");
+            }
+
+            var planned = PlanCommittedKernelOutcome(activations, routes, step.Payload, committed, receipt.Outcome, receipt.RecordedAt, out var selected);
+            if (planned is null || selected?.Mutation is not { } mutation)
+            {
+                return selected ?? Reconcile("The current activation could not plan the carrier outcome.");
+            }
+
+            var header = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+                transactions.DataSource, context.Transaction.Connection!, context.Transaction, address.Tenant, step.Run.WorkflowName,
+                step.Run.WorkflowVersion, address.Scope, cancellationToken);
+            var origin = header?.Origin is { } stored
+                ? JsonSerializer.Serialize(stored, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin)
+                : null;
+            var applied = await EmbeddedWorkflowKernelStore.CommitManualOutcomeAsync(
+                context, transactions, activations, routes, pool, step.Run, step.ExpectedRevision, origin, planned, receipt.RecordedAt, cancellationToken);
+            return applied.Applied
+                ? selected with { Mutation = mutation with { NextIntent = applied.FirstIntent } }
+                : Reconcile("The run changed before the outcome could commit.");
         }
 
         var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken)

@@ -945,7 +945,15 @@ public sealed partial class WorkflowCoordinatorTests
                         connection,
                         new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
                         configureDocuments);
-                    if (compiled.Coordinator.Header.RoleSchemaVersion == 2)
+                    if (useWorkflowKernel)
+                    {
+                        options.Services.AddBifrostDurableWorkflowCore(
+                            workflow => workflow.UseWorkflowKernel = true,
+                            [Check(RoleArtifacts.Requirements(compiled.Coordinator)),
+                             Check(RoleArtifacts.Requirements(DurableDispatchRoutes.ManifestOf(compiled)))],
+                            static _ => { });
+                    }
+                    else if (compiled.Coordinator.Header.RoleSchemaVersion == 2)
                     {
                         options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Coordinator)));
                     }

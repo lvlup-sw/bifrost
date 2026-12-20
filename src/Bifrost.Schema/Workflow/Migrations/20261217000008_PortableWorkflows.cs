@@ -7182,18 +7182,23 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
     private const string Generations = """
         CREATE TABLE bifrost_server.workflow_retired_run (
             LIKE bifrost_server.workflow_run,
+            replaced_by bigint NOT NULL,
+            retirement_key bigint NOT NULL DEFAULT nextval('bifrost_server.workflow_history_key'),
             PRIMARY KEY (run_id),
             UNIQUE (tenant, workflow_name, workflow_version, scope, generation)
         );
         CREATE INDEX workflow_retired_delivery_idx ON bifrost_server.workflow_retired_run
             (service_schema, tenant, workflow_name, workflow_version, (run_origin->>'d'))
             WHERE run_origin->>'d' IS NOT NULL;
+        CREATE UNIQUE INDEX workflow_run_partition_idx
+            ON bifrost_server.workflow_run (service_schema, tenant, (run_origin->>'partition'))
+            WHERE run_origin->>'partition' IS NOT NULL AND status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired');
         CREATE INDEX workflow_run_scope_idx ON bifrost_server.workflow_run (tenant, scope, service_schema);
         CREATE INDEX workflow_slot_scope_idx ON bifrost_server.workflow_slot (tenant, scope);
         CREATE INDEX workflow_queue_scope_idx ON bifrost_server.workflow_queue (tenant, scope);
 
         CREATE VIEW bifrost_server.workflow_run_generations AS
-            SELECT * FROM bifrost_server.workflow_run
+            SELECT *, NULL::bigint AS replaced_by, NULL::bigint AS retirement_key FROM bifrost_server.workflow_run
             UNION ALL
             SELECT * FROM bifrost_server.workflow_retired_run;
 
@@ -7299,7 +7304,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             WITH prior AS (
                 DELETE FROM bifrost_server.workflow_run WHERE tenant = p_tenant AND scope = p_scope RETURNING *
             )
-            INSERT INTO bifrost_server.workflow_retired_run SELECT * FROM prior;
+            INSERT INTO bifrost_server.workflow_retired_run SELECT prior.*, p_generation FROM prior;
             RETURN v_now;
         END
         $kernel$;

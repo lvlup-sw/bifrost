@@ -350,6 +350,8 @@ public sealed partial class WorkflowCoordinatorTests
             var oldPage = await history.ReadAsync(gen1Run.Tenant, gen1Run.Scope, WorkflowRunDocument.Key(gen1Run), cancellationToken: ct);
             var newPage = await history.ReadAsync(gen2Run.Tenant, gen2Run.Scope, WorkflowRunDocument.Key(gen2Run), cancellationToken: ct);
             await Assert.That(oldPage!.Entries.Count(entry => entry.Kind == "StepDispatched")).IsEqualTo(2);
+            await Assert.That(oldPage.Entries[^1].Kind).IsEqualTo("WorkflowSuperseded");
+            await Assert.That(oldPage.Entries[^1].Detail).IsEqualTo("2");
             await Assert.That(newPage!.Entries.Count(entry => entry.Kind == "StepDispatched")).IsEqualTo(3);
             var replay = await host.Coordinator.StartAsync(gen2Run, Json(100), gen2Inputs, ct);
             await Assert.That(replay?.InvocationId).IsEqualTo(gen2FirstIntent!.InvocationId);

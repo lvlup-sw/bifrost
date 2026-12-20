@@ -169,7 +169,8 @@ internal sealed record EmbeddedKernelRunOrigin(
     [property: JsonPropertyName("k"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StoredFirstKey = null,
     [property: JsonPropertyName("d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? DeliveryId = null,
     [property: JsonPropertyName("initial"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? SubmittedState = null,
-    [property: JsonPropertyName("cutoff"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ExecutionDeadline = null)
+    [property: JsonPropertyName("cutoff"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ExecutionDeadline = null,
+    [property: JsonPropertyName("partition"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Partition = null)
 {
     internal WorkflowActivationInputs ToInputs() => new(this.CapturedAt, this.FactsJson) { ExecutionDeadline = this.ExecutionDeadline };
 

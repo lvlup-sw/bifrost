@@ -352,7 +352,10 @@ public sealed partial class DurableOutcomeWriter(
         }
 
         var storedDocument = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
-        var document = storedDocument;
+        var manual = storedDocument is null && transactions.EmbeddedKernel is { ManualDispatch: true } kernel
+            ? await kernel.ReadSupervisedStepAsync(context.Transaction, address, workId, lockRun: true, cancellationToken)
+            : null;
+        var document = storedDocument ?? manual?.View;
         if (document is not null && carrier is null)
         {
             document = WorkflowActivationStore.ReconcileVisit(document, observed);
@@ -464,6 +467,13 @@ public sealed partial class DurableOutcomeWriter(
                 WorkflowResultDocument.Key(workId, receipt.Revision), address, intent.Run.ActivationId!,
                 intent.ResultSchema, receipt.Outcome.ResultReference!, result.Value));
             await context.ObserveWriteAsync("workflow-result", cancellationToken);
+        }
+
+        if (manual is not null)
+        {
+            await context.SendTracedAsync(new DurableOutcomeMessage(new OutcomeNotification(address, workId, receipt.Revision)));
+            await context.ObserveWriteAsync("outcome-notice", cancellationToken);
+            return committed;
         }
 
         if (committed.Status == OutcomeStatus.Applied && observed.CurrentOutcome is null && observed.ActiveGeneration == address.Generation && transactions.CapacityWakes is { } wakes)

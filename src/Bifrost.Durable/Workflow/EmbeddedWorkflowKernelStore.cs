@@ -252,6 +252,30 @@ internal static partial class EmbeddedWorkflowKernelStore
         wr.stop_decision_id
         """;
 
+    internal static async Task<(string Pool, AllocationReceipt? Receipt)?> ReadManualIntentAsync(
+        NpgsqlTransaction transaction, DispatchAddress address, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT pool, work_id, admitted_at, payload
+            FROM bifrost_allocation.intent
+            WHERE tenant = $1 AND invocation_id = $2 AND scope = $3 AND generation = $4
+            """, transaction.Connection, transaction);
+        command.Parameters.AddWithValue(address.Tenant);
+        command.Parameters.AddWithValue(address.InvocationId);
+        command.Parameters.AddWithValue(address.Scope);
+        command.Parameters.AddWithValue(address.Generation);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken) || await reader.IsDBNullAsync(3, cancellationToken) ||
+            !CarrierIntent.TryReadKernelSelection(reader.GetString(3), out _))
+        {
+            return null;
+        }
+
+        return (reader.GetString(0), await reader.IsDBNullAsync(1, cancellationToken) ? null :
+            new AllocationReceipt(address.InvocationId, reader.GetGuid(1), await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken)));
+    }
+
     private const string ReadKernelRunByKeySql =
         "SELECT " + KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_run AS wr

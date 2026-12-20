@@ -37,7 +37,7 @@ public sealed partial class DurableCoordinator
         if (partition.Contains('\0') || Encoding.UTF8.GetByteCount(partition) > 512 || run.Generation != 1)
             throw new ArgumentException("Partition starts require a bounded key and a fresh workflow scope.", nameof(partition));
         return this.StartAuthorizedAsync(run, initialState, inputs, principal.ActorId, cancellationToken,
-            allowKernel: false, partition: partition);
+            partition: partition);
     }
 
     private static async Task AcquirePartitionAsync(WorkflowTransactionContext context, string tenant,
