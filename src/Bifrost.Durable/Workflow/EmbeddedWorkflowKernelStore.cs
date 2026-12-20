@@ -1030,7 +1030,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             deploymentId = reader.GetString(6);
         }
 
-        if (runId != WorkflowRunDocument.Key(run) ||
+        if (runId != DurableWorkflowRunReader.Key(run) ||
             generation != run.Generation ||
             !string.Equals(graphDigest, run.GraphDigest, StringComparison.Ordinal) ||
             !string.Equals(deploymentId, run.ActivationId, StringComparison.Ordinal))

@@ -24,7 +24,7 @@ public sealed class DurableP04OptimizationTests
         const string end = "completed-完了";
 
         Guid actual = WorkflowEmissionReceipt.Key(run, revision, end);
-        string identity = FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}");
+        string identity = FormattableString.Invariant($"bifrost:end:v1:{DurableWorkflowRunReader.Key(run):N}:{run.ActivationId}:{revision}:{end}");
         Guid expected = new(SHA256.HashData(Encoding.UTF8.GetBytes(identity)).AsSpan(0, 16));
 
         await Assert.That(actual).IsEqualTo(expected);

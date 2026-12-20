@@ -58,7 +58,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     {
         var pinnedRun = runIdentity with { ActivationId = execution.Activation.Manifest.Identity };
         var runSnapshot = new WorkflowRunDocument(
-            WorkflowRunDocument.Key(pinnedRun),
+            DurableWorkflowRunReader.Key(pinnedRun),
             pinnedRun,
             execution.Inputs,
             string.Empty,

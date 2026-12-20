@@ -68,7 +68,7 @@ public sealed partial class WorkflowCoordinatorTests
         var claim = await StartSupervisedAsync(fixture, token: token);
         var launch = (await fixture.Supervisor.AdvanceAsync(claim, token)).LaunchId!.Value;
         var run = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent.Run;
-        var id = WorkflowRunDocument.Key(run);
+        var id = DurableWorkflowRunReader.Key(run);
         Guid incident = default;
         await ProducerTests.InterruptRouteAsync(async () =>
         {

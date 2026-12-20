@@ -26,7 +26,7 @@ public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completi
         ArgumentException.ThrowIfNullOrWhiteSpace(run.ActivationId);
         ArgumentException.ThrowIfNullOrWhiteSpace(end);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(revision);
-        var identity = FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}");
+        var identity = FormattableString.Invariant($"bifrost:end:v1:{DurableWorkflowRunReader.Key(run):N}:{run.ActivationId}:{revision}:{end}");
         using var utf8 = SpanOwner<byte>.Allocate(Encoding.UTF8.GetByteCount(identity));
         Encoding.UTF8.GetBytes(identity, utf8.Span);
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];

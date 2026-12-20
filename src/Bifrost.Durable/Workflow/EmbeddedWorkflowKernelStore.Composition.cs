@@ -229,7 +229,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 arms.Add(PositionOf(
                     WorkflowKernel.ChildRunStart.Arm(
                         KeyOf(armIdentity),
-                        WorkflowRunDocument.Key(armIdentity),
+                        DurableWorkflowRunReader.Key(armIdentity),
                         index,
                         WorkflowKernel.InvocationId.From(first.HasDispatch ? first.PreparedInvocationId ?? Guid.CreateVersion7() : Guid.CreateVersion7()),
                         armIdentity.ActivationId ?? string.Empty,
@@ -892,7 +892,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         var run = WorkflowKernel.ChildRunStart.Child(
             KeyOf(identity),
-            WorkflowRunDocument.Key(identity),
+            DurableWorkflowRunReader.Key(identity),
             WorkflowKernel.ChildCallId.From(call),
             WorkflowKernel.InvocationId.From(first.HasDispatch ? first.PreparedInvocationId ?? Guid.CreateVersion7() : Guid.CreateVersion7()),
             identity.ActivationId ?? string.Empty,

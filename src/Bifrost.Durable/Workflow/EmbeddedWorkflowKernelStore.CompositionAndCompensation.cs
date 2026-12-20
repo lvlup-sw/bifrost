@@ -1906,7 +1906,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 row.ActivationId,
                 row.GraphDigest,
                 1);
-            Guid forkedRunId = WorkflowRunDocument.Key(targetRunIdentity);
+            Guid forkedRunId = DurableWorkflowRunReader.Key(targetRunIdentity);
             bool seeded = await SeedZeroRevisionKernelRunInTxAsync(
                 conn,
                 tx,

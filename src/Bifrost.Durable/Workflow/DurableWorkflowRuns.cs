@@ -30,7 +30,7 @@ internal sealed class DurableWorkflowRuns(DurableWorkflowClient client, Workflow
 
     internal static WorkflowRunId IdentifierForDelivery<TState>(WorkflowRunIdentity run, WorkflowHandle<TState> handle, Guid delivery)
     {
-        var lineage = $"{WorkflowRunDocument.Key(run):N}:{run.GraphDigest}:{run.ActivationId}:{handle.StateSchema}";
+        var lineage = $"{DurableWorkflowRunReader.Key(run):N}:{run.GraphDigest}:{run.ActivationId}:{handle.StateSchema}";
         var fingerprint = SHA256.HashData(Encoding.UTF8.GetBytes(lineage));
         return new($"{delivery:N}{Convert.ToHexStringLower(fingerprint)}");
     }
