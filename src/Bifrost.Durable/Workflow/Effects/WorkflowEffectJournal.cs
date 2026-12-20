@@ -259,7 +259,18 @@ public sealed partial class WorkflowEffectJournal(
         }
 
         var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
-        if (visit?.Visit.Intent.Address != address || visit.Visit.WorkId != claim.WorkId ||
+        if (visit is null)
+        {
+            var dispatch = await EmbeddedWorkflowKernelStore.LockCarriedDispatchAsync(context, address, cancellationToken);
+            if (dispatch is null || !await IsCarrierLeaseLiveAsync(context.Transaction, claim, cancellationToken))
+            {
+                return (false, null);
+            }
+
+            return (true, new OwnedVisitAuthority(dispatch.EffectTransfer));
+        }
+
+        if (visit.Visit.Intent.Address != address || visit.Visit.WorkId != claim.WorkId ||
             visit.Visit.Phase != DispatchPhase.AwaitingOutcome || visit.Visit.CancellationRequested)
         {
             return (false, null);

@@ -2952,6 +2952,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             transition.TerminalEndNode)
             ? await this.StageKernelTerminalMessageAsync(poolKernel, transition, originJson, payload.Intent.InvocationId, cancellationToken)
             : null;
+        if (poolKernel.Supervised && finalOutcome.Kind != AllocationOutcomeKind.Succeeded)
+        {
+            transition.Carry([WorkflowKernel.KernelSideRecord.CarrierOutcome(WorkflowKernel.CarrierWorkId.From(workId), finalOutcome)]);
+        }
+
         string terminalResult = string.Empty;
         if (poolKernel.Supervised && transition.Status == "Succeeded" &&
             finalOutcome.Kind == AllocationOutcomeKind.Succeeded && typedResult is { } result)

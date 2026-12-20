@@ -241,32 +241,18 @@ public sealed partial class DurableCoordinator
         IWorkerEffectPlan? effects, WorkflowEffectJournal? journal, CancellationToken cancellationToken)
     {
         var address = request.Parent;
+        if (await EmbeddedWorkflowKernelStore.HasKernelRunForServiceScopeAsync(
+            transactions.DataSource, context.Transaction.Connection!, context.Transaction,
+            transactions.DocumentStore.Options.DatabaseSchemaName, address.Tenant, address.Scope,
+            address.Generation, cancellationToken))
+        {
+            return await EmbeddedWorkflowKernelStore.IssueKernelWorkRerunInTxAsync(
+                transactions, activations, routes, allocator, context, principal, request, access, effects, journal, cancellationToken);
+        }
+
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
         if (observed?.VisitGeneration != address.Generation || observed.WorkId != request.ParentWorkId)
         {
-            if (await EmbeddedWorkflowKernelStore.HasKernelRunForServiceScopeAsync(
-                transactions.DataSource,
-                context.Transaction.Connection!,
-                context.Transaction,
-                transactions.DocumentStore.Options.DatabaseSchemaName,
-                address.Tenant,
-                address.Scope,
-                address.Generation,
-                cancellationToken))
-            {
-                return await EmbeddedWorkflowKernelStore.IssueKernelWorkRerunInTxAsync(
-                    transactions,
-                    activations,
-                    routes,
-                    context,
-                    principal,
-                    request,
-                    access,
-                    effects,
-                    journal,
-                    cancellationToken);
-            }
-
             return new(WorkflowWorkRerunStatus.NotFound);
         }
 
