@@ -136,6 +136,7 @@ internal sealed partial class DurableRemoteJobAdmission
 
         if (visit.IsKernelProjection)
         {
+            await EmbeddedWorkflowKernelStore.RecordCarrierStopAsync(context, intent, decisionId, cancellationToken);
             await context.SendTracedAsync(new DurableOutcomeMessage(new(address, workId, stopReceipt.Revision)));
         }
         else

@@ -1811,6 +1811,85 @@ internal static partial class EmbeddedWorkflowKernelStore
         return (pool, parsedAdmitted, parsedDecision, parsedAttempt);
     }
 
+    /// <summary>Reads grants and expirations from the allocator, and in-lease retries from the kernel, at one snapshot.</summary>
+    internal static async Task<AllocationAttemptHistory?> ReadCarrierAttemptHistoryAsync(
+        NpgsqlTransaction tx, DispatchIntent intent, string pool, Guid workId, long after, int limit, bool includeFinished,
+        CancellationToken cancellationToken)
+    {
+        const string sql = """
+            WITH carrier AS MATERIALIZED (
+                SELECT i.tenant, i.invocation_id, i.work_id, i.admitted_at, i.completed_at, i.revision, i.outcome_kind
+                FROM bifrost_allocation.intent AS i
+                WHERE i.tenant=$1 AND i.invocation_id=$2 AND i.scope=$3 AND i.generation=$4 AND i.work_id=$5
+                    AND i.pool=$6 AND i.operation_key=$7 AND i.pruned_at IS NULL
+            ), grants AS MATERIALIZED (
+                SELECT a.sequence, a.attempt, a.kind, a.recorded_at, a.outcome_revision
+                FROM carrier AS c CROSS JOIN LATERAL bifrost_allocation.read_attempt_journal(c.tenant, c.work_id) AS a
+            ), retries AS MATERIALIZED (
+                SELECT e.attempt::bigint AS attempt, e.recorded_at
+                FROM carrier AS c JOIN bifrost_server.workflow_attempt_event AS e ON e.tenant=c.tenant AND e.work_id=c.work_id
+                WHERE e.attempt > 1
+            ), combined AS (
+                SELECT g.attempt, g.kind, g.recorded_at, g.outcome_revision
+                FROM grants AS g WHERE g.kind<>3
+                UNION ALL
+                SELECT r.attempt, 1::smallint, r.recorded_at, NULL::bigint FROM retries AS r
+                WHERE NOT EXISTS (SELECT 1 FROM grants AS g WHERE g.attempt=r.attempt AND g.kind=1)
+            ), events AS MATERIALIZED (
+                SELECT row_number() OVER (ORDER BY attempt, kind) AS sequence, attempt, kind, recorded_at, outcome_revision
+                FROM combined
+            ), history AS (
+                SELECT * FROM events
+                UNION ALL
+                SELECT (SELECT max(e.sequence)+1 FROM events AS e), (SELECT max(e.attempt) FROM events AS e),
+                       3::smallint, coalesce(g.recorded_at, o.recorded_at, c.completed_at), coalesce(g.outcome_revision, o.revision, c.revision)
+                FROM carrier AS c
+                LEFT JOIN grants AS g ON g.kind=3
+                LEFT JOIN bifrost_allocation.outcome AS o ON o.tenant=c.tenant AND o.work_id=c.work_id AND o.revision=1
+                WHERE $10 AND c.outcome_kind IS NOT NULL AND (g.sequence IS NOT NULL OR o.lease_id IS NOT NULL OR c.completed_at IS NOT NULL)
+            )
+            SELECT c.admitted_at, h.sequence, h.attempt, h.kind, h.recorded_at, h.outcome_revision
+            FROM carrier AS c LEFT JOIN history AS h ON h.sequence>$8 ORDER BY h.sequence LIMIT ($9+1)
+            """;
+        await using var query = new NpgsqlCommand(sql, tx.Connection, tx);
+        query.Parameters.AddWithValue(intent.Run.Tenant);
+        query.Parameters.AddWithValue(intent.InvocationId);
+        query.Parameters.AddWithValue(intent.Run.Scope);
+        query.Parameters.AddWithValue(intent.Run.Generation);
+        query.Parameters.AddWithValue(workId);
+        query.Parameters.AddWithValue(pool);
+        query.Parameters.AddWithValue(intent.OperationKey);
+        query.Parameters.AddWithValue(after);
+        query.Parameters.AddWithValue(limit);
+        query.Parameters.AddWithValue(includeFinished);
+        await using var reader = await query.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        var receipt = new AllocationReceipt(intent.InvocationId, workId, await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken));
+        var events = new List<AttemptHistoryEntry>(limit);
+        do
+        {
+            if (await reader.IsDBNullAsync(1, cancellationToken))
+            {
+                break;
+            }
+
+            if (events.Count == limit)
+            {
+                return new(receipt, events, events[^1].Sequence);
+            }
+
+            events.Add(new(reader.GetInt64(1), reader.GetInt64(2), reader.GetInt16(3),
+                await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken),
+                await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetInt64(5)));
+        }
+        while (await reader.ReadAsync(cancellationToken));
+        return new(receipt, events, null);
+    }
+
     internal static async Task<Dictionary<int, DateTimeOffset>> ReadKernelAttemptTimestampsAsync(
         NpgsqlDataSource dataSource,
         string tenant,

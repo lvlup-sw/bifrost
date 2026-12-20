@@ -91,6 +91,7 @@ internal sealed partial class DurableRemoteJobAdmission
         var intent = DurableCoordinator.ReconstructKernelIntentStatic(activations, kernelWork);
         if (intent is null ||
             !Matches(intent, request) ||
+            await EmbeddedWorkflowKernelStore.HasCarrierReceiptAsync(database, intent.Address, cancellationToken) ||
             !await this.AllowsVisitAsync(principal, intent, submit: false, cancellationToken))
         {
             return null;

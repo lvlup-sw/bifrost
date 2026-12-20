@@ -1185,6 +1185,12 @@ internal abstract partial class WorkflowKernel
 
         /// <summary>The run was cancelled.</summary>
         Cancelled,
+
+        /// <summary>A wait timed out without an authored continuation.</summary>
+        TimedOut,
+
+        /// <summary>An approval was rejected without an authored continuation.</summary>
+        Rejected,
     }
 
     /// <summary>The kind of the input whose decision failed. The values are those of <c>workflow_decision_failure.input_kind</c>.</summary>

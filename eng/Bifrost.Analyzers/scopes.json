@@ -83,6 +83,7 @@
               "bifrost_allocation.open_work",
               "bifrost_allocation.outcome",
               "bifrost_allocation.pool",
+              "bifrost_allocation.read_attempt_journal",
               "bifrost_allocation.reconciliation_case",
               "bifrost_allocation.work_history",
               "bifrost_allocation.workflow_pending",

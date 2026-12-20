@@ -612,7 +612,12 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             IF 2 = ANY(v_kind) THEN
                 PERFORM 1
                 FROM bifrost_server.workflow_child_link AS l
-                WHERE l.call_id IN (SELECT s.u1 FROM unnest(v_kind, v_u1) AS s(kind, u1) WHERE s.kind = 2)
+                WHERE l.parent_run_id IN (
+                    SELECT source.parent_run_id
+                    FROM unnest(v_kind, v_u1) AS s(kind, u1)
+                    JOIN bifrost_server.workflow_child_link AS source ON source.call_id = s.u1
+                    WHERE s.kind = 2)
+                  AND l.terminal_outcome IS NULL
                 ORDER BY l.call_id
                 FOR UPDATE;
 
@@ -647,9 +652,10 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                             FROM bifrost_server.workflow_child_link AS x
                             WHERE x.parent_run_id = l.parent_run_id), 0) + s.rn
                     FROM (
-                        SELECT s0.u1, s0.t1, s0.rev, row_number() OVER (ORDER BY s0.idx) AS rn
+                        SELECT s0.u1, s0.t1, s0.rev, row_number() OVER (PARTITION BY source.parent_run_id ORDER BY s0.idx) AS rn
                         FROM unnest(v_idx, v_kind, v_rev, v_u1, v_t1) AS s0(idx, kind, rev, u1, t1)
-                        WHERE s0.kind = 2
+                        JOIN bifrost_server.workflow_child_link AS source ON source.call_id = s0.u1
+                        WHERE s0.kind = 2 AND source.terminal_outcome IS NULL
                     ) AS s
                     WHERE l.call_id = s.u1
                       AND l.terminal_outcome IS NULL
@@ -1626,7 +1632,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 RETURN;
             END IF;
 
-            IF v_status IN ('Completed', 'Succeeded', 'Failed', 'Cancelled') THEN
+            IF v_status IN ('Completed', 'Succeeded', 'Failed', 'Cancelled', 'TimedOut', 'Rejected') THEN
                 RETURN QUERY SELECT 12::smallint, v_run_id, v_run_rev, v_now;
                 RETURN;
             END IF;
@@ -1809,6 +1815,12 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                     ARRAY[p_expected_gen], ARRAY[p_expected_rev],
                     p_side_ord, p_side_kind, p_side_uuid1, p_side_uuid2, p_side_uuid3, p_side_int, p_side_big,
                     p_side_text1, p_side_text2, p_side_text3, p_side_text4, p_side_text5);
+            END IF;
+
+            IF p_work_id IS NULL AND p_expected_rev = 1 THEN
+                DELETE FROM bifrost_server.workflow_queue AS q
+                WHERE q.tenant = p_tenant AND q.workflow_name = p_wf_name AND q.workflow_version = p_wf_ver
+                  AND q.scope = p_scope AND q.queue_kind = 0;
             END IF;
 
             IF p_wait_kind = 9 THEN
@@ -2095,7 +2107,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 RETURN;
             END IF;
 
-            IF v_status IN ('Completed', 'Failed', 'Cancelled') OR (v_status = 'Succeeded' AND NOT p_from_succeeded) THEN
+            IF v_status IN ('Completed', 'Failed', 'Cancelled', 'TimedOut', 'Rejected') OR (v_status = 'Succeeded' AND NOT p_from_succeeded) THEN
                 RETURN QUERY SELECT 12::smallint, v_run_rev, v_now;
                 RETURN;
             END IF;
@@ -3339,7 +3351,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                     ELSIF v_sig_exists AND v_sig_consumed THEN
                         o_code := 2;
                         o_visit_id := v_sig_cursor;
-                    ELSIF v_status IN ('Completed', 'Succeeded', 'Failed', 'Cancelled') THEN
+                    ELSIF v_status IN ('Completed', 'Succeeded', 'Failed', 'Cancelled', 'TimedOut', 'Rejected') THEN
                         o_code := 12;
                     ELSIF it.expected_gen IS NOT NULL AND (v_rgen <> it.expected_gen OR (p_check_generation AND v_gen <> it.expected_gen)) THEN
                         o_code := 11;
@@ -5882,7 +5894,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 v_code := 10;
             ELSIF v_gen IS DISTINCT FROM p_expected_gen OR v_rgen <> p_expected_gen THEN
                 v_code := 11;
-            ELSIF v_status IN ('Completed', 'Succeeded', 'Failed', 'Cancelled') THEN
+            ELSIF v_status IN ('Completed', 'Succeeded', 'Failed', 'Cancelled', 'TimedOut', 'Rejected') THEN
                 v_code := 12;
             ELSIF v_rrev <> p_expected_rev THEN
                 v_code := 6;

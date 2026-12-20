@@ -333,7 +333,7 @@ public sealed partial class DurableCoordinator
         return await this.StageRerunAsync(context, principal, request, parent, latestLaunch.Request.EffectId, transfer, cancellationToken);
     }
 
-    private static bool MatchesRerunInput(DispatchIntent original, JsonElement input)
+    internal static bool MatchesRerunInput(DispatchIntent original, JsonElement input)
     {
         using var saved = JsonDocument.Parse(original.InputBytes.AsMemory());
         return JsonElement.DeepEquals(saved.RootElement, input);
