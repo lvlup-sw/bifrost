@@ -723,7 +723,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             var step = transactions.EmbeddedKernel is { } kernel
                 ? await kernel.ReadSupervisedStepAsync(context.Transaction, address, claim.WorkId, lockRun: true, cancellationToken)
                 : null;
-            var park = await Kernel.WorkflowKernel.SupervisedPark.LockAsync(context.Transaction, claim, cancellationToken);
+            var park = await Kernel.WorkflowKernel.LockedSupervisedLease.LockAsync(context.Transaction, claim, cancellationToken);
             var launch = park is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
             if (park is null || launch is null || launch.Phase == SupervisorLaunchPhase.Closed || (launch.KernelRun && step is null))
             {

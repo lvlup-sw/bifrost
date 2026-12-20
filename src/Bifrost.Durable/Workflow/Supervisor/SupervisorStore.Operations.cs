@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
@@ -35,8 +36,15 @@ internal sealed partial class SupervisorStore
         return transactions.ExecuteScopedAsync<OperationDecision>(ExecutionTransaction.Admit, address.InvocationId, null, Scope(address),
             async (context, ct) =>
             {
-                var launch = await RenewAsync(context, claim, null, ct) is null ? null :
-                    await this.LoadLaunchForUpdateAsync(context, request.LaunchId, ct);
+                if (await PostgresAllocator.LockGenerationAsync(context.Transaction, address.Tenant, address.Scope, ct) != address.Generation)
+                {
+                    throw new InvalidOperationException("Stale operation authority.");
+                }
+
+                var visit = (await this.LoadSupervisedVisitAsync(context, address, claim.WorkId, ct))?.View;
+                var lease = await Kernel.WorkflowKernel.LockedSupervisedLease.LockAsync(context.Transaction, claim, ct)
+                    ?? throw new InvalidOperationException("Stale operation authority.");
+                var launch = await this.LoadLaunchForUpdateAsync(context, request.LaunchId, ct);
                 if (launch is not { Metered: true, Phase: SupervisorLaunchPhase.Reserved, EffectFreePlan: true } ||
                     launch.Budget != limits.Budget || launch.Request.Address != address || request.Address != address ||
                     launch.WorkId != claim.WorkId || request.WorkId != claim.WorkId || launch.Request.EffectId != request.EffectId ||
@@ -44,7 +52,6 @@ internal sealed partial class SupervisorStore
                     launch.Request.RecoveryEpoch != this.RecoveryEpoch || request.RecoveryEpoch != this.RecoveryEpoch)
                     throw new InvalidOperationException("Stale operation authority.");
 
-                var visit = (await this.LoadSupervisedVisitAsync(context, address, claim.WorkId, ct, lockRun: false))?.View;
                 if (visit?.Visit.Intent.Address != address || visit.Visit.WorkId != claim.WorkId ||
                     visit.Visit.Phase != DispatchPhase.AwaitingOutcome ||
                     visit.Route.Operations is not { } operations || !operations.TryGetValue(dependency, out var resource))
@@ -58,6 +65,10 @@ internal sealed partial class SupervisorStore
                     prior.Resource != resource.Key || prior.Dependency != dependency || prior.Schema != schema))
                     throw new InvalidOperationException("An operation changed dependency or schema across replay.");
 
+                await DurableDependencyAdministration.LockAsync(context.Transaction, resource.Key, ct);
+                if (await lease.SampleAsync(ct) is not { } now || now >= launch.Request.ExecutionDeadline)
+                    throw new InvalidOperationException("The operation lease or deadline has elapsed.");
+
                 if (prior is null)
                     await PostgresAttemptStepMemoizer.BindOperationAsync(context.Transaction, key, id, ct);
 
@@ -69,10 +80,6 @@ internal sealed partial class SupervisorStore
                         ?? throw new InvalidOperationException("Missing committed operation result.");
                     return new(prior.Grant, cached);
                 }
-
-                await DurableDependencyAdministration.LockAsync(context.Transaction, resource.Key, ct);
-                if (await RenewAsync(context, claim, null, ct) is not { } now || now >= launch.Request.ExecutionDeadline)
-                    throw new InvalidOperationException("The operation lease or deadline has elapsed.");
 
                 if (grant is not null)
                 {

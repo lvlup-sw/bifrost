@@ -994,20 +994,20 @@ internal abstract partial class WorkflowKernel
 
     /// <summary>The payload and the grant time of a granted intent, read by its address and its work, with no lock.</summary>
     /// <summary>The intent lock taken after the generation and run, before the launch and its budget.</summary>
-    internal sealed class SupervisedPark
+    internal sealed class LockedSupervisedLease
     {
         private readonly NpgsqlTransaction transaction;
         private readonly Supervisor.SupervisedClaim claim;
         private readonly DateTimeOffset expiry;
 
-        private SupervisedPark(NpgsqlTransaction transaction, Supervisor.SupervisedClaim claim, DateTimeOffset expiry)
+        private LockedSupervisedLease(NpgsqlTransaction transaction, Supervisor.SupervisedClaim claim, DateTimeOffset expiry)
         {
             this.transaction = transaction;
             this.claim = claim;
             this.expiry = expiry;
         }
 
-        internal static async Task<SupervisedPark?> LockAsync(
+        internal static async Task<LockedSupervisedLease?> LockAsync(
             NpgsqlTransaction transaction, Supervisor.SupervisedClaim claim, CancellationToken cancellationToken)
         {
             await using var command = new PlannerPinnedCommand("""
@@ -1025,7 +1025,7 @@ internal abstract partial class WorkflowKernel
             command.Parameters.AddWithValue(claim.LeaseId);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             return await reader.ReadAsync(cancellationToken) && !await reader.IsDBNullAsync(0, cancellationToken)
-                ? new SupervisedPark(transaction, claim, await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken))
+                ? new LockedSupervisedLease(transaction, claim, await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken))
                 : null;
         }
 
