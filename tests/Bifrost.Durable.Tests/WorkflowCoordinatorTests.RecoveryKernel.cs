@@ -297,13 +297,13 @@ public sealed partial class WorkflowCoordinatorTests
         await WaitForKernelQuietAsync(bench);
         long permitsBefore = (await ReadKernelPermitsAsync(control, installation)).Count;
         long receiptsBefore = bench.Exchanges.Count(WorkloadReceiptInsert);
-        long lanesBefore = LaneFunctions.Sum(bench.Exchanges.Count);
+        long lanesBefore = RecoveryLaneCalls(bench);
         long fencedLanesBefore = bench.Exchanges.CountMatching(FencedLaneBatch);
         await bench.RunToEndAsync("three");
         await WaitForKernelQuietAsync(bench);
         var permits = await ReadKernelPermitsAsync(control, installation);
         long receipts = bench.Exchanges.Count(WorkloadReceiptInsert) - receiptsBefore;
-        long lanes = LaneFunctions.Sum(bench.Exchanges.Count) - lanesBefore;
+        long lanes = RecoveryLaneCalls(bench) - lanesBefore;
         long fencedLanes = bench.Exchanges.CountMatching(FencedLaneBatch) - fencedLanesBefore;
 
         await Assert.That(lanes).IsGreaterThan(0L);
@@ -337,6 +337,10 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await CountSignalsAsync(bench, stopped.Receipt.Scope)).IsEqualTo(0L);
     }
 
+    /// <summary>Every claim, including an empty poll, must carry its fence and match a receipt.</summary>
+    private static long RecoveryLaneCalls(CountBench bench) =>
+        bench.FinishCalls + bench.Exchanges.Count("claim_queued_leases_v2(");
+
     private const string WorkloadReceiptInsert = "INSERT INTO bifrost_allocation.workload_receipt";
 
     private static readonly System.Text.RegularExpressions.Regex FencedLaneBatch = new(
@@ -361,14 +365,14 @@ public sealed partial class WorkflowCoordinatorTests
         await WaitForKernelQuietAsync(bench);
         long calls = bench.KernelCalls;
         long separate = bench.Exchanges.Count("require_recovery_epoch_v1(");
-        long lanes = LaneFunctions.Sum(bench.Exchanges.Count);
+        long lanes = RecoveryLaneCalls(bench);
         long carrying = bench.Exchanges.CountMatching(EpochCarryingLaneCall);
         await bench.RunToEndAsync("three");
         await WaitForKernelQuietAsync(bench);
         return new ManagedRunCounts(
             bench.KernelCalls - calls,
             bench.Exchanges.Count("require_recovery_epoch_v1(") - separate,
-            LaneFunctions.Sum(bench.Exchanges.Count) - lanes,
+            RecoveryLaneCalls(bench) - lanes,
             bench.Exchanges.CountMatching(EpochCarryingLaneCall) - carrying);
     }
 
