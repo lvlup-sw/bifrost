@@ -23,14 +23,14 @@ internal enum RunOperation
 internal delegate ValueTask<bool> AuthorizeRun(RemoteJobPrincipal principal, WorkflowRunIdentity run,
     RunOperation operation, CancellationToken cancellationToken);
 
-internal sealed record RunPosition(WorkflowRunDocument Document, WorkflowRunStatus Status)
+internal sealed record RunPosition(KernelRunSnapshot Document, WorkflowRunStatus Status)
 {
-    internal RunPosition(WorkflowRunDocument document, bool superseded)
+    internal RunPosition(KernelRunSnapshot document, bool superseded)
         : this(document, Classify(document, superseded ? checked(document.Run.Generation + 1) : document.Run.Generation, false))
     {
     }
 
-    internal static WorkflowRunStatus Classify(WorkflowRunDocument document, long? active, bool reviewing) =>
+    internal static WorkflowRunStatus Classify(KernelRunSnapshot document, long? active, bool reviewing) =>
         WorkflowRunStatus.Classify(document.Run.Generation, active, document.NextNode, document.CurrentInvocation,
             document.TerminalOutcome, document.Rollback, reviewing);
 
@@ -107,7 +107,7 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
                 return null;
             }
 
-            var kernelRun = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow).Run;
+            var kernelRun = EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow).Run;
             if (!await this.CanConnectAsync(kernelRun, handle.Service, handle.StateSchema, cancellationToken))
             {
                 return null;
@@ -124,21 +124,14 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
         }
 
         var run = delivery.Run;
-        var document = await transactions.ReadDocumentAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken);
-        if (document is null)
+        var saved = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+            transactions.DataSource, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken, run.Generation);
+        if (saved is null || saved.ServiceSchema != documents.Options.DatabaseSchemaName)
         {
-            var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
-                transactions.DataSource, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken, run.Generation);
-            if (kernelRow is not null && string.Equals(kernelRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal))
-            {
-                document = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow) with
-                {
-                    ProducerOrigin = new WorkflowProducerOrigin(delivery.DeliveryKey, handle.StateSchema),
-                };
-            }
+            return null;
         }
 
-        return document?.Run == run && document.ProducerOrigin == new WorkflowProducerOrigin(delivery.DeliveryKey, handle.StateSchema) &&
+        return EmbeddedWorkflowKernelStore.ToRunSnapshot(saved).Run == run &&
             DurableWorkflowRuns.Identifier(run, handle, delivery.DeliveryKey) == id ? run : null;
     }
 
@@ -147,26 +140,7 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
         await this.DemandAsync(run, RunOperation.Read, cancellationToken);
         await using var connection = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-        await using var session = documents.LightweightSession(transaction);
-        await using var generation = new NpgsqlCommand(
-            "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2", connection, transaction);
-        generation.Parameters.AddWithValue(run.Tenant);
-        generation.Parameters.AddWithValue(run.Scope);
-        if (await generation.ExecuteScalarAsync(cancellationToken) is not long active || active < run.Generation)
-        {
-            throw new UnauthorizedAccessException("Workflow unavailable.");
-        }
-
-        if (await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken) is { } document)
-        {
-            if (document.Run != run)
-            {
-                throw new UnauthorizedAccessException("Workflow unavailable.");
-            }
-
-            var reviewing = await WorkflowRunStatus.AwaitingReviewAsync(session, document.CurrentInvocation, cancellationToken);
-            return new(document, RunPosition.Classify(document, active, reviewing));
-        }
+        long active = await EmbeddedWorkflowKernelStore.ReadActiveGenerationAsync(transaction, run, cancellationToken);
 
         var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
             transactions.DataSource,
@@ -182,7 +156,7 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
             throw new UnauthorizedAccessException("Workflow unavailable.");
         }
 
-        var kernelDoc = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+        var kernelDoc = EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow);
         if (kernelDoc.Run != run)
         {
             throw new UnauthorizedAccessException("Workflow unavailable.");

@@ -67,7 +67,7 @@ public sealed partial class DurableCoordinator
         CheckIngestedInput(execution.Bindings, execution.Table.StateSchema, state);
         var cursor = ResolveCursor(execution, execution.Table.Entry, state, ImmutableDictionary<string, int>.Empty);
         var plannedStart = PlanResolvedKernelCursorStatic(
-            execution, routes, 0, run, cursor.Node, cursor.State, cursor.Iterations, now, terminalEndNode: cursor.End)
+            execution, routes, 0, run, cursor.Node, cursor.State, cursor.Iterations, now, terminalEndNode: cursor.End, manualAdmission: kernelService.ManualDispatch)
             ?? throw new InvalidOperationException("The entry cursor is not a supported workflow boundary.");
         var firstIntent = plannedStart.NextIntent;
         string startPoolName = plannedStart.TargetPool ?? eligibility.Pool;
@@ -214,7 +214,7 @@ public sealed partial class DurableCoordinator
         }
 
         var plannedStart = PlanResolvedKernelCursorStatic(
-            execution, routes, 0, run, cursor.Node, cursor.State, cursor.Iterations, now, terminalEndNode: cursor.End)
+            execution, routes, 0, run, cursor.Node, cursor.State, cursor.Iterations, now, terminalEndNode: cursor.End, manualAdmission: kernelService.ManualDispatch)
             ?? throw new InvalidOperationException("The entry cursor is not a supported workflow boundary.");
         if (plannedStart.SleepCutoff is not null)
         {
@@ -345,11 +345,7 @@ public sealed partial class DurableCoordinator
         await transaction.SaveAsync(callerKernelSavepoint, cancellationToken);
         try
         {
-            await using (var lockCmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", conn, transaction))
-            {
-                lockCmd.Parameters.AddWithValue($"workflow-delivery-{deliveryId:N}");
-                await lockCmd.ExecuteNonQueryAsync(cancellationToken);
-            }
+            await EmbeddedWorkflowKernelStore.LockDeliveryAsync(transaction, deliveryId, cancellationToken);
 
             var saved = await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(conn, transaction, serviceSchema, deliveryId, cancellationToken);
             if (saved is not null)
@@ -377,7 +373,10 @@ public sealed partial class DurableCoordinator
                     saved.Run.Scope == run.Scope &&
                     saved.Run.Generation == grant.Generation &&
                     saved.Service == job.Service &&
-                    (kernelPrior is null || (kernelPrior.Generation == saved.Run.Generation && string.Equals(kernelPrior.ServiceSchema, serviceSchema, StringComparison.Ordinal))) &&
+                    kernelPrior is not null && kernelPrior.ServiceSchema == serviceSchema &&
+                    EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelPrior).Run == saved.Run &&
+                    kernelPrior.Origin?.FirstInvocationId == original.FirstInvocation &&
+                    kernelPrior.Origin?.DeliveryId == deliveryId && kernelPrior.OperationKey == deliveryKey &&
                     stateMatches;
                 await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
                 return validReplay
@@ -423,12 +422,11 @@ public sealed partial class DurableCoordinator
             CheckIngestedInput(execution.Bindings, execution.Table.StateSchema, state);
             var cursor = ResolveCursor(execution, execution.Table.Entry, state, ImmutableDictionary<string, int>.Empty);
             var plannedStart = PlanResolvedKernelCursorStatic(
-                execution, routes, 0, run, cursor.Node, cursor.State, cursor.Iterations, now, terminalEndNode: cursor.End)
+                execution, routes, 0, run, cursor.Node, cursor.State, cursor.Iterations, now, terminalEndNode: cursor.End, manualAdmission: kernelService.ManualDispatch)
                 ?? throw new InvalidOperationException("The entry cursor is not a supported workflow boundary.");
             var firstIntent = plannedStart.NextIntent;
             string startPoolName = plannedStart.TargetPool ?? eligibility.Pool;
-            if (!kernelService.TryGetPoolKernel(startPoolName, out var poolKernel) ||
-                (firstIntent is not null && poolKernel.NeedsCarrier && kernelService.CarrierRestsOnDocumentPath))
+            if (!kernelService.TryGetPoolKernel(startPoolName, out var poolKernel))
             {
                 await transaction.RollbackAsync(callerKernelSavepoint, CancellationToken.None);
                 await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
@@ -437,36 +435,12 @@ public sealed partial class DurableCoordinator
 
             if (firstIntent is not null)
             {
-                await using (var poolLock = new NpgsqlCommand(
-                    "SELECT 1 FROM bifrost_allocation.pool WHERE pool = $1 FOR NO KEY UPDATE",
-                    conn,
-                    transaction))
-                {
-                    poolLock.Parameters.AddWithValue(startPoolName);
-                    await poolLock.ExecuteNonQueryAsync(cancellationToken);
-                }
-
-                await using var capCmd = new NpgsqlCommand(
-                    """
-                    SELECT ($3::integer <= 0 OR count(*) < $3)
-                       AND ($4::integer <= 0 OR count(*) FILTER (WHERE tenant = $2) < $4)
-                    FROM (
-                        SELECT tenant FROM bifrost_allocation.workflow_pending WHERE pool = $1
-                        UNION ALL
-                        SELECT tenant FROM bifrost_server.workflow_queue
-                        WHERE pool = $1 AND queue_kind = 0 AND not_before IS NULL
-                    ) AS pending
-                    """,
-                    conn,
-                    transaction);
-                capCmd.Parameters.AddWithValue(startPoolName);
-                capCmd.Parameters.AddWithValue(principal.TenantId);
                 var route = routes.Find(currentActivation.Manifest.GraphDigest, firstIntent.Job)
                     ?? throw new InvalidOperationException("No dispatch route for the first job.");
                 var admissionClass = route.AllocationClassFor(grant.WorkClass);
-                capCmd.Parameters.AddWithValue(route.Pending.PoolCeiling(admissionClass));
-                capCmd.Parameters.AddWithValue(route.Pending.TenantCeiling(admissionClass));
-                if (await capCmd.ExecuteScalarAsync(cancellationToken) is not true)
+                if (!await EmbeddedWorkflowKernelStore.HasStartCapacityAsync(
+                    transaction, startPoolName, principal.TenantId, route.Pending.PoolCeiling(admissionClass),
+                    route.Pending.TenantCeiling(admissionClass), cancellationToken))
                 {
                     await transaction.RollbackAsync(callerKernelSavepoint, CancellationToken.None);
                     await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
@@ -570,30 +544,6 @@ public sealed partial class DurableCoordinator
             throw;
         }
     }
-
-    internal ValueTask<WorkflowStartResult?> TryResolveExistingKernelProducerStartAsync(
-        WorkflowTransactionContext context,
-        RemoteJobPrincipal principal,
-        JobKeyV1 job,
-        VersionedKey key,
-        string stateSchema,
-        JsonElement state,
-        string deliveryKey,
-        DurableWorkflowStartGrant grant,
-        string scope,
-        CancellationToken cancellationToken) =>
-        this.TryResolveExistingKernelProducerStartOnConnectionAsync(
-            context.Transaction.Connection!,
-            context.Transaction,
-            principal,
-            job,
-            key,
-            stateSchema,
-            state,
-            deliveryKey,
-            grant,
-            scope,
-            cancellationToken);
 
     internal async ValueTask<WorkflowStartResult?> TryResolveExistingKernelProducerStartOnConnectionAsync(
         NpgsqlConnection connection,
@@ -1948,7 +1898,8 @@ public sealed partial class DurableCoordinator
         DateTimeOffset now,
         string terminalStatusWhenNull = "Succeeded",
         string? terminalEndNode = null,
-        Guid? terminalChildCall = null)
+        Guid? terminalChildCall = null,
+        bool manualAdmission = false)
     {
         if (nodeKey is null)
         {
@@ -1982,7 +1933,7 @@ public sealed partial class DurableCoordinator
             Guid.CreateVersion7(),
             projectedIntent: null,
             workId: Guid.CreateVersion7(),
-            now);
+            now, manualAdmission: manualAdmission);
     }
 
     private static EmbeddedKernelTransition? PlanResolvedKernelCursor(
@@ -1998,7 +1949,8 @@ public sealed partial class DurableCoordinator
         DispatchIntent? projectedIntent,
         Guid workId,
         DateTimeOffset now,
-        int? previousStepOutcome = null)
+        int? previousStepOutcome = null,
+        bool manualAdmission = false)
     {
         if (TryPlanNonDispatchWaitTransition(
             execution,
@@ -2023,7 +1975,7 @@ public sealed partial class DurableCoordinator
 
         int? currentPrevOutcome = previousStepOutcome;
         int simulatedRevision = expectedRunRevision + 1;
-        for (int hop = 0; hop < 64 && nextIntent.AdmissionDeadline <= now; hop++, simulatedRevision++)
+        for (int hop = 0; !manualAdmission && hop < 64 && nextIntent.AdmissionDeadline <= now; hop++, simulatedRevision++)
         {
             var expiredNotice = new OutcomeNotification(nextIntent.Address, workId, 1);
             var expiredVisit = new DispatchVisit(nextIntent, DispatchPhase.AwaitingOutcome) { WorkId = workId };
@@ -2100,7 +2052,7 @@ public sealed partial class DurableCoordinator
             }
         }
 
-        if (nextIntent.AdmissionDeadline <= now)
+        if (!manualAdmission && nextIntent.AdmissionDeadline <= now)
         {
             return new EmbeddedKernelTransition(
                 expectedRunRevision,
@@ -2406,6 +2358,8 @@ public sealed partial class DurableCoordinator
                         intent.InvocationId,
                         EmbeddedKernelStagedDispatch.CompactKey(intent.InvocationId, intent.OperationKey),
                         intent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                        Handler: intent.Executable?.Handler ?? intent.Job.Name,
+                        HandlerDigest: intent.Executable?.HandlerDigest,
                         PreviousStepOutcome: this.previousStepOutcome),
                     DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
                 : (this.sleepNode is not null && this.nextCursorId is { } scid

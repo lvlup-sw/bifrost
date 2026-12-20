@@ -34,12 +34,12 @@ public sealed partial class WorkflowCoordinatorTests
         var winner = await fixture.Coordinator.DecideApprovalAsync(before.Run, before.CursorId!.Value, decision);
         await Assert.That(winner.Receipt!.Outcome).IsEqualTo(DurableApprovalOutcome.Approved);
         var first = winner.NextIntent!;
-        var forkRun = (await fixture.ReadRunAsync(first.Run))!;
+        await Assert.That(EmbeddedWorkflowKernelStore.TryParseForkArmScope(first.Run.Scope, out var parentScope, out _, out _)).IsTrue();
+        var forkRun = (await fixture.ReadRunAsync(first.Run with { Scope = parentScope }))!;
         await Assert.That(forkRun.Run.Scope == run.Scope).IsEqualTo(!child);
         await Assert.That(await fixture.CountIntentsAsync(forkRun.Run)).IsEqualTo(0L);
 
-        using var documents = fixture.Documents.QuerySession();
-        var parked = (await documents.LoadAsync<WorkflowForkDocument>(forkRun.CursorId!.Value))!;
+        var parked = await fixture.ReadForkAsync(forkRun.Run, forkRun.CursorId!.Value);
         await Assert.That(parked.AdmissionParked).IsTrue();
         await Assert.That(parked.Arms.Select(arm => arm.Label)).IsEquivalentTo(["left", "right"]);
         var right = (await fixture.ReadVisitAsync(parked.Arms[1].Invocation!.Value))!;
@@ -153,8 +153,7 @@ public sealed partial class WorkflowCoordinatorTests
         var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "approver", true, new HashSet<string> { "review.accept" });
         await fixture.Coordinator.DecideApprovalAsync(waiting.Run, waiting.CursorId!.Value, decision);
         var root = (await fixture.ReadRunAsync(run))!;
-        using var documents = fixture.Documents.QuerySession();
-        var frame = (await documents.LoadAsync<WorkflowForkDocument>(root.CursorId!.Value))!;
+        var frame = await fixture.ReadForkAsync(root.Run, root.CursorId!.Value);
         var proofs = new List<OutcomeNotification>();
         foreach (var arm in frame.Arms)
         {

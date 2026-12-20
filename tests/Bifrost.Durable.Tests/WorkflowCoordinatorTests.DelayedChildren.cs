@@ -71,7 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         Task<Fixture> HostAsync() => Fixture.StartAsync(service: compiled, providerSchema: schema,
-            supervisedRunner: runner, supervisedLimits: limits, productionFastPath: true, useWorkflowKernel: true,
+            supervisedRunner: runner, supervisedLimits: limits, productionFastPath: true,
             configureHost: options =>
             {
                 options.DisableAllExternalListeners = true;
@@ -106,7 +106,6 @@ public sealed partial class WorkflowCoordinatorTests
         var expired = await fixture.Coordinator.CompleteSleepAsync(new(delayed.Run, overdue.Id, overdue.WakeToken));
         await Assert.That(expired.Receipt!.Outcome).IsEqualTo(DurableSleepOutcome.Expired);
         await Assert.That((await fixture.ReadRunAsync(late))!.TerminalOutcome).IsEqualTo(EdgeKind.Failure);
-        await using var read = fixture.Documents.QuerySession();
-        await Assert.That(await read.Query<WorkflowChildCallDocument>().CountAsync()).IsEqualTo(0);
+        await Assert.That(await fixture.CountChildrenAsync()).IsEqualTo(0);
     }
 }

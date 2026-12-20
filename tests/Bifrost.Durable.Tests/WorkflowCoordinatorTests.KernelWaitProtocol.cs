@@ -102,7 +102,6 @@ public sealed partial class WorkflowCoordinatorTests
                 effects: true,
                 effectPlan: new FixtureRerunEffectPlan(),
                 productionFastPath: true,
-                useWorkflowKernel: true,
                 connectionString: baseConnection + ";Application Name=" + application,
                 customBindings: (binding, args, ctx) =>
                 {
@@ -206,7 +205,6 @@ public sealed partial class WorkflowCoordinatorTests
                 effects: true,
                 effectPlan: new FixtureRerunEffectPlan(),
                 productionFastPath: true,
-                useWorkflowKernel: true,
                 customBindings: WaitProtocolBinding,
                 inProcessWorker: static (value, _, _) => ValueTask.FromResult(value * 2)))
             {
@@ -263,7 +261,6 @@ public sealed partial class WorkflowCoordinatorTests
                 effects: true,
                 effectPlan: new FixtureRerunEffectPlan(),
                 productionFastPath: true,
-                useWorkflowKernel: true,
                 customBindings: WaitProtocolBinding,
                 inProcessWorker: static (value, _, _) => ValueTask.FromResult(value * 2));
             await second.WaitForAsync("the fresh host finishes the run from its run-ready row", async () =>
@@ -363,7 +360,6 @@ public sealed partial class WorkflowCoordinatorTests
             effects: true,
             effectPlan: new FixtureRerunEffectPlan(),
             productionFastPath: true,
-            useWorkflowKernel: true,
             customBindings: WaitProtocolBinding,
             inProcessWorker: static (value, _, _) => ValueTask.FromResult(value * 2));
     }
@@ -399,7 +395,6 @@ public sealed partial class WorkflowCoordinatorTests
                 effects: true,
                 effectPlan: new FixtureRerunEffectPlan(),
                 productionFastPath: true,
-                useWorkflowKernel: true,
                 connectionString: Environment.GetEnvironmentVariable(ConnectionVariable)! + ";Application Name=" + application,
                 customBindings: WaitProtocolBinding,
                 inProcessWorker: static (value, _, _) => ValueTask.FromResult(value * 2));

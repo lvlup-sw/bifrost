@@ -49,7 +49,7 @@ internal sealed record KernelSupervisedStep(
 }
 
 /// <summary>
-/// The work that the attempt supervisor holds a claim for (task 4.1 step (v-c)): the visit document of a document run, or
+/// The work that the attempt supervisor holds a claim for (task 4.1 step (v-c)): a standalone job visit, or
 /// the carried step of a kernel run. The set is closed: a caller handles each case through <see cref="Match{TResult}"/>.
 /// </summary>
 /// <remarks>
@@ -67,13 +67,13 @@ internal abstract class SupervisedVisit
     /// <summary>Gets the visit that the launch rules read.</summary>
     internal WorkflowVisitDocument View { get; }
 
-    /// <summary>The case of a document run.</summary>
-    /// <param name="document">The visit document.</param>
+    /// <summary>A standalone or scheduled job.</summary>
+    /// <param name="document">The stored job visit.</param>
     /// <returns>The case.</returns>
-    internal static SupervisedVisit Document(WorkflowVisitDocument document)
+    internal static SupervisedVisit Standalone(WorkflowVisitDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);
-        return new DocumentVisit(document);
+        return new StandaloneVisit(document);
     }
 
     /// <summary>The case of a carried step of a kernel run.</summary>
@@ -87,7 +87,7 @@ internal abstract class SupervisedVisit
 
     internal abstract TResult Match<TResult>(Func<WorkflowVisitDocument, TResult> document, Func<KernelSupervisedStep, TResult> kernel);
 
-    private sealed class DocumentVisit(WorkflowVisitDocument document) : SupervisedVisit(document)
+    private sealed class StandaloneVisit(WorkflowVisitDocument document) : SupervisedVisit(document)
     {
         internal override TResult Match<TResult>(Func<WorkflowVisitDocument, TResult> document, Func<KernelSupervisedStep, TResult> kernel) =>
             document(this.View);
@@ -104,7 +104,7 @@ internal abstract class SupervisedVisit
 internal sealed partial class SupervisorStore
 {
     /// <summary>
-    /// Reads the work of a claim: the visit document of a document run, or else the carried step of a kernel run. The
+    /// Reads the work of a claim: a standalone job visit, or else the carried step of a kernel run. The
     /// kernel read keeps the one lock order: the caller holds the generation row, this read takes the run row
     /// <c>FOR NO KEY UPDATE</c>, and the caller locks the intent after it. A kernel run that is no longer carried at the
     /// generation of the intent, with no kernel lease and with no other active work, gives null.
@@ -120,7 +120,7 @@ internal sealed partial class SupervisorStore
         var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
         if (document is not null)
         {
-            return SupervisedVisit.Document(document);
+            return SupervisedVisit.Standalone(document);
         }
 
         return transactions.EmbeddedKernel is { } kernel &&

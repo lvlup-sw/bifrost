@@ -85,7 +85,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private long nextExecutionId;
     private long carriedOutcomesSettled;
     private long carriedOutcomesNotApplied;
-    private bool carrierRestsOnDocumentPath;
     private string? controlPoolName;
 
     private NpgsqlDataSource? dataSource;
@@ -252,9 +251,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
-        var workflowOptions = rootServices.GetService<DurableWorkflowOptions>();
-        if (workflowOptions?.UseWorkflowKernel != true ||
-            (this.dispatcherRoles.Length == 0 && this.coordinatorRoles.Length == 0) ||
+        if ((this.dispatcherRoles.Length == 0 && this.coordinatorRoles.Length == 0) ||
             (rootServices.GetService<RecoveryRuntimeSession>() is { } unsupported && !KernelRecoveryFence.Supports(unsupported)) ||
             rootServices.GetService<WorkflowActivationCatalog>() is not { } resolvedActivations ||
             rootServices.GetService<DurableRecordStore>() is not { Options: not null, TestOverride: null } resolvedDocuments)
@@ -518,20 +515,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     internal bool TryGetPoolKernel(string pool, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out EmbeddedPoolKernel? kernel) =>
         this.poolKernels.TryGetValue(pool, out kernel);
 
-    /// <summary>
-    /// Gets or sets a value indicating whether the kernel admits no graph, so every run of this host takes the document
-    /// path. Only a test sets it, before the first run: the lock-wait cases of the own-row and carrier statements of
-    /// <see cref="DirectStepExecutionService"/> run on that path while it ships, until task 4.4 deletes it.
-    /// </summary>
-    internal bool DocumentPathOnly { get; set; }
-
     internal KernelGraphEligibility EvaluateGraphEligibility(WorkflowActivation activation, VersionedKey workflowKey)
     {
-        if (this.DocumentPathOnly)
-        {
-            return new KernelGraphEligibility(false, string.Empty, default, new AllocationLimits { Pool = 1, PerTenant = 1 });
-        }
-
         return this.eligibilityCache.GetOrAdd(
             (activation.Manifest.Identity, workflowKey),
             key => this.ComputeGraphEligibility(activation, key.Workflow, []));
@@ -554,7 +539,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// Tells whether the kernel can carry the special bindings of a job in <paramref name="poolKernel"/>: a job with none,
     /// in a pool without fairness keys, or a job whose only special binding is a fairness selector, in a fairness pool. A
     /// fairness pool needs the selector, because each intent names its key. Other special bindings (batch, operation,
-    /// external work, dependency) stay on the document path in a direct pool. A submission binding is not a special
+    /// external work, dependency) require a supervised pool. A submission binding is not a special
     /// binding here (task 4.1 step (v-e)): a step of a workflow never selects a submission. A supervised pool does not use
     /// this check: its dependency and external-work selectors are pinned on the intent (<see cref="CarriesSupervisedStep"/>).
     /// </summary>
@@ -564,13 +549,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             : poolKernel.NeedsCarrier && routes.HasOnlyFairnessBinding(graphDigest, job);
 
     /// <summary>
-    /// Gets or sets a value indicating whether the kernel refuses every step that needs supervision, as before task 4.1
-    /// step (v-d). Only a test sets it, before the first run: it is the broken control of the supervised kinds, so their
-    /// runs take the document path and the case sees a visit document and no kernel payload.
-    /// </summary>
-    internal bool SupervisedKernelAdmissionOff { get; set; }
-
-    /// <summary>
     /// Tells whether the kernel can carry a step that needs supervision (task 4.1 step (v-d)): its pool has a supervised
     /// pool kernel, which exists only when the supervisor can carry every route of the pool
     /// (<see cref="DurableDispatchRoutes.SupervisedKernelPoolLimits"/>), and the special bindings of the job are pinned on
@@ -578,25 +556,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// with fairness keys.
     /// </summary>
     private bool CarriesSupervisedStep(string graphDigest, VersionedKey job, DurableJobRoute route, EmbeddedPoolKernel poolKernel) =>
-        !this.SupervisedKernelAdmissionOff &&
         poolKernel.Supervised &&
         this.routes!.SupervisedKernelCarries((graphDigest, job), route);
-
-    /// <summary>
-    /// Gets or sets a value indicating whether the kernel keeps a graph that uses a carrier on the document path when it
-    /// waits, composes or compensates, and keeps the start of such a run in the transaction of a caller there too, as
-    /// before this piece of task 4.1. Only a test sets it, before the first run: it is the broken control of the carrier
-    /// forms of waits, compositions, compensations and the caller-transaction start, so the case sees a document run.
-    /// </summary>
-    internal bool CarrierRestsOnDocumentPath
-    {
-        get => this.carrierRestsOnDocumentPath;
-        set
-        {
-            this.carrierRestsOnDocumentPath = value;
-            this.eligibilityCache.Clear();
-        }
-    }
 
     /// <summary>
     /// Gets or sets a value indicating whether a carried step rests in its own pool, which needs a carrier, in place of the
@@ -639,7 +600,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             AllocationLimits? primaryLimits = null;
             bool hasCompensations = false;
             bool usesCarrier = false;
-            bool restsOrComposes = false;
 
             var visited = new HashSet<string>(StringComparer.Ordinal);
             var queue = new Queue<string>();
@@ -679,7 +639,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     case NodeKind.Approval:
                     case NodeKind.Fork:
                     case NodeKind.Join:
-                        restsOrComposes = true;
                         foreach (var edge in node.Edges)
                         {
                             if (edge?.Target is { } target && visited.Add(target))
@@ -708,9 +667,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                             return ineligible;
                         }
 
-                        restsOrComposes = true;
                         var childElig = this.ComputeGraphEligibility(activation, subDef.Workflow, activeWorkflowStack);
-                        if (!childElig.Eligible || (childElig.UsesCarrier && this.CarrierRestsOnDocumentPath))
+                        if (!childElig.Eligible)
                         {
                             return ineligible;
                         }
@@ -786,11 +744,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     default:
                         return ineligible;
                 }
-            }
-
-            if (this.CarrierRestsOnDocumentPath && usesCarrier && (restsOrComposes || hasCompensations))
-            {
-                return ineligible;
             }
 
             if (primaryPool is null)
@@ -3083,7 +3036,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// Grants and claims, in <paramref name="transaction"/>, the next intent of a kernel run in the supervised pool
     /// <paramref name="pool"/> (task 4.1 step (v-d)). The allocator grants in the order of the pool. Only the intent of a
     /// kernel run whose pinned activation a dispatcher role of this host serves is authorized, with the pinned latest
-    /// external admission, so an intent of a document run at the head of the pool is left to the document grant. The claim
+    /// external admission, so a standalone job at the head of the pool is left to its dispatcher. The claim
     /// is a supervised lease. As in the intake of a direct carrier pool, an intent whose run is no longer carried is
     /// completed as superseded in the same transaction, and null is returned.
     /// </summary>
@@ -3676,7 +3629,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// builds it from a visit (task 4.1 step (v-b)). The payload names the run and holds the choices that the step pinned
     /// at its admission (<see cref="CarrierIntent.KernelPayload(WorkflowKernel.Run, PinnedSelection)"/>). The fairness key,
     /// the latest external admission and the first grant come from those choices, so the allocator admits the step as it
-    /// admits the visit of the document path, and a later reader never selects again.
+    /// admits a standalone job, and a later reader never selects again.
     /// </summary>
     /// <param name="routes">The dispatch routes of the host.</param>
     /// <param name="tenant">The tenant of the run.</param>

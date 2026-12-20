@@ -32,8 +32,7 @@ internal sealed class DurableCompletionBatch
         WorkflowTransactions transactions,
         DispatchAddress address,
         Func<WorkflowTransactionContext, CancellationToken, Task<OutcomeResult>> stage,
-        CancellationToken cancellationToken,
-        FastBatchLeaseCompletion? fastCompletion = null)
+        CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested)
         {
@@ -47,7 +46,7 @@ internal sealed class DurableCompletionBatch
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
-        var entry = new Entry(transactions, address, stage, cancellationToken, reply, fastCompletion);
+        var entry = new Entry(transactions, address, stage, cancellationToken, reply);
 #if NET11_0_OR_GREATER
         SubmitDisposition disposition;
         lock (this.gate)
@@ -133,19 +132,6 @@ internal sealed class DurableCompletionBatch
         }
 
         return left.Address.InvocationId.CompareTo(right.Address.InvocationId);
-    }
-
-    private static bool CanRunFastBatch(List<Entry> entries)
-    {
-        for (int i = 0; i < entries.Count; i++)
-        {
-            if (entries[i].FastCompletion is null)
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private static CancellationToken SelectBatchCancellation(List<Entry> entries)
@@ -383,24 +369,6 @@ internal sealed class DurableCompletionBatch
         WorkflowTransactionContext context,
         CancellationToken ct)
     {
-        if (entries.Count >= 1 && first.Transactions.FastPathEnabled && CanRunFastBatch(entries))
-        {
-            var fastItems = new FastBatchLeaseCompletion[entries.Count];
-            for (int i = 0; i < entries.Count; i++)
-            {
-                fastItems[i] = entries[i].FastCompletion!;
-            }
-
-            var fastResults = await fastItems[0].Writer.CompleteFastBatchInTransactionAsync(context, fastItems, ct);
-            ThrowIfCallerCanceled(entries);
-            return fastResults;
-        }
-
-        if (first.Transactions.FastPathEnabled && ContainsCarriedStep(entries))
-        {
-            return await ExecuteMixedEntriesAsync(first, entries, context, ct);
-        }
-
         var staged = new List<OutcomeResult>(entries.Count);
         foreach (var item in entries)
         {
@@ -419,69 +387,6 @@ internal sealed class DurableCompletionBatch
         return staged;
     }
 
-    private static bool ContainsCarriedStep(List<Entry> entries)
-    {
-        for (int i = 0; i < entries.Count; i++)
-        {
-            if (entries[i].FastCompletion?.Carrier is not null)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    // A carried step can only settle through the fused batch, so a batch that also holds slow entries splits in one transaction.
-    private static async Task<List<OutcomeResult>> ExecuteMixedEntriesAsync(
-        Entry first,
-        List<Entry> entries,
-        WorkflowTransactionContext context,
-        CancellationToken ct)
-    {
-        var results = new OutcomeResult[entries.Count];
-        var fastIndices = new List<int>(entries.Count);
-        var fastItems = new List<FastBatchLeaseCompletion>(entries.Count);
-        for (int i = 0; i < entries.Count; i++)
-        {
-            if (entries[i].FastCompletion is { } fast)
-            {
-                fastIndices.Add(i);
-                fastItems.Add(fast);
-            }
-        }
-
-        var fastResults = await fastItems[0].Writer.CompleteFastBatchInTransactionAsync(context, fastItems, ct);
-        for (int i = 0; i < fastIndices.Count; i++)
-        {
-            results[fastIndices[i]] = fastResults[i];
-        }
-
-        for (int i = 0; i < entries.Count; i++)
-        {
-            var item = entries[i];
-            if (item.FastCompletion is not null)
-            {
-                continue;
-            }
-
-            if (item != first)
-            {
-                await context.EnlistChildScopeAsync(new(item.Address.Tenant, item.Address.Scope), item.Address.InvocationId, ct);
-            }
-
-            results[i] = await item.Stage(context, ct);
-        }
-
-        ThrowIfCallerCanceled(entries);
-        return [.. results];
-    }
-
-    /// <summary>
-    /// Checks every caller's token at the commit point of a shared transaction. A lone caller gets its cancellation. In a
-    /// shared batch the transaction is abandoned and split, so each caller is retried alone with its own token and one
-    /// caller's cancellation never cancels or commits another caller's outcome.
-    /// </summary>
     private static void ThrowIfCallerCanceled(List<Entry> entries)
     {
         if (entries.Count == 1)
@@ -517,8 +422,7 @@ internal sealed class DurableCompletionBatch
         DispatchAddress Address,
         Func<WorkflowTransactionContext, CancellationToken, Task<OutcomeResult>> Stage,
         CancellationToken Cancellation,
-        TaskCompletionSource<OutcomeResult> Reply,
-        FastBatchLeaseCompletion? FastCompletion);
+        TaskCompletionSource<OutcomeResult> Reply);
 #if NET11_0_OR_GREATER
 
     private union SubmitDisposition(List<Entry>, JoinedBatchToken);

@@ -54,7 +54,7 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.WaitForAsync("fused two-step completion", async () =>
         {
             await using var query = fixture.Documents.QuerySession();
-            var doc = await query.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var doc = await fixture.ReadRunAsync(run);
             return doc?.TerminalOutcome == EdgeKind.Success ? doc.LastTerminalInvocation : null;
         });
 
@@ -114,7 +114,7 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.WaitForAsync("validated-scopes fused two-step completion", async () =>
         {
             await using var query = fixture.Documents.QuerySession();
-            var doc = await query.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var doc = await fixture.ReadRunAsync(run);
             return doc?.TerminalOutcome == EdgeKind.Success ? doc.LastTerminalInvocation : null;
         });
 
@@ -285,14 +285,14 @@ public sealed partial class WorkflowCoordinatorTests
             SELECT count(DISTINCT txid) FROM (
                 SELECT xmin::text AS txid FROM bifrost_allocation.outcome WHERE tenant = $1 AND work_id = $2
                 UNION ALL
-                SELECT xmin::text AS txid FROM bifrost_allocation.coordinator_record WHERE service_schema = $5 AND record_kind = 'run' AND run_id = $3
+                SELECT xmin::text AS txid FROM bifrost_server.workflow_run WHERE service_schema = $5 AND run_id = $3
                 UNION ALL
                 SELECT xmin::text AS txid FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $4
             ) AS fused_writes
             """,
             run.Tenant,
             claim1.WorkId,
-            WorkflowRunDocument.Key(run),
+            DurableWorkflowRunReader.Key(run),
             advancedRun.CurrentInvocation!.Value,
             docSchema))!;
 

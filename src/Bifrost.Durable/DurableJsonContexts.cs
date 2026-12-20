@@ -47,26 +47,12 @@ internal sealed partial class DurableWebJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(WorkflowBatchItem))]
 [JsonSerializable(typeof(WorkflowInferenceEvidenceDocument))]
 [JsonSerializable(typeof(WorkflowDeliveryDocument))]
-[JsonSerializable(typeof(WorkflowRunDocument))]
-[JsonSerializable(typeof(WorkflowActivationDocument))]
-[JsonSerializable(typeof(WorkflowRunSeedDocument))]
-[JsonSerializable(typeof(WorkflowHistoryDocument))]
 [JsonSerializable(typeof(WorkflowVisitDocument))]
 [JsonSerializable(typeof(WorkflowResultDocument))]
-[JsonSerializable(typeof(WorkflowForkDocument))]
-[JsonSerializable(typeof(WorkflowChildCallDocument))]
-[JsonSerializable(typeof(WorkflowChildTerminalDocument))]
-[JsonSerializable(typeof(WorkflowChildWait))]
-[JsonSerializable(typeof(WorkflowChildConsumption))]
-[JsonSerializable(typeof(WorkflowChildSequence))]
 [JsonSerializable(typeof(WorkflowApprovalDocument))]
 [JsonSerializable(typeof(WorkflowSleepDocument))]
 [JsonSerializable(typeof(WorkflowSignalCursorDocument))]
-[JsonSerializable(typeof(WorkflowBufferedSignalDocument))]
-[JsonSerializable(typeof(WorkflowSignalMailboxDocument))]
 [JsonSerializable(typeof(WorkflowCompensationDocument))]
-[JsonSerializable(typeof(WorkflowCompensationDecisionDocument))]
-[JsonSerializable(typeof(WorkflowPartitionOwner))]
 [JsonSerializable(typeof(DurableAdmissionMessage))]
 [JsonSerializable(typeof(DurableOutcomeMessage))]
 [JsonSerializable(typeof(DurableChildOutcomeMessage))]
@@ -81,7 +67,6 @@ internal sealed partial class DurableWebJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(WorkflowDependencyBucket))]
 [JsonSerializable(typeof(WorkflowDependencyTransition))]
 [JsonSerializable(typeof(WorkflowEmissionReceipt))]
-[JsonSerializable(typeof(CarrierCursorRecord))]
 internal sealed partial class DurableDefaultJsonContext : JsonSerializerContext;
 
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
@@ -134,6 +119,8 @@ internal sealed record EmbeddedKernelStagedDispatch(
     [property: JsonPropertyName("ie"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? InheritedEffectId = null,
     [property: JsonPropertyName("et"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkflowEffectTransfer? EffectTransfer = null,
     [property: JsonPropertyName("po"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PreviousStepOutcome = null,
+    [property: JsonPropertyName("h"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Handler = null,
+    [property: JsonPropertyName("hd"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? HandlerDigest = null,
     [property: JsonPropertyName("ts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TerminalStatus = null)
 {
     /// <summary>

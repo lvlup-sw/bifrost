@@ -152,7 +152,7 @@ internal sealed class ImperativeSleepWorkflow : IWorkflow<KernelTimedWaitOrder>
 /// <summary>
 /// Differential parity and crash-recovery suite for v4.2.0 Layer 1 (#593): positive-delay bounded retries
 /// (<c>Retry.Delay &gt; TimeSpan.Zero</c>) and <c>NodeKind.Sleep</c> (<c>Delay</c> / <c>DelayAsync</c>) on
-/// <c>bifrost_server.workflow_queue</c> (<c>not_before</c>, <c>queue_kind</c>) with zero Marten documents
+/// <c>bifrost_server.workflow_queue</c> (<c>not_before</c>, <c>queue_kind</c>) with zero side records
 /// and zero <c>bifrost_allocation.intent</c> rows.
 /// </summary>
 public sealed partial class WorkflowCoordinatorTests
@@ -166,21 +166,21 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var docObs = await RunTimedRetrySlotReleaseArmAsync(imperative, deadline, useWorkflowKernel: false, ct);
-        var kernelObs = await RunTimedRetrySlotReleaseArmAsync(imperative, deadline, useWorkflowKernel: true, ct);
+        var fifoObs = await RunTimedRetrySlotReleaseArmAsync(imperative, deadline, plainPool: false, ct);
+        var kernelObs = await RunTimedRetrySlotReleaseArmAsync(imperative, deadline, plainPool: true, ct);
 
-        await Assert.That(kernelObs.FirstCompletion).IsEqualTo(docObs.FirstCompletion);
-        await Assert.That(kernelObs.FirstSnapshot).IsEqualTo(docObs.FirstSnapshot);
-        await Assert.That(kernelObs.SecondCompletion).IsEqualTo(docObs.SecondCompletion);
+        await Assert.That(kernelObs.FirstCompletion).IsEqualTo(fifoObs.FirstCompletion);
+        await Assert.That(kernelObs.FirstSnapshot).IsEqualTo(fifoObs.FirstSnapshot);
+        await Assert.That(kernelObs.SecondCompletion).IsEqualTo(fifoObs.SecondCompletion);
         await Assert.That(kernelObs.SecondCompletedBeforeFirstRetry).IsTrue();
-        await Assert.That(docObs.SecondCompletedBeforeFirstRetry).IsTrue();
+        await Assert.That(fifoObs.SecondCompletedBeforeFirstRetry).IsTrue();
         await Assert.That(kernelObs.FirstAttempts).IsEqualTo(2);
-        await Assert.That(docObs.FirstAttempts).IsEqualTo(2);
+        await Assert.That(fifoObs.FirstAttempts).IsEqualTo(2);
         await Assert.That(kernelObs.FirstMemoExecutions).IsEqualTo(1);
-        await Assert.That(docObs.FirstMemoExecutions).IsEqualTo(1);
+        await Assert.That(fifoObs.FirstMemoExecutions).IsEqualTo(1);
         await Assert.That(kernelObs.ParkedAttemptHistoryCount).IsEqualTo(1);
         await Assert.That(kernelObs.SettledAttemptHistoryCount).IsEqualTo(2);
-        await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
     }
 
@@ -193,18 +193,18 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var docObs = await RunSleepWorkflowParityArmAsync(imperative, deadline, useWorkflowKernel: false, ct);
-        var kernelObs = await RunSleepWorkflowParityArmAsync(imperative, deadline, useWorkflowKernel: true, ct);
+        var fifoObs = await RunSleepWorkflowParityArmAsync(imperative, deadline, plainPool: false, ct);
+        var kernelObs = await RunSleepWorkflowParityArmAsync(imperative, deadline, plainPool: true, ct);
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(docObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(docObs.Snapshot);
+        await Assert.That(kernelObs.Completion).IsEqualTo(fifoObs.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(fifoObs.Snapshot);
         await Assert.That(kernelObs.Snapshot.State.Status).IsEqualTo("settled");
         await Assert.That(kernelObs.Snapshot.State.Value).IsEqualTo(58);
         await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(docObs.TerminalOutcome);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(fifoObs.TerminalOutcome);
         await Assert.That(kernelObs.ComputeInvocations).IsEqualTo(1);
-        await Assert.That(docObs.ComputeInvocations).IsEqualTo(1);
-        await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(fifoObs.ComputeInvocations).IsEqualTo(1);
+        await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
         await Assert.That(kernelObs.RemainingQueueRows).IsEqualTo(0L);
     }
@@ -232,7 +232,7 @@ public sealed partial class WorkflowCoordinatorTests
                 source,
                 prefix,
                 tenant,
-                useWorkflowKernel: true,
+                plainPool: true,
                 perTenantLimit: 4,
                 (_, input, _, _) =>
                 {
@@ -315,7 +315,7 @@ public sealed partial class WorkflowCoordinatorTests
                 source,
                 prefix,
                 tenant,
-                useWorkflowKernel: true,
+                plainPool: true,
                 perTenantLimit: 4,
                 (_, input, _, _) =>
                 {
@@ -337,9 +337,9 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(Volatile.Read(ref computeCallsHost1)).IsEqualTo(1);
                 await Assert.That(Volatile.Read(ref computeCallsHost2)).IsEqualTo(0);
 
-                var (_, _, _, martenDocs, intentRows) =
-                    await InspectRunStorageAsync(host2, source, prefix, tenant, receipt, useWorkflowKernel: true, ct);
-                await Assert.That(martenDocs).IsEqualTo(0);
+                var (_, _, _, sideRecords, intentRows) =
+                    await InspectRunStorageAsync(source, prefix, tenant, receipt, ct);
+                await Assert.That(sideRecords).IsEqualTo(0);
                 await Assert.That(intentRows).IsEqualTo(0L);
 
                 await host2.StopAsync(ct);
@@ -370,7 +370,7 @@ public sealed partial class WorkflowCoordinatorTests
                 source,
                 prefix,
                 tenant,
-                useWorkflowKernel: true,
+                plainPool: true,
                 perTenantLimit: 4,
                 (_, input, _, _) =>
                 {
@@ -485,7 +485,7 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<TimedRetrySlotArmObservation> RunTimedRetrySlotReleaseArmAsync(
         bool imperative,
         DateTimeOffset deadline,
-        bool useWorkflowKernel,
+        bool plainPool,
         CancellationToken ct)
     {
         string prefix = "p" + Guid.NewGuid().ToString("N");
@@ -510,7 +510,7 @@ public sealed partial class WorkflowCoordinatorTests
                 source,
                 prefix,
                 tenant,
-                useWorkflowKernel,
+                plainPool,
                 perTenantLimit: 1,
                 async (_, input, ctx, token) =>
                 {
@@ -555,8 +555,6 @@ public sealed partial class WorkflowCoordinatorTests
                 "timed-first-" + armTag,
                 ct);
             Guid firstWorkId = await firstFailedAttempt1.Task.WaitAsync(ct);
-
-            if (useWorkflowKernel)
             {
                 await WaitForQueueKindAsync(source, tenant, firstStarted.Receipt, expectedQueueKind: 1, ct);
                 var historySvc = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
@@ -576,7 +574,6 @@ public sealed partial class WorkflowCoordinatorTests
             var firstSnapshot = await firstStarted.Run.GetSnapshotAsync(ct);
 
             int settledAttemptCount = 0;
-            if (useWorkflowKernel)
             {
                 Guid settledWorkId = await ResolveSettledKernelWorkIdAsync(source, tenant, firstStarted.Receipt, ct);
                 var historySvc = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
@@ -584,8 +581,8 @@ public sealed partial class WorkflowCoordinatorTests
                 settledAttemptCount = settledPage.Entries.Count();
             }
 
-            var (_, _, _, martenDocs, intentRows) =
-                await InspectRunStorageAsync(host, source, prefix, tenant, firstStarted.Receipt, useWorkflowKernel, ct);
+            var (_, _, _, sideRecords, intentRows) =
+                await InspectRunStorageAsync(source, prefix, tenant, firstStarted.Receipt, ct);
 
             await host.StopAsync(ct);
 
@@ -598,7 +595,7 @@ public sealed partial class WorkflowCoordinatorTests
                 firstMemoExecutions,
                 parkedAttemptCount,
                 settledAttemptCount,
-                martenDocs,
+                sideRecords,
                 intentRows);
         }
         finally
@@ -610,7 +607,7 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<SleepWorkflowArmObservation> RunSleepWorkflowParityArmAsync(
         bool imperative,
         DateTimeOffset deadline,
-        bool useWorkflowKernel,
+        bool plainPool,
         CancellationToken ct)
     {
         string prefix = "p" + Guid.NewGuid().ToString("N");
@@ -628,7 +625,7 @@ public sealed partial class WorkflowCoordinatorTests
                 source,
                 prefix,
                 tenant,
-                useWorkflowKernel,
+                plainPool,
                 perTenantLimit: 4,
                 (_, input, _, _) =>
                 {
@@ -650,8 +647,8 @@ public sealed partial class WorkflowCoordinatorTests
             var completion = await started.Run.WaitForCompletionAsync(ct);
             var snapshot = await started.Run.GetSnapshotAsync(ct);
 
-            var (terminalOutcome, _, _, martenDocs, intentRows) =
-                await InspectRunStorageAsync(host, source, prefix, tenant, started.Receipt, useWorkflowKernel, ct);
+            var (terminalOutcome, _, _, sideRecords, intentRows) =
+                await InspectRunStorageAsync(source, prefix, tenant, started.Receipt, ct);
 
             await using var conn = await source.OpenConnectionAsync(ct);
             await using var queueCmd = new NpgsqlCommand(
@@ -667,7 +664,7 @@ public sealed partial class WorkflowCoordinatorTests
                 snapshot,
                 terminalOutcome,
                 computeInvocations,
-                martenDocs,
+                sideRecords,
                 intentRows,
                 remainingQueueRows);
         }
@@ -681,7 +678,7 @@ public sealed partial class WorkflowCoordinatorTests
         NpgsqlDataSource source,
         string prefix,
         string tenant,
-        bool useWorkflowKernel,
+        bool plainPool,
         int perTenantLimit,
         Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> handler)
     {
@@ -706,7 +703,7 @@ public sealed partial class WorkflowCoordinatorTests
                 service.Digest,
                 job.Key,
                 prefix,
-                new() { Pool = Math.Max(4, perTenantLimit), PerTenant = perTenantLimit })
+                new() { Pool = Math.Max(4, perTenantLimit), PerTenant = perTenantLimit, FirstInFirstOut = !plainPool })
             {
                 Pending = new() { Pool = 32, PerTenant = 16 },
             })]);
@@ -733,8 +730,7 @@ public sealed partial class WorkflowCoordinatorTests
                         deployment,
                         routes,
                         NewSupervisorLimits(),
-                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = 8, ScanBatch = 16 },
-                        configure: workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel)
+                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = 8, ScanBatch = 16 })
                     .Bind(KernelTimedWaitCatalog.Jobs.ExecuteV1, handler);
             })
             .Build();
@@ -749,7 +745,7 @@ public sealed partial class WorkflowCoordinatorTests
         int FirstMemoExecutions,
         int ParkedAttemptHistoryCount,
         int SettledAttemptHistoryCount,
-        int MartenDocumentCount,
+        int SideRecordCount,
         long AllocatorIntentCount);
 
     private sealed record SleepWorkflowArmObservation(
@@ -757,7 +753,7 @@ public sealed partial class WorkflowCoordinatorTests
         WorkflowSnapshot<KernelTimedWaitOrder> Snapshot,
         EdgeKind? TerminalOutcome,
         int ComputeInvocations,
-        int MartenDocumentCount,
+        int SideRecordCount,
         long AllocatorIntentCount,
         long RemainingQueueRows);
 }

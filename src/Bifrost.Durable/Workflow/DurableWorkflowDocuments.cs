@@ -37,7 +37,7 @@ public sealed class DurableWorkflowRunReader(DurableRecordStore store, WorkflowA
             return null;
         }
 
-        var row = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(stored);
+        var row = EmbeddedWorkflowKernelStore.ToRunSnapshot(stored);
         return new(row.Run, row.Revision, row.State.Deserialize(stateType) ?? throw new JsonException("Missing workflow state."),
             row.NextNode, row.CursorId, row.FirstInvocation, row.CurrentInvocation, row.IngressActor, row.TerminalOutcome);
     }
@@ -106,7 +106,7 @@ public sealed class DurableWorkflowRunReader(DurableRecordStore store, WorkflowA
 }
 
 /// <summary>The immutable activation facts and current cursor of one workflow generation.</summary>
-public sealed record WorkflowRunDocument(
+internal sealed record KernelRunSnapshot(
     Guid Id,
     WorkflowRunIdentity Run,
     WorkflowActivationInputs Inputs,
@@ -155,23 +155,7 @@ public sealed record WorkflowRunDocument(
     /// <summary>Active or completed multi-visit rollback state when unwinding compensations.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkflowRollbackState? Rollback { get; init; }
-
-    /// <summary>Computes the persistent document key for the original workflow generation.</summary>
-    public static Guid Key(WorkflowRunIdentity run) => DurableWorkflowRunReader.Key(run);
 }
-
-/// <summary>The immutable canonical activation manifest shared by every workflow run pinned to <paramref name="Id"/>.</summary>
-public sealed record WorkflowActivationDocument(
-    string Id,
-    string GraphDigest,
-    string Service,
-    string CanonicalJson);
-
-/// <summary>The immutable initial state captured once when a workflow generation starts without a delivery envelope.</summary>
-public sealed record WorkflowRunSeedDocument(
-    Guid Id,
-    WorkflowRunIdentity Run,
-    JsonElement InitialState);
 
 /// <summary>The original request and admission policy for one durable visit.</summary>
 public sealed record WorkflowVisitDocument(

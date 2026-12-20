@@ -57,7 +57,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         Guid? terminalChildCall)
     {
         var pinnedRun = runIdentity with { ActivationId = execution.Activation.Manifest.Identity };
-        var runSnapshot = new WorkflowRunDocument(
+        var runSnapshot = new KernelRunSnapshot(
             DurableWorkflowRunReader.Key(pinnedRun),
             pinnedRun,
             execution.Inputs,
@@ -531,7 +531,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         };
     }
 
-    private static async Task<WorkflowSignalCursorDocument?> TryLoadKernelSignalCursorDocumentAsync(
+    internal static async Task<WorkflowSignalCursorDocument?> TryLoadKernelSignalCursorDocumentAsync(
         NpgsqlConnection conn,
         NpgsqlTransaction? tx,
         Guid cursorId,

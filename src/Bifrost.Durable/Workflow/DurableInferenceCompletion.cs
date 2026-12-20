@@ -226,7 +226,7 @@ internal sealed record InferenceCompletion(
     internal static bool RequiresEvidence(JsonElement settings, VersionedKey job) =>
         TryGetPin(settings, job, out _);
 
-    internal static bool RequiresEvidence(WorkflowRunDocument run, VersionedKey job) => RequiresEvidence(run.ActivationManifest, job);
+    internal static bool RequiresEvidence(KernelRunSnapshot run, VersionedKey job) => RequiresEvidence(run.ActivationManifest, job);
 
     internal static bool RequiresEvidence(string manifestJson, VersionedKey job)
     {
@@ -336,11 +336,16 @@ internal sealed class PersistedInferenceAuthority : IDurableInferenceAuthority
     public async ValueTask<string?> FindAdmittedActorAsync(
         WorkflowTransactionContext context, DispatchIntent intent, Guid workId, CancellationToken cancellationToken)
     {
-        var stored = await context.Documents.LoadAsync<WorkflowRunDocument>(
-            WorkflowRunDocument.Key(intent.Run), cancellationToken);
-        if (stored?.Run == intent.Run)
+        var run = intent.Run;
+        if (!run.Scope.StartsWith("standalone-", StringComparison.Ordinal))
         {
-            return stored.IngressActor;
+            var store = context.Documents.DocumentStore;
+            var saved = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+                store.DataSource, context.Transaction.Connection!, context.Transaction, run.Tenant, run.Workflow.Name,
+                run.Workflow.Version, run.Scope, cancellationToken, run.Generation);
+            return saved?.ServiceSchema == store.SchemaName && EmbeddedWorkflowKernelStore.ToRunSnapshot(saved).Run == run
+                ? saved.Origin?.IngressActor
+                : null;
         }
 
         var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(intent.InvocationId, cancellationToken);

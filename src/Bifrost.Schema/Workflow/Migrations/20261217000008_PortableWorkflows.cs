@@ -1304,6 +1304,46 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
         CREATE INDEX workflow_admission_group_idx
             ON bifrost_server.workflow_admission_hold (tenant, group_id, group_revision);
 
+        CREATE FUNCTION bifrost_server.inspect_admission_v1(
+            p_service text, p_tenant text, p_scope text, p_generation bigint, p_invocation uuid,
+            p_name text, p_version integer, p_pool text)
+        RETURNS TABLE (expired boolean, sampled_at timestamptz)
+        LANGUAGE plpgsql
+        SET enable_seqscan = off
+        SET jit = off
+        AS $kernel$
+        DECLARE
+            cutoff timestamptz;
+        BEGIN
+            PERFORM 1 FROM bifrost_allocation.generation AS g
+            WHERE g.tenant = p_tenant AND g.scope = p_scope AND g.generation = p_generation FOR UPDATE;
+            IF NOT FOUND THEN RETURN; END IF;
+
+            PERFORM 1 FROM bifrost_server.workflow_run AS r
+            WHERE r.tenant = p_tenant AND r.workflow_name = p_name AND r.workflow_version = p_version
+                AND r.scope = p_scope AND r.generation = p_generation AND r.service_schema = p_service
+                AND r.status = 'Running' AND (r.staged_dispatch->>'i')::uuid = p_invocation FOR UPDATE;
+            IF NOT FOUND THEN RETURN; END IF;
+
+            PERFORM 1 FROM bifrost_allocation.pool AS p WHERE p.pool = p_pool FOR NO KEY UPDATE;
+            IF NOT FOUND THEN RETURN; END IF;
+            SELECT i.deadline INTO cutoff FROM bifrost_allocation.intent AS i
+            WHERE i.tenant = p_tenant AND i.invocation_id = p_invocation AND i.scope = p_scope
+                AND i.generation = p_generation AND i.pool = p_pool AND i.work_id IS NULL FOR UPDATE;
+            IF NOT FOUND THEN RETURN; END IF;
+            PERFORM 1 FROM bifrost_allocation.workflow_pending AS w
+            WHERE w.tenant = p_tenant AND w.invocation_id = p_invocation FOR UPDATE;
+
+            sampled_at := clock_timestamp();
+            expired := cutoff <= sampled_at;
+            IF expired THEN
+                DELETE FROM bifrost_allocation.workflow_pending AS w
+                WHERE w.tenant = p_tenant AND w.invocation_id = p_invocation;
+            END IF;
+            RETURN NEXT;
+        END
+        $kernel$;
+
         CREATE FUNCTION bifrost_server.recover_admission_v1(
             p_service text, p_tenant text, p_scope text, p_generation bigint, p_invocation uuid,
             p_run uuid, p_deployment text, p_digest text, p_actor text)
@@ -5749,7 +5789,8 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
     /// <para>
     /// <c>migrate_run_v1</c> arguments: service schema, run key, expected generation and revision, the target digest,
     /// deployment, format and node, the state that the host made with the adapter, the loops, the adapter digest, the actor,
-    /// the reason, the pool and the invocation id of the continuation. It raises the generation, pins the target program,
+    /// the reason, the pool and the invocation id of the continuation, the recovery epoch, and the staged dispatch of the
+    /// target step that a host that does not plan at claim needs (null for none). It raises the generation, pins the target program,
     /// writes the checkpoint, closes the old visits, moves buffered signals to the new generation, resolves the decision
     /// failures, records an operator event and queues the run. A format 4 target must be published and not retired.
     /// </para>
@@ -5880,7 +5921,8 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             p_pool text,
             p_invocation_id uuid,
             p_recovery_installation text DEFAULT NULL,
-            p_recovery_epoch bigint DEFAULT NULL)
+            p_recovery_epoch bigint DEFAULT NULL,
+            p_staged text DEFAULT NULL)
         RETURNS TABLE (o_code smallint, o_generation bigint, o_revision integer, o_now timestamptz)
         LANGUAGE plpgsql
         SET enable_seqscan = off
@@ -5898,6 +5940,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
 
             IF p_state IS NULL OR NOT pg_input_is_valid(p_state, 'jsonb')
                OR NOT pg_input_is_valid(COALESCE(p_loops, '{}'), 'jsonb')
+               OR (p_staged IS NOT NULL AND NOT pg_input_is_valid(p_staged, 'jsonb'))
                OR COALESCE(p_target_node, '') = '' OR COALESCE(p_target_digest, '') = ''
                OR COALESCE(p_pool, '') = '' OR p_invocation_id IS NULL OR COALESCE(p_actor, '') = '' THEN
                 RETURN QUERY SELECT 15::smallint, NULL::bigint, NULL::integer, NULL::timestamptz;
@@ -5954,7 +5997,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 status = 'Running',
                 current_node = p_target_node,
                 current_effect_scope = replace(p_invocation_id::text, '-', ''),
-                staged_dispatch = NULL,
+                staged_dispatch = p_staged::jsonb,
                 graph_digest = p_target_digest,
                 deployment_id = COALESCE(NULLIF(p_target_deployment_id, ''), wr.deployment_id),
                 format = p_target_format,
@@ -5968,7 +6011,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             INSERT INTO bifrost_server.workflow_checkpoint
                 (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
             VALUES (k.o_run_id, p_expected_rev + 1, p_expected_gen + 1, p_target_node, replace(p_invocation_id::text, '-', ''),
-                    p_state::jsonb, COALESCE(p_loops, '{}')::jsonb, NULL, k.o_now);
+                    p_state::jsonb, COALESCE(p_loops, '{}')::jsonb, p_staged::jsonb, k.o_now);
 
             UPDATE bifrost_server.workflow_decision_failure AS f
             SET resolved_at = k.o_now, resolution = 'Migrated'
@@ -7341,67 +7384,6 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
         $kernel$;
         """;
 
-    private const string ReplaceWake = """
-        CREATE FUNCTION bifrost_server.replace_wake_v1(
-            p_schema text, p_tenant text, p_workflow text, p_version integer, p_scope text,
-            p_generation bigint, p_graph text, p_activation text, p_kind text, p_cursor uuid, p_token uuid)
-        RETURNS boolean LANGUAGE plpgsql
-        SET enable_seqscan = off
-        SET jit = off
-        AS $replace$
-        DECLARE
-            r bifrost_server.workflow_run%ROWTYPE;
-            sampled_at timestamptz;
-        BEGIN
-            SELECT * INTO r FROM bifrost_server.workflow_run
-            WHERE tenant = p_tenant AND workflow_name = p_workflow AND workflow_version = p_version AND scope = p_scope
-            FOR UPDATE;
-            IF NOT FOUND OR r.status <> 'Waiting' OR r.service_schema <> p_schema OR r.generation <> p_generation
-                OR r.graph_digest <> p_graph OR (p_activation IS NOT NULL AND r.deployment_id <> p_activation) THEN
-                RETURN false;
-            END IF;
-
-            IF p_kind IN ('sleep', 'early-sleep') THEN
-                PERFORM 1 FROM bifrost_server.workflow_timer
-                WHERE timer_id = p_cursor AND wake_token = p_token AND status = 'Pending'
-                    AND tenant = p_tenant AND workflow_name = p_workflow AND workflow_version = p_version AND scope = p_scope
-                    AND generation = r.generation AND revision = r.revision
-                FOR UPDATE;
-                IF NOT FOUND THEN RETURN false; END IF;
-            ELSIF p_kind = 'approval' THEN
-                PERFORM 1 FROM bifrost_server.workflow_approval
-                WHERE approval_id = p_cursor AND wake_token = p_token AND status = 'Pending'
-                    AND tenant = p_tenant AND workflow_name = p_workflow AND workflow_version = p_version AND scope = p_scope
-                    AND generation = r.generation AND revision = r.revision
-                FOR UPDATE;
-                IF NOT FOUND THEN RETURN false; END IF;
-            ELSIF p_kind = 'signal' THEN
-                PERFORM 1 FROM bifrost_server.workflow_signal_cursor
-                WHERE cursor_id = p_cursor AND wake_token = p_token AND status = 'Pending'
-                    AND tenant = p_tenant AND workflow_name = p_workflow AND workflow_version = p_version AND scope = p_scope
-                    AND generation = r.generation AND revision = r.revision
-                FOR UPDATE;
-                IF NOT FOUND THEN RETURN false; END IF;
-            ELSE
-                RETURN false;
-            END IF;
-            sampled_at := clock_timestamp();
-            IF p_kind IN ('sleep', 'early-sleep') THEN
-                UPDATE bifrost_server.workflow_timer SET wake_token = gen_random_uuid()
-                WHERE timer_id = p_cursor AND (p_kind = 'sleep' OR due_at > sampled_at);
-                IF NOT FOUND THEN RETURN false; END IF;
-            ELSIF p_kind = 'approval' THEN
-                UPDATE bifrost_server.workflow_approval SET wake_token = gen_random_uuid() WHERE approval_id = p_cursor;
-            ELSE
-                UPDATE bifrost_server.workflow_signal_cursor SET wake_token = gen_random_uuid() WHERE cursor_id = p_cursor;
-            END IF;
-            PERFORM bifrost_server.sync_wait_queue_v1(
-                r.run_id, r.tenant, r.workflow_name, r.workflow_version, r.scope, r.generation, r.revision, sampled_at);
-            RETURN true;
-        END
-        $replace$;
-        """;
-
     /// <summary>
     /// Scope ownership and archived generations. A run that starts with a wide dispatch needs room for three
     /// updates on its original page even while a recovery sweep holds a snapshot of the first version. Reserve
@@ -7552,6 +7534,196 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
         $kernel$;
         """;
 
+    private const string CarrierRecovery = """
+        CREATE UNIQUE INDEX operator_carrier_decision_idx ON bifrost_server.workflow_operator_event
+            (tenant, workflow_name, workflow_version, scope, prior_generation, (detail->>'recoveryDecision'))
+            WHERE detail ? 'recoveryDecision';
+
+        CREATE FUNCTION bifrost_server.change_carrier_recovery_v1(
+            p_schema text, p_tenant text, p_workflow text, p_version integer, p_scope text, p_generation bigint,
+            p_invocation uuid, p_work uuid, p_decision uuid, p_expected bigint, p_actor text, p_reason text, p_action text)
+        RETURNS timestamptz LANGUAGE plpgsql
+        SET enable_seqscan = off
+        SET jit = off
+        AS $change$
+        DECLARE
+            r bifrost_server.workflow_run%ROWTYPE;
+            prior bifrost_server.workflow_operator_event%ROWTYPE;
+            expiry timestamptz;
+            recheck timestamptz;
+            sampled_at timestamptz;
+            releasing boolean := p_action = 'RecoveryReleased';
+        BEGIN
+            SELECT * INTO r FROM bifrost_server.workflow_run
+            WHERE tenant = p_tenant AND workflow_name = p_workflow AND workflow_version = p_version AND scope = p_scope
+            FOR NO KEY UPDATE;
+            IF NOT FOUND OR r.service_schema <> p_schema OR r.generation <> p_generation OR r.status <> 'Running'
+                OR r.current_effect_scope IS DISTINCT FROM replace(p_invocation::text, '-', '') OR r.lease_id IS NOT NULL
+                OR p_action NOT IN ('RecoveryPaused', 'DispatchDeadLettered', 'RecoveryReleased') THEN
+                RETURN NULL;
+            END IF;
+            SELECT * INTO prior FROM bifrost_server.workflow_operator_event
+            WHERE tenant = p_tenant AND workflow_name = p_workflow AND workflow_version = p_version AND scope = p_scope
+                AND prior_generation = p_generation AND detail ? 'recoveryDecision'
+                AND detail->>'recoveryDecision' = p_decision::text;
+            IF FOUND THEN
+                RETURN CASE WHEN prior.actor = p_actor AND prior.reason = p_reason AND prior.action = p_action
+                    AND prior.revision = p_expected + 1 AND prior.detail->>'work' = p_work::text
+                    AND prior.detail->>'invocation' = p_invocation::text THEN prior.recorded_at END;
+            END IF;
+            IF r.revision <> p_expected THEN RETURN NULL; END IF;
+            SELECT i.lease_expires_at, i.external_recheck_at INTO expiry, recheck
+            FROM bifrost_allocation.intent AS i
+            WHERE i.tenant = p_tenant AND i.scope = p_scope AND i.generation = p_generation
+                AND i.invocation_id = p_invocation AND i.work_id = p_work AND i.outcome_kind IS NULL
+            FOR NO KEY UPDATE;
+            IF NOT FOUND THEN RETURN NULL; END IF;
+            sampled_at := clock_timestamp();
+            IF expiry > sampled_at OR (releasing AND recheck IS DISTINCT FROM 'infinity'::timestamptz)
+                OR (NOT releasing AND recheck > sampled_at) THEN
+                RETURN NULL;
+            END IF;
+            UPDATE bifrost_allocation.intent SET external_recheck_at =
+                CASE WHEN releasing THEN NULL ELSE 'infinity'::timestamptz END
+            WHERE tenant = p_tenant AND work_id = p_work;
+            INSERT INTO bifrost_server.workflow_checkpoint
+                (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+            SELECT run_id, revision + 1, generation, node_key, effect_scope, state_envelope, loop_iterations,
+                   staged_dispatch || '{"control":true}'::jsonb, sampled_at
+            FROM bifrost_server.workflow_checkpoint WHERE run_id = r.run_id AND revision = r.revision;
+            IF NOT FOUND THEN RAISE EXCEPTION 'Missing carrier checkpoint'; END IF;
+            UPDATE bifrost_server.workflow_run SET revision = r.revision + 1, updated_at = sampled_at WHERE run_id = r.run_id;
+            INSERT INTO bifrost_server.workflow_operator_event
+                (tenant, workflow_name, workflow_version, scope, action, actor, reason, prior_generation, new_generation,
+                 revision, target_node, recorded_at, detail, history_rev)
+            VALUES (r.tenant, r.workflow_name, r.workflow_version, r.scope, p_action, p_actor, p_reason, r.generation, r.generation,
+                r.revision + 1, r.current_node, sampled_at,
+                jsonb_build_object('recoveryDecision', p_decision, 'work', p_work, 'invocation', p_invocation), r.revision + 1);
+            RETURN sampled_at;
+        END
+        $change$;
+        """;
+
+    private const string ReplaceWake = """
+        CREATE FUNCTION bifrost_server.replace_wake_v1(
+            p_schema text, p_tenant text, p_workflow text, p_version integer, p_scope text,
+            p_generation bigint, p_graph text, p_activation text, p_kind text, p_cursor uuid, p_token uuid)
+        RETURNS boolean LANGUAGE plpgsql
+        SET enable_seqscan = off
+        SET jit = off
+        AS $replace$
+        DECLARE
+            r bifrost_server.workflow_run%ROWTYPE;
+            sampled_at timestamptz;
+        BEGIN
+            SELECT * INTO r FROM bifrost_server.workflow_run
+            WHERE tenant = p_tenant AND workflow_name = p_workflow AND workflow_version = p_version AND scope = p_scope
+            FOR UPDATE;
+            IF NOT FOUND OR r.status <> 'Waiting' OR r.service_schema <> p_schema OR r.generation <> p_generation
+                OR r.graph_digest <> p_graph OR (p_activation IS NOT NULL AND r.deployment_id <> p_activation) THEN
+                RETURN false;
+            END IF;
+
+            IF p_kind IN ('sleep', 'early-sleep') THEN
+                PERFORM 1 FROM bifrost_server.workflow_timer
+                WHERE timer_id = p_cursor AND wake_token = p_token AND status = 'Pending'
+                    AND tenant = p_tenant AND workflow_name = p_workflow AND workflow_version = p_version AND scope = p_scope
+                    AND generation = r.generation AND revision = r.revision
+                FOR UPDATE;
+                IF NOT FOUND THEN RETURN false; END IF;
+            ELSIF p_kind = 'approval' THEN
+                PERFORM 1 FROM bifrost_server.workflow_approval
+                WHERE approval_id = p_cursor AND wake_token = p_token AND status = 'Pending'
+                    AND tenant = p_tenant AND workflow_name = p_workflow AND workflow_version = p_version AND scope = p_scope
+                    AND generation = r.generation AND revision = r.revision
+                FOR UPDATE;
+                IF NOT FOUND THEN RETURN false; END IF;
+            ELSIF p_kind = 'signal' THEN
+                PERFORM 1 FROM bifrost_server.workflow_signal_cursor
+                WHERE cursor_id = p_cursor AND wake_token = p_token AND status = 'Pending'
+                    AND tenant = p_tenant AND workflow_name = p_workflow AND workflow_version = p_version AND scope = p_scope
+                    AND generation = r.generation AND revision = r.revision
+                FOR UPDATE;
+                IF NOT FOUND THEN RETURN false; END IF;
+            ELSE
+                RETURN false;
+            END IF;
+            sampled_at := clock_timestamp();
+            IF p_kind IN ('sleep', 'early-sleep') THEN
+                UPDATE bifrost_server.workflow_timer SET wake_token = gen_random_uuid()
+                WHERE timer_id = p_cursor AND (p_kind = 'sleep' OR due_at > sampled_at);
+                IF NOT FOUND THEN RETURN false; END IF;
+            ELSIF p_kind = 'approval' THEN
+                UPDATE bifrost_server.workflow_approval SET wake_token = gen_random_uuid() WHERE approval_id = p_cursor;
+            ELSE
+                UPDATE bifrost_server.workflow_signal_cursor SET wake_token = gen_random_uuid() WHERE cursor_id = p_cursor;
+            END IF;
+            PERFORM bifrost_server.sync_wait_queue_v1(
+                r.run_id, r.tenant, r.workflow_name, r.workflow_version, r.scope, r.generation, r.revision, sampled_at);
+            RETURN true;
+        END
+        $replace$;
+        """;
+
+    private const string OperationsIndex = """
+        CREATE FUNCTION bifrost_server.project_operations_run_v1(
+            service text, t text, identity_id uuid, name text, source_scope text, stamp timestamptz,
+            run_status text, changed timestamptz, actor text, producer boolean, historical boolean)
+        RETURNS void LANGUAGE plpgsql
+        SET enable_seqscan = off
+        SET jit = off
+        AS $projection$
+        DECLARE
+            state text := CASE run_status WHEN 'Succeeded' THEN 'Success' WHEN 'Completed' THEN 'Success'
+                WHEN 'Failed' THEN 'Failure' WHEN 'Waiting' THEN 'Running' WHEN 'Paused' THEN 'Running' ELSE run_status END;
+            previous record;
+            xid xid8 := pg_current_xact_id();
+            finished timestamptz := CASE WHEN NOT historical AND state <> 'Running' THEN changed END;
+        BEGIN
+              SELECT * INTO previous FROM bifrost_allocation.operations_run
+                WHERE service_schema=service AND tenant=t AND run_id=identity_id AND retired IS NULL;
+              IF FOUND THEN
+                IF previous.status=state THEN RETURN; END IF;
+                IF previous.born=xid THEN
+                  UPDATE bifrost_allocation.operations_run SET status=state,completed_at=finished
+                    WHERE service_schema=service AND tenant=t AND run_id=identity_id AND born=xid;
+                  RETURN;
+                END IF;
+                UPDATE bifrost_allocation.operations_run SET retired=xid,retired_at=changed
+                  WHERE service_schema=service AND tenant=t AND run_id=identity_id AND retired IS NULL;
+              ELSIF actor LIKE 'schedule:%' AND source_scope LIKE 'schedule-%' AND producer THEN
+                previous.origin := 'Schedule';
+                previous.source := substring(actor from 10);
+              END IF;
+              INSERT INTO bifrost_allocation.operations_run
+                    (service_schema,tenant,run_id,definition,started_at,completed_at,status,origin,source,tags,born)
+                VALUES(service,t,identity_id,name,stamp,finished,state,coalesce(previous.origin,'Unknown'),previous.source,
+                    coalesce(previous.tags,ARRAY['sys:definition='||name]),xid);
+            END
+        $projection$;
+
+        CREATE FUNCTION bifrost_server.capture_operations_run_v1() RETURNS trigger
+        LANGUAGE plpgsql
+        SET enable_seqscan = off
+        SET jit = off
+        AS $capture$
+        BEGIN
+            IF to_regclass('bifrost_allocation.operations_index') IS NULL THEN RETURN NULL; END IF;
+            IF EXISTS (SELECT FROM bifrost_allocation.operations_index WHERE service_schema = NEW.service_schema) THEN
+                PERFORM bifrost_server.project_operations_run_v1(
+                    NEW.service_schema, NEW.tenant, NEW.run_id, NEW.workflow_name, NEW.scope,
+                    NEW.started_at, NEW.status, NEW.updated_at, NEW.run_origin->>'a', NEW.run_origin ? 'd', false);
+            END IF;
+            RETURN NULL;
+        END
+        $capture$;
+        CREATE TRIGGER operations_run_open AFTER INSERT ON bifrost_server.workflow_run
+            FOR EACH ROW WHEN (NEW.service_schema <> '') EXECUTE FUNCTION bifrost_server.capture_operations_run_v1();
+        CREATE TRIGGER operations_run_changed AFTER UPDATE OF status ON bifrost_server.workflow_run
+            FOR EACH ROW WHEN (NEW.service_schema <> '' AND NEW.status IS DISTINCT FROM OLD.status)
+            EXECUTE FUNCTION bifrost_server.capture_operations_run_v1();
+        """;
+
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.Sql(Tables);
@@ -7574,7 +7746,9 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
         migrationBuilder.Sql(EmissionRelay);
         migrationBuilder.Sql(Registry);
         migrationBuilder.Sql(Generations);
+        migrationBuilder.Sql(OperationsIndex);
         migrationBuilder.Sql(ReplaceWake);
+        migrationBuilder.Sql(CarrierRecovery);
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

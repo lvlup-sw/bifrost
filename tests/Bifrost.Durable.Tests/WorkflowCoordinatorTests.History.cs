@@ -13,7 +13,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task RunHistoryPagesOnlyCommittedTransitionsAcrossRestart()
     {
         var schema = "h" + Guid.NewGuid().ToString("N");
-        WorkflowRunDocument open;
+        KernelRunSnapshot open;
         IReadOnlyList<WorkflowHistoryEntry> beforeRestart;
         await using (var fixture = await StartEmissionFixtureAsync(schema, spendFirst: true, history: true))
         {
@@ -23,7 +23,9 @@ public sealed partial class WorkflowCoordinatorTests
             open = (await fixture.ReadRunAsync(run))!;
             var reader = new WorkflowHistoryReader(fixture.Documents);
             var first = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id))!;
-            await Assert.That(first.Entries.Single().Node).IsEqualTo(TerminalEmissionProbe.SpendGate);
+            await Assert.That(first.Entries.Select(row => row.Kind)).IsEquivalentTo(
+                ["WorkflowStarted", "ApprovalOpened"], CollectionOrdering.Matching);
+            await Assert.That(first.Entries[1].Node).IsEqualTo(TerminalEmissionProbe.SpendGate);
             await Assert.That(first.NextNode).IsEqualTo(TerminalEmissionProbe.SpendGate);
             await Assert.That(await reader.ReadAsync("another-tenant", run.Scope, open.Id)).IsNull();
             await Assert.That(await reader.ReadAsync(run.Tenant, "another-scope", open.Id)).IsNull();
@@ -35,17 +37,17 @@ public sealed partial class WorkflowCoordinatorTests
             await fixture.Coordinator.DecideApprovalAsync(open.Run, open.CursorId.Value, spend);
             var patch = (await fixture.ReadRunAsync(run))!;
             var approve = new WorkflowApprovalDecision(Guid.NewGuid(), "approver", true, PatchGrants);
-            fixture.Fault.Cut(ExecutionTransaction.Resume, "documents");
+            fixture.Fault.Cut(ExecutionTransaction.Resume);
             await Assert.ThrowsAsync<FixtureFault>(() => fixture.Coordinator.DecideApprovalAsync(open.Run, patch.CursorId!.Value, approve));
-            var afterRollback = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id, after: 1))!;
+            var afterRollback = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id, after: first.Entries[^1].Sequence))!;
             await Assert.That(afterRollback.Entries.Select(row => row.Kind)).IsEquivalentTo(["ApprovalDecided", "ApprovalOpened"], CollectionOrdering.Matching);
             await fixture.Coordinator.DecideApprovalAsync(open.Run, patch.CursorId!.Value, approve);
             var final = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id))!;
             await Assert.That(final.NextNode).IsNull();
             beforeRestart = final.Entries;
-            await Assert.That(beforeRestart.Select(row => row.Sequence)).IsEquivalentTo([1L, 2L, 3L, 4L, 5L], CollectionOrdering.Matching);
+            await Assert.That(beforeRestart.Select(row => row.Sequence)).IsEquivalentTo([1L, 2L, 3L, 4L, 5L, 6L, 7L], CollectionOrdering.Matching);
             await Assert.That(beforeRestart.Select(row => row.Kind)).IsEquivalentTo(
-                ["ApprovalOpened", "ApprovalDecided", "ApprovalOpened", "ApprovalDecided", "TerminalEmitted"], CollectionOrdering.Matching);
+                ["WorkflowStarted", "ApprovalOpened", "ApprovalDecided", "ApprovalOpened", "ApprovalDecided", "WorkflowSucceeded", "TerminalEmitted"], CollectionOrdering.Matching);
             await Assert.That(beforeRestart[^1].Detail).IsEqualTo(TerminalEmissionProbe.PatchSchema);
             await Assert.That(beforeRestart[^1].OccurrenceId).IsEqualTo(WorkflowEmissionReceipt.Key(open.Run, 3, TerminalEmissionProbe.PatchEnd));
         }
@@ -79,22 +81,40 @@ public sealed partial class WorkflowCoordinatorTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var earlier = Guid.NewGuid();
         var later = Guid.NewGuid();
+        var cursor = (await reader.ReadAsync(open.Run.Tenant, open.Run.Scope, open.Id))!.Entries.Last().Sequence;
+        async Task<bool> AppendAsync(WorkflowTransactionContext context, Guid delivery, CancellationToken ct)
+        {
+            await using var command = new Npgsql.NpgsqlCommand(
+                """
+                WITH locked AS MATERIALIZED (
+                    SELECT * FROM bifrost_server.workflow_run WHERE run_id = $1 FOR NO KEY UPDATE
+                )
+                INSERT INTO bifrost_server.workflow_signal
+                    (tenant, workflow_name, workflow_version, scope, deduplication_id, signal_name, payload, awakeable_generation,
+                     recorded_at, service_schema, history_rev, history_key)
+                SELECT tenant, workflow_name, workflow_version, scope, $2, 'parallel', '{}'::jsonb, generation,
+                       clock_timestamp(), service_schema, revision, nextval('bifrost_server.workflow_history_key')
+                FROM locked
+                """,
+                context.Transaction.Connection, context.Transaction);
+            command.Parameters.AddWithValue(open.Id);
+            command.Parameters.AddWithValue(delivery.ToString("N"));
+            await Assert.That(await command.ExecuteNonQueryAsync(ct)).IsEqualTo(1);
+            return true;
+        }
+
         var earlierWriter = transactions.ExecuteAsync(ExecutionTransaction.Resume, earlier, null, async (context, ct) =>
         {
-            context.Record(open.Run, "WorkerReserved", "parallel-arm-a", DateTimeOffset.UtcNow, earlier, 1);
             ready.SetResult();
             await release.Task.WaitAsync(ct);
-            return true;
+            return await AppendAsync(context, earlier, ct);
         }, timeout.Token);
         try
         {
             await ready.Task.WaitAsync(timeout.Token);
-            await transactions.ExecuteAsync(ExecutionTransaction.Resume, later, null, (context, _) =>
-            {
-                context.Record(open.Run, "WorkerReserved", "parallel-arm-b", DateTimeOffset.UtcNow, later, 1);
-                return Task.FromResult(true);
-            }, timeout.Token);
-            var live = (await reader.ReadAsync(open.Run.Tenant, open.Run.Scope, open.Id, after: 1))!.Entries.Single();
+            await transactions.ExecuteAsync(ExecutionTransaction.Resume, later, null,
+                (context, ct) => AppendAsync(context, later, ct), timeout.Token);
+            var live = (await reader.ReadAsync(open.Run.Tenant, open.Run.Scope, open.Id, after: cursor))!.Entries.Single();
             await Assert.That(live.OccurrenceId).IsEqualTo(later);
             release.SetResult();
             await earlierWriter;
@@ -114,7 +134,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
-            supervisedRetry: true, useWorkflowKernel: true, configureProducer: services => services.AddWorkflowHistory());
+            supervisedRetry: true, configureProducer: services => services.AddWorkflowHistory());
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var run = fixture.NewRun();
@@ -122,10 +142,10 @@ public sealed partial class WorkflowCoordinatorTests
         var work = await fixture.WaitForAsync("manual kernel grant", async () => await fixture.ExecuteEffectFixtureSqlAsync(
             "SELECT work_id FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $2",
             run.Tenant, intent.InvocationId) as Guid?);
-        await Assert.That(await fixture.ReadVisitAsync(intent.InvocationId)).IsNull();
+        await Assert.That(await fixture.ReadStoredVisitAsync(intent.InvocationId)).IsNull();
         var claim = (await supervisor.ClaimAsync(intent.Address, work))!;
         var reader = new WorkflowHistoryReader(fixture.Documents);
-        Task<WorkflowHistoryPage?> Read(long after = 0) => reader.ReadAsync(run.Tenant, run.Scope, WorkflowRunDocument.Key(run), after);
+        Task<WorkflowHistoryPage?> Read(long after = 0) => reader.ReadAsync(run.Tenant, run.Scope, DurableWorkflowRunReader.Key(run), after);
         var initial = (await Read())!.Entries;
         await Assert.That(initial[^1].Kind).IsEqualTo("StepDispatched");
         var first = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
@@ -156,17 +176,23 @@ public sealed partial class WorkflowCoordinatorTests
         var claim = await StartSupervisedAsync(fixture);
         var run = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent.Run;
         var reader = new WorkflowHistoryReader(fixture.Documents);
-        Task<WorkflowHistoryPage?> Read() => reader.ReadAsync(run.Tenant, run.Scope, WorkflowRunDocument.Key(run));
+        Task<WorkflowHistoryPage?> Read() => reader.ReadAsync(run.Tenant, run.Scope, DurableWorkflowRunReader.Key(run));
+        var started = (await Read())!.Entries;
+        await Assert.That(started.Select(row => row.Kind)).IsEquivalentTo(["WorkflowStarted", "StepDispatched"], CollectionOrdering.Matching);
         fixture.Fault.Cut(ExecutionTransaction.Admit, "documents");
         await Assert.ThrowsAsync<FixtureFault>(() => supervisor.AdvanceAsync(claim));
-        await Assert.That((await Read())!.Entries).IsEmpty();
+        await Assert.That((await Read())!.Entries).IsEquivalentTo(started, CollectionOrdering.Matching);
         var first = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
         runner.Fail(first);
         await supervisor.AdvanceAsync(claim);
         var second = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
         runner.Fail(second);
         await supervisor.AdvanceAsync(claim);
-        var entries = (await Read())!.Entries;
+        var closed = (await Read())!.Entries.Skip(started.Count).ToArray();
+        await Assert.That(closed.Select(row => row.Kind)).IsEquivalentTo(
+            ["WorkerReserved", "WorkerClosed", "WorkerReserved", "WorkerClosed", "WorkflowFailed"], CollectionOrdering.Matching)
+            .Because(string.Join(", ", closed.Select(row => row.Kind)));
+        var entries = closed[..^1];
         await Assert.That(entries.Select(row => row.Kind)).IsEquivalentTo(["WorkerReserved", "WorkerClosed", "WorkerReserved", "WorkerClosed"], CollectionOrdering.Matching);
         await Assert.That(entries.Select(row => row.Attempt!.Value)).IsEquivalentTo([1, 1, 2, 2], CollectionOrdering.Matching);
         await Assert.That(entries.Select(row => row.OccurrenceId)).IsEquivalentTo([first, first, second, second], CollectionOrdering.Matching);

@@ -51,7 +51,7 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.WaitForAsync("two-step workflow completion", async () =>
         {
             await using var query = fixture.Documents.QuerySession();
-            var doc = await query.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var doc = await fixture.ReadRunAsync(run);
             return doc?.TerminalOutcome == Bifrost.Services.EdgeKind.Success ? doc.LastTerminalInvocation : null;
         });
 
@@ -97,7 +97,7 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.WaitForAsync("supervised spend-budget workflow completion", async () =>
         {
             await using var query = fixture.Documents.QuerySession();
-            var doc = await query.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var doc = await fixture.ReadRunAsync(run);
             return doc?.TerminalOutcome == Bifrost.Services.EdgeKind.Success ? doc.LastTerminalInvocation : null;
         });
 

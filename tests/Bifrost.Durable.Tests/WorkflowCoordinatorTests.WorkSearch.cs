@@ -27,11 +27,7 @@ public sealed partial class WorkflowCoordinatorTests
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var from = DateTimeOffset.UtcNow.AddMinutes(-1);
         await fixture.Coordinator.StartAsync(run, Json(0), inputs);
-        WorkflowForkDocument frame;
-        using (var documents = fixture.Documents.QuerySession())
-        {
-            frame = await documents.Query<WorkflowForkDocument>().SingleAsync();
-        }
+        var frame = await fixture.ReadForkAsync(run);
 
         var receipts = new List<AllocationReceipt>();
         foreach (var arm in frame.Arms)
@@ -50,11 +46,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await fixture.Coordinator.StartAsync(other, Json(0), inputs);
-        WorkflowForkDocument otherFrame;
-        using (var documents = fixture.Documents.QuerySession())
-        {
-            otherFrame = (await documents.Query<WorkflowForkDocument>().ToListAsync()).Single(candidate => candidate.Id != frame.Id);
-        }
+        var otherFrame = await fixture.ReadForkAsync(other);
 
         var otherIntent = (await fixture.ReadVisitAsync(otherFrame.Arms[0].Invocation!.Value))!.Visit.Intent;
         var otherReceipt = (await fixture.Dispatcher.AdmitAsync(new(otherIntent.Address))).Receipt!;

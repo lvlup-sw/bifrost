@@ -325,7 +325,6 @@ public sealed class WolverineDurableMessagingTests
                     opts.UseBifrostDurableWorkflow(
                         connStr,
                         schemas,
-                        wf => wf.UseWorkflowKernel = true,
                         checks);
                     opts.UseBifrostStepExecution();
                     opts.AddBifrostWolverineMessaging();
@@ -485,7 +484,7 @@ public sealed class WolverineDurableMessagingTests
         {
             "bifrost_allocation.visit_record",
             "bifrost_allocation.work_result",
-            "bifrost_allocation.coordinator_record",
+            "bifrost_allocation.application_record",
             "bifrost_allocation.internal_message",
             "bifrost_allocation.handled_message",
         })
@@ -510,7 +509,7 @@ public sealed class WolverineDurableMessagingTests
         {
             "bifrost_allocation.visit_record",
             "bifrost_allocation.work_result",
-            "bifrost_allocation.coordinator_record",
+            "bifrost_allocation.application_record",
             "bifrost_allocation.internal_message",
             "bifrost_allocation.handled_message",
             "bifrost_allocation.supervisor_budget",

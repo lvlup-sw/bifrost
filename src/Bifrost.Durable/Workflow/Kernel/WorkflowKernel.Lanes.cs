@@ -167,8 +167,8 @@ internal sealed class CarrierIntent
     }
 
     /// <summary>
-    /// The first characters of the payload of an intent that carries a step of a kernel run. A document run never stores
-    /// this form, so a pool kernel takes only these intents and the document path leaves them alone.
+    /// The first characters of the payload of an intent that carries a step of a kernel run. A standalone job never stores
+    /// this form, so a pool kernel takes only these intents and the standalone dispatcher leaves them alone.
     /// </summary>
     internal const string KernelPayloadPrefix = "{\"bifrost.kernel.run\":";
 
@@ -246,7 +246,7 @@ internal sealed class CarrierIntent
 
     /// <summary>
     /// Reads the run key from the payload of an intent. It is false for a payload that is not in the form of
-    /// <see cref="KernelPayload"/>, such as the request of a document run.
+    /// <see cref="KernelPayload"/>, such as the request of a standalone job.
     /// </summary>
     /// <param name="payload">The payload of the intent row.</param>
     /// <param name="workflowName">The workflow name of the run.</param>
@@ -290,7 +290,7 @@ internal sealed class CarrierIntent
 
 /// <summary>
 /// The choices that the visit of a step pins at its admission, kept with a carried step of a kernel run (task 4.1 step
-/// (v-b), DR-8). The document path keeps them on the visit document. A kernel run has no visit, so the kernel payload of
+/// (v-b), DR-8). Standalone jobs keep them on the stored visit. A kernel run has no visit, so the kernel payload of
 /// the carrier intent holds them, and each later reader takes them from the intent and never selects again: the selected
 /// dependency resource, the resource of each named operation, the external-work choice, the submission policy, the
 /// fairness key and the inherited effect id.
@@ -337,7 +337,7 @@ internal sealed record PinnedSelection
 
     /// <summary>
     /// Gets the latest instant at which the allocator may still admit the step: the largest instant from which the
-    /// external lifetime does not overflow, as the document path computes it from a visit.
+    /// external lifetime does not overflow, as a standalone job computes it from a visit.
     /// </summary>
     internal DateTimeOffset LatestExternalAdmission => this.ExternalWork is { } external
         ? new DateTimeOffset(Math.Max(0, DateTimeOffset.MaxValue.UtcTicks - external.Lifetime.Ticks), TimeSpan.Zero)

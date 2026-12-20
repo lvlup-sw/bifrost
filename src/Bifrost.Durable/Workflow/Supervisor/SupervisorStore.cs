@@ -294,9 +294,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 var effect = last?.Request.EffectId ?? visit.InheritedEffectId ?? Guid.NewGuid();
                 var input = JsonSerializer.Deserialize(
                     intent.InputBytes.AsSpan(), DurableDefaultJsonContext.Default.JsonElement);
-                var run = kernelStep is not null ? null : await context.Documents.LoadAsync<WorkflowRunDocument>(
-                    WorkflowRunDocument.Key(intent.Run), cancellationToken);
-                if (kernelStep is null && visit.Origin is null && run?.Run != intent.Run)
+                if (kernelStep is null && visit.Origin is null)
                 {
                     throw new InvalidOperationException("Isolated execution requires the original workflow generation.");
                 }
@@ -349,7 +347,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     PreviousYield = resume ? last!.Id : last?.Request.PreviousYield,
                     DurableProgress = progress,
                     RecoveryEpoch = this.RecoveryEpoch,
-                    IngressActor = visit.Origin?.Actor ?? run?.IngressActor ?? kernelStep?.Payload.IngressActor,
+                    IngressActor = visit.Origin?.Actor ?? kernelStep?.Payload.IngressActor,
                     WorkId = claim.WorkId,
                     OperationKey = intent.OperationKey,
                 };
@@ -378,7 +376,6 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
                 bool requiresInferenceEvidence = kernelStep?.RequiresInferenceEvidence ?? InferenceCompletion.RequiresEvidence(
                     visit.Origin?.ActivationManifest
-                        ?? await WorkflowActivationStore.ReadManifestJsonAsync(context.Documents, run!, null, cancellationToken)
                         ?? throw new InvalidOperationException("The workflow activation manifest is missing."),
                     intent.Job);
                 var launch = new WorkflowSupervisorLaunch(id, claim.WorkId, budget.Id, (last?.Number ?? 0) + 1, request,
@@ -1051,17 +1048,6 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         }
 
         await command.ExecuteNonQueryAsync(cancellationToken);
-        if (context.RecordHistory && launch.Request.SubmittedWork is null && !launch.KernelRun)
-        {
-            var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(launch.Request.Address.InvocationId, cancellationToken);
-            if (visit is null || visit.Visit.Intent.Address != launch.Request.Address || visit.Visit.WorkId != launch.WorkId)
-            {
-                throw new InvalidOperationException("The launch history must belong to its durable visit.");
-            }
-
-            context.Record(visit.Visit.Intent.Run, kind, visit.Visit.Intent.Node, at, launch.Id, launch.Number, detail);
-        }
-
         await SqlSupervisorAndBatchStore.InsertDependencyTransitionAsync(context, transition, cancellationToken);
         return launch with { DependencyRevision = revision };
     }

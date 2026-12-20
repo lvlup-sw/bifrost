@@ -857,7 +857,7 @@ public sealed partial class WorkflowCoordinatorTests
                 prefix,
                 tenant,
                 "kcg-pool-" + prefix,
-                useWorkflowKernel: true,
+                plainPool: true,
                 bindings ?? InvokeCompositionProtocolBindings,
                 [
                     ("work", work),

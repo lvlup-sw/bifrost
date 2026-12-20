@@ -21,12 +21,12 @@ public sealed partial class WorkflowCoordinatorTests
     /// <summary>
     /// Proves that <c>LevelUp.Bifrost.Durable</c> hosts and executes multi-step workflows, caller-owned
     /// PostgreSQL transactions, admission replay, and run cancellation on a pure-SQL <see cref="IHost"/>
-    /// with zero Wolverine runtime and zero Marten dependencies across both kernel and record paths.
+    /// with zero Wolverine runtime and zero Marten dependencies with both standard and forwarding outboxes.
     /// </summary>
     [Test]
     [Arguments(true)]
     [Arguments(false)]
-    public async Task PureSqlApplicationHostExecutesWorkflowsAndCallerTransactionsWithoutWolverine(bool kernel)
+    public async Task PureSqlApplicationHostExecutesWorkflowsAndCallerTransactionsWithoutWolverine(bool standardOutbox)
     {
         var service = CompileThreeStepWorkflow();
         var deployment = Deployment(service);
@@ -49,7 +49,7 @@ public sealed partial class WorkflowCoordinatorTests
                 .ConfigureLogging(logging => logging.ClearProviders())
                 .ConfigureServices(services =>
                 {
-                    if (!kernel)
+                    if (!standardOutbox)
                     {
                         services.AddSingleton<IDurableTransactionOutbox, ForwardingOutbox>();
                     }
@@ -64,8 +64,7 @@ public sealed partial class WorkflowCoordinatorTests
                             deployment,
                             routes,
                             NewSupervisorLimits(),
-                            new() { Interval = TimeSpan.FromMilliseconds(10), MaxOwned = 128, ScanBatch = 128 },
-                            kernel ? null : o => o.UseWorkflowKernel = false)
+                            new() { Interval = TimeSpan.FromMilliseconds(10), MaxOwned = 128, ScanBatch = 128 })
                         .Bind(HostJob(service), async (_, input, _, token) =>
                         {
                             if (input == 99)
@@ -81,7 +80,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             await Assert.That(host.Services.GetService<IWolverineRuntime>()).IsNull();
             var outbox = host.Services.GetRequiredService<IDurableTransactionOutbox>();
-            await Assert.That(outbox.GetType()).IsEqualTo(kernel ? typeof(PostgresDurableMessageTransport) : typeof(ForwardingOutbox));
+            await Assert.That(outbox.GetType()).IsEqualTo(standardOutbox ? typeof(PostgresDurableMessageTransport) : typeof(ForwardingOutbox));
 
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await host.StartAsync(ct);
@@ -135,16 +134,8 @@ public sealed partial class WorkflowCoordinatorTests
             await started.Task.WaitAsync(ct);
             var cancellation = await toCancel.Run.RequestCancellationAsync(ct);
             release.TrySetResult();
-            if (kernel)
-            {
-                await Assert.That(cancellation).IsTypeOf<WorkflowCancellationResult<int>.Completed>();
-                await Assert.That(await toCancel.Run.WaitForCompletionAsync(ct)).IsTypeOf<WorkflowCompletion<int>.Cancelled>();
-            }
-            else
-            {
-                await Assert.That(cancellation).IsTypeOf<WorkflowCancellationResult<int>.Refused>();
-                await Assert.That(await toCancel.Run.WaitForCompletionAsync(ct)).IsEqualTo(new WorkflowCompletion<int>.Succeeded(129));
-            }
+            await Assert.That(cancellation).IsTypeOf<WorkflowCancellationResult<int>.Completed>();
+            await Assert.That(await toCancel.Run.WaitForCompletionAsync(ct)).IsTypeOf<WorkflowCompletion<int>.Cancelled>();
 
             await host.StopAsync(ct);
             await Assert.That(transport.IsRunning).IsFalse();

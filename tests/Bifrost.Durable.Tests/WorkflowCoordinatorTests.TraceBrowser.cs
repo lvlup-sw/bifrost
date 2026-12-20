@@ -41,14 +41,14 @@ public sealed partial class WorkflowCoordinatorTests
               await page.reload();
               await state.filter({hasText:"上海"}).waitFor();
               const success = await state.innerText();
-              await page.goto(page.url().split("#")[0] + "#runId={{WorkflowRunDocument.Key(foreign)}}");
+              await page.goto(page.url().split("#")[0] + "#runId={{DurableWorkflowRunReader.Key(foreign)}}");
               await state.filter({hasText:"unavailable"}).waitFor();
               return [success,await page.locator("#bf-visits button").count()];
             }
             """);
         await Assert.That(result).Contains(run.Scope);
-        await Assert.That(result).Contains(WorkflowRunDocument.Key(run).ToString());
-        await Assert.That(result).DoesNotContain(WorkflowRunDocument.Key(foreign).ToString());
+        await Assert.That(result).Contains(DurableWorkflowRunReader.Key(run).ToString());
+        await Assert.That(result).DoesNotContain(DurableWorkflowRunReader.Key(foreign).ToString());
     }
 
     private static ActivationManifest ManifestFor(bool fork)
@@ -120,10 +120,9 @@ public sealed partial class WorkflowCoordinatorTests
         for (int index = 0; index < 2; index++)
         {
             var parent = (await fixture.ReadRunAsync(run))!;
-            using var documents = fixture.Documents.QuerySession();
-            var call = (await documents.LoadAsync<WorkflowChildCallDocument>(parent.CursorId!.Value))!;
+            var call = await fixture.ReadChildAsync(parent.Run, parent.CursorId!.Value);
             var active = (await fixture.ReadRunAsync(call.Child))!;
-            var fork = (await documents.LoadAsync<WorkflowForkDocument>(active.CursorId!.Value))!;
+            var fork = await fixture.ReadForkAsync(active.Run, active.CursorId!.Value);
             foreach (var arm in fork.Arms)
             {
                 var visit = (await fixture.ReadVisitAsync(arm.Invocation!.Value))!;
@@ -145,13 +144,12 @@ public sealed partial class WorkflowCoordinatorTests
                 await fixture.Coordinator.ResumeAsync(new(address, work, 1));
             }
 
-            using var fresh = fixture.Documents.QuerySession();
-            await Assert.That((await fresh.LoadAsync<WorkflowForkDocument>(fork.Id))!.Joined).IsTrue();
+            await Assert.That((await fixture.ReadForkAsync(active.Run, fork.Id)).Joined).IsTrue();
             await fixture.Coordinator.ResumeChildAsync(new(parent.Run, call.Id));
         }
 
         await using var host = await QueueHostAsync(fixture, Dedicated() with { Tenant = run.Tenant }, true);
-        var output = await InBrowserAsync(host.Urls.Single() + "/bifrost#runId=" + WorkflowRunDocument.Key(run), """
+        var output = await InBrowserAsync(host.Urls.Single() + "/bifrost#runId=" + DurableWorkflowRunReader.Key(run), """
             async page => {
               const nodes = page.locator("#bf-visits button");
               await nodes.nth(3).waitFor();

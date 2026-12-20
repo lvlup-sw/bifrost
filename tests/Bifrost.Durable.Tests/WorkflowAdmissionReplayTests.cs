@@ -51,7 +51,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await Assert.That(r.FirstInvocation).IsNull();
             var ticket = (await ReadSleepAsync(fixture, open.CursorId!.Value))!;
-            await StoreDocumentAsync(fixture, ticket with { WakeAt = ticket.OpenedAt - TimeSpan.FromMinutes(1) });
+            await SetDeadlineAsync(fixture, ticket with { WakeAt = ticket.OpenedAt - TimeSpan.FromMinutes(1) });
             await fixture.Coordinator.CompleteSleepAsync(new DurableSleepWake(run, open.CursorId.Value, ticket.WakeToken));
         }
         else
@@ -121,8 +121,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(conflict.Reason).IsEqualTo(JobStartFailure.Conflict);
         await using var query = fixture.Documents.QuerySession();
         await Assert.That(await SqlDeliveryAndEmissionStore.CountDeliveriesAsync(fixture.Documents)).IsEqualTo(1);
-        await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(1);
-        await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(1);
+        await Assert.That((await fixture.ReadRunsAsync()).Count).IsEqualTo(1);
+        await Assert.That(await fixture.CountDispatchedStepsAsync()).IsEqualTo(1L);
     }
 
     [Test]
@@ -251,7 +251,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    public async Task ReadDeliveryRecoversOriginalInitialStateAcrossDeliveryInlineAndSeedStorage()
+    public async Task ReadDeliveryRecoversOriginalInitialStateAcrossDeliveryAndKernelOrigin()
     {
         var service = Compile();
         var handle = RunHandle(service);
@@ -297,19 +297,12 @@ public sealed partial class WorkflowCoordinatorTests
         var deliveryDoc = (await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(fixture.Documents, deliveryId))!;
 
         await SqlDeliveryAndEmissionStore.StoreDeliveryAsync(fixture.Documents, deliveryDoc with { InitialState = null });
-        var runDoc = (await fixture.ReadRunAsync(run))!;
-        await StoreDocumentAsync(fixture, runDoc with { InitialState = "42" });
-
-        var fromRunInline = await client.ReadDeliveryAsync(handle, "staged-replay");
-        await Assert.That(fromRunInline).IsNotNull();
-        await Assert.That(fromRunInline!.InitialState).IsEqualTo(42);
-
-        await StoreDocumentAsync(fixture, runDoc with { InitialState = string.Empty });
-        await StoreDocumentAsync(fixture, new WorkflowRunSeedDocument(runDoc.Id, run, Json(42)));
-
-        var fromSeparateSeed = await client.ReadDeliveryAsync(handle, "staged-replay");
-        await Assert.That(fromSeparateSeed).IsNotNull();
-        await Assert.That(fromSeparateSeed!.InitialState).IsEqualTo(42);
+        var fromOrigin = await client.ReadDeliveryAsync(handle, "staged-replay");
+        await Assert.That(fromOrigin).IsNotNull();
+        await Assert.That(fromOrigin!.Receipt).IsEqualTo(accepted.Receipt);
+        await Assert.That(fromOrigin.InitialState).IsEqualTo(42);
+        var pinned = (await fixture.ReadRunAsync(run))!;
+        await Assert.That(pinned.InitialState).IsEqualTo("42");
 
         var otherTenantClient = new DurableWorkflowClient(fixture.Coordinator, new ProducerPolicy(),
             new RemoteJobPrincipal { TenantId = "other-tenant", ActorId = "actor-2" }, JsonSerializerOptions.Web);

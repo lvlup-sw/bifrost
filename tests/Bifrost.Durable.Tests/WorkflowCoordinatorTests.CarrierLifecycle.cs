@@ -33,7 +33,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(15, true)]
     [Arguments(25, true)]
     [RecoveryCase("CarrierWork", CountHost.Embedded)]
-    public async Task HostRestartDuringACarriedStepResumesThatStepOnceWithTheSameEffectId(int heldInput, bool useWorkflowKernel)
+    public async Task HostRestartDuringACarriedStepResumesThatStepOnceWithTheSameEffectId(int heldInput, bool fifo)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
@@ -58,7 +58,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 completed.AddOrUpdate(input, 1, (_, n) => n + 1);
                 return input + 10;
-            }, useWorkflowKernel: useWorkflowKernel))
+            }, limits: new AllocationLimits { Pool = 1, PerTenant = 1, FirstInFirstOut = fifo }))
             {
                 run = host1.NewRun();
                 await Assert.That(await host1.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
@@ -70,9 +70,9 @@ public sealed partial class WorkflowCoordinatorTests
                 effects.Enqueue((input, context.EffectId, "host2"));
                 completed.AddOrUpdate(input, 1, (_, n) => n + 1);
                 return ValueTask.FromResult(input + 10);
-            }, useWorkflowKernel: useWorkflowKernel))
+            }, limits: new AllocationLimits { Pool = 1, PerTenant = 1, FirstInFirstOut = fifo }))
             {
-                var settled = await WaitForSettledRunAsync(host2, run, useWorkflowKernel, ct);
+                var settled = await WaitForSettledRunAsync(host2, run, ct);
                 await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
                 await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
             }
@@ -111,7 +111,7 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 return input + 10;
-            }, useWorkflowKernel: true);
+            });
             var run = host.NewRun();
             var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
             await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
@@ -172,7 +172,7 @@ public sealed partial class WorkflowCoordinatorTests
                     """);
 
                 await Assert.That(await host1.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
-                var settled = await WaitForSettledRunAsync(host1, run, useWorkflowKernel: false, ct);
+                var settled = await WaitForSettledRunAsync(host1, run, ct);
                 await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
                 await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
                 await Task.Delay(500, ct);
@@ -260,13 +260,12 @@ public sealed partial class WorkflowCoordinatorTests
                 compiled,
                 schema,
                 (input, _, _) => ValueTask.FromResult(input + 10),
-                connectionString: baseConn,
-                useWorkflowKernel: true))
+                connectionString: baseConn))
             {
                 pool = host1.PhysicalPool;
                 run = host1.NewRun();
                 await Assert.That(await host1.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
-                var settled = await WaitForSettledRunAsync(host1, run, useWorkflowKernel: true, ct);
+                var settled = await WaitForSettledRunAsync(host1, run, ct);
                 await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
                 await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
 
@@ -306,8 +305,7 @@ public sealed partial class WorkflowCoordinatorTests
                     Interlocked.Increment(ref host2Executions);
                     return ValueTask.FromResult(input + 10);
                 },
-                connectionString: baseConn,
-                useWorkflowKernel: true))
+                connectionString: baseConn))
             {
                 await host2.WaitForAsync("kernel slot cleanup after lost release", async () =>
                     await OpenKernelSlotCountAsync(baseConn, run) == 0 ? Guid.NewGuid() : (Guid?)null);
@@ -338,7 +336,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task ACarriedHandOffWithAnExpiredCarrierLeaseNeverRunsALaterStepTwice(bool useWorkflowKernel)
+    public async Task ACarriedHandOffWithAnExpiredCarrierLeaseNeverRunsALaterStepTwice(bool fifo)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
@@ -364,11 +362,10 @@ public sealed partial class WorkflowCoordinatorTests
 
                 completed.AddOrUpdate(input, 1, (_, n) => n + 1);
                 return input + 10;
-            }, useWorkflowKernel: useWorkflowKernel);
+            }, limits: new AllocationLimits { Pool = 1, PerTenant = 1, FirstInFirstOut = fifo });
             var run = host.NewRun();
             await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
             await entered.Task.WaitAsync(ct);
-            if (useWorkflowKernel)
             {
                 int expiredKernelRows = await ExecuteAsync(
                     baseConn,
@@ -379,19 +376,10 @@ public sealed partial class WorkflowCoordinatorTests
                     run.Scope);
                 await Assert.That(expiredKernelRows).IsEqualTo(1);
             }
-            else
-            {
-                int expiredIntentRows = await ExecuteAsync(
-                    baseConn,
-                    "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = $1 AND scope = $2 AND outcome_kind IS NULL",
-                    run.Tenant,
-                    run.Scope);
-                await Assert.That(expiredIntentRows).IsEqualTo(1);
-            }
 
             release.TrySetResult(true);
 
-            var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel, ct);
+            var settled = await WaitForSettledRunAsync(host, run, ct);
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
             await Assert.That(completed.GetValueOrDefault(5)).IsEqualTo(1);
@@ -409,7 +397,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task AGenerationBumpDuringACarriedStepFencesTheHandOff(bool useWorkflowKernel)
+    public async Task AGenerationBumpDuringACarriedStepFencesTheHandOff(bool fifo)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
@@ -442,13 +430,11 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 return input + 10;
-            }, useWorkflowKernel: useWorkflowKernel);
+            }, limits: new AllocationLimits { Pool = 1, PerTenant = 1, FirstInFirstOut = fifo });
             var run = host.NewRun();
             await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
             await entered.Task.WaitAsync(ct);
-            long revisionBefore = (useWorkflowKernel
-                ? await ReadKernelRunStrictAsync(host, run, ct)
-                : await host.ReadRunAsync(run))!.Revision;
+            long revisionBefore = (await ReadKernelRunStrictAsync(host, run, ct))!.Revision;
             int bumpedRows = await ExecuteAsync(
                 baseConn,
                 "UPDATE bifrost_allocation.generation SET generation = generation + 1 WHERE tenant = $1 AND scope = $2",
@@ -457,24 +443,16 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(bumpedRows).IsEqualTo(1);
             release.TrySetResult(true);
             await step2Done.Task.WaitAsync(ct);
-            if (useWorkflowKernel)
             {
                 await host.WaitForAsync(
                     "fenced kernel slot release",
                     async () => await OpenKernelSlotCountAsync(baseConn, run) == 0 ? Guid.NewGuid() : (Guid?)null);
             }
-            else
-            {
-                await Task.Delay(TimeSpan.FromSeconds(1), ct);
-            }
 
             await Assert.That(Volatile.Read(ref step3Runs)).IsEqualTo(0).Because("a fenced generation must not dispatch the next step");
-            var after = (useWorkflowKernel
-                ? await ReadKernelRunStrictAsync(host, run, ct)
-                : await host.ReadRunAsync(run))!;
+            var after = (await ReadKernelRunStrictAsync(host, run, ct))!;
             await Assert.That(after.Revision).IsEqualTo(revisionBefore).Because("a fenced hand-off must not advance the cursor");
             await Assert.That(after.TerminalOutcome).IsNull();
-            if (useWorkflowKernel)
             {
                 await Assert.That(await OpenKernelSlotCountAsync(baseConn, run)).IsEqualTo(0L)
                     .Because("a fenced kernel hand-off releases its workflow_slot immediately");
@@ -489,7 +467,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task TwoStartLanesWithQueuedReleasesNeverExceedThePoolCapacity(bool useWorkflowKernel)
+    public async Task TwoStartLanesWithQueuedReleasesNeverExceedThePoolCapacity(bool fifo)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var ct = timeout.Token;
@@ -522,14 +500,11 @@ public sealed partial class WorkflowCoordinatorTests
 
                     return input + 10;
                 },
-                new AllocationLimits { Pool = capacity, PerTenant = capacity },
-                new WorkflowPendingLimits { Pool = runs, PerTenant = runs },
-                useWorkflowKernel: useWorkflowKernel);
+                new AllocationLimits { Pool = capacity, PerTenant = capacity, FirstInFirstOut = fifo },
+                new WorkflowPendingLimits { Pool = runs, PerTenant = runs });
 
             using var sampling = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            string leasedQuery = useWorkflowKernel
-                ? "SELECT (SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND outcome_kind IS NULL AND lease_id IS NOT NULL) + (SELECT count(*) FROM bifrost_server.workflow_slot WHERE pool = $1)"
-                : "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND outcome_kind IS NULL AND lease_id IS NOT NULL";
+            const string leasedQuery = "SELECT (SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND outcome_kind IS NULL AND lease_id IS NOT NULL) + (SELECT count(*) FROM bifrost_server.workflow_slot WHERE pool = $1)";
             var sampler = Task.Run(async () =>
             {
                 await using var connection = new NpgsqlConnection(baseConn);
@@ -555,22 +530,7 @@ public sealed partial class WorkflowCoordinatorTests
                 settledCount = 0;
                 foreach (var run in identities)
                 {
-                    WorkflowRunDocument? doc;
-                    if (useWorkflowKernel)
-                    {
-                        var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
-                            host.Database,
-                            run.Tenant,
-                            run.Workflow.Name,
-                            run.Workflow.Version,
-                            run.Scope,
-                            ct);
-                        doc = kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
-                    }
-                    else
-                    {
-                        doc = await host.ReadRunAsync(run);
-                    }
+                    var doc = await host.ReadRunAsync(run);
 
                     if (doc?.TerminalOutcome == EdgeKind.Success)
                     {
@@ -586,12 +546,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await Task.Delay(100, ct);
             }
 
-            if (useWorkflowKernel)
-            {
-                await using var docCheck = host.Documents.QuerySession();
-                await Assert.That(await docCheck.Query<WorkflowRunDocument>().CountAsync(ct)).IsEqualTo(0)
-                    .Because("kernel runs must not write Marten WorkflowRunDocument rows");
-            }
+            await Assert.That(await CountWorkflowSideRecordsAsync(host.Database, schema + "doc", ct)).IsEqualTo(0);
 
             long openIntents = (long)(await host.ExecuteEffectFixtureSqlAsync(
                 "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND outcome_kind IS NULL", host.PhysicalPool))!;
@@ -644,8 +599,7 @@ public sealed partial class WorkflowCoordinatorTests
         Func<int, JobAttemptContext, CancellationToken, ValueTask<int>> worker,
         AllocationLimits? limits = null,
         WorkflowPendingLimits? pending = null,
-        string? connectionString = null,
-        bool useWorkflowKernel = false) =>
+        string? connectionString = null) =>
         Fixture.StartAsync(
             service: compiled,
             providerSchema: schema,
@@ -658,57 +612,34 @@ public sealed partial class WorkflowCoordinatorTests
             productionFastPath: true,
             allocationLimits: limits,
             pending: pending,
-            connectionString: connectionString,
-            useWorkflowKernel: useWorkflowKernel);
+            connectionString: connectionString);
 
-    private static async Task<WorkflowRunDocument> WaitForSettledRunAsync(
+    private static async Task<KernelRunSnapshot> WaitForSettledRunAsync(
         Fixture fixture,
         WorkflowRunIdentity run,
-        bool useWorkflowKernel,
         CancellationToken ct)
     {
-        if (useWorkflowKernel)
+        await fixture.WaitForAsync("settled kernel run " + run.Scope, async () =>
         {
-            await fixture.WaitForAsync("settled kernel run " + run.Scope, async () =>
-            {
-                var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
-                    fixture.Database,
-                    run.Tenant,
-                    run.Workflow.Name,
-                    run.Workflow.Version,
-                    run.Scope,
-                    ct);
-                var snapshot = kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
-                return snapshot?.TerminalOutcome is not null ? (snapshot.LastTerminalInvocation ?? snapshot.Id) : null;
-            });
-            return (await ReadKernelRunStrictAsync(fixture, run, ct))!;
-        }
-
-        var key = WorkflowRunDocument.Key(run);
-        await fixture.WaitForAsync("settled run " + run.Scope, async () =>
-        {
-            await using var query = fixture.Documents.QuerySession();
-            var doc = await query.LoadAsync<WorkflowRunDocument>(key, ct);
-            return doc?.TerminalOutcome is not null ? (doc.LastTerminalInvocation ?? doc.Id) : null;
-        });
-        await using var session = fixture.Documents.QuerySession();
-        return (await session.LoadAsync<WorkflowRunDocument>(key, ct))!;
+            var snapshot = await fixture.ReadRunAsync(run);
+            return snapshot?.TerminalOutcome is not null ? snapshot.Id : null;
+        }, ct);
+        return (await ReadKernelRunStrictAsync(fixture, run, ct))!;
     }
 
-    private static async Task<WorkflowRunDocument?> ReadKernelRunStrictAsync(
+    private static async Task<KernelRunSnapshot?> ReadKernelRunStrictAsync(
         Fixture fixture,
         WorkflowRunIdentity run,
         CancellationToken ct)
     {
-        await using (var query = fixture.Documents.QuerySession())
-        {
-            string scopeId = run.Scope;
-            int docCount = await query.Query<WorkflowRunDocument>()
-                .Where(item => item.Run.Scope == scopeId)
-                .CountAsync(ct);
-            await Assert.That(docCount).IsEqualTo(0)
-                .Because("a kernel workflow run must not fall back to Marten WorkflowRunDocument storage");
-        }
+        await using var visits = fixture.Database.CreateCommand(
+            """
+            SELECT count(*) FROM bifrost_allocation.visit_record
+            WHERE service_schema = $1 AND strpos(payload::text, $2) > 0
+            """);
+        visits.Parameters.AddWithValue(fixture.Documents.SchemaName);
+        visits.Parameters.AddWithValue(run.Scope);
+        await Assert.That((long)(await visits.ExecuteScalarAsync(ct))!).IsZero();
 
         var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
             fixture.Database,
@@ -717,7 +648,7 @@ public sealed partial class WorkflowCoordinatorTests
             run.Workflow.Version,
             run.Scope,
             ct);
-        return kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+        return kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow);
     }
 
     private static async Task<long> OpenCarrierCountAsync(string connection, WorkflowRunIdentity run)

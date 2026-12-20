@@ -31,6 +31,82 @@ namespace Bifrost.Durable.Tests;
 [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
 public sealed partial class WorkflowCoordinatorTests
 {
+    [Test]
+    public async Task ProjectedWorkflowVisitsCannotEnterTheStandaloneStore()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var carrier = (await fixture.ReadVisitAsync(intent.InvocationId))!;
+        await using var session = fixture.Documents.LightweightSession();
+        await Assert.That(() => session.Insert(carrier)).Throws<InvalidDataException>();
+        await Assert.That(() => session.Store(carrier)).Throws<InvalidDataException>();
+        await Assert.That(await session.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(0);
+        await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))!.Visit.Intent.InvocationId).IsEqualTo(intent.InvocationId);
+    }
+
+    /// <summary>Exercises eager admission and continuation, explicit opt-out and observer bypass with real carrier leases.</summary>
+    /// <returns>The asynchronous test.</returns>
+    [Test]
+    [Arguments(true, false)]
+    [Arguments(false, false)]
+    [Arguments(true, true)]
+    public async Task EagerCoLocatedFastPathFusesTransactionsRespectsOptionsAndBypassesObserverAndRecovery(bool eager, bool observed)
+    {
+        var observer = observed ? new NoopTransactionObserver() : null;
+        await using var fixture = await Fixture.StartAsync(
+            productionFastPath: !observed,
+            transactionObserver: observer,
+            configureProducer: services => services.AddSingleton(new DurableWorkflowOptions
+            {
+                EnableEagerAdmission = eager,
+                EnableEagerOutcomeResume = eager,
+            }));
+        var run = fixture.NewRun();
+        var first = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var visit = (await fixture.ReadVisitAsync(first.InvocationId))!.Visit;
+        bool fused = eager && !observed;
+        Guid work;
+        if (fused)
+        {
+            await Assert.That(visit.WorkId).IsNotNull();
+            await Assert.That(visit.Phase).IsEqualTo(DispatchPhase.AwaitingOutcome);
+            work = visit.WorkId!.Value;
+        }
+        else
+        {
+            await Assert.That(visit.WorkId).IsNull();
+            await Assert.That(visit.Phase).IsEqualTo(DispatchPhase.AwaitingAdmission);
+            if (observer is not null)
+            {
+                await Assert.That(observer.CheckpointCount).IsGreaterThan(0);
+            }
+
+            var admitted = await fixture.Dispatcher.AdmitAsync(new(first.Address));
+            await Assert.That(admitted.Status).IsEqualTo(AdmissionStatus.Accepted);
+            work = admitted.Receipt!.WorkId;
+        }
+
+        var lease = (await fixture.ClaimAsync(run.Tenant, work))!;
+        var outcome = await fixture.Writer.CompleteAsync(first.Address, work, lease.LeaseId,
+            new AllocationOutcome(AllocationOutcomeKind.Succeeded), new DurableTypedResult(Schema, Json(17)));
+        await Assert.That(outcome.Status).IsEqualTo(OutcomeStatus.Applied);
+        var notice = new OutcomeNotification(first.Address, work, outcome.Receipt!.Revision);
+        if (!fused)
+        {
+            await Assert.That((await fixture.ReadRunAsync(run))!.NextNode).IsEqualTo("first");
+            await Assert.That((await fixture.Coordinator.ResumeAsync(notice)).Disposition).IsEqualTo(ContinuationDisposition.Selected);
+        }
+
+        var advanced = (await fixture.ReadRunAsync(run))!;
+        await Assert.That(advanced.NextNode).IsEqualTo("second");
+        await Assert.That(advanced.CurrentInvocation).IsNotNull();
+        await Assert.That(advanced.CurrentInvocation).IsNotEqualTo(first.InvocationId);
+        var second = (await fixture.ReadVisitAsync(advanced.CurrentInvocation!.Value))!.Visit;
+        await Assert.That(second.WorkId.HasValue).IsEqualTo(fused);
+        await Assert.That(second.Phase).IsEqualTo(fused ? DispatchPhase.AwaitingOutcome : DispatchPhase.AwaitingAdmission);
+        await Assert.That((await fixture.Coordinator.ResumeAsync(notice)).Disposition).IsEqualTo(ContinuationDisposition.Ignored);
+    }
+
     private const string Schema = "durable.value";
     private const string Pool = "durable-test-pool";
 
@@ -43,11 +119,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         fixture.Fault.Cut(ExecutionTransaction.Request);
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Coordinator.StartAsync(run, Json(0), inputs));
-        using (var documents = fixture.Documents.QuerySession())
-        {
-            await Assert.That(await documents.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(0);
-        }
-
+        await Assert.That(await fixture.ReadRunAsync(run)).IsNull();
         await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(0L);
         var intent = (await fixture.Coordinator.StartAsync(run, Json(0), inputs))!;
         var retried = await fixture.Coordinator.StartAsync(run, Json(0), inputs);
@@ -173,11 +245,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(fork: true);
         var run = fixture.NewRun();
         await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
-        WorkflowForkDocument frame;
-        using (var documents = fixture.Documents.QuerySession())
-        {
-            frame = await documents.Query<WorkflowForkDocument>().SingleAsync();
-        }
+        var frame = await fixture.ReadForkAsync(run);
 
         await Assert.That(frame.Arms.Select(arm => arm.Label).ToArray()).IsEquivalentTo(new[] { "left", "right" });
         foreach (var arm in frame.Arms)
@@ -232,11 +300,7 @@ public sealed partial class WorkflowCoordinatorTests
         var delayed = fixture.NewRun();
         await fixture.Coordinator.StartAsync(delayed, Json(3), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
         var second = (await fixture.ReadRunAsync(delayed))!;
-        WorkflowApprovalDocument approval;
-        using (var documents = fixture.Documents.QuerySession())
-        {
-            approval = (await documents.LoadAsync<WorkflowApprovalDocument>(second.CursorId!.Value))!;
-        }
+        var approval = (await ReadApprovalAsync(fixture, second.CursorId!.Value))!;
 
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Coordinator.DecideApprovalAsync(second.Run, approval.Id,
             approved with { Id = Guid.NewGuid(), Grants = new HashSet<string>() }));
@@ -462,6 +526,10 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static string Digest(string name) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(name)));
 
+    private sealed record ForkState(Guid Id, bool Joined, bool AdmissionParked, ImmutableArray<WorkflowForkArmState> Arms);
+
+    private sealed record ChildLink(Guid Id, WorkflowRunIdentity Parent, WorkflowRunIdentity Child, string? ItemKey, string? Outcome);
+
     private sealed class Fixture(IHost host, AsyncServiceScope scope, NpgsqlDataSource inspector, string digest, string pool, FaultObserver fault, string documentSchema)
         : IAsyncDisposable
     {
@@ -612,41 +680,208 @@ public sealed partial class WorkflowCoordinatorTests
                 "DELETE FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1 AND launch_id = $2 RETURNING launch_id",
                 documentSchema, launchId) is Guid;
 
-        public async Task<WorkflowVisitDocument?> ReadVisitAsync(Guid invocation)
+        public async Task<WorkflowVisitDocument?> ReadStoredVisitAsync(Guid invocation)
         {
             using var documents = this.Documents.QuerySession();
             return await documents.LoadAsync<WorkflowVisitDocument>(invocation);
         }
 
-        public async Task<WorkflowRunDocument?> ReadRunAsync(WorkflowRunIdentity run)
+        public async Task<WorkflowVisitDocument?> ReadVisitAsync(Guid invocation)
         {
-            using var documents = this.Documents.QuerySession();
-            string scopeId = run.Scope;
-            return await documents.Query<WorkflowRunDocument>().Where(item => item.Run.Scope == scopeId).SingleOrDefaultAsync();
-        }
-
-        public async Task<WorkflowRunDocument?> ReadRunOrKernelAsync(WorkflowRunIdentity run)
-        {
-            if (await this.ReadRunAsync(run) is { } doc)
+            if (await this.ReadStoredVisitAsync(invocation) is { } standalone)
             {
-                return doc;
+                return standalone;
             }
 
-            var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
-                inspector,
-                run.Tenant,
-                run.Workflow.Name,
-                run.Workflow.Version,
-                run.Scope,
-                CancellationToken.None);
-            return kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+            await using var command = inspector.CreateCommand(
+                """
+                SELECT r.tenant, h.recovered_at IS NULL AND h.invocation_id IS NOT NULL,
+                       h.wake_token, p.invocation_id IS NOT NULL, i.fairness_key, i.is_continuation
+                FROM bifrost_server.workflow_run_generations AS r
+                JOIN bifrost_server.workflow_checkpoint AS c ON c.run_id = r.run_id
+                LEFT JOIN bifrost_server.workflow_admission_hold AS h ON h.tenant = r.tenant AND h.invocation_id = $2
+                LEFT JOIN bifrost_allocation.workflow_pending AS p ON p.tenant = r.tenant AND p.invocation_id = $2
+                LEFT JOIN bifrost_allocation.intent AS i ON i.tenant = r.tenant AND i.invocation_id = $2
+                WHERE r.service_schema = $1 AND c.staged_dispatch->>'i' = $2::text
+                """);
+            command.Parameters.AddWithValue(documentSchema);
+            command.Parameters.AddWithValue(invocation);
+            await using var row = await command.ExecuteReaderAsync();
+            if (!await row.ReadAsync())
+            {
+                return null;
+            }
+
+            var tenant = row.GetString(0);
+            bool overloaded = row.GetBoolean(1);
+            Guid? wake = row.IsDBNull(2) ? null : row.GetGuid(2);
+            bool pending = row.GetBoolean(3);
+            string? fairness = row.IsDBNull(4) ? null : row.GetString(4);
+            bool continuation = !row.IsDBNull(5) && row.GetBoolean(5);
+            await row.DisposeAsync();
+            var reader = this.Services.GetRequiredService<DurableWorkflowRunReader>();
+            if (await reader.ReadDispatchAsync(tenant, invocation) is not { } visit)
+            {
+                return null;
+            }
+
+            var intent = visit.Intent;
+            var route = this.Services.GetRequiredService<DurableDispatchRoutes>().Find(intent.Run.GraphDigest, intent.Job)!;
+            WorkflowForkArmAddress? arm = EmbeddedWorkflowKernelStore.TryParseForkArmScope(
+                intent.Run.Scope, out _, out var fork, out int index) ? new(fork, index) : null;
+            return new WorkflowVisitDocument(invocation, visit, route, ForkArm: arm, WakeToken: wake,
+                PendingReserved: pending, PendingOverloaded: overloaded)
+            {
+                FairnessKey = fairness,
+                IsContinuation = continuation,
+            };
         }
+
+        public async Task<IReadOnlyList<KernelRunSnapshot>> ReadRunsAsync()
+        {
+            var runs = new List<KernelRunSnapshot>();
+            await using var query = inspector.CreateCommand(
+                """
+                SELECT tenant, scope, generation, workflow_name, workflow_version, graph_digest, deployment_id
+                FROM bifrost_server.workflow_run_generations
+                WHERE service_schema = $1 ORDER BY tenant, scope, generation
+                """);
+            query.Parameters.AddWithValue(documentSchema);
+            var keys = new List<WorkflowRunIdentity>();
+            await using (var reader = await query.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    keys.Add(new WorkflowRunIdentity(reader.GetString(0), reader.GetString(1), reader.GetInt64(2),
+                        new(reader.GetString(3), reader.GetInt32(4)), reader.GetString(5)) { ActivationId = reader.GetString(6) });
+                }
+            }
+
+            foreach (var key in keys)
+            {
+                runs.Add((await this.ReadRunAsync(key))!);
+            }
+
+            return runs;
+        }
+
+        public async Task<long> CountDispatchedStepsAsync() =>
+            (long)(await this.ExecuteEffectFixtureSqlAsync(
+                """
+                SELECT count(*) FROM bifrost_server.workflow_checkpoint AS c
+                JOIN bifrost_server.workflow_run_generations AS r ON r.run_id = c.run_id
+                WHERE r.service_schema = $1 AND c.staged_dispatch ? 'i'
+                """, documentSchema))!;
+
+        public async Task<int> CountChildrenAsync(bool consumed = false)
+        {
+            await using var command = inspector.CreateCommand(
+                """
+                SELECT count(*)::integer FROM bifrost_server.workflow_child_link
+                WHERE service_schema = $1 AND (NOT $2 OR consumed_by_wait_id IS NOT NULL)
+                """);
+            command.Parameters.AddWithValue(documentSchema);
+            command.Parameters.AddWithValue(consumed);
+            return (int)(await command.ExecuteScalarAsync())!;
+        }
+
+        public async Task<ChildLink> ReadChildAsync(WorkflowRunIdentity parent, Guid call)
+        {
+            await using var command = inspector.CreateCommand(
+                """
+                SELECT child_workflow_name, child_workflow_version, child_scope, child_generation, item_key, terminal_outcome
+                FROM bifrost_server.workflow_child_link WHERE service_schema = $1 AND parent_run_id = $2 AND call_id = $3
+                """);
+            command.Parameters.AddWithValue(documentSchema);
+            command.Parameters.AddWithValue(DurableWorkflowRunReader.Key(parent));
+            command.Parameters.AddWithValue(call);
+            await using var row = await command.ExecuteReaderAsync();
+            await Assert.That(await row.ReadAsync()).IsTrue();
+            var child = parent with { Workflow = new(row.GetString(0), row.GetInt32(1)), Scope = row.GetString(2), Generation = row.GetInt64(3) };
+            return new(call, parent, child, row.IsDBNull(4) ? null : row.GetString(4), row.IsDBNull(5) ? null : row.GetString(5));
+        }
+
+        public async Task<int> CountBarriersAsync(WorkflowRunIdentity run)
+        {
+            await using var command = inspector.CreateCommand(
+                "SELECT count(*)::int FROM bifrost_server.workflow_join_barrier WHERE service_schema = $1 AND parent_run_id = $2");
+            command.Parameters.AddWithValue(documentSchema);
+            command.Parameters.AddWithValue(DurableWorkflowRunReader.Key(run));
+            return (int)(await command.ExecuteScalarAsync())!;
+        }
+
+        public async Task<ForkState> ReadForkAsync(WorkflowRunIdentity run, Guid? occurrence = null)
+        {
+            var parent = (await this.ReadRunAsync(run))!;
+            await using var command = inspector.CreateCommand(
+                """
+                SELECT b.barrier_id, b.joined, b.fork_node, b.seed_state::text, b.opened_at, r.run_origin::text,
+                       EXISTS (SELECT 1 FROM bifrost_server.workflow_admission_hold AS h
+                               WHERE h.tenant = b.tenant AND h.recovered_at IS NULL
+                               AND starts_with(h.scope, b.scope || chr(31) || 'fork:' || replace(b.barrier_id::text, '-', '') || ':'))
+                FROM bifrost_server.workflow_join_barrier AS b
+                JOIN bifrost_server.workflow_run_generations AS r ON r.run_id = b.parent_run_id
+                WHERE b.service_schema = $1 AND b.parent_run_id = $2 AND ($3 = '00000000-0000-0000-0000-000000000000'::uuid OR b.barrier_id = $3)
+                ORDER BY b.parent_revision DESC LIMIT 1
+                """);
+            command.Parameters.AddWithValue(documentSchema);
+            command.Parameters.AddWithValue(parent.Id);
+            command.Parameters.AddWithValue(occurrence ?? Guid.Empty);
+            await using var row = await command.ExecuteReaderAsync();
+            await Assert.That(await row.ReadAsync()).IsTrue();
+            var id = row.GetGuid(0);
+            bool joined = row.GetBoolean(1);
+            string node = row.GetString(2);
+            using var seed = JsonDocument.Parse(row.GetString(3));
+            var execution = DurableCoordinator.CreateKernelExecutionStatic(
+                this.Services.GetRequiredService<WorkflowActivationCatalog>(), parent.Run,
+                row.IsDBNull(5) ? null : row.GetString(5), row.GetFieldValue<DateTimeOffset>(4))!;
+            bool parked = row.GetBoolean(6);
+            await row.DisposeAsync();
+            var fork = DurableCoordinator.FindCachedFork(execution.Table, node)!;
+            var arms = ImmutableArray.CreateBuilder<WorkflowForkArmState>(fork.Arms.Length);
+            for (int index = 0; index < fork.Arms.Length; ++index)
+            {
+                var spec = fork.Arms[index];
+                string scope = FormattableString.Invariant($"{run.Scope}\u001ffork:{id:N}:{index}");
+                var arm = await this.ReadRunAsync(parent.Run with { Scope = scope, Generation = 1 });
+                if (arm is null)
+                {
+                    var entry = DurableCoordinator.ResolveKernelCursorStatic(execution, spec.Entry, seed.RootElement, parent.LoopIterations);
+                    await Assert.That(entry.Node is null || entry.Node == fork.Join).IsTrue();
+                    arms.Add(new(spec.Label, entry.State.Clone(), entry.Iterations, entry.Node, null, null, "succeeded", entry.End));
+                }
+                else
+                {
+                    arms.Add(new(spec.Label, arm.State, arm.LoopIterations, arm.NextNode, arm.CursorId, arm.CurrentInvocation,
+                        arm.TerminalOutcome is { } terminal ? DurableCoordinator.OutcomeName(terminal) : null));
+                }
+            }
+
+            return new(id, joined, parked, arms.MoveToImmutable());
+        }
+
+        public async Task<KernelRunSnapshot?> ReadRunAsync(WorkflowRunIdentity run)
+        {
+            var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+                inspector, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, CancellationToken.None, run.Generation);
+            return row is null || row.ServiceSchema != documentSchema ? null : EmbeddedWorkflowKernelStore.ToRunSnapshot(row);
+        }
+
+        public Task<KernelRunSnapshot?> ReadRunOrKernelAsync(WorkflowRunIdentity run) => this.ReadRunAsync(run);
 
         public Task<long> CountTenantPendingAsync(string tenant) =>
             this.ReadAllocationAsync((owner, tx) => owner.ReadTenantPendingAsync(tx, pool, tenant));
 
-        public Task<AllocationReceipt?> FindReceiptAsync(DispatchIntent intent) => this.ReadAllocationAsync(
-            (owner, tx) => owner.FindReceiptAsync(tx, intent.Run.Tenant, intent.Run.Scope, pool, intent.OperationKey));
+        public async Task<AllocationReceipt?> FindReceiptAsync(DispatchIntent intent)
+        {
+            var route = this.Services.GetRequiredService<DurableDispatchRoutes>().Find(intent.Run.GraphDigest, intent.Job);
+            string operation = await this.ReadStoredVisitAsync(intent.InvocationId) is null
+                ? intent.OperationKey + ":" + intent.InvocationId.ToString("N")
+                : intent.OperationKey;
+            return await this.ReadAllocationAsync(
+                (owner, tx) => owner.FindReceiptAsync(tx, intent.Run.Tenant, intent.Run.Scope, route?.Pool ?? pool, operation));
+        }
 
         public Task<AllocationOutcomeReceipt?> FindOutcomeAsync(string tenant, Guid work, long revision) =>
             this.ReadAllocationAsync((owner, tx) => owner.FindOutcomeAsync(tx, tenant, work, revision));
@@ -679,7 +914,10 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await using var connection = await inspector.OpenConnectionAsync();
             await using var command = new NpgsqlCommand(
-                "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND scope = $2", connection);
+                """
+                SELECT count(*) FROM bifrost_allocation.intent
+                WHERE tenant = $1 AND (scope = $2 OR starts_with(scope, $2 || chr(31) || 'fork:'))
+                """, connection);
             command.Parameters.AddWithValue(run.Tenant);
             command.Parameters.AddWithValue(run.Scope);
             return (long)(await command.ExecuteScalarAsync())!;
@@ -729,7 +967,7 @@ public sealed partial class WorkflowCoordinatorTests
             Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customBindings = null,
             bool productionFastPath = false, Func<int, JobAttemptContext, CancellationToken, ValueTask<int>>? inProcessWorker = null,
             Func<DurableJobRoute, DurableJobRoute>? configureRoute = null, CompiledService? retainedService = null,
-            bool useWorkflowKernel = false, bool validateScopes = false, string? operationPolicy = null,
+            bool validateScopes = false, string? operationPolicy = null,
             Action<DurableWorkerHandlerBuilder, JobHandle<int, int>, string>? remoteOperations = null,
             DurableSubmissionBinding? submission = null, bool bindEveryJob = false)
         {
@@ -918,7 +1156,7 @@ public sealed partial class WorkflowCoordinatorTests
                     options.UseBifrostDurableWorkflow(
                         connection,
                         new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
-                        workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel,
+                        static _ => { },
                         hosted);
 
                     if (polling is null)
@@ -934,7 +1172,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     options.UseBifrostDurableWorkflow(
                         connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
-                        workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel,
+                        static _ => { },
                         Check(RoleArtifacts.Requirements(compiled.Coordinator)),
                         Check(RoleArtifacts.Requirements(compiled.Dispatcher)),
                         Check(RoleArtifacts.Requirements(compiled.Worker)));
@@ -945,22 +1183,11 @@ public sealed partial class WorkflowCoordinatorTests
                         connection,
                         new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
                         configureDocuments);
-                    if (useWorkflowKernel)
-                    {
-                        options.Services.AddBifrostDurableWorkflowCore(
-                            workflow => workflow.UseWorkflowKernel = true,
-                            [Check(RoleArtifacts.Requirements(compiled.Coordinator)),
-                             Check(RoleArtifacts.Requirements(DurableDispatchRoutes.ManifestOf(compiled)))],
-                            static _ => { });
-                    }
-                    else if (compiled.Coordinator.Header.RoleSchemaVersion == 2)
-                    {
-                        options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Coordinator)));
-                    }
-                    else
-                    {
-                        DurableSchemaPreflight.Register(options.Services, "workflow");
-                    }
+                    options.Services.AddBifrostDurableWorkflowCore(
+                        null,
+                        [Check(RoleArtifacts.Requirements(compiled.Coordinator)),
+                         Check(RoleArtifacts.Requirements(DurableDispatchRoutes.ManifestOf(compiled)))],
+                        static _ => { });
 
                     options.Services.AddScoped<DurableCoordinator>();
                     options.Services.AddScoped<DurableDispatcher>();
@@ -1106,6 +1333,19 @@ public sealed partial class WorkflowCoordinatorTests
         public ValueTask<string?> FindAppliedEffectAsync(
             NpgsqlTransaction transaction, OutcomeNotification proof, CancellationToken cancellationToken) =>
             ValueTask.FromResult(this.proofs.TryGetValue(proof, out var effectId) ? effectId : null);
+    }
+
+    private sealed class NoopTransactionObserver : ITransactionObserver
+    {
+        private int count;
+
+        public int CheckpointCount => Volatile.Read(ref this.count);
+
+        public ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref this.count);
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class FaultObserver : ITransactionObserver

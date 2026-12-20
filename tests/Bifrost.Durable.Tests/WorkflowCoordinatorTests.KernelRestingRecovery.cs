@@ -476,7 +476,6 @@ public sealed partial class WorkflowCoordinatorTests
             effects: true,
             effectPlan: new FixtureRerunEffectPlan(),
             productionFastPath: true,
-            useWorkflowKernel: true,
             connectionString: connectionString,
             configureProducer: s => s.AddSingleton<IDurableWorkflowStartPolicy>(policy),
             customBindings: RestingBinding,

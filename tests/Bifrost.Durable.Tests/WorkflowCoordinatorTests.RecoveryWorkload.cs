@@ -13,7 +13,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ManualKernelOverloadRecoversOnlyTheOriginalAdmissionAndRejectsExpiry()
     {
         await using var fixture = await Fixture.StartAsync(
-            useWorkflowKernel: true, pending: new WorkflowPendingLimits { Pool = 2, PerTenant = 1 });
+            pending: new WorkflowPendingLimits { Pool = 2, PerTenant = 1 });
         var reader = fixture.Services.GetRequiredService<DurableWorkflowRunReader>();
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var first = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs))!;

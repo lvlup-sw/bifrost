@@ -1,4 +1,5 @@
 using Npgsql;
+using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 
@@ -6,6 +7,47 @@ namespace Bifrost.Durable.Workflow;
 
 internal static partial class EmbeddedWorkflowKernelStore
 {
+    internal static async Task<long> ReadActiveGenerationAsync(
+        NpgsqlTransaction transaction, WorkflowRunIdentity run, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2",
+            transaction.Connection, transaction);
+        command.Parameters.AddWithValue(run.Tenant);
+        command.Parameters.AddWithValue(run.Scope);
+        if (await command.ExecuteScalarAsync(cancellationToken) is not long active || active < run.Generation)
+        {
+            throw new UnauthorizedAccessException("Workflow unavailable.");
+        }
+
+        return active;
+    }
+
+    internal static async Task<WorkflowRecoveryDecision?> ChangeRecoveryAsync(
+        WorkflowTransactionContext context, WorkflowRunIdentity run, WorkflowRecoveryChange change, string actor, bool deadLetter,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT bifrost_server.change_carrier_recovery_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+            context.Transaction.Connection, context.Transaction);
+        command.Parameters.AddWithValue(context.Documents.DocumentStore.Options.DatabaseSchemaName);
+        command.Parameters.AddWithValue(run.Tenant);
+        command.Parameters.AddWithValue(run.Workflow.Name);
+        command.Parameters.AddWithValue(run.Workflow.Version);
+        command.Parameters.AddWithValue(run.Scope);
+        command.Parameters.AddWithValue(run.Generation);
+        command.Parameters.AddWithValue(change.Address.InvocationId);
+        command.Parameters.AddWithValue(change.WorkId);
+        command.Parameters.AddWithValue(change.DecisionId);
+        command.Parameters.AddWithValue(change.ExpectedRunRevision);
+        command.Parameters.AddWithValue(actor);
+        command.Parameters.AddWithValue(change.Reason);
+        command.Parameters.AddWithValue(change.Pause ? deadLetter ? "DispatchDeadLettered" : "RecoveryPaused" : "RecoveryReleased");
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime recorded
+            ? new WorkflowRecoveryDecision(change, actor, checked(change.ExpectedRunRevision + 1), new DateTimeOffset(recorded))
+            : null;
+    }
+
     /// <summary>
     /// Serializes the launch transition with checkpoint and signal writers before the supervisor checks the lease.
     /// The caller already holds the generation. A retired generation is immutable.
@@ -145,15 +187,20 @@ internal static partial class EmbeddedWorkflowKernelStore
                 WHERE t.tenant = r.tenant AND t.workflow_name = r.workflow_name AND t.workflow_version = r.workflow_version
                   AND t.scope = r.scope AND t.generation = wc.generation AND t.revision = wc.revision
                 LIMIT 1) AS tm ON true
+            WHERE NOT (wc.staged_dispatch ? 'control' AND wc.staged_dispatch IS NOT NULL)
 
             UNION ALL
             SELECT COALESCE(e.history_rev, e.revision), CASE WHEN e.history_key = -1 THEN 0 ELSE 2 END, e.history_key, 0,
                    e.recorded_at, e.event_id,
                    CASE e.action WHEN 'Cancel' THEN 'CancellationRequested'
                                  WHEN 'Rollback' THEN 'OperatorRollbackStarted'
+                                 WHEN 'RecoveryPaused' THEN e.action
+                                 WHEN 'RecoveryReleased' THEN e.action
+                                 WHEN 'DispatchDeadLettered' THEN e.action
                                  ELSE 'Operator' || e.action END,
                    COALESCE(e.target_node, r.workflow_name),
-                   ('00000000-0000-0000-0000-' || lpad(to_hex(e.event_id), 12, '0'))::uuid, NULL::integer, e.reason
+                   COALESCE((e.detail->>'recoveryDecision')::uuid,
+                       ('00000000-0000-0000-0000-' || lpad(to_hex(e.event_id), 12, '0'))::uuid), NULL::integer, e.reason
             FROM r JOIN bifrost_server.workflow_operator_event AS e
               ON e.tenant = r.tenant AND e.workflow_name = r.workflow_name AND e.workflow_version = r.workflow_version AND e.scope = r.scope AND e.prior_generation = r.generation
 
@@ -265,6 +312,21 @@ internal static partial class EmbeddedWorkflowKernelStore
         ORDER BY seq
         LIMIT $3
         """;
+
+    /// <summary>Refuses to renumber history when checkpoint retention has left a hole in the committed prefix.</summary>
+    internal static async Task RequireCheckpointPrefixAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, Guid runId, long revision, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT count(*) FROM bifrost_server.workflow_checkpoint WHERE run_id = $1 AND revision BETWEEN 1 AND $2",
+            connection, transaction);
+        command.Parameters.AddWithValue(runId);
+        command.Parameters.AddWithValue(revision);
+        if ((long)(await command.ExecuteScalarAsync(cancellationToken))! != revision)
+        {
+            throw new WorkflowHistoryGapException();
+        }
+    }
 
     /// <summary>Reads the run header of a kernel run without its state, or null when the scope does not contain the run.</summary>
     internal static async ValueTask<StoredKernelRunRow?> TryReadKernelRunHeaderByRunIdAsync(

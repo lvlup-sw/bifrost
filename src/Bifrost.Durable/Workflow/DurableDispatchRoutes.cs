@@ -483,17 +483,10 @@ public sealed class DurableDispatchRoutes
     }
 
     /// <summary>
-    /// Gets or sets a value indicating whether a submission binding keeps the steps of its job on the document path, as
-    /// before task 4.1 step (v-e). Only a test sets it, before the first run: it is the broken control of the admission of
-    /// submission bindings.
-    /// </summary>
-    internal bool SubmissionBindingsOnDocumentPath { get; set; }
-
-    /// <summary>
     /// Tells whether a job has a special binding that the kernel route of a direct pool cannot carry: a batch, an
     /// operation binding, a fairness selector, external work or a dependency selector. A submission binding is not one
     /// (task 4.1 step (v-e)): only a standalone start and a schedule select a submission policy, and a step of a workflow
-    /// never does, so the visit of the document path holds no submission for it either and the kernel request is the same.
+    /// never does.
     /// </summary>
     /// <param name="graphDigest">The graph digest of the workflow.</param>
     /// <param name="job">The job.</param>
@@ -503,8 +496,7 @@ public sealed class DurableDispatchRoutes
         this.Find(graphDigest, job)?.OperationBindings.Count > 0 ||
         this.fairness.ContainsKey((graphDigest, job)) ||
         this.externalWork.ContainsKey((graphDigest, job)) ||
-        this.dependencies.ContainsKey((graphDigest, job)) ||
-        (this.SubmissionBindingsOnDocumentPath && this.submissions.ContainsKey((graphDigest, job)));
+        this.dependencies.ContainsKey((graphDigest, job));
 
     /// <summary>
     /// Tells whether the only special binding of a job is its fairness selector. Such a job can run on the carrier route
@@ -518,8 +510,7 @@ public sealed class DurableDispatchRoutes
         this.fairness.ContainsKey((graphDigest, job)) &&
         this.Find(graphDigest, job) is { Batch: null, OperationBindings.Count: 0 } &&
         !this.externalWork.ContainsKey((graphDigest, job)) &&
-        !this.dependencies.ContainsKey((graphDigest, job)) &&
-        !(this.SubmissionBindingsOnDocumentPath && this.submissions.ContainsKey((graphDigest, job)));
+        !this.dependencies.ContainsKey((graphDigest, job));
 
     private AllocationLimits? ResolveBatchLimits(string physicalPool)
     {
@@ -622,8 +613,7 @@ public sealed class DurableDispatchRoutes
 
     internal static bool IsKernelTimedRetriesEnabled(IServiceProvider services)
     {
-        var options = services.GetService<DurableWorkflowOptions>();
-        return options?.UseWorkflowKernel == true &&
+        return services.GetService<EmbeddedWorkflowKernelService>() is not null &&
             services.GetService<Bifrost.Durable.Workflow.Recovery.RecoveryRuntimeSession>() is null &&
             services.GetService<ITransactionObserver>() is null;
     }
@@ -986,8 +976,7 @@ public sealed class DurableDispatchRoutes
     /// submission settings apply only to submissions. A workflow never dispatches a batch job (BF121).
     /// </summary>
     internal bool SupervisedKernelCarries((string Graph, VersionedKey Job) key, DurableJobRoute route) =>
-        !(this.SubmissionBindingsOnDocumentPath && this.submissions.ContainsKey(key)) &&
-        (!this.fairness.ContainsKey(key) || route.Limits.FairnessKey is not null);
+        !this.fairness.ContainsKey(key) || route.Limits.FairnessKey is not null;
 
     /// <summary>
     /// Gives the limits of a supervised pool whose every route the supervisor can carry for a kernel run (task 4.1 step

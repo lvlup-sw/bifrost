@@ -21,9 +21,9 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task FirstChildRecoversLostWakeAndChoosesByCommitAcrossRestart(bool failed)
     {
         var schema = "dag" + Guid.NewGuid().ToString("N");
-        WorkflowRunDocument parent;
-        WorkflowChildCallDocument a;
-        WorkflowChildCallDocument b;
+        KernelRunSnapshot parent;
+        ChildLink a;
+        ChildLink b;
         await using (var before = await StartGraphAsync(schema))
         {
             var run = before.NewRun();
@@ -45,11 +45,8 @@ public sealed partial class WorkflowCoordinatorTests
             .IsEqualTo(ContinuationDisposition.Reconcile);
         fixture.Fault.Cut(ExecutionTransaction.Resume, "workflow-child-continuation");
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Coordinator.ResumeChildAsync(wake));
-        using (var check = fixture.Documents.QuerySession())
-        {
-            await Assert.That(await check.Query<WorkflowChildCallDocument>().CountAsync()).IsEqualTo(2);
-            await Assert.That(await check.Query<WorkflowChildConsumption>().CountAsync()).IsEqualTo(0);
-        }
+        await Assert.That(await fixture.CountChildrenAsync()).IsEqualTo(2);
+        await Assert.That(await fixture.CountChildrenAsync(consumed: true)).IsEqualTo(0);
 
         await Assert.That(await fixture.Coordinator.ResumeChildAsync(wake)).IsEqualTo(ContinuationDisposition.Selected);
         var history = new WorkflowHistoryReader(fixture.Documents);
@@ -66,15 +63,11 @@ public sealed partial class WorkflowCoordinatorTests
         var next = (await fixture.ReadRunAsync(parent.Run))!;
         await Assert.That(next.State.GetInt32()).IsEqualTo(failed ? -2 : 2);
         var c = await MemberAsync(fixture, next, "C");
-        using (var docs = fixture.Documents.QuerySession())
-        {
-            var first = (await docs.LoadAsync<WorkflowChildWait>(parent.CursorId!.Value))!;
-            await Assert.That(first.Winner).IsEqualTo(b.Id);
-            await Assert.That(first.Successor).IsEqualTo(next.CursorId);
-            await Assert.That(first.Sequence).IsEqualTo(1L);
-            await Assert.That(first.Outcome).IsEqualTo(failed ? EdgeKind.Failure : EdgeKind.Success);
-            await Assert.That(await docs.Query<WorkflowChildCallDocument>().CountAsync()).IsEqualTo(3);
-        }
+        var selected = initial.Children.Single(member => member.CallId == b.Id);
+        await Assert.That(initial.Successor).IsEqualTo(next.CursorId);
+        await Assert.That(selected.Sequence).IsEqualTo(1L);
+        await Assert.That(selected.Outcome).IsEqualTo(failed ? EdgeKind.Failure : EdgeKind.Success);
+        await Assert.That(await fixture.CountChildrenAsync()).IsEqualTo(3);
 
         var repeats = await Task.WhenAll(fixture.Coordinator.ResumeChildAsync(wake), fixture.Coordinator.ResumeChildAsync(wake));
         await Assert.That(repeats).IsEquivalentTo([ContinuationDisposition.Selected, ContinuationDisposition.Ignored]);
@@ -127,8 +120,10 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.Coordinator.ResumeChildAsync(new(parent.Run, a.Id))).IsEqualTo(ContinuationDisposition.Ignored);
         await fixture.Coordinator.ResumeChildAsync(new(parent.Run, c.Id));
         await Assert.That((await fixture.ReadRunAsync(run))!.State.GetInt32()).IsEqualTo(213);
-        using var docs = fixture.Documents.QuerySession();
-        await Assert.That((await docs.LoadAsync<WorkflowChildSequence>(parent.Id))!.Last).IsEqualTo(3L);
+        await using var sequence = fixture.Documents.DataSource.CreateCommand(
+            "SELECT max(terminal_sequence) FROM bifrost_server.workflow_child_link WHERE parent_run_id = $1");
+        sequence.Parameters.AddWithValue(parent.Id);
+        await Assert.That((long)(await sequence.ExecuteScalarAsync())!).IsEqualTo(3L);
     }
 
     [Test]
@@ -153,8 +148,7 @@ public sealed partial class WorkflowCoordinatorTests
         var after = (await census.ReadAsync(actor, "graph-proof", run.Tenant, parent.Run.ActivationId))!;
         await Assert.That(after.Entries.Sum(row => row.Unfinished)).IsEqualTo(0L);
         await Assert.That((await fixture.ReadRunAsync(run))!.TerminalOutcome).IsEqualTo(EdgeKind.Cancelled);
-        using var docs = fixture.Documents.QuerySession();
-        await Assert.That(await docs.Query<WorkflowChildCallDocument>().CountAsync()).IsEqualTo(2);
+        await Assert.That(await fixture.CountChildrenAsync()).IsEqualTo(2);
     }
 
     [Test]
@@ -179,8 +173,7 @@ public sealed partial class WorkflowCoordinatorTests
         var selected = (await history.ReadChildSelectionAsync(parent.Run, observed.Id))!;
         await Assert.That(selected.Winner).IsEqualTo(order[0].CallId);
         await Assert.That((await history.ReadChildSelectionAsync(parent.Run, selected.Successor))!.Winner).IsEqualTo(order[1].CallId);
-        using var docs = fixture.Documents.QuerySession();
-        await Assert.That(await docs.Query<WorkflowChildCallDocument>().CountAsync()).IsEqualTo(3);
+        await Assert.That(await fixture.CountChildrenAsync()).IsEqualTo(3);
     }
 
     [Test]
@@ -195,14 +188,9 @@ public sealed partial class WorkflowCoordinatorTests
         await FinishGraphTaskAsync(fixture, b);
         await fixture.Coordinator.StartAsync(run with { Generation = 2 }, Json(0), inputs);
         await Assert.That(await fixture.Coordinator.ResumeChildAsync(new(parent.Run, b.Id))).IsEqualTo(ContinuationDisposition.Superseded);
-        using var docs = fixture.Documents.QuerySession();
-        await Assert.That(await docs.Query<WorkflowChildConsumption>().CountAsync()).IsEqualTo(0);
+        await Assert.That(await fixture.CountChildrenAsync(consumed: true)).IsEqualTo(0);
     }
 
-    /// <summary>
-    /// Runs on the document path. The kernel arm of this case asserted document rows, and the observer of the fixture kept
-    /// the kernel off, so it never ran the kernel. The kernel first-child cases are in the composition suite.
-    /// </summary>
     [Test]
     public async Task FirstChildInboxDrainsEarlierSynchronousWinners()
     {
@@ -210,10 +198,9 @@ public sealed partial class WorkflowCoordinatorTests
         var run = fixture.NewRun();
         await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
         await fixture.WaitForAsync("three first-child wakes", async () =>
-            (await fixture.ReadRunAsync(run))?.TerminalOutcome == EdgeKind.Success ? WorkflowRunDocument.Key(run) : (Guid?)null);
+            (await fixture.ReadRunAsync(run))?.TerminalOutcome == EdgeKind.Success ? DurableWorkflowRunReader.Key(run) : (Guid?)null);
         await Assert.That((await fixture.ReadRunAsync(run))!.State.GetInt32()).IsEqualTo(213);
-        using var docs = fixture.Documents.QuerySession();
-        await Assert.That(await docs.Query<WorkflowChildConsumption>().CountAsync()).IsEqualTo(3);
+        await Assert.That(await fixture.CountChildrenAsync(consumed: true)).IsEqualTo(3);
     }
 
     [Test]
@@ -247,14 +234,13 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await second.ReadRunAsync(run))!.State.GetInt32()).IsEqualTo(1);
     }
 
-    private static async Task<WorkflowChildCallDocument> MemberAsync(Fixture fixture, WorkflowRunDocument parent, string key)
+    private static async Task<ChildLink> MemberAsync(Fixture fixture, KernelRunSnapshot parent, string key)
     {
-        using var docs = fixture.Documents.QuerySession();
-        var wait = (await docs.LoadAsync<WorkflowChildWait>(parent.CursorId!.Value))!;
-        return (await docs.LoadAsync<WorkflowChildCallDocument>(wait.Members.Single(m => m.Key == key).CallId))!;
+        var wait = (await new WorkflowHistoryReader(fixture.Documents).ReadChildSelectionAsync(parent.Run, parent.CursorId!.Value))!;
+        return await fixture.ReadChildAsync(parent.Run, wait.Children.Single(member => member.Key == key).CallId);
     }
 
-    private static async Task FinishGraphTaskAsync(Fixture fixture, WorkflowChildCallDocument call, bool failed = false, bool preAdmitted = false)
+    private static async Task FinishGraphTaskAsync(Fixture fixture, ChildLink call, bool failed = false, bool preAdmitted = false)
     {
         if (!preAdmitted && call.ItemKey == "B")
         {
@@ -298,7 +284,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compilation = ServiceCompiler.Compile(definition.Build());
         var service = compilation.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compilation.Diagnostics));
         return Fixture.StartAsync(service: service, providerSchema: provider, customBindings: Invoke,
-            recovery: recovery, listen: listen, useWorkflowKernel: kernel, allocationLimits: new() { Pool = 2, PerTenant = 2 },
+            recovery: recovery, listen: listen, allocationLimits: new() { Pool = 2, PerTenant = 2 },
             configureProducer: services =>
             {
                 services.AddSingleton<IWorkflowRunCensusAccess>(new CensusAccess());

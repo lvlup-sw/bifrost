@@ -40,7 +40,7 @@ internal static class DurableActivationExecutionCache
 
     internal static CoordinatorPlan Restore(
         WorkflowActivationCatalog catalog,
-        WorkflowRunDocument run,
+        KernelRunSnapshot run,
         DateTimeOffset recordedAt)
     {
         var cache = Catalogs.GetValue(catalog, static c => new CatalogCache(c));
@@ -239,7 +239,7 @@ internal static class DurableActivationExecutionCache
             return new CoordinatorPlan(fallbackTable, new BoundContinuationPlanner(fallbackPlanner, fallbackBindings, inputs.ExecutionDeadline), fallbackBindings, activation, inputs, ingressActor);
         }
 
-        public CoordinatorPlan Restore(WorkflowRunDocument run, DateTimeOffset recordedAt)
+        public CoordinatorPlan Restore(KernelRunSnapshot run, DateTimeOffset recordedAt)
         {
             if (run.Run.ActivationId is not { } activationId ||
                 !this.byActivationId.TryGetValue(activationId, out var actEntry) ||

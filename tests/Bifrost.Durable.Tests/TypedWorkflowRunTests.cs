@@ -159,8 +159,7 @@ public sealed partial class WorkflowCoordinatorTests
                         activeDeployment,
                         routes,
                         NewSupervisorLimits(),
-                        new() { Interval = TimeSpan.FromMilliseconds(25), MaxOwned = 2, ScanBatch = 4 },
-                        configure: o => o.UseWorkflowKernel = true)
+                        new() { Interval = TimeSpan.FromMilliseconds(25), MaxOwned = 2, ScanBatch = 4 })
                     .Bind(HostJob(service), async (_, input, _, stepCt) =>
                     {
                         if (input == 15)
@@ -360,8 +359,7 @@ public sealed partial class WorkflowCoordinatorTests
                         deployment,
                         routes,
                         NewSupervisorLimits(),
-                        new() { Interval = TimeSpan.FromMilliseconds(25), MaxOwned = 2, ScanBatch = 4 },
-                        configure: o => o.UseWorkflowKernel = true)
+                        new() { Interval = TimeSpan.FromMilliseconds(25), MaxOwned = 2, ScanBatch = 4 })
                     .Bind(HostJob(service), async (_, input, _, stepCt) =>
                     {
                         await stepHold.Task.WaitAsync(stepCt);
@@ -487,8 +485,7 @@ public sealed partial class WorkflowCoordinatorTests
                         deployment,
                         routes,
                         NewSupervisorLimits(),
-                        new() { Interval = TimeSpan.FromMilliseconds(25), MaxOwned = 4, ScanBatch = 4 },
-                        configure: o => o.UseWorkflowKernel = true)
+                        new() { Interval = TimeSpan.FromMilliseconds(25), MaxOwned = 4, ScanBatch = 4 })
                     .Bind(HostJob(service), (_, input, _, _) => ValueTask.FromResult(input + 10));
                 options.Services.AddSingleton(new DynamicGrantToggle(static () => true));
             }).Build();

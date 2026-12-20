@@ -10,16 +10,8 @@ using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow;
 
-/// <summary>The run-scoped allocator row a carried step runs under: its own invocation and work differ from the claim's.</summary>
-internal readonly record struct AllocatorCarrier(Guid InvocationId, Guid WorkId);
-
-internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document, AllocatorCarrier? Carrier = null)
+internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document)
 {
-    /// <summary>Gets the claim as the allocator knows it: the carrier row when the step is carried, else the step's own row.</summary>
-    internal SupervisedClaim AllocatorClaim => this.Carrier is { } carrier
-        ? new SupervisedClaim(this.Claim.Address with { InvocationId = carrier.InvocationId }, carrier.WorkId, this.Claim.LeaseId)
-        : this.Claim;
-
     /// <summary>Gets the database lease expiry confirmed when the step was claimed, when known.</summary>
     internal DateTimeOffset? LeaseExpiresAt { get; init; }
 
@@ -112,9 +104,17 @@ public sealed class DurableDispatcher(
                     : AdmissionStatus.UnknownInvocation);
             }
 
-            return observed.ActiveGeneration != address.Generation
-                ? new(AdmissionStatus.Superseded)
-                : await kernel.AdmitManualStepAsync(context.Transaction, address, pausedRetry.HasValue, grantNext, cancellationToken);
+            if (observed.ActiveGeneration != address.Generation)
+            {
+                return new(AdmissionStatus.Superseded);
+            }
+
+            if (await EmbeddedWorkflowKernelStore.CheckManualAdmissionAsync(context, address, cancellationToken) is { } status)
+            {
+                return new(status);
+            }
+
+            return await kernel.AdmitManualStepAsync(context.Transaction, address, pausedRetry.HasValue, grantNext, cancellationToken);
         }
 
         if (document?.Visit.Intent.Address != address)
@@ -280,7 +280,7 @@ public sealed class DurableDispatcher(
                         }
 
                         var settledDoc = owner.LinkReceipt(receipt) with { WakeAt = null, WakeToken = null, CapacityRetry = false };
-                        return new SupervisedGrant(new(address, receipt.WorkId, lease.LeaseId), SupervisedVisit.Document(settledDoc), lease.ExpiresAt);
+                        return new SupervisedGrant(new(address, receipt.WorkId, lease.LeaseId), SupervisedVisit.Standalone(settledDoc), lease.ExpiresAt);
                     }, cancellationToken);
                 if (claim is not null)
                 {

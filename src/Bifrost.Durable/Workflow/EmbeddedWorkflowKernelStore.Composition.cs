@@ -549,7 +549,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// it. When nothing is ready, the host sends the wake with no proposal, and the function computes the queue row
     /// again.
     /// </remarks>
-    internal static async Task ApplyKernelParentWakeAsync(
+    internal static async Task<bool> ApplyKernelParentWakeAsync(
         KernelWaitHost host,
         string tenant,
         WorkflowKernel.Run run,
@@ -577,7 +577,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                                 input.Transition.LoopIterations, view.OriginJson, buffered, applied.Now, cancellationToken);
                         }
 
-                        return;
+                        return true;
                     }
 
                     code = outcome.Code;
@@ -589,12 +589,12 @@ internal static partial class EmbeddedWorkflowKernelStore
                     if (started.Applied)
                     {
                         NotifyKernelAfterTransitionCommit(host.Service, started);
-                        return;
+                        return true;
                     }
 
                     if (!started.QueuedDispatch)
                     {
-                        return;
+                        return false;
                     }
 
                     code = WorkflowKernel.WaitInputCode.Busy;
@@ -603,7 +603,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                     code = await BeginKernelRollbackAtWakeAsync(host, tenant, run, identity, view, rollback, cancellationToken);
                     if (code == WorkflowKernel.WaitInputCode.Applied)
                     {
-                        return;
+                        return true;
                     }
 
                     break;
@@ -613,25 +613,27 @@ internal static partial class EmbeddedWorkflowKernelStore
                     code = reviewed.Code;
                     if (code == WorkflowKernel.WaitInputCode.Applied)
                     {
-                        return;
+                        return true;
                     }
 
                     break;
                 case KernelParentWake.Probe probe:
                     _ = await host.Kernel.ApplyWaitInputsAsync([probe.Wake], host.Options(host.Pool, waitForLock: false), cancellationToken);
-                    return;
+                    return false;
                 default:
-                    return;
+                    return false;
             }
 
             if (code != WorkflowKernel.WaitInputCode.Busy)
             {
-                return;
+                return false;
             }
 
             await Task.Delay(pause, cancellationToken);
             pause = pause < TimeSpan.FromMilliseconds(256) ? pause * 2 : pause;
         }
+
+        return false;
     }
 
     /// <summary>

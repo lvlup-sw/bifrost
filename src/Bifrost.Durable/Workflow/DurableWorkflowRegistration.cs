@@ -203,7 +203,6 @@ public static class DurableWorkflowRegistration
             provider.GetRequiredService<ILogger<DurableEagerCoordinatorBridge>>(),
             provider.GetService<DurableWorkflowOptions>()));
         services.TryAddSingleton(provider => new DurableCompletionBatch(provider.GetService<DurableCompletionBatchOptions>()));
-        services.TryAddSingleton<DurableStartBatch>();
         services.TryAddSingleton(provider => new ProgramRegistry(
             DataSource(provider), provider.GetService<AuthorizeProgramOperation>(), provider.GetService<ProgramPublicationLimits>()));
         services.TryAddSingleton(provider => WorkflowProgramResolver.Attach(
@@ -534,11 +533,6 @@ public static class DurableWorkflowRegistration
         await Supervisor.SqlSupervisorAndBatchStore.MigrateLegacyMartenDocumentsAsync(
             DataSource(services),
             documents.SchemaName,
-            cancellationToken);
-        await WorkflowActivationStore.PreseedCatalogAsync(
-            DataSource(services),
-            documents,
-            services.GetService<Bifrost.Execution.Continuation.WorkflowActivationCatalog>(),
             cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         foreach (var step in services.GetServices<IDurableStorageMigration>())

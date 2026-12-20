@@ -42,7 +42,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(sleepTicket.Duration).IsEqualTo(TimeSpan.FromMilliseconds(120));
 
         sleepTicket = sleepTicket with { WakeAt = sleepTicket.OpenedAt - TimeSpan.FromMinutes(1) };
-        await StoreDocumentAsync(fixture, sleepTicket);
+        await SetDeadlineAsync(fixture, sleepTicket);
 
         fixture.Fault.Cut(ExecutionTransaction.Resume);
         await Assert.ThrowsAsync<FixtureFault>(() =>
@@ -179,7 +179,7 @@ public sealed partial class WorkflowCoordinatorTests
         var timeoutTicket = (await ReadSignalCursorAsync(fixture, timeoutCursorId))!;
 
         timeoutTicket = timeoutTicket with { Deadline = timeoutTicket.OpenedAt - TimeSpan.FromMinutes(1) };
-        await StoreDocumentAsync(fixture, timeoutTicket);
+        await SetDeadlineAsync(fixture, timeoutTicket);
         var expired = await fixture.Coordinator.ExpireSignalAsync(
             new DurableSignalTimeout(waitingTimeoutDoc.Run, timeoutCursorId, timeoutTicket.WakeToken!.Value));
         await Assert.That(expired.Receipt).IsNotNull();
@@ -236,7 +236,7 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.Coordinator.ResumeAsync(await CompleteDispatchAsync(fixture, prepare, succeeded: true, resultValue: 6));
         var waiting = (await fixture.ReadRunAsync(run))!;
         var ticket = (await ReadSignalCursorAsync(fixture, waiting.CursorId!.Value))!;
-        await StoreDocumentAsync(fixture, ticket with { Deadline = ticket.OpenedAt - TimeSpan.FromMinutes(1) });
+        await SetDeadlineAsync(fixture, ticket with { Deadline = ticket.OpenedAt - TimeSpan.FromMinutes(1) });
 
         var expired = await fixture.Coordinator.ExpireSignalAsync(
             new DurableSignalTimeout(waiting.Run, ticket.Id, ticket.WakeToken!.Value));
@@ -257,19 +257,19 @@ public sealed partial class WorkflowCoordinatorTests
         var run = fixture.NewRun("tenant-client");
         await fixture.Coordinator.StartAsync(run, Json(1), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
         var open = (await fixture.ReadRunAsync(run))!;
-        var deliveryId = WorkflowBufferedSignalDocument.Key(open.Run, "payment.captured", "client-sig-1");
+        var deliveryId = (open.Run, "payment.captured", "client-sig-1");
 
         var outsider = new DurableWorkflowClient(
             fixture.Coordinator, new ProducerPolicy(), new RemoteJobPrincipal { TenantId = "tenant-other", ActorId = "intruder" }, FixtureFairnessJson.Default.Options);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
             await outsider.SendSignalAsync(open.Run, new WorkflowSignal { Name = "payment.captured", DeliveryKey = "client-sig-1", PayloadSchema = Schema }, 5));
-        await Assert.That(await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fixture, deliveryId)).IsNull();
+        await Assert.That(await ReadSignalAsync(fixture, deliveryId)).IsNull();
 
         var insider = new DurableWorkflowClient(
             fixture.Coordinator, new ProducerPolicy(), new RemoteJobPrincipal { TenantId = "tenant-client", ActorId = "webhook-gateway" }, FixtureFairnessJson.Default.Options);
         var delivered = await insider.SendSignalAsync(open.Run, new WorkflowSignal { Name = "payment.captured", DeliveryKey = "client-sig-1", PayloadSchema = Schema }, 5);
         await Assert.That(delivered.Status).IsEqualTo(DurableSignalDeliveryStatus.Buffered);
-        var recorded = await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fixture, deliveryId);
+        var recorded = await ReadSignalAsync(fixture, deliveryId);
         await Assert.That(recorded!.Actor).IsEqualTo("webhook-gateway");
     }
 
@@ -557,30 +557,80 @@ public sealed partial class WorkflowCoordinatorTests
             .Throws<ArgumentNullException>();
     }
 
-    private static async Task StoreDocumentAsync<T>(Fixture fixture, T document)
-        where T : class
+    private static Task SetDeadlineAsync(Fixture fixture, WorkflowSignalCursorDocument ticket) =>
+        SetDeadlineAsync(fixture, "UPDATE bifrost_server.workflow_signal_cursor SET timeout_at = $1 WHERE cursor_id = $2", ticket.Deadline!.Value, ticket.Id);
+
+    private static Task SetDeadlineAsync(Fixture fixture, WorkflowApprovalDocument ticket) =>
+        SetDeadlineAsync(fixture, "UPDATE bifrost_server.workflow_approval SET timeout_at = $1 WHERE approval_id = $2", ticket.Deadline!.Value, ticket.Id);
+
+    private static Task SetDeadlineAsync(Fixture fixture, WorkflowSleepDocument ticket) =>
+        SetDeadlineAsync(fixture, "UPDATE bifrost_server.workflow_timer SET due_at = $1 WHERE timer_id = $2", ticket.WakeAt, ticket.Id);
+
+    private static async Task SetDeadlineAsync(Fixture fixture, string sql, DateTimeOffset at, Guid id)
     {
-        await using var session = fixture.Services.GetRequiredService<DurableRecordStore>().LightweightSession();
-        session.Store(document);
-        await session.SaveChangesAsync();
+        await using var command = fixture.Documents.DataSource.CreateCommand(sql);
+        command.Parameters.AddWithValue(at);
+        command.Parameters.AddWithValue(id);
+        await Assert.That(await command.ExecuteNonQueryAsync()).IsEqualTo(1);
     }
 
-    private static async Task<T?> LoadDocumentAsync<T>(Fixture fixture, Guid id)
-        where T : class
+    private sealed record StoredSignal(string? Actor);
+
+    private static async Task<StoredSignal?> ReadSignalAsync(
+        Fixture fixture, (WorkflowRunIdentity Run, string Name, string Delivery) key)
     {
-        await using var session = fixture.Services.GetRequiredService<DurableRecordStore>().QuerySession();
-        return await session.LoadAsync<T>(id);
+        await using var command = fixture.Documents.DataSource.CreateCommand(
+            """
+            SELECT actor FROM bifrost_server.workflow_signal
+            WHERE service_schema = $1 AND tenant = $2 AND scope = $3 AND workflow_name = $4 AND workflow_version = $5
+                AND awakeable_generation = $6 AND signal_name = $7 AND deduplication_id = $8
+            """);
+        command.Parameters.AddWithValue(fixture.Documents.SchemaName);
+        command.Parameters.AddWithValue(key.Run.Tenant);
+        command.Parameters.AddWithValue(key.Run.Scope);
+        command.Parameters.AddWithValue(key.Run.Workflow.Name);
+        command.Parameters.AddWithValue(key.Run.Workflow.Version);
+        command.Parameters.AddWithValue(key.Run.Generation);
+        command.Parameters.AddWithValue(key.Name);
+        command.Parameters.AddWithValue(key.Delivery);
+        await using var row = await command.ExecuteReaderAsync();
+        return await row.ReadAsync() ? new(row.IsDBNull(0) ? null : row.GetString(0)) : null;
     }
 
     private static async Task<WorkflowSleepDocument?> ReadSleepAsync(Fixture fixture, Guid cursorId)
     {
-        await using var session = fixture.Services.GetRequiredService<DurableRecordStore>().QuerySession();
-        return await session.LoadAsync<WorkflowSleepDocument>(cursorId);
+        await using var command = fixture.Documents.DataSource.CreateCommand(
+            """
+            SELECT t.tenant, t.scope, t.generation, t.workflow_name, t.workflow_version, r.graph_digest, r.deployment_id,
+                   t.node_key, t.opened_at, t.due_at, t.wake_token, t.status, t.resolved_at, t.successor_invocation
+            FROM bifrost_server.workflow_timer AS t
+            JOIN bifrost_server.workflow_run_generations AS r USING (service_schema, tenant, scope, generation, workflow_name, workflow_version)
+            WHERE t.service_schema = $1 AND t.timer_id = $2
+            """);
+        command.Parameters.AddWithValue(fixture.Documents.SchemaName);
+        command.Parameters.AddWithValue(cursorId);
+        await using var row = await command.ExecuteReaderAsync();
+        if (!await row.ReadAsync())
+        {
+            return null;
+        }
+
+        var run = new WorkflowRunIdentity(row.GetString(0), row.GetString(1), row.GetInt64(2), new(row.GetString(3), row.GetInt32(4)), row.GetString(5))
+        {
+            ActivationId = row.GetString(6),
+        };
+        var opened = row.GetFieldValue<DateTimeOffset>(8);
+        var due = row.GetFieldValue<DateTimeOffset>(9);
+        return new(cursorId, run, row.GetString(7), opened, due - opened, due, row.GetGuid(10),
+            row.GetString(11) == "Fired" ? DurableSleepOutcome.Completed : null, row.IsDBNull(12) ? null : row.GetFieldValue<DateTimeOffset>(12))
+        {
+            SuccessorInvocation = row.IsDBNull(13) ? null : row.GetGuid(13),
+        };
     }
 
     private static async Task<WorkflowSignalCursorDocument?> ReadSignalCursorAsync(Fixture fixture, Guid cursorId)
     {
-        await using var session = fixture.Services.GetRequiredService<DurableRecordStore>().QuerySession();
-        return await session.LoadAsync<WorkflowSignalCursorDocument>(cursorId);
+        await using var connection = await fixture.Documents.DataSource.OpenConnectionAsync();
+        return await EmbeddedWorkflowKernelStore.TryLoadKernelSignalCursorDocumentAsync(connection, null, cursorId, CancellationToken.None);
     }
 }

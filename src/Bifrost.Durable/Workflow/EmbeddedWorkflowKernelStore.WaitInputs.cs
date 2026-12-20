@@ -44,6 +44,39 @@ internal static partial class EmbeddedWorkflowKernelStore
                 return await command.ExecuteScalarAsync(ct) is true;
             }, cancellationToken);
 
+    internal static async Task<ContinuationDisposition> ResumeChildAsync(
+        WorkflowTransactions transactions, WorkflowActivationCatalog activations, DurableDispatchRoutes routes,
+        DurableChildOutcomeMessage message, CancellationToken cancellationToken)
+    {
+        var parent = message.Parent;
+        var view = await ReaderKernelFor(transactions).ReadRunSnapshotAsync(KeyOf(parent), null, cancellationToken);
+        if (view is null || view.GraphDigest != parent.GraphDigest ||
+            (parent.ActivationId is not null && view.DeploymentId != parent.ActivationId))
+        {
+            return ContinuationDisposition.Reconcile;
+        }
+
+        if (view.Generation.Value > parent.Generation)
+        {
+            return ContinuationDisposition.Superseded;
+        }
+
+        if (view.Generation.Value != parent.Generation || view.Status != "Waiting" ||
+            view.VisitKind != WorkflowKernel.WaitKindChildren ||
+            !view.Children.Any(child => child.Call.Value == message.CallId && child.Outcome is not null))
+        {
+            return ContinuationDisposition.Ignored;
+        }
+
+        var identity = parent with { ActivationId = view.DeploymentId };
+        var host = KernelWaitHost.For(transactions, activations, routes, identity);
+        var run = new WorkflowKernel.Run(parent.Workflow.Name, parent.Workflow.Version, parent.Scope,
+            view.DeploymentId, view.GraphDigest, parent.Generation);
+        return await ApplyKernelParentWakeAsync(host, parent.Tenant, run, identity, view, cancellationToken)
+            ? ContinuationDisposition.Selected
+            : ContinuationDisposition.Ignored;
+    }
+
     internal static async Task<DurableSleepResult> WakeSleepAsync(
         WorkflowTransactions transactions, WorkflowActivationCatalog activations, DurableDispatchRoutes routes,
         DurableSleepWake message, CancellationToken cancellationToken)

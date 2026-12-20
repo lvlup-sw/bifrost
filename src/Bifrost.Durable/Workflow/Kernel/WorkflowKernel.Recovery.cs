@@ -668,7 +668,7 @@ internal abstract partial class WorkflowKernel
     /// <summary>
     /// Gets or sets a value indicating whether the intake takes the intent at the head of the pool whatever its payload.
     /// Only a test sets it: it is the broken control of the rule that a pool kernel takes only the intents of kernel runs,
-    /// so it takes the intent of a document run and the case sees it.
+    /// so it takes the intent of a standalone job and the case sees it.
     /// </summary>
     internal bool CarrierIntakeTakesAnyIntent { get; set; }
 
@@ -705,7 +705,7 @@ internal abstract partial class WorkflowKernel
     /// Takes the carried steps of kernel runs in <paramref name="pool"/>, a pool that needs a carrier (DR-8, U-12). It first
     /// claims again the granted intents of kernel runs whose carrier lease ended or was never taken. Then the allocator
     /// grants the waiting intents in the order of the pool, and the kernel takes only the intents of kernel runs: an intent
-    /// of a document run at the head of the pool stops the intake, so the order of the pool holds across both kinds and
+    /// of a standalone job at the head of the pool stops the intake, so the order of the pool holds across both kinds and
     /// only one host path grants each intent. The step is rebuilt from the run row, never from the intent. An intent whose
     /// run moved on is completed as superseded in the same transaction.
     /// </summary>
@@ -778,7 +778,7 @@ internal abstract partial class WorkflowKernel
 
     /// <summary>
     /// Grants the next intent of the pool when it carries a kernel run, in one transaction. False when nothing of a kernel
-    /// run waits, or the head of the pool is the intent of a document run or cannot be granted now.
+    /// run waits, or the head of the pool is the intent of a standalone job or cannot be granted now.
     /// </summary>
     private async Task<bool> GrantOneCarriedStepAsync(
         NpgsqlConnection connection,
@@ -1173,7 +1173,7 @@ internal abstract partial class WorkflowKernel
     /// <summary>
     /// Reads the pinned activation of the kernel run that the payload of an intent names, with no lock: its deployment and
     /// its graph digest. The grant of a supervised pool checks them against the roles of the host before it takes the
-    /// intent, as the document path checks the run of a visit.
+    /// intent, as a standalone job checks the origin of a visit.
     /// </summary>
     /// <param name="transaction">The transaction of the grant.</param>
     /// <param name="tenant">The tenant of the intent.</param>

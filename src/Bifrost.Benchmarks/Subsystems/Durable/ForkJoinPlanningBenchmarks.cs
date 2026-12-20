@@ -22,13 +22,12 @@ namespace Bifrost.Benchmarks.Subsystems.Durable;
 
 /// <summary>
 /// Benchmarks structured fork plan resolution, multi-arm fan-out cursor and intent preparation,
-/// and <c>ResolveAfterJoin</c> fan-in JSON merge serialization across 2, 8, and 16 arms.
+/// and <c>InvokeJoinMerge</c> fan-in JSON merge serialization across 2, 8, and 16 arms.
 /// </summary>
 [MemoryDiagnoser]
 public class ForkJoinPlanningBenchmarks
 {
     private static readonly DateTimeOffset CapturedAt = new(2030, 1, 15, 12, 0, 0, TimeSpan.Zero);
-    private static readonly Guid FixedForkId = Guid.Parse("40000000-0000-0000-0000-000000000004");
 
     private WorkflowTransitionTable forkTable8 = null!;
     private ContinuationPlanner dispatchForkPlanner8 = null!;
@@ -37,9 +36,9 @@ public class ForkJoinPlanningBenchmarks
     private Guid[] dispatchArmCursors8 = null!;
     private JsonElement seedState;
 
-    private Func<Task> enterImmediateFork2 = null!;
-    private Func<Task> enterImmediateFork8 = null!;
-    private Func<Task> enterImmediateFork16 = null!;
+    private Func<object> enterImmediateFork2 = null!;
+    private Func<object> enterImmediateFork8 = null!;
+    private Func<object> enterImmediateFork16 = null!;
     private Func<object> resolveAfterJoin8 = null!;
     private Func<object> resolveAfterJoin16 = null!;
 
@@ -75,39 +74,39 @@ public class ForkJoinPlanningBenchmarks
     /// <summary>
     /// Measures coordinator fork plan lookup, arm cursor resolution, and join merge across 2 arms.
     /// </summary>
-    /// <returns>A task representing the immediate fork-and-join completion.</returns>
+    /// <returns>The folded kernel plan.</returns>
     [Benchmark]
-    public Task CoordinatorForkAndJoin_2Arms() =>
+    public object CoordinatorForkAndJoin_2Arms() =>
         this.enterImmediateFork2();
 
     /// <summary>
     /// Measures coordinator fork plan lookup, arm cursor resolution, and join merge across 8 arms.
     /// </summary>
-    /// <returns>A task representing the immediate fork-and-join completion.</returns>
+    /// <returns>The folded kernel plan.</returns>
     [Benchmark]
-    public Task CoordinatorForkAndJoin_8Arms() =>
+    public object CoordinatorForkAndJoin_8Arms() =>
         this.enterImmediateFork8();
 
     /// <summary>
     /// Measures coordinator fork plan lookup, arm cursor resolution, and join merge across 16 arms.
     /// </summary>
-    /// <returns>A task representing the immediate fork-and-join completion.</returns>
+    /// <returns>The folded kernel plan.</returns>
     [Benchmark]
-    public Task CoordinatorForkAndJoin_16Arms() =>
+    public object CoordinatorForkAndJoin_16Arms() =>
         this.enterImmediateFork16();
 
     /// <summary>
-    /// Measures <c>DurableCoordinator.ResolveAfterJoin</c> fan-in JSON merge serialization across 8 arms.
+    /// Measures <c>DurableCoordinator.InvokeJoinMerge</c> fan-in JSON merge serialization across 8 arms.
     /// </summary>
-    /// <returns>The post-join cursor.</returns>
+    /// <returns>The merged state.</returns>
     [Benchmark]
     public object ResolveAfterJoin_8Arms() =>
         this.resolveAfterJoin8();
 
     /// <summary>
-    /// Measures <c>DurableCoordinator.ResolveAfterJoin</c> fan-in JSON merge serialization across 16 arms.
+    /// Measures <c>DurableCoordinator.InvokeJoinMerge</c> fan-in JSON merge serialization across 16 arms.
     /// </summary>
-    /// <returns>The post-join cursor.</returns>
+    /// <returns>The merged state.</returns>
     [Benchmark]
     public object ResolveAfterJoin_16Arms() =>
         this.resolveAfterJoin16();
@@ -204,7 +203,7 @@ public class ForkJoinPlanningBenchmarks
         throw new FileNotFoundException("Could not locate compiled Bifrost.Durable.dll in Release output.");
     }
 
-    private static Func<Task> BuildImmediateForkInvoker(
+    private static Func<object> BuildImmediateForkInvoker(
         Assembly durableAssembly,
         int armCount,
         JsonElement seed,
@@ -233,30 +232,39 @@ public class ForkJoinPlanningBenchmarks
         var inputs = new WorkflowActivationInputs(CapturedAt, "{}");
 
         var coordinatorType = durableAssembly.GetType("Bifrost.Durable.Workflow.DurableCoordinator", throwOnError: true)!;
-        var ctor = coordinatorType.GetConstructors(BindingFlags.Public | BindingFlags.Instance).Single();
-        object coordinator = ctor.Invoke([null, null, catalog, null, null]);
-
-        var getExecution = coordinatorType.GetMethod("GetExecution", BindingFlags.NonPublic | BindingFlags.Static)!;
-        object execution = getExecution.Invoke(null, [activation, run, inputs, CapturedAt, null])!;
-
-        var cursorType = coordinatorType.GetNestedType("Cursor", BindingFlags.NonPublic)!;
-        var cursorCtor = cursorType.GetConstructors().Single();
-        object splitCursor = cursorCtor.Invoke(["split", seed, ImmutableDictionary<string, int>.Empty, null]);
-
-        var enterCursor = coordinatorType.GetMethod("EnterCursorAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        var enterCall = Expression.Call(
-            Expression.Constant(coordinator, coordinatorType),
-            enterCursor,
-            Expression.Constant(null, enterCursor.GetParameters()[0].ParameterType),
-            Expression.Constant(execution, execution.GetType()),
+        const BindingFlags Flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var execution = coordinatorType.GetMethod("CreateKernelExecutionStatic", Flags)!
+            .Invoke(null, [catalog, run, null, CapturedAt])!;
+        var plan = coordinatorType.GetMethod("PlanResolvedKernelCursorStatic", Flags)!;
+        var parameters = plan.GetParameters();
+        var enter = Expression.Call(
+            plan,
+            Expression.Constant(execution),
+            Expression.Default(parameters[1].ParameterType),
+            Expression.Constant(0),
             Expression.Constant(run),
-            Expression.Constant(1L),
-            Expression.Constant(splitCursor, cursorType),
-            Expression.Constant((Guid?)FixedForkId, typeof(Guid?)),
-            Expression.Constant(null, typeof(DispatchIntent)),
+            Expression.Constant("split"),
+            Expression.Constant(seed),
+            Expression.Constant(ImmutableDictionary<string, int>.Empty),
             Expression.Constant(CapturedAt),
-            Expression.Constant(CancellationToken.None));
-        var enterDelegate = Expression.Lambda<Func<Task>>(Expression.Convert(enterCall, typeof(Task))).Compile();
+            Expression.Constant("Succeeded"),
+            Expression.Default(typeof(string)),
+            Expression.Default(typeof(Guid?)),
+            Expression.Constant(false));
+        var store = durableAssembly.GetType("Bifrost.Durable.Workflow.EmbeddedWorkflowKernelStore", throwOnError: true)!;
+        var compose = store.GetMethod("PlanKernelComposition", Flags)!;
+        var fold = Expression.Call(
+            compose,
+            Expression.Constant(catalog),
+            Expression.Default(compose.GetParameters()[1].ParameterType),
+            Expression.Default(compose.GetParameters()[2].ParameterType),
+            Expression.Constant("benchmark"),
+            Expression.Constant(0),
+            Expression.Default(typeof(string)),
+            enter,
+            Expression.Constant(CapturedAt),
+            Expression.Default(typeof(int?)));
+        var enterDelegate = Expression.Lambda<Func<object>>(Expression.Convert(fold, typeof(object))).Compile();
 
         var armStateType = durableAssembly.GetType("Bifrost.Durable.Workflow.WorkflowForkArmState", throwOnError: true)!;
         var armStateCtor = armStateType.GetConstructors().Single();
@@ -277,21 +285,18 @@ public class ForkJoinPlanningBenchmarks
                 null,
                 null,
                 "succeeded",
+                null,
             ]);
             addMethod.Invoke(builder, [armState]);
         }
 
         object immutableArms = builder.GetType().GetMethod("ToImmutable")!.Invoke(builder, null)!;
-        var forkDocType = durableAssembly.GetType("Bifrost.Durable.Workflow.WorkflowForkDocument", throwOnError: true)!;
-        var forkDocCtor = forkDocType.GetConstructors().Single();
-        object forkDoc = forkDocCtor.Invoke([FixedForkId, run, "split", "join", seed, immutableArms, false]);
-
-        var resolveAfterJoin = coordinatorType.GetMethod("ResolveAfterJoin", BindingFlags.NonPublic | BindingFlags.Static)!;
         var resolveCall = Expression.Call(
-            resolveAfterJoin,
-            Expression.Constant(execution, execution.GetType()),
-            Expression.Constant(forkDoc, forkDocType),
-            Expression.Constant(ImmutableDictionary<string, int>.Empty));
+            coordinatorType.GetMethod("InvokeJoinMerge", Flags)!,
+            Expression.Constant(activation.Bind(inputs), typeof(IContinuationBindings)),
+            Expression.Constant(table.Nodes["join"].Function!),
+            Expression.Constant(seed),
+            Expression.Constant(immutableArms));
         resolveJoinInvoker = Expression.Lambda<Func<object>>(Expression.Convert(resolveCall, typeof(object))).Compile();
 
         return enterDelegate;

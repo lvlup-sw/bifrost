@@ -24,7 +24,7 @@ public sealed partial class WorkflowCoordinatorTests
         var query = new RunSearchV1 { Limit = 5, IncludeTotal = true, Status = "Running" };
         var page = await client.SearchRunsAsync(query);
         int total = page.Total!.Value;
-        await StoreDocumentAsync(fixture, seed with { TerminalOutcome = EdgeKind.Failure });
+        await FailSearchRunAsync(fixture, seed.Id);
         await SeedRunsAsync(fixture, fixture.Database, store, seed, 15);
         var seen = new HashSet<string>();
         while (true)

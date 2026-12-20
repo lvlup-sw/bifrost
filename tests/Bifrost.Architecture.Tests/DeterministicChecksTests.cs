@@ -204,6 +204,22 @@ public class DeterministicChecksTests
         await AssertNoHits("1.4", "src/Bifrost.Durable/Bifrost.Durable.csproj must not reference Bifrost.Platform.Contracts", contractsHits);
     }
 
+    /// <summary>U-1 / 1.5. One planner owns the graph walk for local and durable execution.</summary>
+    [Test]
+    public async Task Check_1_5_OneWorkflowGraphWalk()
+    {
+        var sources = RepoTree.Files("src", "*.cs");
+        var walk = new Regex(@"\b(?:bool|Boolean)\s+\w+\s*\(\s*ref\s+PlanCursor\b", RegexOptions.CultureInvariant);
+        var implementations = RepoTree.Grep(sources, walk, SourceText.StripCSharpCommentsAndStrings);
+        await Assert.That(implementations.Count).IsEqualTo(1).Because(RepoTree.Format(implementations));
+        await Assert.That(RepoTree.Format(implementations)).Contains("WorkflowPlanner.cs");
+        var retired = new Regex(@"\b(?:UseWorkflowKernel|WorkflowActivationStore|StageContinuationAsync)\b", RegexOptions.CultureInvariant);
+        await AssertNoHits("1.5", "one durable route through WorkflowKernel",
+            RepoTree.Grep(sources, retired, SourceText.StripCSharpCommentsAndStrings));
+        await AssertNoHits("1.5", "no workflow coordinator record storage",
+            RepoTree.Grep(sources, new Regex(@"\bbifrost_allocation\.coordinator_record\b", RegexOptions.CultureInvariant)));
+    }
+
     /// <summary>
     /// U-2 / 2.1: no Wolverine or Marten coupling in any Bifrost.Ontology* project.
     /// The doc's grep also matches XML-doc prose ("no Marten/Wolverine") and test

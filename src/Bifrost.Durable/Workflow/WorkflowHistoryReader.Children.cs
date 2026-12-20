@@ -22,42 +22,6 @@ public sealed partial class WorkflowHistoryReader
     {
         ArgumentNullException.ThrowIfNull(parent);
         await using var conn = await documents.DataSource.OpenConnectionAsync(cancellationToken);
-        WorkflowRunDocument? run;
-        await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken))
-        await using (var session = documents.LightweightSession(tx))
-        {
-            run = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(parent), cancellationToken);
-            if (run is not null)
-            {
-                if (run.Run != parent)
-                {
-                    return null;
-                }
-
-                if ((occurrence ?? run.CursorId) is not { } id)
-                {
-                    return null;
-                }
-
-                var wait = await session.LoadAsync<WorkflowChildWait>(id, cancellationToken);
-                if (wait is null || wait.ParentId != run.Id)
-                {
-                    return null;
-                }
-
-                var results = (await session.LoadManyAsync<WorkflowChildTerminalDocument>(cancellationToken,
-                    wait.Members.Select(static m => m.CallId))).ToDictionary(static o => o.Id);
-                var children = ImmutableArray.CreateBuilder<WorkflowChildStatus>(wait.Members.Length);
-                foreach (var member in wait.Members)
-                {
-                    results.TryGetValue(member.CallId, out var result);
-                    children.Add(new(member.Key, member.CallId, wait.Eligible.Contains(member.CallId), result?.Sequence, result?.Outcome));
-                }
-
-                return new(wait.Id, wait.Node, wait.Revision, children.MoveToImmutable(), wait.Winner, wait.Successor);
-            }
-        }
-
         return await EmbeddedWorkflowKernelStore.TryReadKernelChildSelectionAsync(
             conn,
             documents.Options.DatabaseSchemaName,

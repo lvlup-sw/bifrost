@@ -24,31 +24,7 @@ internal static partial class RecoveryPostgresSnapshot
         RecoverySnapshotWitness witness, CancellationToken cancellationToken)
     {
         var output = new HashSet<RecoveryComponentRequirement>();
-        var activationJsonById = await ReadActivationDocumentsAsync(snapshot, witness.Enrollment.DocumentSchema, cancellationToken);
-        IEnumerable<RecoveryComponentRequirement>? previousBatch = null;
-        await using (var command = Command(
-            snapshot,
-            "SELECT payload::text FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind = 'run'"))
-        {
-            command.Parameters.AddWithValue(witness.Enrollment.DocumentSchema);
-            await using var rows = await command.ExecuteReaderAsync(cancellationToken);
-            while (await rows.ReadAsync(cancellationToken))
-            {
-                using var document = Parse(rows.GetString(0), ActivationInvalid);
-                var batch = ReadActivationWithLookup(document.RootElement, activationJsonById);
-                if (ReferenceEquals(batch, previousBatch))
-                {
-                    continue;
-                }
-
-                previousBatch = batch;
-                foreach (var component in batch)
-                {
-                    output.Add(component);
-                }
-            }
-        }
-
+        var activationJsonById = await ReadKernelActivationsAsync(snapshot, witness.Enrollment.DocumentSchema, cancellationToken);
         await using (var kernelExists = Command(snapshot, "SELECT to_regclass('bifrost_server.workflow_run') IS NOT NULL"))
         {
             if (await kernelExists.ExecuteScalarAsync(cancellationToken) is true)
@@ -56,7 +32,7 @@ internal static partial class RecoveryPostgresSnapshot
                 bool serverSchemaEnrolled = witness.Enrollment.InventorySchemas.Contains("bifrost_server", StringComparer.Ordinal);
                 await using var kernelCmd = Command(
                     snapshot,
-                    "SELECT DISTINCT tenant, deployment_id, graph_digest FROM bifrost_server.workflow_run WHERE service_schema = $1");
+                    "SELECT DISTINCT tenant, deployment_id, graph_digest FROM bifrost_server.workflow_run_generations WHERE service_schema = $1");
                 kernelCmd.Parameters.AddWithValue(witness.Enrollment.DocumentSchema);
                 await using var kRows = await kernelCmd.ExecuteReaderAsync(cancellationToken);
                 while (await kRows.ReadAsync(cancellationToken))
@@ -150,7 +126,7 @@ internal static partial class RecoveryPostgresSnapshot
         return programs.ToImmutable();
     }
 
-    private static async Task<Dictionary<string, string>> ReadActivationDocumentsAsync(
+    private static async Task<Dictionary<string, string>> ReadKernelActivationsAsync(
         NpgsqlTransaction snapshot,
         string serviceSchema,
         CancellationToken cancellationToken)
@@ -162,26 +138,14 @@ internal static partial class RecoveryPostgresSnapshot
             {
                 await using var sqlCmd = Command(
                     snapshot,
-                    "SELECT activation_id, canonical_json FROM bifrost_server.workflow_activation");
+                    "SELECT activation_id, canonical_json FROM bifrost_server.workflow_activation WHERE service_schema = $1");
+                sqlCmd.Parameters.AddWithValue(serviceSchema);
                 await using var sqlRows = await sqlCmd.ExecuteReaderAsync(cancellationToken);
                 while (await sqlRows.ReadAsync(cancellationToken))
                 {
                     map[sqlRows.GetString(0)] = sqlRows.GetString(1);
                 }
             }
-        }
-
-        await using var command = Command(
-            snapshot,
-            "SELECT payload::text FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind = 'activation'");
-        command.Parameters.AddWithValue(serviceSchema);
-        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
-        while (await rows.ReadAsync(cancellationToken))
-        {
-            using var doc = Parse(rows.GetString(0), ActivationInvalid);
-            string id = ReadText(doc.RootElement, "Id", ActivationInvalid, insensitive: true);
-            string canonical = ReadText(doc.RootElement, "CanonicalJson", ActivationInvalid, insensitive: true);
-            map[id] = canonical;
         }
 
         return map;
@@ -256,7 +220,7 @@ internal static partial class RecoveryPostgresSnapshot
 
             var run = new WorkflowRunIdentity(completion.Tenant, completion.Scope, completion.Generation, completion.Workflow, completion.GraphDigest)
                 { ActivationId = completion.ActivationId };
-            if (WorkflowRunDocument.Key(run) != completion.RunId || WorkflowEmissionReceipt.Key(run, completion.Revision, completion.End) != receipt.Id)
+            if (DurableWorkflowRunReader.Key(run) != completion.RunId || WorkflowEmissionReceipt.Key(run, completion.Revision, completion.End) != receipt.Id)
             {
                 throw new RecoveryAssemblyFailure(diagnostic);
             }

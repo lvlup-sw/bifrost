@@ -38,11 +38,9 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(rolledBack.Revision).IsEqualTo(active.Revision);
         await Assert.That(rolledBack.CurrentInvocation).IsEqualTo(intent.InvocationId);
         await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))!.Visit.CancellationRequested).IsFalse();
-        using (var documents = fixture.Documents.QuerySession())
-        {
-            await Assert.That(await documents.Query<WorkflowCompensationDocument>().CountAsync()).IsEqualTo(0);
-            await Assert.That(await documents.Query<WorkflowCompensationDecisionDocument>().CountAsync()).IsEqualTo(0);
-        }
+        var counts = await CompensationCountsAsync(fixture);
+        await Assert.That(counts.Receipts).IsEqualTo(0);
+        await Assert.That(counts.Decisions).IsEqualTo(0);
 
         var applied = await fixture.Coordinator.CancelAndCompensateAsync(active.Run, request);
         await Assert.That(applied.Applied).IsTrue();
@@ -69,11 +67,10 @@ public sealed partial class WorkflowCoordinatorTests
         var oldReceipt = await fixture.Coordinator.CancelAndCompensateAsync(active.Run, request);
         await Assert.That(oldReceipt.Applied).IsFalse();
         await Assert.That(oldReceipt.Receipt!.Id).IsEqualTo(applied.Receipt.Id);
-        using var persisted = fixture.Documents.QuerySession();
-        var current = (await persisted.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(replacement.Run)))!;
+        var current = (await fixture.ReadRunAsync(replacement.Run))!;
         await Assert.That(current.State.GetInt32()).IsEqualTo(101);
         await Assert.That(current.CurrentInvocation).IsEqualTo(replacement.InvocationId);
-        await Assert.That(await persisted.Query<WorkflowCompensationDocument>().CountAsync()).IsEqualTo(1);
+        await Assert.That((await CompensationCountsAsync(fixture)).Receipts).IsEqualTo(1);
     }
 
     [Test]
@@ -121,9 +118,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(stale.Applied).IsFalse();
         await Assert.That(stale.Receipt).IsNull();
         await Assert.That((await fixture.ReadVisitAsync(replacement.InvocationId))!.Visit.CancellationRequested).IsFalse();
-        using var documents = fixture.Documents.QuerySession();
-        await Assert.That(await documents.Query<WorkflowCompensationDocument>().CountAsync()).IsEqualTo(0);
-        var current = (await documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(replacement.Run)))!;
+        await Assert.That((await CompensationCountsAsync(fixture)).Receipts).IsEqualTo(0);
+        var current = (await fixture.ReadRunAsync(replacement.Run))!;
         await Assert.That(current.State.GetInt32()).IsEqualTo(101);
     }
 
@@ -150,8 +146,20 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.Coordinator.ResumeChildAsync(wake)).IsEqualTo(ContinuationDisposition.Selected);
         await Assert.That(await fixture.Coordinator.ResumeChildAsync(wake)).IsEqualTo(ContinuationDisposition.Ignored);
         await Assert.That((await fixture.ReadRunAsync(parentRun))!.State.GetInt32()).IsEqualTo(19);
-        using var documents = fixture.Documents.QuerySession();
-        await Assert.That(await documents.Query<WorkflowCompensationDocument>().CountAsync()).IsEqualTo(0);
+        await Assert.That((await CompensationCountsAsync(fixture)).Receipts).IsEqualTo(0);
+    }
+
+    private static async Task<(int Receipts, int Decisions)> CompensationCountsAsync(Fixture fixture)
+    {
+        await using var command = fixture.Database.CreateCommand(
+            """
+            SELECT count(compensation_id)::int, count(DISTINCT decision_id)::int
+            FROM bifrost_server.workflow_compensation_receipt WHERE service_schema = $1
+            """);
+        command.Parameters.AddWithValue(fixture.Documents.SchemaName);
+        await using var row = await command.ExecuteReaderAsync();
+        await row.ReadAsync();
+        return (row.GetInt32(0), row.GetInt32(1));
     }
 
     private static DurableCompensationRequest CompensationRequest(OutcomeNotification proof) =>

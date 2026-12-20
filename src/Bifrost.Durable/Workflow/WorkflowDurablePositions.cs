@@ -36,7 +36,7 @@ internal enum WorkflowDurablePosition
 
     /// <summary>
     /// A step in a supervised pool: the allocator intent row, then the supervised lease that the allocator grants. The
-    /// work is a visit document of a document run, or a step of a kernel run whose intent payload names the run and pins
+    /// work is a standalone job visit, or a step of a kernel run whose intent payload names the run and pins
     /// its choices (<see cref="SupervisedVisit"/>, task 4.1 step (v-c)). A kernel step is rebuilt from the run row, and its
     /// outcome commits through the outcome sink of the kernel.
     /// </summary>

@@ -53,7 +53,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     [Arguments(true)]
     [Arguments(false)]
-    public async Task ApplicationHostTypedRunCanReopenReplayAndCancel(bool kernel)
+    public async Task ApplicationHostTypedRunCanReopenReplayAndCancel(bool fifo)
     {
         var service = CompileThreeStepWorkflow();
         var deployment = Deployment(service);
@@ -61,7 +61,7 @@ public sealed partial class WorkflowCoordinatorTests
         string tenant = Guid.NewGuid().ToString("N");
         var schemas = new DurableWorkflowSchemas { Documents = prefix + "doc", Messages = prefix + "msg", Queues = prefix + "queue" };
         var routes = new DurableDispatchRoutes([service.Dispatcher],
-            [.. service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, prefix, new() { Pool = 2, PerTenant = 1 }))]);
+            [.. service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, prefix, new() { Pool = 2, PerTenant = 1, FirstInFirstOut = fifo }))]);
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(45)));
         var ct = timeout.Token;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -78,8 +78,7 @@ public sealed partial class WorkflowCoordinatorTests
                 options.Services.AddBifrost(service, FixtureFairnessJson.Default.Options)
                     .UsePostgres(options, Environment.GetEnvironmentVariable(ConnectionVariable)!, schemas)
                     .AddAllRoles<RunGrants>(deployment, routes, NewSupervisorLimits(),
-                        new() { Interval = TimeSpan.FromMilliseconds(10), MaxOwned = 128, ScanBatch = 128 },
-                        kernel ? null : o => o.UseWorkflowKernel = false)
+                        new() { Interval = TimeSpan.FromMilliseconds(10), MaxOwned = 128, ScanBatch = 128 })
                     .Bind(HostJob(service), async (_, input, _, token) =>
                     {
                         if (input == 99)
@@ -126,16 +125,8 @@ public sealed partial class WorkflowCoordinatorTests
             await started.Task.WaitAsync(ct);
             var cancellation = await pending.Run.RequestCancellationAsync(ct);
             release.TrySetResult();
-            if (kernel)
-            {
-                await Assert.That(cancellation).IsTypeOf<WorkflowCancellationResult<int>.Completed>();
-                await Assert.That(await pending.Run.WaitForCompletionAsync(ct)).IsTypeOf<WorkflowCompletion<int>.Cancelled>();
-            }
-            else
-            {
-                await Assert.That(cancellation).IsTypeOf<WorkflowCancellationResult<int>.Refused>();
-                await Assert.That(await pending.Run.WaitForCompletionAsync(ct)).IsEqualTo(new WorkflowCompletion<int>.Succeeded(129));
-            }
+            await Assert.That(cancellation).IsTypeOf<WorkflowCancellationResult<int>.Completed>();
+            await Assert.That(await pending.Run.WaitForCompletionAsync(ct)).IsTypeOf<WorkflowCompletion<int>.Cancelled>();
 
             await host.StopAsync(ct);
         }
@@ -294,8 +285,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     /// <summary>
-    /// Verifies that <c>AddAllRoles</c> defaults <see cref="DurableWorkflowOptions.UseWorkflowKernel"/> to <see langword="true"/>,
-    /// executes qualifying sequential workflows through <c>bifrost_server.workflow_run</c> without writing Marten run documents,
+    /// Verifies that the application host executes workflows through <c>bifrost_server.workflow_run</c> without writing Marten run documents,
     /// and supports <see cref="IWorkflowRunClient"/> resolution, snapshot reads, completion, and cancellation on kernel runs (#533).
     /// </summary>
     [Test]
@@ -361,7 +351,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(Convert.ToInt32(await kernelCountCmd.ExecuteScalarAsync(timeout.Token))).IsEqualTo(1);
 
                 await using var coordCountCmd = new NpgsqlCommand(
-                    "SELECT count(*)::integer FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind = 'run'",
+                    "SELECT count(*)::integer FROM bifrost_allocation.visit_record WHERE service_schema = $1",
                     conn);
                 coordCountCmd.Parameters.AddWithValue(schemas.Documents);
                 await Assert.That(Convert.ToInt32(await coordCountCmd.ExecuteScalarAsync(timeout.Token))).IsEqualTo(0);
@@ -432,8 +422,7 @@ public sealed partial class WorkflowCoordinatorTests
                         activeDeployment,
                         routes,
                         NewSupervisorLimits(),
-                        new() { Interval = TimeSpan.FromMilliseconds(25), MaxOwned = 4, ScanBatch = 8 },
-                        configure: workflowOptions => workflowOptions.UseWorkflowKernel = true)
+                        new() { Interval = TimeSpan.FromMilliseconds(25), MaxOwned = 4, ScanBatch = 8 })
                     .Bind(HostJob(service), static (_, input, _, _) => ValueTask.FromResult(input + 10));
             }).Build();
 
@@ -447,7 +436,6 @@ public sealed partial class WorkflowCoordinatorTests
         {
             using (var host = BuildMixedHost(initialDeployment))
             {
-                await Assert.That(host.Services.GetRequiredService<DurableWorkflowOptions>().UseWorkflowKernel).IsTrue();
                 await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
                 await host.StartAsync(ct);
 
@@ -484,11 +472,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(compensatedUpdates.First().Kind).IsEqualTo("WorkflowStarted");
 
                 var store = host.Services.GetRequiredService<DurableRecordStore>();
-                await using (var query = store.QuerySession())
-                {
-                    await Assert.That(await query.Query<WorkflowRunDocument>().Where(d => d.Run.Workflow.Name == "fused").CountAsync(ct)).IsEqualTo(0);
-                    await Assert.That(await query.Query<WorkflowRunDocument>().Where(d => d.Run.Workflow.Name == "compensated").CountAsync(ct)).IsEqualTo(0);
-                }
+                await Assert.That(await CountWorkflowSideRecordsAsync(store.DataSource, schemas.Documents, ct)).IsEqualTo(0);
 
                 await using (var checkConn = new NpgsqlConnection(connectionString))
                 {

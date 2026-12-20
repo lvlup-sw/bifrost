@@ -14,34 +14,49 @@ public sealed partial class OperationsStore
             (query.Scope != null && !ValidText(query.Scope, 512))) throw new ArgumentException("Supply one run or scope.", nameof(query));
         await using var command = this.source.CreateCommand("""
             WITH RECURSIVE selected AS (
-                SELECT run_id AS id,payload->'Run' AS run FROM bifrost_allocation.coordinator_record
-                WHERE service_schema=$4 AND record_kind='run' AND tenant=$1 AND
-                    (run_id=nullif($2,'')::uuid OR scope=nullif($3,''))
-                ORDER BY (payload#>>'{Run,Generation}')::bigint DESC,run_id LIMIT 1),
+                SELECT run_id, scope, graph_digest, workflow_name, workflow_version, generation
+                FROM bifrost_server.workflow_run_generations
+                WHERE service_schema=$4 AND tenant=$1 AND (run_id=nullif($2,'')::uuid OR scope=nullif($3,''))
+                ORDER BY generation DESC,run_id LIMIT 1),
             tree AS (
-                SELECT id,run,''::text AS path,ARRAY[id] AS seen FROM selected
+                SELECT s.run_id,s.scope,s.workflow_name,s.workflow_version,s.generation,''::text AS path,ARRAY[s.run_id] AS seen
+                FROM selected s
                 UNION ALL
-                SELECT r.id,c.payload->'Child',r.path || (c.payload->>'ParentNode') || ' · ' || c.record_id::uuid::text || ' › ',
-                    r.seen || c.record_id::uuid
-                FROM tree r JOIN bifrost_allocation.coordinator_record c
-                    ON c.service_schema=$4 AND c.record_kind='child_call' AND c.payload->'Parent'=r.run
-                WHERE c.payload#>>'{Child,Tenant}'=$1 AND NOT c.record_id::uuid=ANY(r.seen)
+                SELECT child.run_id,child.scope,child.workflow_name,child.workflow_version,child.generation,
+                       r.path || edge.label || ' › ',r.seen || child.run_id
+                FROM tree r
+                CROSS JOIN LATERAL (
+                    SELECT c.child_scope, c.child_workflow_name, c.child_workflow_version, c.child_generation,
+                           c.parent_node || ' · ' || c.call_id::text AS label
+                    FROM bifrost_server.workflow_child_link c
+                    WHERE c.parent_run_id=r.run_id AND c.parent_tenant=$1 AND c.service_schema=$4
+                    UNION ALL
+                    SELECT b.scope || chr(31) || 'fork:' || replace(b.barrier_id::text,'-','') || ':' || arm.idx,
+                           b.workflow_name,b.workflow_version,1,
+                           b.fork_node || ' · ' || b.barrier_id::text || ' → ' || b.join_node || ' › ' || arm.idx
+                    FROM bifrost_server.workflow_join_barrier b
+                    CROSS JOIN generate_series(0,31) AS arm(idx)
+                    WHERE b.parent_run_id=r.run_id AND b.tenant=$1 AND b.service_schema=$4
+                ) edge
+                JOIN bifrost_server.workflow_run_generations child ON child.tenant=$1 AND child.service_schema=$4
+                    AND child.scope=edge.child_scope AND child.workflow_name=edge.child_workflow_name
+                    AND child.workflow_version=edge.child_workflow_version AND child.generation=edge.child_generation
+                WHERE NOT child.run_id=ANY(r.seen)
             )
-            SELECT r.id,s.run->>'Scope',s.run->>'GraphDigest',v.invocation_id,v.payload#>>'{Visit,Intent,Node}',
-                   coalesce(v.payload#>>'{Visit,Intent,Executable,Handler}',v.payload#>>'{Visit,Intent,Job,Name}'),
-                   nullif(rtrim(r.path || coalesce((f.payload->>'Fork') || ' · ' || f.record_id::uuid::text || ' → ' || (f.payload->>'Join')
-                       || ' › ' || (f.payload->'Arms'->((v.payload#>>'{ForkArm,Index}')::int)->>'Label'),
-                       (v.payload#>>'{ForkArm,Fork}')||'/'||(v.payload#>>'{ForkArm,Index}'),''),' ›'),''),
+            SELECT s.run_id,s.scope,s.graph_digest,(v.staged_dispatch->>'i')::uuid,v.node_key,
+                   coalesce(v.staged_dispatch->>'h',l.payload#>>'{Request,Executable,Handler}',v.node_key),
+                   nullif(rtrim(r.path,' ›'),''),
                    l.launch_id,coalesce(l.launch_number,0),l.payload->>'Failure' IS NOT NULL,
-                   v.payload#>>'{Visit,Intent,Executable,HandlerDigest}'
-            FROM tree r JOIN selected s ON s.id=r.id
-            LEFT JOIN bifrost_allocation.visit_record v ON v.service_schema=$4 AND v.tenant=$1
-                AND v.payload#>'{Visit,Intent,Run}'=r.run
-            LEFT JOIN bifrost_allocation.coordinator_record f ON f.service_schema=$4 AND f.record_kind='fork'
-                AND f.record_id=replace(v.payload#>>'{ForkArm,Fork}','-','') AND f.payload->'Run'=r.run
-            LEFT JOIN bifrost_allocation.supervisor_launch l ON l.service_schema=$4 AND l.work_id=v.work_id AND l.tenant=$1
-            WHERE v.invocation_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM tree WHERE path <> '')
-            ORDER BY 7,v.invocation_id,9 LIMIT 201
+                   coalesce(v.staged_dispatch->>'hd',l.payload#>>'{Request,Executable,HandlerDigest}')
+            FROM selected s CROSS JOIN tree r
+            LEFT JOIN bifrost_server.workflow_checkpoint v ON v.run_id=r.run_id
+                AND v.generation=r.generation
+                AND v.node_key IS NOT NULL AND v.staged_dispatch ? 'i' AND NOT v.staged_dispatch ? 'control'
+            LEFT JOIN bifrost_allocation.intent i ON i.tenant=$1 AND i.scope=r.scope AND i.generation=r.generation
+                AND i.invocation_id=(v.staged_dispatch->>'i')::uuid
+            LEFT JOIN bifrost_allocation.supervisor_launch l ON l.service_schema=$4 AND l.work_id=i.work_id AND l.tenant=$1
+            WHERE v.node_key IS NOT NULL OR NOT EXISTS (SELECT 1 FROM tree WHERE path <> '')
+            ORDER BY 7,v.revision,9 LIMIT 201
             """);
         command.Parameters.AddWithValue(tenant);
         command.Parameters.AddWithValue(query.RunId ?? "");

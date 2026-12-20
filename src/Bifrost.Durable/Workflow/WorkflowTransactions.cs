@@ -38,10 +38,6 @@ public sealed partial class WorkflowTransactions
 
     internal DurableCompletionBatch? CompletionBatch => this.services.GetService<DurableCompletionBatch>();
 
-    internal DurableStartBatch? StartBatch => this.services.GetService<DurableStartBatch>();
-
-    internal bool RecordHistoryEnabled => this.recordHistory;
-
     internal DurableEagerCoordinatorBridge? EagerBridge => this.services.GetService<DurableEagerCoordinatorBridge>();
 
     internal DirectStepExecutionHub? DirectStepHub => this.services.GetService<DirectStepExecutionHub>();
@@ -153,7 +149,6 @@ public sealed partial class WorkflowTransactions
     internal DurableRecordSession OpenTransactionDocuments(NpgsqlTransaction transaction) =>
         this.documents.LightweightSession(transaction);
     private readonly DurableRecordStore documents;
-    private readonly bool recordHistory;
     private readonly IServiceProvider services;
     private readonly ILogger<WorkflowTransactions> logger;
     private readonly TimeProvider clock;
@@ -189,7 +184,6 @@ public sealed partial class WorkflowTransactions
         this.Drain = services.GetService<Hosting.DurableWorkerDrain>();
         this.FailureCodes = services.GetService<Supervisor.FailureCodePolicy>();
         this.Diagnostics = services.GetService<ExecutionDiagnostics>();
-        this.recordHistory = services.GetService<WorkflowHistoryRecorder>() is not null;
         this.logger = logger;
         this.clock = clock ?? TimeProvider.System;
         this.observer = observer;
@@ -289,8 +283,6 @@ public sealed partial class WorkflowTransactions
         HashSet<string>? stagedPoolWakes;
         List<OutcomeNotification>? stagedOutcomeResumes;
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
-        List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
-        List<CarrierRelease>? stagedCarrierReleases;
         List<IOutboxFlushHandle>? stagedFlushHandles;
         await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
@@ -298,14 +290,13 @@ public sealed partial class WorkflowTransactions
         {
             outbox = await outboxFactory.EnlistAsync(transaction, cancellationToken);
             await using var context = new WorkflowTransactionContext(
-                transaction, session, outbox, step, invocationId, this.observer, this.recovery, this.recordHistory)
+                transaction, session, outbox, step, invocationId, this.observer, this.recovery)
             {
                 BatchDispatch = this.BatchDispatchAvailable,
                 PermitEpoch = permit is ManagedRecoveryRuntimeGate.ManagedPermit managed ? managed.Epoch : this.recovery?.Epoch,
             };
 
             result = await work(context, cancellationToken);
-            await context.WriteHistoryAsync(cancellationToken);
 
             await session.SaveChangesAsync(cancellationToken);
             await context.ObserveWriteAsync("documents", cancellationToken);
@@ -348,17 +339,10 @@ public sealed partial class WorkflowTransactions
             stagedPoolWakes = context.TakeStagedPoolWakes();
             stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
             stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
-            stagedActivations = context.TakeStagedActivations();
-            stagedCarrierReleases = context.TakeStagedCarrierReleases();
             stagedFlushHandles = TakePostCommitFlushHandles(context);
         }
 
-        if (stagedCarrierReleases is { Count: > 0 } && this.StartBatch is { } startBatch)
-        {
-            startBatch.SubmitCarrierReleases(this, stagedCarrierReleases);
-        }
-
-        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations, stagedFlushHandles);
+        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedFlushHandles);
         return result;
     }
 
@@ -390,18 +374,8 @@ public sealed partial class WorkflowTransactions
     private async Task CompleteCommittedAsync(ExecutionTransaction step, Guid invocationId, IDurableOutboxSession outbox,
         List<AdmissionResult>? stagedAdmissions, HashSet<string>? stagedPoolWakes, List<OutcomeNotification>? stagedOutcomeResumes,
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims,
-        List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations = null,
         List<IOutboxFlushHandle>? stagedFlushHandles = null)
     {
-        if (stagedActivations is not null)
-        {
-            for (int i = 0; i < stagedActivations.Count; i++)
-            {
-                var (ds, schema, activationId) = stagedActivations[i];
-                WorkflowActivationStore.MarkConfirmed(ds, schema, activationId);
-            }
-        }
-
         try
         {
             await outbox.FlushOutgoingMessagesAsync();

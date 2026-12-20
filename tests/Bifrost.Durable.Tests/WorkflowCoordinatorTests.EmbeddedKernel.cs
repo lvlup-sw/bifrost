@@ -24,9 +24,7 @@ namespace Bifrost.Durable.Tests;
 
 /// <summary>
 /// Exercises qualifying embedded workflows on the shared PostgreSQL workflow kernel (#533 DR-2, DR-3, DR-9):
-/// zero Marten documents or intents on the hot path, fallback to the document path for caller transactions, child calls,
-/// and emitting ends, failure settlement in one finish statement, differential equivalence with the document path, and
-/// duplicate-start coexistence in either commit order.
+/// Checks kernel execution, duplicate admissions, terminal outcomes, cross-pool equivalence and lease recovery.
 /// </summary>
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -48,11 +46,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     observedInputs.Enqueue(input);
                     return ValueTask.FromResult(input + 10);
-                },
-                useWorkflowKernel: true);
-
-            long loadRunsBefore = WorkflowActivationStore.LoadRunsWithCursorSelectCount;
-            long loadVisitsBefore = WorkflowActivationStore.LoadVisitsSelectCount;
+                });
 
             var handle = new WorkflowHandle<int>("durable-proof", "flow", 1, Schema);
             await using var clientScope = host.Services.CreateAsyncScope();
@@ -75,22 +69,13 @@ public sealed partial class WorkflowCoordinatorTests
                 ActivationId = accepted.Receipt.ActivationId,
             };
 
-            var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
+            var settled = await WaitForSettledRunAsync(host, run, ct);
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
             await Assert.That(observedInputs.ToArray().SequenceEqual([5, 15, 25])).IsTrue()
                 .Because("each step receives the previous step's committed state");
 
-            await Assert.That(WorkflowActivationStore.LoadRunsWithCursorSelectCount - loadRunsBefore).IsEqualTo(0L);
-            await Assert.That(WorkflowActivationStore.LoadVisitsSelectCount - loadVisitsBefore).IsEqualTo(0L);
-
-            await using (var query = host.Documents.QuerySession())
-            {
-                await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync(ct)).IsEqualTo(0);
-                await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync(ct)).IsEqualTo(0);
-                await Assert.That(await query.Query<WorkflowResultDocument>().CountAsync(ct)).IsEqualTo(0);
-                await Assert.That(await query.Query<WorkflowRunSeedDocument>().CountAsync(ct)).IsEqualTo(0);
-            }
+            await Assert.That(await CountWorkflowSideRecordsAsync(host.Database, schema + "doc", ct)).IsEqualTo(0);
 
             long intentCount = (long)(await host.ExecuteEffectFixtureSqlAsync(
                 "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1",
@@ -108,7 +93,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    public async Task TransactionalStartsChildRunsAndEmittingEndsStayOnDocumentPath()
+    public async Task TransactionalStartsChildRunsAndEmittingEndsUseKernel()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
@@ -120,8 +105,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using var host = await StartKernelClientHostAsync(
                 CompileThreeStepWorkflow(),
                 txSchema,
-                (input, _, _) => ValueTask.FromResult(input + 10),
-                useWorkflowKernel: true);
+                (input, _, _) => ValueTask.FromResult(input + 10));
 
             var handle = new WorkflowHandle<int>("durable-proof", "flow", 1, Schema);
             string deliveryKey = "tx-start-" + Guid.NewGuid().ToString("N");
@@ -148,9 +132,9 @@ public sealed partial class WorkflowCoordinatorTests
                 await postCommit.AfterCommitAsync();
             }
 
-            var settledTxDoc = await WaitForSettledRunAsync(host, txRun, useWorkflowKernel: true, ct);
-            await Assert.That(settledTxDoc.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-            await Assert.That(settledTxDoc.State.GetInt32()).IsEqualTo(35);
+            var settledTxPeer = await WaitForSettledRunAsync(host, txRun, ct);
+            await Assert.That(settledTxPeer.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That(settledTxPeer.State.GetInt32()).IsEqualTo(35);
 
             long kernelRows = (long)(await host.ExecuteEffectFixtureSqlAsync(
                 "SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1",
@@ -176,7 +160,6 @@ public sealed partial class WorkflowCoordinatorTests
                 effectPlan: new FixtureRerunEffectPlan(),
                 inProcessWorker: (input, _, _) => ValueTask.FromResult(input + 10),
                 productionFastPath: true,
-                useWorkflowKernel: true,
                 configureHost: options =>
                 {
                     UseTerminalJson(options);
@@ -186,7 +169,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             var emitRun = emitHost.NewRun();
             await Assert.That(await emitHost.Coordinator.StartAsync(emitRun, Json(7), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
-            var settledEmit = await WaitForSettledRunAsync(emitHost, emitRun, useWorkflowKernel: true, ct);
+            var settledEmit = await WaitForSettledRunAsync(emitHost, emitRun, ct);
             await Assert.That(settledEmit.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settledEmit.State.GetInt32()).IsEqualTo(17);
 
@@ -207,14 +190,13 @@ public sealed partial class WorkflowCoordinatorTests
             await using var childHost = await StartCarrierHostAsync(
                 CompileChildWorkflow(),
                 childSchema,
-                (input, _, _) => ValueTask.FromResult(input + 10),
-                useWorkflowKernel: true);
+                (input, _, _) => ValueTask.FromResult(input + 10));
 
             var parentRun = childHost.NewRun();
             var childFirstIntent = await childHost.Coordinator.StartAsync(parentRun, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
             await Assert.That(childFirstIntent).IsNotNull();
 
-            var settledParent = await WaitForSettledRunAsync(childHost, parentRun, useWorkflowKernel: true, ct);
+            var settledParent = await WaitForSettledRunAsync(childHost, parentRun, ct);
             await Assert.That(settledParent.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settledParent.State.GetInt32()).IsEqualTo(34);
 
@@ -252,13 +234,12 @@ public sealed partial class WorkflowCoordinatorTests
                     }
 
                     return ValueTask.FromResult(input + 10);
-                },
-                useWorkflowKernel: true);
+                });
 
             var run = host.NewRun();
             await Assert.That(await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
 
-            var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
+            var settled = await WaitForSettledRunAsync(host, run, ct);
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Failure);
             await Assert.That(settled.State.GetInt32()).IsEqualTo(15);
             await Assert.That(settled.NextNode).IsNull();
@@ -281,11 +262,11 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    public async Task DifferentialExecutionMatchesFinalStateOutcomeAndStepHistoryBetweenDocumentAndKernelPaths()
+    public async Task DifferentialExecutionMatchesFinalStateOutcomeAndStepHistoryBetweenCarrierAndPlainPools()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var ct = timeout.Token;
-        string docSchema = "p" + Guid.NewGuid().ToString("N");
+        string peerSchema = "p" + Guid.NewGuid().ToString("N");
         string kernelSchema = "p" + Guid.NewGuid().ToString("N");
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
         var compiled = CompileDifferentialWorkflowSuite();
@@ -302,8 +283,8 @@ public sealed partial class WorkflowCoordinatorTests
                 return ValueTask.FromResult(input + 10);
             }
 
-            await using var docHost = await StartDifferentialHostAsync(compiled, docSchema, ExecuteStep, useWorkflowKernel: false);
-            await using var kernelHost = await StartDifferentialHostAsync(compiled, kernelSchema, ExecuteStep, useWorkflowKernel: true);
+            await using var peerHost = await StartDifferentialHostAsync(compiled, peerSchema, ExecuteStep, plainPool: false);
+            await using var kernelHost = await StartDifferentialHostAsync(compiled, kernelSchema, ExecuteStep, plainPool: true);
 
             var cases = new (VersionedKey Workflow, int InitialState, string Tag, string[] ExpectedNodes)[]
             {
@@ -319,33 +300,25 @@ public sealed partial class WorkflowCoordinatorTests
             foreach (var (workflowKey, initialState, tag, expectedNodes) in cases)
             {
                 string scope = $"diff-{tag}-{Guid.NewGuid():N}";
-                var docRun = new WorkflowRunIdentity("tenant-test", scope, 1, workflowKey, compiled.Digest);
+                var peerRun = new WorkflowRunIdentity("tenant-test", scope, 1, workflowKey, compiled.Digest);
                 var kernelRun = new WorkflowRunIdentity("tenant-test", scope + "-k", 1, workflowKey, compiled.Digest);
 
-                await docHost.Coordinator.StartAsync(docRun, Json(initialState), inputs, ct);
+                await peerHost.Coordinator.StartAsync(peerRun, Json(initialState), inputs, ct);
                 await kernelHost.Coordinator.StartAsync(kernelRun, Json(initialState), inputs, ct);
 
-                var docSettled = await WaitForSettledRunAsync(docHost, docRun, useWorkflowKernel: false, ct);
-                var kernelSettled = await WaitForSettledRunAsync(kernelHost, kernelRun, useWorkflowKernel: true, ct);
+                var peerSettled = await WaitForSettledRunAsync(peerHost, peerRun, ct);
+                var kernelSettled = await WaitForSettledRunAsync(kernelHost, kernelRun, ct);
 
-                await Assert.That(kernelSettled.TerminalOutcome).IsEqualTo(docSettled.TerminalOutcome)
+                await Assert.That(kernelSettled.TerminalOutcome).IsEqualTo(peerSettled.TerminalOutcome)
                     .Because($"case '{tag}' terminal outcome must match");
-                await Assert.That(JsonElement.DeepEquals(kernelSettled.State, docSettled.State)).IsTrue()
-                    .Because($"case '{tag}' final state must match ({kernelSettled.State.GetRawText()} vs {docSettled.State.GetRawText()})");
-                await Assert.That(kernelSettled.Revision).IsEqualTo(docSettled.Revision)
+                await Assert.That(JsonElement.DeepEquals(kernelSettled.State, peerSettled.State)).IsTrue()
+                    .Because($"case '{tag}' final state must match ({kernelSettled.State.GetRawText()} vs {peerSettled.State.GetRawText()})");
+                await Assert.That(kernelSettled.Revision).IsEqualTo(peerSettled.Revision)
                     .Because($"case '{tag}' final revision must match");
 
-                string[] docNodes;
-                await using (var query = docHost.Documents.QuerySession())
-                {
-                    var visits = await query.Query<WorkflowVisitDocument>()
-                        .Where(v => v.Visit.Intent.Run.Scope == docRun.Scope)
-                        .ToListAsync(ct);
-                    docNodes = visits
-                        .OrderBy(v => int.Parse(v.Visit.Intent.OperationKey.AsSpan("op-".Length), System.Globalization.CultureInfo.InvariantCulture))
-                        .Select(v => v.Visit.Intent.Node)
-                        .ToArray();
-                }
+                var carrierCheckpoints = await EmbeddedWorkflowKernelStore.ReadKernelCheckpointsAsync(
+                    inspectSource, peerRun.Tenant, peerRun.Workflow.Name, peerRun.Workflow.Version, peerRun.Scope, ct);
+                string[] peerNodes = [.. carrierCheckpoints.OrderBy(c => c.Revision).Select(c => c.NodeKey)];
 
                 var checkpoints = await EmbeddedWorkflowKernelStore.ReadKernelCheckpointsAsync(
                     inspectSource,
@@ -361,19 +334,19 @@ public sealed partial class WorkflowCoordinatorTests
 
                 await Assert.That(kernelNodes.SequenceEqual(expectedNodes)).IsTrue()
                     .Because($"case '{tag}' kernel step sequence must be [{string.Join(",", expectedNodes)}] (got [{string.Join(",", kernelNodes)}])");
-                await Assert.That(docNodes.SequenceEqual(expectedNodes)).IsTrue()
-                    .Because($"case '{tag}' document step sequence must be [{string.Join(",", expectedNodes)}] (got [{string.Join(",", docNodes)}])");
+                await Assert.That(peerNodes.SequenceEqual(expectedNodes)).IsTrue()
+                    .Because($"case '{tag}' carrier step sequence must be [{string.Join(",", expectedNodes)}] (got [{string.Join(",", peerNodes)}])");
             }
         }
         finally
         {
-            await DropCarrierSchemasAsync(docSchema);
+            await DropCarrierSchemasAsync(peerSchema);
             await DropCarrierSchemasAsync(kernelSchema);
         }
     }
 
     [Test]
-    public async Task DocumentStartAndKernelStartOfSameIdentityProduceOneRunInEitherCommitOrder()
+    public async Task TwoHostsStartingOfSameIdentityProduceOneRunInEitherCommitOrder()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var ct = timeout.Token;
@@ -383,58 +356,57 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await using var docHost = await StartKernelClientHostAsync(
+            await using var peerHost = await StartKernelClientHostAsync(
                 compiled,
                 schema,
                 (input, _, _) => ValueTask.FromResult(input + 10),
-                useWorkflowKernel: false);
+                plainPool: true);
             await using var kernelHost = await StartKernelClientHostAsync(
                 compiled,
                 schema,
-                (input, _, _) => ValueTask.FromResult(input + 10),
-                useWorkflowKernel: true);
+                (input, _, _) => ValueTask.FromResult(input + 10));
 
             var handle = new WorkflowHandle<int>("durable-proof", "flow", 1, Schema);
 
-            await using var docScope = docHost.Services.CreateAsyncScope();
+            await using var peerScope = peerHost.Services.CreateAsyncScope();
             await using var kernelScope = kernelHost.Services.CreateAsyncScope();
-            var docClient = docScope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
+            var peerClient = peerScope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
             var kernelClient = kernelScope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
 
-            string dkDocFirst = "dup-doc-first-" + Guid.NewGuid().ToString("N");
-            var docFirstRes = (WorkflowStartResult.Accepted)await docClient.StartWorkflowAsync(handle, 10, dkDocFirst, ct);
-            await Assert.That(docFirstRes.Replayed).IsFalse();
+            string dkPeerFirst = "dup-doc-first-" + Guid.NewGuid().ToString("N");
+            var peerFirstRes = (WorkflowStartResult.Accepted)await peerClient.StartWorkflowAsync(handle, 10, dkPeerFirst, ct);
+            await Assert.That(peerFirstRes.Replayed).IsFalse();
 
-            var kernelReplayOfDoc = (WorkflowStartResult.Accepted)await kernelClient.StartWorkflowAsync(handle, 10, dkDocFirst, ct);
-            await Assert.That(kernelReplayOfDoc.Replayed).IsTrue()
-                .Because("a kernel start after a committed document start replays that run");
-            await Assert.That(kernelReplayOfDoc.Receipt.Scope).IsEqualTo(docFirstRes.Receipt.Scope);
-            await Assert.That(kernelReplayOfDoc.Receipt.FirstInvocation).IsEqualTo(docFirstRes.Receipt.FirstInvocation);
+            var kernelReplayOfPeer = (WorkflowStartResult.Accepted)await kernelClient.StartWorkflowAsync(handle, 10, dkPeerFirst, ct);
+            await Assert.That(kernelReplayOfPeer.Replayed).IsTrue()
+                .Because("a kernel start after a committed peer start replays that run");
+            await Assert.That(kernelReplayOfPeer.Receipt.Scope).IsEqualTo(peerFirstRes.Receipt.Scope);
+            await Assert.That(kernelReplayOfPeer.Receipt.FirstInvocation).IsEqualTo(peerFirstRes.Receipt.FirstInvocation);
 
-            var kernelConflictOnDoc = (WorkflowStartResult.Rejected)await kernelClient.StartWorkflowAsync(handle, 99, dkDocFirst, ct);
-            await Assert.That(kernelConflictOnDoc.Reason).IsEqualTo(JobStartFailure.Conflict);
+            var kernelConflictOnPeer = (WorkflowStartResult.Rejected)await kernelClient.StartWorkflowAsync(handle, 99, dkPeerFirst, ct);
+            await Assert.That(kernelConflictOnPeer.Reason).IsEqualTo(JobStartFailure.Conflict);
 
-            await Assert.That(await TotalRepresentationsForScopeAsync(docHost, docFirstRes.Receipt.Scope, ct)).IsEqualTo(1);
+            await Assert.That(await TotalRepresentationsForScopeAsync(peerHost, peerFirstRes.Receipt.Scope, ct)).IsEqualTo(1);
 
             string dkKernelFirst = "dup-kernel-first-" + Guid.NewGuid().ToString("N");
             var kernelFirstRes = (WorkflowStartResult.Accepted)await kernelClient.StartWorkflowAsync(handle, 20, dkKernelFirst, ct);
             await Assert.That(kernelFirstRes.Replayed).IsFalse();
 
-            var docReplayOfKernel = (WorkflowStartResult.Accepted)await docClient.StartWorkflowAsync(handle, 20, dkKernelFirst, ct);
-            await Assert.That(docReplayOfKernel.Replayed).IsTrue()
-                .Because("a document start after a committed kernel start replays that run");
-            await Assert.That(docReplayOfKernel.Receipt.Scope).IsEqualTo(kernelFirstRes.Receipt.Scope);
-            await Assert.That(docReplayOfKernel.Receipt.FirstInvocation).IsEqualTo(kernelFirstRes.Receipt.FirstInvocation);
+            var peerReplayOfKernel = (WorkflowStartResult.Accepted)await peerClient.StartWorkflowAsync(handle, 20, dkKernelFirst, ct);
+            await Assert.That(peerReplayOfKernel.Replayed).IsTrue()
+                .Because("a peer start after a committed kernel start replays that run");
+            await Assert.That(peerReplayOfKernel.Receipt.Scope).IsEqualTo(kernelFirstRes.Receipt.Scope);
+            await Assert.That(peerReplayOfKernel.Receipt.FirstInvocation).IsEqualTo(kernelFirstRes.Receipt.FirstInvocation);
 
-            var docConflictOnKernel = (WorkflowStartResult.Rejected)await docClient.StartWorkflowAsync(handle, 777, dkKernelFirst, ct);
-            await Assert.That(docConflictOnKernel.Reason).IsEqualTo(JobStartFailure.Conflict);
+            var peerConflictOnKernel = (WorkflowStartResult.Rejected)await peerClient.StartWorkflowAsync(handle, 777, dkKernelFirst, ct);
+            await Assert.That(peerConflictOnKernel.Reason).IsEqualTo(JobStartFailure.Conflict);
 
             await using (var conn = new NpgsqlConnection(baseConn))
             {
                 await conn.OpenAsync(ct);
                 await using (var txReplay = await conn.BeginTransactionAsync(ct))
                 {
-                    var (txRes, txCommit) = await docClient.StartWorkflowAsync(handle, 20, dkKernelFirst, txReplay, ct);
+                    var (txRes, txCommit) = await peerClient.StartWorkflowAsync(handle, 20, dkKernelFirst, txReplay, ct);
                     var txAccepted = (WorkflowStartResult.Accepted)txRes;
                     await Assert.That(txAccepted.Replayed).IsTrue();
                     await Assert.That(txAccepted.Receipt.FirstInvocation).IsEqualTo(kernelFirstRes.Receipt.FirstInvocation);
@@ -444,7 +416,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 await using (var txConflict = await conn.BeginTransactionAsync(ct))
                 {
-                    var (txConfRes, _) = await docClient.StartWorkflowAsync(handle, 888, dkKernelFirst, txConflict, ct);
+                    var (txConfRes, _) = await peerClient.StartWorkflowAsync(handle, 888, dkKernelFirst, txConflict, ct);
                     var txRejected = (WorkflowStartResult.Rejected)txConfRes;
                     await Assert.That(txRejected.Reason).IsEqualTo(JobStartFailure.Conflict);
                     await txConflict.RollbackAsync(ct);
@@ -456,17 +428,17 @@ public sealed partial class WorkflowCoordinatorTests
             var raceInputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
             for (int r = 0; r < 5; r++)
             {
-                var sharedRun = docHost.NewRun();
+                var sharedRun = peerHost.NewRun();
                 var startTasks = await Task.WhenAll(
-                    docHost.Coordinator.StartAsync(sharedRun, Json(50 + r), raceInputs, ct),
+                    peerHost.Coordinator.StartAsync(sharedRun, Json(50 + r), raceInputs, ct),
                     kernelHost.Coordinator.StartAsync(sharedRun, Json(50 + r), raceInputs, ct));
                 await Assert.That(startTasks[0]).IsNotNull();
                 await Assert.That(startTasks[1]).IsNotNull();
                 await Assert.That(startTasks[0]!.InvocationId).IsEqualTo(startTasks[1]!.InvocationId);
-                await Assert.That(await TotalRepresentationsForScopeAsync(docHost, sharedRun.Scope, ct)).IsEqualTo(1);
+                await Assert.That(await TotalRepresentationsForScopeAsync(peerHost, sharedRun.Scope, ct)).IsEqualTo(1);
 
                 await Assert.ThrowsAsync<WorkflowStartConflictException>(() =>
-                    docHost.Coordinator.StartAsync(sharedRun, Json(9999), raceInputs, ct));
+                    peerHost.Coordinator.StartAsync(sharedRun, Json(9999), raceInputs, ct));
                 await Assert.ThrowsAsync<WorkflowStartConflictException>(() =>
                     kernelHost.Coordinator.StartAsync(sharedRun, Json(9999), raceInputs, ct));
             }
@@ -478,47 +450,47 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    public async Task DocumentHostDoesNotReclaimExpiredKernelLeaseAndCoexistingDocumentRunsFinishCleanly()
+    public async Task DifferentPoolDoesNotReclaimExpiredKernelLeaseWhileOtherRunsFinish()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
         string schema = "p" + Guid.NewGuid().ToString("N");
+        string peerSchema = "p" + Guid.NewGuid().ToString("N");
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
         var compiled = CompileThreeStepWorkflow();
-        var docHostExecutionsForKernel = new ConcurrentQueue<int>();
-        var holdDocStep = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseDocStep = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var peerHostExecutionsForKernel = new ConcurrentQueue<int>();
+        var holdPeerStep = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releasePeerStep = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var holdKernelStep = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var never = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         try
         {
-            WorkflowRunIdentity docRunInFlight;
+            WorkflowRunIdentity peerRunInFlight;
             WorkflowRunIdentity kernelRunStalled;
 
-            await using var docHost = await StartCarrierHostAsync(
+            await using var peerHost = await StartCarrierHostAsync(
                 compiled,
-                schema,
+                peerSchema,
                 async (input, _, token) =>
                 {
                     if (input >= 500)
                     {
-                        docHostExecutionsForKernel.Enqueue(input);
+                        peerHostExecutionsForKernel.Enqueue(input);
                     }
                     else if (input == 15)
                     {
-                        holdDocStep.TrySetResult(true);
-                        await releaseDocStep.Task.WaitAsync(token);
+                        holdPeerStep.TrySetResult(true);
+                        await releasePeerStep.Task.WaitAsync(token);
                     }
 
                     return input + 10;
                 },
-                limits: new AllocationLimits { Pool = 2, PerTenant = 2 },
-                useWorkflowKernel: false);
+                limits: new AllocationLimits { Pool = 2, PerTenant = 2 });
 
-            docRunInFlight = docHost.NewRun();
-            await docHost.Coordinator.StartAsync(docRunInFlight, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
-            await holdDocStep.Task.WaitAsync(ct);
+            peerRunInFlight = peerHost.NewRun();
+            await peerHost.Coordinator.StartAsync(peerRunInFlight, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+            await holdPeerStep.Task.WaitAsync(ct);
 
             await using (var kernelHost1 = await StartCarrierHostAsync(
                 compiled,
@@ -533,8 +505,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                     return input + 10;
                 },
-                limits: new AllocationLimits { Pool = 2, PerTenant = 2 },
-                useWorkflowKernel: true))
+                limits: new AllocationLimits { Pool = 2, PerTenant = 2 }))
             {
                 kernelRunStalled = kernelHost1.NewRun();
                 await kernelHost1.Coordinator.StartAsync(kernelRunStalled, Json(505), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
@@ -548,35 +519,34 @@ public sealed partial class WorkflowCoordinatorTests
                 kernelRunStalled.Scope);
             await Assert.That(expiredKernelRows).IsEqualTo(1);
 
-            releaseDocStep.TrySetResult(true);
-            var settledDoc = await WaitForSettledRunAsync(docHost, docRunInFlight, useWorkflowKernel: false, ct);
-            await Assert.That(settledDoc.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-            await Assert.That(settledDoc.State.GetInt32()).IsEqualTo(35);
+            releasePeerStep.TrySetResult(true);
+            var settledPeer = await WaitForSettledRunAsync(peerHost, peerRunInFlight, ct);
+            await Assert.That(settledPeer.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That(settledPeer.State.GetInt32()).IsEqualTo(35);
 
-            var docRunProbe1 = docHost.NewRun();
-            var docRunProbe2 = docHost.NewRun();
+            var peerRunProbe1 = peerHost.NewRun();
+            var peerRunProbe2 = peerHost.NewRun();
             var probeInputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
             await Task.WhenAll(
-                docHost.Coordinator.StartAsync(docRunProbe1, Json(100), probeInputs, ct),
-                docHost.Coordinator.StartAsync(docRunProbe2, Json(200), probeInputs, ct));
-            var settledProbe1 = await WaitForSettledRunAsync(docHost, docRunProbe1, useWorkflowKernel: false, ct);
-            var settledProbe2 = await WaitForSettledRunAsync(docHost, docRunProbe2, useWorkflowKernel: false, ct);
+                peerHost.Coordinator.StartAsync(peerRunProbe1, Json(100), probeInputs, ct),
+                peerHost.Coordinator.StartAsync(peerRunProbe2, Json(200), probeInputs, ct));
+            var settledProbe1 = await WaitForSettledRunAsync(peerHost, peerRunProbe1, ct);
+            var settledProbe2 = await WaitForSettledRunAsync(peerHost, peerRunProbe2, ct);
             await Assert.That(settledProbe1.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settledProbe1.State.GetInt32()).IsEqualTo(130);
             await Assert.That(settledProbe2.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settledProbe2.State.GetInt32()).IsEqualTo(230);
 
-            await Assert.That(docHostExecutionsForKernel.IsEmpty).IsTrue()
-                .Because("a host without UseWorkflowKernel never reclaims an expired kernel lease");
+            await Assert.That(peerHostExecutionsForKernel.IsEmpty).IsTrue()
+                .Because("a host in a different pool must never reclaim the expired lease");
 
             await using (var kernelHost2 = await StartCarrierHostAsync(
                 compiled,
                 schema,
                 (input, _, _) => ValueTask.FromResult(input + 10),
-                limits: new AllocationLimits { Pool = 2, PerTenant = 2 },
-                useWorkflowKernel: true))
+                limits: new AllocationLimits { Pool = 2, PerTenant = 2 }))
             {
-                var settledKernel = await WaitForSettledRunAsync(kernelHost2, kernelRunStalled, useWorkflowKernel: true, ct);
+                var settledKernel = await WaitForSettledRunAsync(kernelHost2, kernelRunStalled, ct);
                 await Assert.That(settledKernel.TerminalOutcome).IsEqualTo(EdgeKind.Success);
                 await Assert.That(settledKernel.State.GetInt32()).IsEqualTo(535);
             }
@@ -584,39 +554,34 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropCarrierSchemasAsync(schema);
+            await DropCarrierSchemasAsync(peerSchema);
         }
     }
 
     private static async Task<int> TotalRepresentationsForScopeAsync(Fixture host, string scope, CancellationToken ct)
     {
-        int docCount;
-        await using (var query = host.Documents.QuerySession())
-        {
-            docCount = await query.Query<WorkflowRunDocument>().Where(r => r.Run.Scope == scope).CountAsync(ct);
-        }
-
         long kernelCount = (long)(await host.ExecuteEffectFixtureSqlAsync(
             "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = 'tenant-test' AND scope = $1",
             scope))!;
-        return docCount + (int)kernelCount;
+        return (int)kernelCount;
     }
 
     private static Task<Fixture> StartKernelClientHostAsync(
         CompiledService compiled,
         string schema,
         Func<int, JobAttemptContext, CancellationToken, ValueTask<int>> worker,
-        bool useWorkflowKernel, TimeSpan? grace = null) =>
+        bool plainPool = true, TimeSpan? grace = null) =>
         Fixture.StartAsync(
             service: compiled,
             providerSchema: schema,
             physicalPool: Pool + schema,
+            allocationLimits: new() { Pool = 1, PerTenant = 1, FirstInFirstOut = !plainPool },
             supervisedLimits: NewSupervisorLimits(),
             polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
             effects: true,
             effectPlan: new FixtureRerunEffectPlan(),
             inProcessWorker: worker,
             productionFastPath: true,
-            useWorkflowKernel: useWorkflowKernel,
             configureProducer: services =>
             {
                 if (grace is { } delay) Bifrost.Durable.Hosting.DurableWorkerDrainRegistration.AddBifrostWorkerDrain(services, delay);
@@ -629,18 +594,18 @@ public sealed partial class WorkflowCoordinatorTests
         CompiledService compiled,
         string schema,
         Func<int, JobAttemptContext, CancellationToken, ValueTask<int>> worker,
-        bool useWorkflowKernel) =>
+        bool plainPool) =>
         Fixture.StartAsync(
             service: compiled,
             providerSchema: schema,
             physicalPool: Pool + schema,
+            allocationLimits: new() { Pool = 1, PerTenant = 1, FirstInFirstOut = !plainPool },
             supervisedLimits: NewSupervisorLimits(),
             polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
             effects: true,
             effectPlan: new FixtureRerunEffectPlan(),
             inProcessWorker: worker,
             productionFastPath: true,
-            useWorkflowKernel: useWorkflowKernel,
             customBindings: (binding, args, context) => binding.Id switch
             {
                 "durable.request" => args[0],

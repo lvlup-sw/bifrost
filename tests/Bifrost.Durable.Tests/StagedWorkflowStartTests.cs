@@ -135,7 +135,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(replay.Replayed).IsTrue();
         await Assert.That(replay.Receipt).IsEqualTo(staged.Receipt);
         await using var query = fixture.Documents.QuerySession();
-        await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(1);
+        await Assert.That((await fixture.ReadRunsAsync()).Count).IsEqualTo(1);
         await Assert.That(await SqlDeliveryAndEmissionStore.CountDeliveriesAsync(fixture.Documents)).IsEqualTo(1);
     }
 
@@ -219,7 +219,7 @@ public sealed partial class WorkflowCoordinatorTests
         var invocation = receipt.FirstInvocation!.Value;
         await fixture.WaitForAsync("staged admission", async () => (await fixture.ReadVisitAsync(invocation))?.Visit.WorkId);
         await using var query = fixture.Documents.QuerySession();
-        var run = await query.Query<WorkflowRunDocument>().SingleAsync();
+        var run = (await fixture.ReadRunsAsync()).Single();
         await Assert.That(run!.CurrentInvocation).IsEqualTo(invocation);
         await Assert.That(await SqlDeliveryAndEmissionStore.CountDeliveriesAsync(fixture.Documents)).IsEqualTo(1);
         await Assert.That(await fixture.CountIntentsAsync(run.Run)).IsEqualTo(1L);

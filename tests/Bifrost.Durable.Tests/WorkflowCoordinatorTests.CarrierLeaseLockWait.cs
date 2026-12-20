@@ -43,12 +43,7 @@ public sealed partial class WorkflowCoordinatorTests
     /// rotation and a park, and a stale write must leave it alone.
     /// </para>
     /// <para>
-    /// The stale-write cases also run on the document path, which ships until task 4.4 deletes it: a plain pool and a
-    /// host whose kernel admits no graph, so <see cref="DirectStepExecutionService"/> runs the first step on its own row and
-    /// carries the second on that row. These cases block its own-row and carrier rotation and park statements, and the
-    /// attempt counter is the carrier cursor of the document path. The ledger name of each case names the statement.
-    /// </para>
-    /// <para>
+    /// Both FIFO and admission-window pools exercise the first dispatch and a successor on the same carrier.
     /// The host continues after a stale write: the next owner claims the expired row and runs the step again. A
     /// follower session waits for the row behind the write, so the case reads the rows before the next owner. The
     /// pool of the host has one place, so the next owner cannot start while the first attempt is in flight. The
@@ -72,11 +67,6 @@ public sealed partial class WorkflowCoordinatorTests
         private const string CarrierParkFromBeforeTheFix = "supervisor_retry_at = clock_timestamp() + $3";
         private const string KernelRotate = "bifrost_server.rotate_carrier_v1(";
         private const string KernelPark = "bifrost_server.park_carrier_v1(";
-        private const string CarrierStart = "WITH locked_carrier AS MATERIALIZED (";
-        private const string DirectStart = "WITH locked AS MATERIALIZED (";
-        private const string CarrierPark = "supervisor_retry_at = live_carrier.now + $3";
-        private const string DirectRotate = "rotated AS MATERIALIZED";
-        private const string DirectPark = "parked AS MATERIALIZED";
         private const string ReplacementLeaseExpiry = "2099-01-01T00:00:00+00";
 
         private static readonly TimeSpan Lease = TimeSpan.FromSeconds(6);
@@ -84,9 +74,7 @@ public sealed partial class WorkflowCoordinatorTests
         private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(2);
 
         /// <summary>
-        /// A write whose lease ends while it waits for the row lock writes nothing. The cases with <paramref name="document"/>
-        /// true run the same case on the document path, which still ships until task 4.4 deletes it: the own-row rotation and
-        /// park and the carrier rotation and park of <see cref="DirectStepExecutionService"/>.
+        /// A write whose lease ends while waiting for the row lock must leave every row unchanged.
         /// </summary>
         [Test]
         [Arguments(true, false, false, false)]
@@ -99,15 +87,15 @@ public sealed partial class WorkflowCoordinatorTests
         [Arguments(true, true, false, true)]
         [Arguments(false, false, false, true)]
         [Arguments(false, true, false, true)]
-        public async Task AWriteWhoseLeaseExpiresDuringTheLockWaitIsStaleAndTheNextOwnerRetriesTheStep(bool carried, bool park, bool parkable, bool document)
+        public async Task AWriteWhoseLeaseExpiresDuringTheLockWaitIsStaleAndTheNextOwnerRetriesTheStep(bool carried, bool park, bool parkable, bool fifo)
         {
-            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, TestTiming.Deadline(Lease), parkable, document);
+            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, TestTiming.Deadline(Lease), parkable, fifo);
             StoredRows before = await bench.ReadRowsAsync();
             await using LockWaitFollower follower = bench.Follower();
 
-            LockWaitResult<int> result = await LockWaitHarness.RunAsync(bench.Case(Name(carried, park, document), Statement(carried, park, document), follower, bench.FailAndWaitBehindTheWriteAsync(follower)));
+            LockWaitResult<int> result = await LockWaitHarness.RunAsync(bench.Case(Name(carried, park, fifo), Statement(park), follower, bench.FailAndWaitBehindTheWriteAsync(follower)));
 
-            await AssertBlockedAsync(result, Start(carried, park, document), before);
+            await AssertBlockedAsync(result, Start(park), before);
             await Assert.That(result.BlockObservedAt).IsLessThan(result.LeaseExpiry);
             await Assert.That(StaleWriteViolations(before, await bench.ReadRowsAsync(), result.RequireOutcome())).IsEmpty();
             await follower.DisposeAsync();
@@ -134,7 +122,7 @@ public sealed partial class WorkflowCoordinatorTests
             Guid rotatedLease = Guid.CreateVersion7();
 
             LockWaitResult<int> result = await LockWaitHarness.RunAsync(bench.Case(
-                Name(carried: true, park, document: true) + ", SQL from before the fix",
+                Name(carried: true, park, fifo: true) + ", SQL from before the fix",
                 park ? CarrierParkFromBeforeTheFix : CarrierRotate,
                 follower,
                 async token =>
@@ -244,16 +232,16 @@ public sealed partial class WorkflowCoordinatorTests
 
         [Test]
         [MethodDataSource(nameof(RouteCases))]
-        public async Task AWriteUnderALeaseThatIsExpiredAtEntryIsStaleAndTheNextOwnerRetriesTheStep(bool carried, bool park, bool document)
+        public async Task AWriteUnderALeaseThatIsExpiredAtEntryIsStaleAndTheNextOwnerRetriesTheStep(bool carried, bool park, bool fifo)
         {
-            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, TestTiming.Deadline(Lease), document: document);
+            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, TestTiming.Deadline(Lease), fifo: fifo);
             StoredRows before = await bench.ReadRowsAsync();
             await using LockWaitFollower follower = bench.Follower();
 
             LockWaitResult<int> result = await LockWaitHarness.RunAsync(
-                bench.Case(Name(carried, park, document) + ", expired at entry", Statement(carried, park, document), follower, bench.FailAndWaitBehindTheWriteAsync(follower)) with { StartAfterExpiry = true });
+                bench.Case(Name(carried, park, fifo) + ", expired at entry", Statement(park), follower, bench.FailAndWaitBehindTheWriteAsync(follower)) with { StartAfterExpiry = true });
 
-            await AssertBlockedAsync(result, Start(carried, park, document), before);
+            await AssertBlockedAsync(result, Start(park), before);
             await Assert.That(result.BlockObservedAt).IsGreaterThan(result.LeaseExpiry).Because("the write started after the lease had expired");
             await Assert.That(StaleWriteViolations(before, await bench.ReadRowsAsync(), result.RequireOutcome())).IsEmpty();
             await follower.DisposeAsync();
@@ -262,86 +250,75 @@ public sealed partial class WorkflowCoordinatorTests
 
         [Test]
         [MethodDataSource(nameof(RouteCases))]
-        public async Task AWriteAfterAnotherOwnerTookTheRowIsStaleAndLeavesTheNewLeaseIntact(bool carried, bool park, bool document)
+        public async Task AWriteAfterAnotherOwnerTookTheRowIsStaleAndLeavesTheNewLeaseIntact(bool carried, bool park, bool fifo)
         {
-            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, TestTiming.Deadline(Lease), document: document);
+            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, TestTiming.Deadline(Lease), fifo: fifo);
             StoredRows before = await bench.ReadRowsAsync();
             await using LockWaitFollower follower = bench.Follower();
             Guid replacement = Guid.CreateVersion7();
 
             LockWaitResult<int> result = await LockWaitHarness.RunAsync(
-                bench.Case(Name(carried, park, document) + ", replaced owner", Statement(carried, park, document), follower, bench.FailAndWaitBehindTheWriteAsync(follower)) with
+                bench.Case(Name(carried, park, fifo) + ", replaced owner", Statement(park), follower, bench.FailAndWaitBehindTheWriteAsync(follower)) with
                 {
                     HolderSqlBeforeRelease = bench.UpdateRowSql($"lease_id = '{replacement}', lease_expires_at = '{ReplacementLeaseExpiry}'"),
                     Release = LockWaitRelease.Commit,
                 });
 
-            await AssertBlockedAsync(result, Start(carried, park, document), before);
+            await AssertBlockedAsync(result, Start(park), before);
             StoredRows taken = before with { LeaseId = replacement, LeaseExpiresAt = DateTimeOffset.Parse(ReplacementLeaseExpiry, CultureInfo.InvariantCulture) };
             await Assert.That(StaleWriteViolations(taken, await bench.ReadRowsAsync(), result.RequireOutcome())).IsEmpty();
         }
 
         [Test]
         [MethodDataSource(nameof(RouteCases))]
-        public async Task AWriteOnARowOfAnotherGenerationIsStaleAndChangesNothing(bool carried, bool park, bool document)
+        public async Task AWriteOnARowOfAnotherGenerationIsStaleAndChangesNothing(bool carried, bool park, bool fifo)
         {
-            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, TestTiming.Deadline(Lease), document: document);
+            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, TestTiming.Deadline(Lease), fifo: fifo);
             StoredRows before = await bench.ReadRowsAsync();
             await using LockWaitFollower follower = bench.Follower();
 
             LockWaitResult<int> result = await LockWaitHarness.RunAsync(
-                bench.Case(Name(carried, park, document) + ", wrong generation", Statement(carried, park, document), follower, bench.FailAndWaitBehindTheWriteAsync(follower)) with
+                bench.Case(Name(carried, park, fifo) + ", wrong generation", Statement(park), follower, bench.FailAndWaitBehindTheWriteAsync(follower)) with
                 {
                     HolderSqlBeforeRelease = bench.UpdateRowSql($"generation = generation + 1, lease_expires_at = '{ReplacementLeaseExpiry}'"),
                     Release = LockWaitRelease.Commit,
                 });
 
-            await AssertBlockedAsync(result, Start(carried, park, document), before);
+            await AssertBlockedAsync(result, Start(park), before);
             StoredRows moved = before with { Generation = before.Generation + 1, LeaseExpiresAt = DateTimeOffset.Parse(ReplacementLeaseExpiry, CultureInfo.InvariantCulture) };
             await Assert.That(StaleWriteViolations(moved, await bench.ReadRowsAsync(), result.RequireOutcome())).IsEmpty()
                 .Because("the lease is live and has the same owner, so only the generation rejects the write");
         }
 
         /// <summary>
-        /// The cases of the stale-write tests: (carried, park, document). Each pair of a step and a write runs on the kernel
-        /// route and on the document path.
+        /// The cases of the stale-write tests: (carried, park, fifo). Each pair of a step and a write runs on the kernel
+        /// route with each pool policy.
         /// </summary>
-        public static IEnumerable<Func<(bool Carried, bool Park, bool Document)>> RouteCases()
+        public static IEnumerable<Func<(bool Carried, bool Park, bool Fifo)>> RouteCases()
         {
-            foreach (bool document in new[] { false, true })
+            foreach (bool fifo in new[] { false, true })
             {
                 foreach (bool carried in new[] { true, false })
                 {
                     foreach (bool park in new[] { false, true })
                     {
-                        yield return () => (carried, park, document);
+                        yield return () => (carried, park, fifo);
                     }
                 }
             }
         }
 
         /// <summary>
-        /// The ledger name of a case. It names the statement that the case blocks: on the document path the carrier or
-        /// own-row statement of <see cref="DirectStepExecutionService"/>, and on the kernel route <c>rotate_carrier_v1</c> or
-        /// <c>park_carrier_v1</c> for the first (carried start) step or the carried second step.
+        /// FIFO cases retain the direct (first dispatch) and carrier (successor) ledger names.
+        /// The admission-window cases name the kernel function and the dispatch position.
         /// </summary>
-        private static string Name(bool carried, bool park, bool document) => document
+        private static string Name(bool carried, bool park, bool fifo) => fifo
             ? (carried ? "carrier " : "direct ") + (park ? "park" : "rotate")
             : (park ? "kernel park_carrier_v1, " : "kernel rotate_carrier_v1, ") + (carried ? "carried step" : "first step");
 
-        private static string Statement(bool carried, bool park, bool document) => (document, carried, park) switch
-        {
-            (false, _, false) => KernelRotate,
-            (false, _, true) => KernelPark,
-            (true, true, false) => CarrierRotate,
-            (true, true, true) => CarrierPark,
-            (true, false, false) => DirectRotate,
-            (true, false, true) => DirectPark,
-        };
+        private static string Statement(bool park) => park ? KernelPark : KernelRotate;
 
-        private static string Start(bool carried, bool park, bool document) => document
-            ? (carried ? CarrierStart : DirectStart)
-            : (park ? ParkStart : RotateStart);
+        private static string Start(bool park) => park ? ParkStart : RotateStart;
 
         /// <summary>
         /// Checks the facts that come before the verdict: exactly the intended statement was seen blocked by the
@@ -377,7 +354,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         /// <summary>
-        /// The carrier statements of <see cref="DirectStepExecutionService"/> as they were before the fix of B-12.
+        /// The carrier statements of the original carrier implementation before the fix of B-12.
         /// Each checks the lease in the same scan that finds the row, which is before the row lock, so a lease that
         /// expires during the lock wait still authorizes the write. They stay here as the deliberately broken
         /// implementation.
@@ -445,7 +422,6 @@ public sealed partial class WorkflowCoordinatorTests
             private readonly int failingInput;
             private readonly TimeSpan retryDelay;
             private readonly TimeSpan lease;
-            private readonly bool document;
             private readonly TaskCompletionSource fail = new(TaskCreationOptions.RunContinuationsAsynchronously);
             private readonly TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
             private readonly TaskCompletionSource retried = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -464,7 +440,7 @@ public sealed partial class WorkflowCoordinatorTests
                 bool carried,
                 TimeSpan retryDelay,
                 TimeSpan lease,
-                bool document)
+                bool fifo)
             {
                 this.adminConnectionString = adminConnectionString;
                 this.databaseName = databaseName;
@@ -475,8 +451,7 @@ public sealed partial class WorkflowCoordinatorTests
                 this.failingInput = carried ? 15 : 5;
                 this.retryDelay = retryDelay;
                 this.lease = lease;
-                this.document = document;
-                this.host = BuildHost(role.ConnectionString, tenant, prefix, retryDelay, lease, document, this.HandleAsync);
+                this.host = BuildHost(role.ConnectionString, tenant, prefix, retryDelay, lease, fifo, this.HandleAsync);
             }
 
             public string Tenant { get; }
@@ -494,8 +469,8 @@ public sealed partial class WorkflowCoordinatorTests
             /// <param name="retryDelay">The delay of the retry. Zero makes the host rotate the lease. A delay makes it park the row.</param>
             /// <param name="lease">The duration of the step lease.</param>
             /// <param name="parkable">True to set <c>supervisor_waiting</c> of the row to false, as the classic admission path writes it. False to set it to null, as the fast path writes it (defect B-17).</param>
-            /// <param name="document">True to keep the run on the document path, as before task 4.1: a plain pool and a host whose kernel admits no graph (<see cref="EmbeddedWorkflowKernelService.DocumentPathOnly"/>), so <see cref="DirectStepExecutionService"/> runs the steps, the first on its own row and the second on that row as the carrier.</param>
-            public static async Task<CarrierBench> StartAsync(bool carried, TimeSpan retryDelay, TimeSpan lease, bool parkable = false, bool document = false)
+            /// <param name="fifo">True for FIFO and false for the admission-window pool.</param>
+            public static async Task<CarrierBench> StartAsync(bool carried, TimeSpan retryDelay, TimeSpan lease, bool parkable = false, bool fifo = false)
             {
                 string baseConnectionString = LockWaitHarness.RequireConnectionString();
                 string databaseName = "carrier_lease_" + Guid.NewGuid().ToString("N");
@@ -508,16 +483,15 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     string tenant = "t" + Guid.NewGuid().ToString("N");
                     string prefix = "p" + Guid.NewGuid().ToString("N");
-                    using (IHost installer = BuildHost(owner, tenant, prefix, retryDelay, lease, document, static (_, _, _, _) => ValueTask.FromResult(0)))
+                    using (IHost installer = BuildHost(owner, tenant, prefix, retryDelay, lease, fifo, static (_, _, _, _) => ValueTask.FromResult(0)))
                     {
                         await installer.Services.MigrateBifrostWorkflowStorageAsync();
                         await installer.Services.MigrateBifrostWorkflowEffectsAsync();
                     }
 
                     role = await LockWaitWorkloadRole.CreateAsync(owner, await SchemasAsync(owner));
-                    bench = new CarrierBench(admin, databaseName, owner, role, tenant, prefix, carried, retryDelay, lease, document);
+                    bench = new CarrierBench(admin, databaseName, owner, role, tenant, prefix, carried, retryDelay, lease, fifo);
                     await bench.host.StartAsync();
-                    bench.host.Services.GetRequiredService<EmbeddedWorkflowKernelService>().DocumentPathOnly = document;
                     await bench.StartRunAsync();
                     await ExecuteOnAsync(owner, bench.UpdateRowSql(parkable ? "supervisor_waiting = false" : "supervisor_waiting = NULL"));
 
@@ -667,9 +641,7 @@ public sealed partial class WorkflowCoordinatorTests
                     $"""
                     SELECT i.generation, i.lease_id, i.lease_expires_at, i.external_recheck_at, i.supervisor_retry_at, i.fast_claim, i.fast_lease_id,
                            (SELECT count(*) FROM bifrost_allocation.attempt_event AS a WHERE a.tenant = i.tenant AND a.work_id = i.work_id),
-                           {(this.document
-                               ? $"(SELECT max(c.sequence) FROM bifrost_allocation.coordinator_record AS c WHERE c.service_schema = '{this.Prefix}doc' AND c.record_kind = 'carrier'),"
-                               : "(SELECT max(wr.attempt)::bigint FROM bifrost_server.workflow_run AS wr WHERE wr.tenant = i.tenant),")}
+                           (SELECT max(wr.attempt)::bigint FROM bifrost_server.workflow_run AS wr WHERE wr.tenant = i.tenant),
                            (SELECT count(*) FROM bifrost_allocation.open_work AS o WHERE o.tenant = i.tenant AND o.work_id = i.work_id),
                            (SELECT coalesce(max(p.active_count), -1) FROM bifrost_allocation.pool AS p WHERE p.pool = i.pool)
                     FROM bifrost_allocation.intent AS i
@@ -740,7 +712,7 @@ public sealed partial class WorkflowCoordinatorTests
                 string prefix,
                 TimeSpan retryDelay,
                 TimeSpan lease,
-                bool document,
+                bool fifo,
                 Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> handler)
             {
                 CompiledService service = CompileTwoStepRetryWorkflow(retryDelay);
@@ -748,8 +720,8 @@ public sealed partial class WorkflowCoordinatorTests
                 var schemas = new DurableWorkflowSchemas { Documents = prefix + "doc", Messages = prefix + "msg", Queues = prefix + "queue" };
                 var routes = new DurableDispatchRoutes(
                     [service.Dispatcher],
-                    [.. service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, prefix, document
-                        ? new() { Pool = 2, PerTenant = 2 }
+                    [.. service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, prefix, fifo
+                        ? new() { Pool = 2, PerTenant = 2, FirstInFirstOut = true }
                         : new() { Pool = 2, PerTenant = 2, MaximumAdmissionWindow = TimeSpan.FromHours(1) }))]);
                 return Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
                 {
@@ -878,9 +850,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             /// <summary>
-            /// Checks the route of the run. The kernel route (task 4.1): the run is a kernel run, the allocator row of the step
-            /// carries the kernel payload, and the document path stored no carrier cursor. The document path: no kernel run,
-            /// and the allocator row carries no kernel payload.
+            /// Checks the kernel run, carrier payload and absence of standalone visits.
             /// </summary>
             private async Task AssertTheRouteAsync(NpgsqlConnection connection)
             {
@@ -888,26 +858,16 @@ public sealed partial class WorkflowCoordinatorTests
                     $"""
                     SELECT (SELECT count(*) FROM bifrost_server.workflow_run AS wr WHERE wr.tenant = $1),
                            (SELECT i.payload LIKE '{Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix}%' FROM bifrost_allocation.intent AS i WHERE i.tenant = $1 AND i.work_id = $2),
-                           (SELECT count(*) FROM bifrost_allocation.coordinator_record AS c WHERE c.service_schema = '{this.Prefix}doc' AND c.record_kind = 'carrier')
+                           (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = '{this.Prefix}doc')
                     """,
                     connection);
                 command.Parameters.AddWithValue(this.Tenant);
                 command.Parameters.AddWithValue(this.WorkId);
                 await using NpgsqlDataReader route = await command.ExecuteReaderAsync();
-                if (this.document)
-                {
-                    if (!await route.ReadAsync() || route.GetInt64(0) != 0 || await route.IsDBNullAsync(1) || route.GetBoolean(1))
-                    {
-                        throw new LockWaitHarnessException("The run did not take the document path.");
-                    }
-
-                    return;
-                }
-
                 if (!await route.ReadAsync() || route.GetInt64(0) != 1 || await route.IsDBNullAsync(1) || !route.GetBoolean(1) || route.GetInt64(2) != 0)
                 {
                     throw new LockWaitHarnessException(
-                        $"The run did not take the carrier route of the kernel: {route.GetInt64(0)} kernel runs, kernel payload {(await route.IsDBNullAsync(1) ? "none" : route.GetBoolean(1))}, {route.GetInt64(2)} document records.");
+                        $"The run did not take the carrier route of the kernel: {route.GetInt64(0)} kernel runs, kernel payload {(await route.IsDBNullAsync(1) ? "none" : route.GetBoolean(1))}, {route.GetInt64(2)} fifo records.");
                 }
             }
 
@@ -1348,7 +1308,7 @@ public sealed partial class WorkflowCoordinatorTests
                 entered.TrySetResult(true);
                 await never.Task.WaitAsync(token);
                 return input + 10;
-            }, useWorkflowKernel: true))
+            }))
             {
                 run = host1.NewRun(Guid.NewGuid().ToString("N"));
                 pool = host1.PhysicalPool;
@@ -1411,7 +1371,7 @@ public sealed partial class WorkflowCoordinatorTests
                 effects.Enqueue((input, context.EffectId, "host2"));
                 completed.AddOrUpdate(input, 1, (_, n) => n + 1);
                 return ValueTask.FromResult(input + 10);
-            }, limits: windowed, useWorkflowKernel: true))
+            }, limits: windowed))
             {
                 var kernelService = host2.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
                 await Assert.That(kernelService.TryGetPoolKernel(pool, out var carrierKernel) && carrierKernel.NeedsCarrier).IsTrue()
@@ -1439,7 +1399,7 @@ public sealed partial class WorkflowCoordinatorTests
                     return;
                 }
 
-                var settled = await WaitForSettledRunAsync(host2, run, useWorkflowKernel: true, ct);
+                var settled = await WaitForSettledRunAsync(host2, run, ct);
                 await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
                 await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
                 await using var query = host2.Documents.QuerySession();
@@ -1519,7 +1479,7 @@ public sealed partial class WorkflowCoordinatorTests
                 entered.TrySetResult(true);
                 await never.Task.WaitAsync(token);
                 return input + 10;
-            }, useWorkflowKernel: true))
+            }))
             {
                 run = host1.NewRun(Guid.NewGuid().ToString("N"));
                 pool = host1.PhysicalPool;
@@ -1536,7 +1496,7 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 return ValueTask.FromResult(input + 10);
-            }, limits: windowed, useWorkflowKernel: true);
+            }, limits: windowed);
             var kernelService = host2.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
             await Assert.That(kernelService.TryGetPoolKernel(pool, out var carrierKernel) && carrierKernel.NeedsCarrier).IsTrue();
             carrierKernel!.CarrierRetryOnRunRow = broken;
@@ -1568,7 +1528,7 @@ public sealed partial class WorkflowCoordinatorTests
                 return parkedSeen || row.EndsWith("/Succeeded", StringComparison.Ordinal) ? Guid.Empty : null;
             });
 
-            var settled = await WaitForSettledRunAsync(host2, run, useWorkflowKernel: true, ct);
+            var settled = await WaitForSettledRunAsync(host2, run, ct);
             string claims = await ScalarTextAsync(
                 connection,
                 """
@@ -1688,7 +1648,6 @@ public sealed partial class WorkflowCoordinatorTests
                 },
                 productionFastPath: true,
                 configureRoute: route => route.Job.Name == "carry" ? route with { Pool = route.Pool + "c", Limits = carrierLimits } : route,
-                useWorkflowKernel: true,
                 bindEveryJob: true,
                 fairnessKey: kind == "fairness" ? ConversationKey : null);
             string plainPool = host.PhysicalPool;
@@ -1712,7 +1671,7 @@ public sealed partial class WorkflowCoordinatorTests
                 return;
             }
 
-            var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
+            var settled = await WaitForSettledRunAsync(host, run, ct);
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
             await Assert.That(completed.OrderBy(p => p.Key).Select(p => (p.Key, p.Value)).SequenceEqual([(5, 1), (15, 1), (25, 1)])).IsTrue();
@@ -1784,7 +1743,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 completed.AddOrUpdate(input, 1, (_, n) => n + 1);
                 return input + 10;
-            }, limits: windowed, useWorkflowKernel: true);
+            }, limits: windowed);
             string pool = host.PhysicalPool;
             var kernelService = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
             await Assert.That(kernelService.TryGetPoolKernel(pool, out var carrierKernel) && carrierKernel.NeedsCarrier).IsTrue();
@@ -1824,7 +1783,7 @@ public sealed partial class WorkflowCoordinatorTests
                 return;
             }
 
-            var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
+            var settled = await WaitForSettledRunAsync(host, run, ct);
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
             await Assert.That(completed.OrderBy(p => p.Key).Select(p => (p.Key, p.Value)).SequenceEqual([(5, 1), (15, 1), (25, 1)])).IsTrue()
@@ -1997,7 +1956,6 @@ public sealed partial class WorkflowCoordinatorTests
                 },
                 productionFastPath: true,
                 configureRoute: route => route.Job.Name == "carry" ? route with { Pool = route.Pool + "c", Limits = carrierLimits } : route,
-                useWorkflowKernel: true,
                 bindEveryJob: true);
             string carrierPool = host.PhysicalPool + "c";
             var sweeper = host.Services.GetServices<IHostedService>().OfType<WorkflowPendingDeadlineSweeper>().Single();
@@ -2038,7 +1996,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             if (!cancelled)
             {
-                var settledB = await WaitForSettledRunAsync(host, runB, useWorkflowKernel: true, ct);
+                var settledB = await WaitForSettledRunAsync(host, runB, ct);
                 await Assert.That(settledB.TerminalOutcome).IsNotEqualTo(EdgeKind.Success);
                 statusB = await ScalarTextAsync(connection, "SELECT status FROM bifrost_server.workflow_run WHERE scope = $1", ct, runB.Scope);
             }
@@ -2049,7 +2007,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(Volatile.Read(ref carriedSteps)).IsEqualTo(1).Because("the carried step of run B never ran");
 
             release.TrySetResult(true);
-            var settledA = await WaitForSettledRunAsync(host, runA, useWorkflowKernel: true, ct);
+            var settledA = await WaitForSettledRunAsync(host, runA, ct);
             await Assert.That(settledA.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(await ScalarTextAsync(connection, "SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1", ct, carrierPool)).IsEqualTo("0");
         }
@@ -2068,9 +2026,7 @@ public sealed partial class WorkflowCoordinatorTests
     /// outcome sink of the kernel, which hands the run to the next step. No visit or run document is written.
     /// </summary>
     /// <remarks>
-    /// Broken control (<see cref="EmbeddedWorkflowKernelService.SupervisedKernelAdmissionOff"/>): the kernel refuses every
-    /// step that needs supervision, as before this step. The run takes the document path, and the case sees visit
-    /// documents and no kernel payload.
+    /// The negative case also submits an unavailable activation and checks that it left no run.
     /// </remarks>
     /// <param name="kind">What makes the pool supervised.</param>
     /// <param name="broken">True to run the broken control.</param>
@@ -2120,31 +2076,24 @@ public sealed partial class WorkflowCoordinatorTests
                         "dependency" => route with { Pool = route.Pool + "s", Dependency = "carry-dependency", DependencyQuota = quota },
                         _ => route with { Pool = route.Pool + "s" },
                     },
-                useWorkflowKernel: true,
                 bindEveryJob: true);
             var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
-            kernel.SupervisedKernelAdmissionOff = broken;
             string[] supervisedPools = [.. new[] { host.PhysicalPool, host.PhysicalPool + "s" }.Where(kernel.IsSupervisedKernelPool)];
             await Assert.That(supervisedPools.Length).IsEqualTo(1).Because("the case has one supervised pool, and the kernel built a supervised pool kernel for it");
             var run = host.NewRun(tenant);
+            if (broken)
+            {
+                await AssertMissingActivationRejectedAsync(host, run, ct);
+            }
+
             await Assert.That(await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
             string routeSql = $"""
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
                        (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = ANY($2) AND starts_with(payload, '{Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix}'))::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = '{schema}doc' AND record_kind IN ('visit', 'run'))::text
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = '{schema}doc')::text
                 """;
             string route;
-            if (broken)
-            {
-                await host.WaitForAsync("the first visit document of " + run.Scope, async () =>
-                    (await ScalarTextAsync(connection, routeSql, ct, tenant, supervisedPools)).EndsWith("/0", StringComparison.Ordinal) ? null : Guid.Empty);
-                route = await ScalarTextAsync(connection, routeSql, ct, tenant, supervisedPools);
-                await Assert.That(route.StartsWith("0/0/", StringComparison.Ordinal) && route != "0/0/0").IsTrue()
-                    .Because($"a kernel that refuses supervised steps sends the run to the document path, and the case sees it ({route})");
-                return;
-            }
-
-            var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
+            var settled = await WaitForSettledRunAsync(host, run, ct);
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
             await Assert.That(ran.OrderBy(static pair => pair.Key).Select(static pair => (pair.Key, pair.Value)).SequenceEqual([(5, 1), (15, 1), (25, 1)])).IsTrue()
@@ -2200,9 +2149,7 @@ public sealed partial class WorkflowCoordinatorTests
     /// </list>
     /// </summary>
     /// <remarks>
-    /// Broken controls: for <c>batch</c>, <see cref="EmbeddedWorkflowKernelService.SupervisedKernelAdmissionOff"/>; for
-    /// <c>submission</c>, <see cref="DurableDispatchRoutes.SubmissionBindingsOnDocumentPath"/> (the rule before this step).
-    /// Each sends the run to the document path, and the case sees visit documents and no kernel run.
+    /// The negative case verifies that an unavailable activation cannot start the workflow.
     /// </remarks>
     /// <param name="kind">The batch pool or the submission binding.</param>
     /// <param name="broken">True to run the broken control.</param>
@@ -2286,40 +2233,25 @@ public sealed partial class WorkflowCoordinatorTests
                     "bulk" => route with { Pool = route.Pool + "s", Batch = grouping },
                     _ => route,
                 },
-                useWorkflowKernel: true,
                 bindEveryJob: !batch);
             var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
-            if (batch)
-            {
-                kernel.SupervisedKernelAdmissionOff = broken;
-            }
-            else
-            {
-                host.Services.GetRequiredService<DurableDispatchRoutes>().SubmissionBindingsOnDocumentPath = broken;
-            }
-
             string[] pools = batch ? [host.PhysicalPool + "s"] : [host.PhysicalPool];
             await Assert.That(kernel.IsSupervisedKernelPool(host.PhysicalPool + "s")).IsEqualTo(batch)
                 .Because("a pool that serves a batch job and a workflow step gets a supervised pool kernel");
             var run = host.NewRun(tenant);
+            if (broken)
+            {
+                await AssertMissingActivationRejectedAsync(host, run, ct);
+            }
+
             await Assert.That(await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
             string routeSql = $"""
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
                        (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = ANY($2) AND starts_with(payload, '{Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix}'))::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = '{schema}doc' AND record_kind IN ('visit', 'run') AND strpos(payload::text, $1) > 0)::text
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = '{schema}doc' AND strpos(payload::text, $1) > 0)::text
                 """;
             string route;
-            if (broken)
-            {
-                await host.WaitForAsync("the first visit document of " + run.Scope, async () =>
-                    (await ScalarTextAsync(connection, routeSql, ct, tenant, pools)).EndsWith("/0", StringComparison.Ordinal) ? null : Guid.Empty);
-                route = await ScalarTextAsync(connection, routeSql, ct, tenant, pools);
-                await Assert.That(route.StartsWith("0/0/", StringComparison.Ordinal) && route != "0/0/0").IsTrue()
-                    .Because($"the broken rule sends the run to the document path, and the case sees it ({route})");
-                return;
-            }
-
-            var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
+            var settled = await WaitForSettledRunAsync(host, run, ct);
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
             await Assert.That(ran.OrderBy(static pair => pair.Key).Select(static pair => (pair.Key, pair.Value)).SequenceEqual([(5, 1), (15, 1), (25, 1)])).IsTrue()
@@ -2404,7 +2336,6 @@ public sealed partial class WorkflowCoordinatorTests
             },
             productionFastPath: true,
             configureRoute: route => route.Job.Name == "carry" ? route with { Pool = route.Pool + "s", LaunchSpend = 2 } : route,
-            useWorkflowKernel: true,
             bindEveryJob: true);
         try
         {
@@ -2428,7 +2359,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             await using (var second = await StartAsync("second", (input, _) => ValueTask.FromResult(input + 10)))
             {
-                var settled = await WaitForSettledRunAsync(second, run, useWorkflowKernel: true, ct);
+                var settled = await WaitForSettledRunAsync(second, run, ct);
                 await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
                 await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
             }
@@ -2445,7 +2376,7 @@ public sealed partial class WorkflowCoordinatorTests
                 $"""
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
                        (SELECT count(*) FROM bifrost_allocation.supervisor_launch WHERE tenant = $1)::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = '{schema}doc' AND record_kind IN ('visit', 'run'))::text
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = '{schema}doc')::text
                 """,
                 ct,
                 tenant);
@@ -2479,8 +2410,7 @@ public sealed partial class WorkflowCoordinatorTests
     /// of a caller (<c>commit_transition_v1</c> with a carrier at revision 0).
     /// </para>
     /// <para>
-    /// Broken controls. <see cref="EmbeddedWorkflowKernelService.CarrierRestsOnDocumentPath"/> restores the refusals of
-    /// this piece, so the run of each kind takes the document path and the case sees a document. For <c>drain</c>,
+    /// Negative cases use an unavailable activation. For <c>drain</c>,
     /// <see cref="EmbeddedWorkflowKernelService.CarrierPoolsDrainNoSleeps"/> stops the drain of the carrier pool: the case
     /// waits until the database clock passes the due time of the sleep, sweeps the pool, and sees the run still waiting.
     /// </para>
@@ -2548,25 +2478,28 @@ public sealed partial class WorkflowCoordinatorTests
                         ? route with { Pool = route.Pool + "undo", Limits = windowed, LaunchSpend = 2 }
                         : route with { Pool = route.Pool + "c", Limits = windowed }
                     : route,
-                useWorkflowKernel: true,
                 bindEveryJob: true,
                 customBindings: InvokeRestingCarrierBindings);
             string carrierPool = host.PhysicalPool + "c";
             var kernelService = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
             await Assert.That(kernelService.TryGetPoolKernel(carrierPool, out var carrierKernel) && carrierKernel.NeedsCarrier).IsTrue();
-            kernelService.CarrierRestsOnDocumentPath = broken && kind != "drain";
             kernelService.CarriedRestsInStepPool = kind == "drain";
             kernelService.CarrierPoolsDrainNoSleeps = broken && kind == "drain";
             var activation = host.Services.GetRequiredService<WorkflowActivationCatalog>().Activations.Single();
             var run = host.NewRun(tenant);
+            if (broken && kind != "drain")
+            {
+                await AssertMissingActivationRejectedAsync(host, run, ct);
+            }
+
             proving = host;
             provingScope = run.Scope;
-            await Assert.That(kernelService.EvaluateGraphEligibility(activation, run.Workflow).Eligible).IsEqualTo(!broken || kind is "drain" or "caller")
+            await Assert.That(kernelService.EvaluateGraphEligibility(activation, run.Workflow).Eligible).IsTrue()
                 .Because("a graph that uses a carrier and waits, composes or compensates runs on the kernel");
             string routeSql = $"""
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
                        (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = $2 AND starts_with(payload, '{Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix}'))::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = '{schema}doc' AND record_kind IN ('visit', 'run') AND strpos(payload::text, $1) > 0)::text
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = '{schema}doc' AND strpos(payload::text, $1) > 0)::text
                 """;
             if (kind == "caller")
             {
@@ -2588,17 +2521,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             string route;
-            if (broken && kind != "drain")
-            {
-                await host.WaitForAsync("the first document of " + run.Scope, async () =>
-                    (await ScalarTextAsync(connection, routeSql, ct, tenant, carrierPool)).EndsWith("/0", StringComparison.Ordinal) ? null : Guid.Empty);
-                route = await ScalarTextAsync(connection, routeSql, ct, tenant, carrierPool);
-                await Assert.That(route.StartsWith("0/0/", StringComparison.Ordinal) && route != "0/0/0").IsTrue()
-                    .Because($"the refusals of the document path send the run there, and the case sees it ({route})");
-                return;
-            }
-
-            if (broken)
+            if (broken && kind == "drain")
             {
                 const string DueSql = """
                     SELECT CASE WHEN t.due_at < clock_timestamp() THEN 'due' END
@@ -2617,7 +2540,7 @@ public sealed partial class WorkflowCoordinatorTests
                 return;
             }
 
-            var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
+            var settled = await WaitForSettledRunAsync(host, run, ct);
             (EdgeKind outcome, int state, string expectedRoute) = kind switch
             {
                 "sleep" or "drain" => (EdgeKind.Success, 35, "1/2/0"),
@@ -2913,5 +2836,15 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         return Convert.ToString(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) ?? string.Empty;
+    }
+
+    private static async Task AssertMissingActivationRejectedAsync(Fixture host, WorkflowRunIdentity run, CancellationToken ct)
+    {
+        var missing = run with { ActivationId = new string('0', 64) };
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            host.Coordinator.StartAsync(missing, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct));
+        await Assert.That(refused!.Message).Contains("activation");
+        await Assert.That(await host.ReadRunAsync(run)).IsNull();
+        await Assert.That(await host.CountIntentsAsync(run)).IsZero();
     }
 }

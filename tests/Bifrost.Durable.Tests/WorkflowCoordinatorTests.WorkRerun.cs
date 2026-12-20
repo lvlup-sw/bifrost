@@ -247,11 +247,7 @@ public sealed partial class WorkflowCoordinatorTests
         var stale = await reruns.IssueAsync(principal, new(left.Address, left.WorkId, Guid.NewGuid(), 1, "The arm moved on."), ct);
         await Assert.That(stale.Status).IsNotEqualTo(WorkflowWorkRerunStatus.Issued);
 
-        async Task<WorkflowForkDocument> ReadFrameAsync()
-        {
-            await using var documents = fixture.Documents.QuerySession();
-            return await documents.Query<WorkflowForkDocument>().SingleAsync(ct);
-        }
+        Task<ForkState> ReadFrameAsync() => fixture.ReadForkAsync(run);
 
         async Task<SupervisedClaim> ClaimArmAsync(WorkflowForkArmState arm)
         {

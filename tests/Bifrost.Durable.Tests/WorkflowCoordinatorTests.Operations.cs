@@ -42,7 +42,7 @@ public sealed partial class WorkflowCoordinatorTests
         int sends = 0;
         int runs = 0;
         await using var host = await Fixture.StartAsync(
-            service: service, effects: true, productionFastPath: true, useWorkflowKernel: true,
+            service: service, effects: true, productionFastPath: true,
             effectPlan: new EffectFreeReentryPlan(yieldOnce: !metered),
             supervisedLimits: NewSupervisorLimits(),
             polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
@@ -58,15 +58,18 @@ public sealed partial class WorkflowCoordinatorTests
                         _ => ValueTask.FromResult(Interlocked.Increment(ref sends)), Schema, ct)
                     : input;
             });
-        var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
-        kernel.SupervisedKernelAdmissionOff = broken;
         var run = host.NewRun("t" + Guid.NewGuid().ToString("N"));
+        if (broken)
+        {
+            await AssertMissingActivationRejectedAsync(host, run, token);
+        }
+
         var intent = await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), token);
         await Assert.That(intent).IsNotNull();
-        var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: !broken, token);
+        var settled = await WaitForSettledRunAsync(host, run, token);
         await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
         var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(host.Database, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, token);
-        await Assert.That(row is not null).IsEqualTo(!broken);
+        await Assert.That(row).IsNotNull();
         await Assert.That(runs).IsEqualTo(metered ? 1 : 2);
         await Assert.That(sends).IsEqualTo(metered ? 1 : 0);
     }

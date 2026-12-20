@@ -45,8 +45,8 @@ public sealed partial class WorkflowCoordinatorTests
         async Task<(long Runs, long Visits, long Cases)> CountAsync()
         {
             await using var session = fixture.Documents.QuerySession();
-            return (await session.Query<WorkflowRunDocument>().CountAsync(run => run.Run.Tenant == tenant),
-                await session.Query<WorkflowVisitDocument>().CountAsync(),
+            return ((await fixture.ReadRunsAsync()).Count(run => run.Run.Tenant == tenant),
+                await fixture.CountDispatchedStepsAsync(),
                 (await Bifrost.Durable.Workflow.Supervisor.SqlSupervisorAndBatchStore.ListReconciliationCasesAsync(fixture.Documents)).Count);
         }
 
@@ -150,7 +150,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(again?.InvocationId).IsEqualTo(scheduled.InvocationId);
         await using (var session = fixture.Documents.QuerySession())
         {
-            var stored = (await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run)))!;
+            var stored = (await fixture.ReadRunAsync(run))!;
             await Assert.That(stored.IngressActor).IsEqualTo("scheduled-batch");
             await Assert.That(stored.WorkClass).IsNull();
         }

@@ -87,7 +87,7 @@ public sealed partial class WorkflowCoordinatorTests
             """
             SELECT
                 count(*) FILTER (WHERE statement LIKE '%bifrost_allocation.%'),
-                count(*) FILTER (WHERE statement LIKE '%bifrost_allocation.coordinator_record%' OR statement LIKE '%bifrost_allocation.visit_record%' OR statement LIKE '%bifrost_allocation.work_result%')
+                count(*) FILTER (WHERE statement LIKE '%bifrost_server.workflow_%' OR statement LIKE '%bifrost_allocation.visit_record%' OR statement LIKE '%bifrost_allocation.work_result%')
             FROM pg_prepared_statements
             """,
             connection);

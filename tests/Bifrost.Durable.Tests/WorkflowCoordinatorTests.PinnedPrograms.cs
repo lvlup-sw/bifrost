@@ -209,7 +209,6 @@ public sealed partial class WorkflowCoordinatorTests
             effects: true,
             effectPlan: new FixtureRerunEffectPlan(),
             productionFastPath: true,
-            useWorkflowKernel: true,
             retained: retained,
             customBindings: WaitProtocolBinding,
             inProcessWorker: static (value, _, _) => ValueTask.FromResult(value * 2));

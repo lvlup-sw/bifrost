@@ -285,7 +285,7 @@ public sealed partial class WorkflowCoordinatorTests
             var waiting = (await fixture.ReadRunAsync(run))!;
             var cursor = waiting.CursorId!.Value;
             var ticket = (await ReadSignalCursorAsync(fixture, cursor))!;
-            await StoreDocumentAsync(fixture, ticket with { Deadline = ticket.OpenedAt - TimeSpan.FromMinutes(1) });
+            await SetDeadlineAsync(fixture, ticket with { Deadline = ticket.OpenedAt - TimeSpan.FromMinutes(1) });
             var expired = await fixture.Coordinator.ExpireSignalAsync(new DurableSignalTimeout(waiting.Run, cursor, ticket.WakeToken!.Value));
             await Assert.That(expired.Receipt!.Outcome).IsEqualTo(DurableSignalOutcome.TimedOut);
         }
@@ -348,7 +348,7 @@ public sealed partial class WorkflowCoordinatorTests
         var actual = await fixture.Coordinator.ResumeAsync(notice);
         await Assert.That(actual.Disposition).IsEqualTo(planned.Disposition);
         using var documents = fixture.Documents.QuerySession();
-        var persisted = (await documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(intent.Run)))!;
+        var persisted = (await fixture.ReadRunAsync(intent.Run))!;
         await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(kind == EdgeKind.Superseded ? 2L : 1L);
         if (kind == EdgeKind.Superseded)
         {
