@@ -40,6 +40,8 @@ A portable workflow is a format 4 program that the server plans itself. The work
 3. Start a worker that states the job contracts of the program. A worker that states its contracts needs no service document. Register it with `POST /bifrost/v1/deployments`.
 4. Start runs with `workflows:start`. The server sends each step to a deployment that serves the job with the pinned contract. When no deployment can serve a step, the run goes to `ReviewRequired`. The server never sends a step to the default address.
 
+While the server adopts runs from 4.1.0, workers can register and list deployments. Other workflow routes and the readiness probe return HTTP 503 until adoption finishes.
+
 A deployment that does not compile at startup is put in quarantine. It serves no start and no step, and the server starts. The log shows the event 5401.
 
 ## Authorize the routes
@@ -56,7 +58,7 @@ The program routes fail closed. When `ProgramAuthorizationPolicy` is not set, ev
 
 ## Serve more than one pool
 
-Call `AddPool("payments", 8)` on `BifrostServerOptions` for each pool beyond the default pool. Each pool has its own capacity and its own queue. A job that names a pool that the host does not serve runs in the default pool. The recovery sweep of the server covers every served pool.
+Call `AddPool("payments", 8)` on `BifrostServerOptions` for each pool beyond the default pool. Each pool has its own capacity and its own queue. Publication fails if any job names a pool the host does not serve. Configure every pool on each server before publishing the program. The recovery sweep of the server covers every served pool.
 
 ## Resolve a run in review
 
@@ -70,4 +72,3 @@ Both calls need the operator policy, take the operator from the principal, and r
 ## Watch the server
 
 The rules in [portable-alerts.json](https://github.com/lvlup-sw/bifrost/blob/main/docs/operations/portable-alerts.json) cover seven faults. Five are SQL queries for the workflow database: the age of the oldest ready queue row, an overdue timer or approval timeout, a live run whose program is missing, a run in review, and a terminal message that the relay has not sent. Two read counters of the meter `Bifrost.Dispatch.PostgreSql`: `bifrost.workflow.stale_results` and `bifrost.workflow.program_cache.evictions`. Each rule has a threshold, a window, a meaning and a first step. No rule has a label with a tenant, a lease or a payload.
-

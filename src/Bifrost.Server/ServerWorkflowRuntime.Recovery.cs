@@ -25,7 +25,6 @@ namespace Bifrost.Server;
 /// </summary>
 public sealed partial class ServerWorkflowRuntime
 {
-
     private static readonly TimeSpan UnlisteningUnadmittedScanInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan PeriodicUnadmittedSafetyScanInterval = TimeSpan.FromMinutes(5);
 

@@ -19,8 +19,7 @@ public sealed record PortableTrace(CompiledService Service, IReadOnlyDictionary<
 /// and puts an expression at each position where the legacy catalog names a function of the host.
 /// </summary>
 /// <remarks>
-/// The expression language has no multiplication, so a product with a constant becomes a sum. It has no modulus,
-/// so a state is the exact integer. A deadline has no clock input, so it is a constant instant in the past or in the future.
+/// The expression language has no multiplication, so a product with a constant becomes a sum. Long decimal chains use a choice of offsets to keep the state in the trace modulus. A deadline has no clock input, so it is a constant instant in the past or in the future.
 /// </remarks>
 public static class TracePortableProgram
 {
@@ -384,8 +383,36 @@ public static class TracePortableProgram
                     return Product(Number(expression[leftConstant ? 2 : 1], r, q), expression[leftConstant ? 1 : 2].GetInt64());
                 }
 
+                if (op == "add" && expression[1] is { ValueKind: JsonValueKind.Array } product &&
+                    product[0].GetString() == "mul" && product[1].ValueKind == JsonValueKind.String &&
+                    product[1].GetString() == "s" && product[2].ValueKind == JsonValueKind.Number &&
+                    product[2].GetInt64() == 10 && expression[2].ValueKind == JsonValueKind.Number &&
+                    expression[2].GetInt64() is >= 0 and <= 9)
+                {
+                    return AppendDigit(expression[2].GetInt64());
+                }
+
                 return Binary(op == "add" ? "add" : "subtract", Number(expression[1], r, q), Number(expression[2], r, q));
         }
+    }
+
+    /// <summary>For normalized state s, 10s + digit crosses at most nine multiples of the modulus.</summary>
+    private static JsonNode AppendDigit(long digit)
+    {
+        JsonNode offset = Integer(0);
+        for (long multiple = 1; multiple < 10; multiple++)
+        {
+            long boundary = multiple * TraceEval.Modulus;
+            offset = new JsonObject
+            {
+                ["kind"] = "if",
+                ["condition"] = Binary("greater-than-or-equal", Field("state"), Integer((boundary - digit + 9) / 10)),
+                ["then"] = Integer(boundary),
+                ["else"] = offset,
+            };
+        }
+
+        return Binary("subtract", Binary("add", Product(Field("state"), 10), Integer(digit)), offset);
     }
 
     /// <summary>Writes a product with a constant that is not negative as a sum, because the language has no multiplication.</summary>

@@ -672,6 +672,7 @@ public sealed partial class ServerStepStore
             cmd.Parameters.AddWithValue(stub.EffectiveWorkflowVersion);
             cmd.Parameters.AddWithValue(stub.WorkflowScope!);
         }
+
         return new WorkflowCommand(cmd);
     }
 

@@ -3657,7 +3657,6 @@ internal sealed class ServerPostgresInspectionSource(
     NpgsqlDataSource dataSource,
     ServerWorkflowRuntime runtime) : IWorkflowInspectionSource
 {
-
     // A step with a kernel lease has a slot row and no intent row (#533 DR-10); it counts as active work of its pool.
 
     public ValueTask<IReadOnlyList<WorkflowInspectedRun>> ReadWorkflowRunsAsync(
