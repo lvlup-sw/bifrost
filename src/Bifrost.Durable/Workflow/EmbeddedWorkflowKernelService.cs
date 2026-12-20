@@ -926,6 +926,23 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
     }
 
+    /// <summary>
+    /// Waits for any active pool sweep to finish and prevents the next one from reserving local slots until disposal.
+    /// The foreground count cases use this to measure direct admission with a free slot.
+    /// </summary>
+    internal async Task<IDisposable> HoldPoolSweepsAsync(CancellationToken cancellationToken)
+    {
+        await this.sweepGate.WaitAsync(cancellationToken);
+        return new PoolSweepHold(this.sweepGate);
+    }
+
+    private sealed class PoolSweepHold(SemaphoreSlim gate) : IDisposable
+    {
+        private SemaphoreSlim? held = gate;
+
+        public void Dispose() => Interlocked.Exchange(ref this.held, null)?.Release();
+    }
+
     internal async Task SweepPoolAsync(
         string pool,
         bool reclaimExpired,
