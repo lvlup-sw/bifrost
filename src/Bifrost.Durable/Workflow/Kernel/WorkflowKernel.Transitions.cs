@@ -18,10 +18,10 @@ namespace Bifrost.Durable.Workflow.Kernel;
 internal abstract partial class WorkflowKernel
 {
     /// <summary>
-    /// Commits a planned transition in one exchange: <c>commit_transition_v1</c> with its 49 arguments in order.
+    /// Commits a planned transition in one exchange: <c>commit_transition_v1</c> with its 52 arguments in order.
     /// </summary>
     internal static readonly string CommitTransitionCallSql =
-        "SELECT o_code, o_revision, o_now FROM bifrost_server.commit_transition_v1(" + Placeholders(49) + ")";
+        "SELECT o_code, o_revision, o_now FROM bifrost_server.commit_transition_v1(" + Placeholders(52) + ")";
 
     /// <summary>Gets the service schema of the runs that this kernel commits.</summary>
     internal string KernelServiceSchema => this.ServiceSchema;
@@ -50,8 +50,8 @@ internal abstract partial class WorkflowKernel
         AddScalar(cmd, NpgsqlDbType.Text, commit.Run.Scope);
         AddScalar(cmd, NpgsqlDbType.Bigint, commit.Generation.Value);
         AddScalar(cmd, NpgsqlDbType.Integer, commit.Revision.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, commit.Claim?.Work.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, commit.Claim?.Lease.Value);
+        AddScalar(cmd, NpgsqlDbType.Uuid, commit.Claim?.Work.Value ?? commit.CarrierSource?.Work.Value);
+        AddScalar(cmd, NpgsqlDbType.Uuid, commit.Claim?.Lease.Value ?? commit.CarrierSource?.Lease.Value);
         AddScalar(cmd, NpgsqlDbType.Boolean, commit.FromSucceeded);
         AddScalar(cmd, NpgsqlDbType.Smallint, commit.Close?.Kind ?? (short)0);
         AddScalar(cmd, NpgsqlDbType.Uuid, commit.Close?.Visit.Value);
@@ -73,14 +73,16 @@ internal abstract partial class WorkflowKernel
         AddScalar(cmd, NpgsqlDbType.Integer, commit.Rollback?.ActiveAttempt);
         AddScalar(cmd, NpgsqlDbType.Boolean, commit.Rollback?.Completed);
         sides.AddTo(cmd);
-        AddScalar(cmd, NpgsqlDbType.Text, commit.RecoveryEpoch?.Installation);
-        AddScalar(cmd, NpgsqlDbType.Bigint, commit.RecoveryEpoch?.Epoch);
+        AddRecoveryEpoch(cmd, commit.RecoveryEpoch);
         AddScalar(cmd, NpgsqlDbType.Uuid, commit.Stop?.Work.Value);
         AddScalar(cmd, NpgsqlDbType.Uuid, commit.Stop?.Decision.Value);
         AddScalar(cmd, NpgsqlDbType.Text, commit.Stop?.Actor);
         AddScalar(cmd, NpgsqlDbType.Text, commit.Stop?.Reason);
         AddScalar(cmd, NpgsqlDbType.Text, commit.Stop?.Audit);
         AddScalar(cmd, NpgsqlDbType.Integer, commit.Stop?.StoppedAttempt);
+        AddScalar(cmd, NpgsqlDbType.Uuid, commit.LapsedCarrier?.Value);
+        AddScalar(cmd, NpgsqlDbType.Boolean, commit.CarrierSource is not null);
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = (object?)commit.Carrier?.Json ?? DBNull.Value });
 
         try
         {
@@ -100,7 +102,19 @@ internal abstract partial class WorkflowKernel
             return new StoredTransitionCommitResult(WaitInputCode.Invalid, null, new WaitInvalid("commit_transition_v1 returned no row."));
         }
 
-        var code = ReadCode(reader.GetInt16(0));
+        short raw = reader.GetInt16(0);
+        if (raw is ResultCarrierPoolMismatch or ResultCarrierPendingOverloaded || raw == (short)WaitInputCode.Conflict)
+        {
+            return new StoredTransitionCommitResult(
+                WaitInputCode.Conflict,
+                null,
+                null,
+                raw == ResultCarrierPoolMismatch ? CarrierRefusal.PoolMismatch
+                    : raw == ResultCarrierPendingOverloaded ? CarrierRefusal.PendingOverloaded
+                    : CarrierRefusal.Conflict);
+        }
+
+        var code = ReadCode(raw);
         if (code != WaitInputCode.Applied)
         {
             return new StoredTransitionCommitResult(
@@ -176,6 +190,21 @@ internal abstract partial class WorkflowKernel
         /// <summary>Gets the step lease that the caller holds, or null for a run that the caller does not hold.</summary>
         internal StepLeaseClaim? Claim { get; init; }
 
+        /// <summary>
+        /// Gets the carrier lease that the caller holds for a carried step, or null (task 4.1, DR-8). With it, the claim is
+        /// the open allocator intent of the generation scope and the generation of the run with that work and lease, the run
+        /// holds no kernel lease, and the commit completes that intent in place of a slot release. It excludes
+        /// <see cref="Claim"/>.
+        /// </summary>
+        internal CarrierLeaseClaim? CarrierSource { get; init; }
+
+        /// <summary>
+        /// Gets the allocator intent of the dispatch successor when its pool needs a carrier, or null (task 4.1, DR-8). The
+        /// successor then gets that intent and its pending row in the commit, never a queue row. A delay of a retried
+        /// dispatch goes in the intent as the delay of its first grant, so it excludes <see cref="RetryDelay"/>.
+        /// </summary>
+        internal CarrierIntent? Carrier { get; init; }
+
         /// <summary>Gets a value indicating whether the transition can leave a run that succeeded: an operator rollback.</summary>
         internal bool FromSucceeded { get; init; }
 
@@ -224,6 +253,12 @@ internal abstract partial class WorkflowKernel
         /// <summary>Gets the transaction of a caller that owns the commit, or null for a call that is its own transaction.</summary>
         internal NpgsqlTransaction? CallerTransaction { get; init; }
 
+        /// <summary>
+        /// Gets the invocation of the allocator intent of a carried step whose admission window passed before any grant, or
+        /// null. With it, the claim is the expected revision and that intent, and the commit frees its pending row (U-12).
+        /// </summary>
+        internal InvocationId? LapsedCarrier { get; init; }
+
         /// <summary>Fails for a command that no caller can mean.</summary>
         internal void Validate()
         {
@@ -247,6 +282,25 @@ internal abstract partial class WorkflowKernel
             if (this.Stop is not null && (this.Claim is not null || this.Close is not null || this.FromSucceeded || string.IsNullOrEmpty(this.Stop.Actor)))
             {
                 throw new ArgumentException("A work stop has the claim of its stopped work and an actor, and nothing else.");
+            }
+
+            if (this.LapsedCarrier is not null && (this.Claim is not null || this.Close is not null || this.FromSucceeded || this.Stop is not null || this.Rollback is not null))
+            {
+                throw new ArgumentException("A lapsed carrier has the claim of its intent and the expected revision, and nothing else.");
+            }
+
+            if (this.CarrierSource is not null &&
+                (this.Claim is not null || this.Close is not null || this.FromSucceeded || this.Stop is not null || this.LapsedCarrier is not null))
+            {
+                throw new ArgumentException("A carrier lease is the one claim of a step, and a step never closes a parent visit or leaves a run that succeeded.");
+            }
+
+            if (this.Carrier is { } carrier &&
+                (this.Node is null || this.RetryDelay is not null || this.Stop is not null ||
+                 carrier.Request.InvocationId != this.Invocation?.Value || carrier.Request.Tenant != this.Run.Tenant ||
+                 carrier.Request.Generation != this.Generation.Value || carrier.Request.Pool != this.Pool))
+            {
+                throw new ArgumentException("The carrier of a successor is the intent of its dispatch: the invocation, tenant, generation and pool of the dispatch, with no retry delay.");
             }
         }
 
@@ -289,6 +343,11 @@ internal abstract partial class WorkflowKernel
         /// <summary>Calls the function of the case of this result. Each case has one function, and none is optional.</summary>
         /// <typeparam name="T">The type of the answer.</typeparam>
         /// <returns>The answer of the function of the case.</returns>
+        /// <remarks>
+        /// <c>carrierRefused</c> is the case of a successor whose pool needs a carrier and refused it, as the allocator refuses
+        /// a reservation: another configuration, a pending ceiling, or an intent with the same operation key. Nothing is
+        /// written.
+        /// </remarks>
         internal abstract T Match<T>(
             Func<CommittedTransition, T> applied,
             Func<T> stale,
@@ -296,11 +355,12 @@ internal abstract partial class WorkflowKernel
             Func<T> notFound,
             Func<T> superseded,
             Func<T> terminal,
-            Func<WaitInvalid, T> invalid);
+            Func<WaitInvalid, T> invalid,
+            Func<CarrierRefusal, T> carrierRefused);
     }
 
     /// <summary>The one implementation of <see cref="TransitionCommitResult"/>. It is private, so only the kernel makes a result.</summary>
-    private sealed class StoredTransitionCommitResult(WaitInputCode code, CommittedTransition? committed, WaitInvalid? refusal) : TransitionCommitResult
+    private sealed class StoredTransitionCommitResult(WaitInputCode code, CommittedTransition? committed, WaitInvalid? refusal, CarrierRefusal? carrierRefusal = null) : TransitionCommitResult
     {
         internal override WaitInputCode Code => code;
 
@@ -311,9 +371,11 @@ internal abstract partial class WorkflowKernel
             Func<T> notFound,
             Func<T> superseded,
             Func<T> terminal,
-            Func<WaitInvalid, T> invalid) => code switch
+            Func<WaitInvalid, T> invalid,
+            Func<CarrierRefusal, T> carrierRefused) => code switch
             {
                 WaitInputCode.Applied => applied(committed ?? throw new InvalidOperationException("An applied transition has no data.")),
+                WaitInputCode.Conflict when carrierRefusal is { } refused => carrierRefused(refused),
                 WaitInputCode.Stale => stale(),
                 WaitInputCode.Busy => busy(),
                 WaitInputCode.NotFound => notFound(),

@@ -224,7 +224,6 @@ public sealed partial class DurableCoordinator
             !candidateLoaded &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
             transactions.KernelPathEnabled &&
-            (!transactions.RecordHistoryEnabled || transactions.ExplicitKernelEnabled) &&
             grant.Generation == 1)
         {
             int currentMode = grant.Scope is null
@@ -415,7 +414,6 @@ public sealed partial class DurableCoordinator
         if (!transactions.RecoveryEnabled &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
             transactions.KernelPathEnabled &&
-            (!transactions.RecordHistoryEnabled || transactions.ExplicitKernelEnabled) &&
             grant.Generation == 1)
         {
             Guid runDocId = WorkflowRunDocument.Key(request.Proposed);

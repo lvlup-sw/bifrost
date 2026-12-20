@@ -87,9 +87,6 @@ internal static partial class EmbeddedWorkflowKernelStore
         /// <summary>Gets the terminal messages of the host, or null when it emits none.</summary>
         internal DurableTerminalMessages? TerminalMessages { get; init; }
 
-        /// <summary>Gets a value indicating whether the host records history rows.</summary>
-        internal bool RecordHistory { get; init; }
-
         /// <summary>Gets the observer of the transaction checkpoints, or null.</summary>
         internal ITransactionObserver? Observer { get; init; }
 
@@ -123,7 +120,6 @@ internal static partial class EmbeddedWorkflowKernelStore
                 Routes = routes,
                 Service = service,
                 TerminalMessages = transactions.TerminalMessages,
-                RecordHistory = transactions.RecordHistoryEnabled,
                 Observer = transactions.Observer,
                 CallerTransaction = callerTransaction,
                 ReportWakeFailure = error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error),
@@ -154,6 +150,8 @@ internal static partial class EmbeddedWorkflowKernelStore
     {
         protected override NpgsqlDataSource DataSource =>
             dataSource ?? throw new InvalidOperationException("This kernel only runs calls in the transaction of its caller.");
+
+        protected override NpgsqlDataSource? FencedDataSource => dataSource;
 
         protected override string DefaultPool => pool;
 
@@ -260,7 +258,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowKernel.StepLeaseClaim? claim,
         DurableCoordinator.EmbeddedKernelTransition transition,
         NpgsqlTransaction? callerTransaction,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        WorkflowKernel.CarrierLeaseClaim? carrierClaim = null)
     {
         if (ToWaitTarget(transition) is not { } wait || transition.NextNode is not { } node)
         {
@@ -273,6 +272,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             Generation = WorkflowKernel.RunGeneration.From(run.Generation),
             Revision = expectedRevision == 0 ? WorkflowKernel.RunRevision.Seeded : WorkflowKernel.RunRevision.From(expectedRevision),
             Claim = claim,
+            CarrierClaim = carrierClaim,
             Wait = wait,
             Node = node,
             StateJson = transition.StateJson,
@@ -333,6 +333,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         IOutboxFlushHandle? relayWake = null;
         EmbeddedWorkflowKernelService.EmbeddedPoolKernel? reservedKernel = null;
         WorkflowKernel.StepLeaseClaim? reserved = null;
+        CarrierIntent? carrier = null;
         Guid invocationId = Guid.Empty;
         Guid effectId = Guid.Empty;
         string? effectScope = null;
@@ -406,7 +407,15 @@ internal static partial class EmbeddedWorkflowKernelStore
             pool = transition.TargetPool ?? host.Pool;
             invocationId = transition.PreparedInvocationId ?? Guid.CreateVersion7();
             effectId = invocationId;
-            if (host.CallerTransaction is null
+            carrier = host.Service is { } carrierHost && carrierHost.TryGetPoolKernel(pool, out var carrierTarget)
+                ? carrierHost.CarrierFor(carrierTarget, tenant, run, transition, continuation: true)
+                : null;
+            if (carrier is not null)
+            {
+                invocationId = carrier.Request.InvocationId;
+                effectId = invocationId;
+            }
+            else if (host.CallerTransaction is null
                 && host.Service is { } service
                 && service.TryGetPoolKernel(pool, out var target)
                 && target.SlotTracker.TryReserve(1) == 1)
@@ -419,13 +428,21 @@ internal static partial class EmbeddedWorkflowKernelStore
 
             effectScope = effectId.ToString("N");
 
-            successor = WorkflowKernel.WaitSuccessor.Dispatch(
-                dispatchNode,
-                WorkflowKernel.InvocationId.From(invocationId),
-                reserved,
-                effectScope,
-                string.IsNullOrEmpty(transition.StagedJson) ? null : transition.StagedJson,
-                pool);
+            successor = carrier is not null
+                ? WorkflowKernel.WaitSuccessor.CarriedDispatch(
+                    dispatchNode,
+                    WorkflowKernel.InvocationId.From(invocationId),
+                    pool,
+                    carrier,
+                    effectScope,
+                    string.IsNullOrEmpty(transition.StagedJson) ? null : transition.StagedJson)
+                : WorkflowKernel.WaitSuccessor.Dispatch(
+                    dispatchNode,
+                    WorkflowKernel.InvocationId.From(invocationId),
+                    reserved,
+                    effectScope,
+                    string.IsNullOrEmpty(transition.StagedJson) ? null : transition.StagedJson,
+                    pool);
         }
         else if (ToWaitTarget(transition) is { } wait)
         {
@@ -581,7 +598,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         var composed = await StartKernelChildrenAsync(
-            host.Kernel, null, host.ServiceSchema, host.Pool, tenant, run, expectedRevision + 1, claim: null, children, tx, cancellationToken);
+            host.Kernel, null, host.ServiceSchema, host.Pool, tenant, run, expectedRevision + 1, claim: null, children, tx, cancellationToken,
+            carriers: host.Service);
         if (!composed.Applied)
         {
             if (ownedTransaction is null)
@@ -676,21 +694,6 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         if (commit.Wake is { } wake)
         {
-            if (transition.TerminalEndNode is { } end && AppliedOf(outcome.Result) is { } committed)
-            {
-                var ended = transition.RunIdentity;
-                try
-                {
-                    await RecordKernelWaitHistoryAsync(
-                        host, ended, "TerminalEmitted", end, committed.Now, WorkflowEmissionReceipt.Key(ended, committed.Revision.Value, end), null,
-                        cancellationToken, afterCommit: true);
-                }
-                catch (Exception error) when (error is not OperationCanceledException)
-                {
-                    host.ReportWakeFailure?.Invoke(error);
-                }
-            }
-
             try
             {
                 await wake.FlushAsync(CancellationToken.None);
@@ -708,59 +711,17 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
     }
 
-    /// <summary>
-    /// Writes a history row for a committed wait transition, when the host records history. The row is derived from the
-    /// committed visit, and it is written after the commit, or in the transaction of a caller that owns the commit.
-    /// </summary>
-    internal static async Task RecordKernelWaitHistoryAsync(
-        KernelWaitHost host,
-        WorkflowRunIdentity run,
-        string kind,
-        string node,
-        DateTimeOffset at,
-        Guid subject,
-        string? detail,
-        CancellationToken cancellationToken,
-        bool afterCommit = false)
-    {
-        if (!host.RecordHistory)
-        {
-            return;
-        }
-
-        Guid runId = WorkflowRunDocument.Key(run);
-        if (!afterCommit && host.CallerTransaction is { Connection: { } callerConnection } caller)
-        {
-            await AppendKernelHistoryInTxAsync(
-                callerConnection, caller, host.ServiceSchema, runId, run.Tenant, run.Scope, run.Generation, kind, node, at, subject,
-                attempt: null, detail, cancellationToken);
-            return;
-        }
-
-        await using var conn = await host.DataSource.OpenConnectionAsync(cancellationToken);
-        await using var tx = await conn.BeginTransactionAsync(cancellationToken);
-        await AppendKernelHistoryInTxAsync(
-            conn, tx, host.ServiceSchema, runId, run.Tenant, run.Scope, run.Generation, kind, node, at, subject,
-            attempt: null, detail, cancellationToken);
-        await tx.CommitAsync(cancellationToken);
-    }
-
-    /// <summary>Tells the observer that the staged content of a wait transition is complete and that the commit follows.</summary>
+    /// <summary>Tells the observer that the flush of a wait transition follows.</summary>
     /// <remarks>
-    /// A kernel call is one exchange, so no point exists between its writes and its commit. The host reports the staged
-    /// writes before it sends the call. A fault at one of these points therefore commits nothing.
+    /// A kernel call is one exchange, so no point exists between its writes and its commit. The observer runs before the
+    /// flush and after its commit, and nothing between them. A host that fails before the flush commits nothing, and a
+    /// test that needs a crash inside the transaction kills the host.
     /// </remarks>
-    private static async Task ObserveStagedAsync(KernelWaitHost host, string invocationHex, IReadOnlyList<string> writes, CancellationToken cancellationToken)
+    private static async Task ObserveFlushAsync(KernelWaitHost host, string invocationHex, CancellationToken cancellationToken)
     {
         if (host.Observer is not { } observer)
         {
             return;
-        }
-
-        foreach (string write in writes)
-        {
-            await observer.ReachAsync(
-                new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.AfterWrite, invocationHex, write), cancellationToken);
         }
 
         await observer.ReachAsync(

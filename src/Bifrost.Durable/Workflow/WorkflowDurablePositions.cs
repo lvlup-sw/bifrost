@@ -34,12 +34,31 @@ internal enum WorkflowDurablePosition
         Recovery = nameof(WorkflowPositionBindings.RecoverExecuting))]
     Executing,
 
-    /// <summary>A step in a pool that needs a carrier: the allocator intent row, then the carrier lease that the allocator grants.</summary>
+    /// <summary>
+    /// A step in a supervised pool: the allocator intent row, then the supervised lease that the allocator grants. The
+    /// work is a visit document of a document run, or a step of a kernel run whose intent payload names the run and pins
+    /// its choices (<see cref="SupervisedVisit"/>, task 4.1 step (v-c)). A kernel step is rebuilt from the run row, and its
+    /// outcome commits through the outcome sink of the kernel.
+    /// </summary>
     [DurablePosition(
         Evidence = typeof(SupervisedClaim),
         Discovery = nameof(WorkflowPositionBindings.DiscoverCarrierWork),
         Recovery = nameof(WorkflowPositionBindings.RecoverCarrierWork))]
     CarrierWork,
+
+    /// <summary>
+    /// A step of a kernel run in a direct pool that needs a carrier: the allocator intent row whose payload names the run,
+    /// then the carrier lease that the pool kernel takes. The step itself is rebuilt from the run row. An intent whose
+    /// admission window passes before a grant is settled by the deadline sweeper
+    /// (<see cref="WorkflowPendingDeadlineSweeper.SweepLapsedKernelCarriersAsync"/>): the run takes its planned
+    /// <c>DeadlineElapsed</c> continuation and the pending row is freed in one commit, or only the pending row is freed when
+    /// the run is no longer carried.
+    /// </summary>
+    [DurablePosition(
+        Evidence = typeof(WorkflowKernel.CarriedStep),
+        Discovery = nameof(WorkflowPositionBindings.DiscoverCarriedStep),
+        Recovery = nameof(WorkflowPositionBindings.RecoverCarriedStep))]
+    CarriedStep,
 
     /// <summary>A sleep: its timer row with the wake token and the due time. It is consumed once when it is due.</summary>
     [DurablePosition(
@@ -99,8 +118,11 @@ internal enum WorkflowSuccessor
     [DurableSuccessor(WorkflowDurablePosition.Executing, WorkflowDurablePosition.Queued)]
     DispatchInAnotherPool,
 
-    /// <summary>Dispatch in a pool that needs a carrier: the allocator intent row, never a queue row.</summary>
-    [DurableSuccessor(WorkflowDurablePosition.CarrierWork)]
+    /// <summary>
+    /// Dispatch in a pool that needs a carrier: the allocator intent row, never a queue row. A supervised pool grants it
+    /// through the supervisor, and a direct pool through its pool kernel.
+    /// </summary>
+    [DurableSuccessor(WorkflowDurablePosition.CarrierWork, WorkflowDurablePosition.CarriedStep)]
     DispatchInACarrierPool,
 
     /// <summary>Retry delay: the slot is released and the queue row is due later.</summary>
@@ -181,15 +203,38 @@ internal static class WorkflowPositionBindings
     public static DurableDuty RecoverExecuting() =>
         new(typeof(WorkflowKernel), nameof(WorkflowKernel.ClaimExpiredLeasesAsync), "bifrost_server.claim_expired_leases_v2");
 
-    /// <summary>The supervisor finds a compatible intent or an expired carrier lease of its pool.</summary>
+    /// <summary>
+    /// The supervisor finds a compatible intent or an expired carrier lease of its pool. The claim reads the visit document,
+    /// or for a kernel run the run row under the lock order generation, run, intent (<see cref="SupervisorStore.LoadSupervisedVisitAsync"/>).
+    /// </summary>
     /// <returns>The duty.</returns>
     public static DurableDuty DiscoverCarrierWork() =>
         new(typeof(AttemptSupervisor), nameof(AttemptSupervisor.ClaimCompatibleAsync), null);
 
-    /// <summary>The supervisor advances the claim, and the step runs once with its effect identity.</summary>
+    /// <summary>
+    /// The supervisor advances the claim, and the step runs once with its effect identity. The outcome of a step of a kernel
+    /// run goes to <see cref="EmbeddedWorkflowKernelService.SettleSupervisedOutcomeAsync"/>, which commits it in one fenced
+    /// call under the carrier claim.
+    /// </summary>
     /// <returns>The duty.</returns>
     public static DurableDuty RecoverCarrierWork() =>
         new(typeof(AttemptSupervisor), nameof(AttemptSupervisor.AdvanceAsync), null);
+
+    /// <summary>
+    /// The sweep of a carrier pool, at start, at each wake and idle tick of the pool pump and at the pool timer, probes for
+    /// the intents of kernel runs that wait for a grant and for carriers whose lease ended.
+    /// </summary>
+    /// <returns>The duty.</returns>
+    public static DurableDuty DiscoverCarriedStep() =>
+        new(typeof(EmbeddedWorkflowKernelService), nameof(EmbeddedWorkflowKernelService.SweepPoolAsync), null);
+
+    /// <summary>
+    /// The pool kernel takes the intent in the order of the pool, claims the carrier lease, rebuilds the step from the run
+    /// row and runs it once with its effect identity.
+    /// </summary>
+    /// <returns>The duty.</returns>
+    public static DurableDuty RecoverCarriedStep() =>
+        new(typeof(WorkflowKernel), nameof(WorkflowKernel.ClaimCarriedStepsAsync), null);
 
     /// <summary>The read of the earliest due wake arms the timer of the pool.</summary>
     /// <returns>The duty.</returns>

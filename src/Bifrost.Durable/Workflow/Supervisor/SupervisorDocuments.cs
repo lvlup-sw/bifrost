@@ -62,6 +62,13 @@ internal sealed record WorkflowSupervisorLaunch(
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public WorkerFailure? Failure { get; init; }
 
+    /// <summary>
+    /// Whether the launch carries a step of a kernel run (task 4.1 step (v-d)). Such a step has no visit document: its
+    /// outcome goes to the outcome sink of the kernel, and its launch history is derived, not written.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool KernelRun { get; init; }
+
     internal int Attempt => this.Number - this.DeferredLaunches;
 
     internal DateTimeOffset? ExternalDeadline => WaitUntil < InheritedWaitUntil ? WaitUntil : InheritedWaitUntil ?? WaitUntil;

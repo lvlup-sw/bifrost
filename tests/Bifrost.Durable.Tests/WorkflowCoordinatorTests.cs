@@ -731,7 +731,7 @@ public sealed partial class WorkflowCoordinatorTests
             Func<DurableJobRoute, DurableJobRoute>? configureRoute = null, CompiledService? retainedService = null,
             bool useWorkflowKernel = false, bool validateScopes = false, string? operationPolicy = null,
             Action<DurableWorkerHandlerBuilder, JobHandle<int, int>, string>? remoteOperations = null,
-            DurableSubmissionBinding? submission = null)
+            DurableSubmissionBinding? submission = null, bool bindEveryJob = false)
         {
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
@@ -867,7 +867,12 @@ public sealed partial class WorkflowCoordinatorTests
                         }
                         else if (operationPolicy is null)
                         {
-                            workers.Bind(handle, (_, input, attempt, ct) => inProcessWorker!(input, attempt, ct));
+                            foreach (var job in bindEveryJob ? compiled.Worker.Jobs.ToArray() : new[] { worker })
+                            {
+                                workers.Bind(
+                                    new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, job.Key.Name, job.Key.Version), Schema, Schema),
+                                    (_, input, attempt, ct) => inProcessWorker!(input, attempt, ct));
+                            }
                         }
                         else
                         {
@@ -929,6 +934,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     options.UseBifrostDurableWorkflow(
                         connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
+                        workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel,
                         Check(RoleArtifacts.Requirements(compiled.Coordinator)),
                         Check(RoleArtifacts.Requirements(compiled.Dispatcher)),
                         Check(RoleArtifacts.Requirements(compiled.Worker)));

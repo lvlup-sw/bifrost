@@ -477,13 +477,44 @@ public sealed class DurableDispatchRoutes
         return pending;
     }
 
+    /// <summary>
+    /// Gets or sets a value indicating whether a submission binding keeps the steps of its job on the document path, as
+    /// before task 4.1 step (v-e). Only a test sets it, before the first run: it is the broken control of the admission of
+    /// submission bindings.
+    /// </summary>
+    internal bool SubmissionBindingsOnDocumentPath { get; set; }
+
+    /// <summary>
+    /// Tells whether a job has a special binding that the kernel route of a direct pool cannot carry: a batch, an
+    /// operation binding, a fairness selector, external work or a dependency selector. A submission binding is not one
+    /// (task 4.1 step (v-e)): only a standalone start and a schedule select a submission policy, and a step of a workflow
+    /// never does, so the visit of the document path holds no submission for it either and the kernel request is the same.
+    /// </summary>
+    /// <param name="graphDigest">The graph digest of the workflow.</param>
+    /// <param name="job">The job.</param>
+    /// <returns>True when the job has such a binding.</returns>
     internal bool HasSpecialBindings(string graphDigest, VersionedKey job) =>
         this.Find(graphDigest, job)?.Batch is not null ||
         this.Find(graphDigest, job)?.OperationBindings.Count > 0 ||
         this.fairness.ContainsKey((graphDigest, job)) ||
         this.externalWork.ContainsKey((graphDigest, job)) ||
         this.dependencies.ContainsKey((graphDigest, job)) ||
-        this.submissions.ContainsKey((graphDigest, job));
+        (this.SubmissionBindingsOnDocumentPath && this.submissions.ContainsKey((graphDigest, job)));
+
+    /// <summary>
+    /// Tells whether the only special binding of a job is its fairness selector. Such a job can run on the carrier route
+    /// of a fairness pool (DR-8): the host projects the fairness key of each step into its allocator intent. A submission
+    /// binding does not count, because a step of a workflow never selects a submission (see <see cref="HasSpecialBindings"/>).
+    /// </summary>
+    /// <param name="graphDigest">The graph digest of the workflow.</param>
+    /// <param name="job">The job.</param>
+    /// <returns>True when the job has a fairness selector and no other special binding.</returns>
+    internal bool HasOnlyFairnessBinding(string graphDigest, VersionedKey job) =>
+        this.fairness.ContainsKey((graphDigest, job)) &&
+        this.Find(graphDigest, job) is { Batch: null, OperationBindings.Count: 0 } &&
+        !this.externalWork.ContainsKey((graphDigest, job)) &&
+        !this.dependencies.ContainsKey((graphDigest, job)) &&
+        !(this.SubmissionBindingsOnDocumentPath && this.submissions.ContainsKey((graphDigest, job)));
 
     private AllocationLimits? ResolveBatchLimits(string physicalPool)
     {
@@ -791,6 +822,242 @@ public sealed class DurableDispatchRoutes
         if (binding.ResultSchema != resultSchema)
             throw new InvalidOperationException("The trusted submission selector must match the job result contract.");
         return binding.Select(input) ?? throw new InvalidOperationException("The trusted submission selector must return a policy.");
+    }
+
+    /// <summary>
+    /// Selects, for a step of a kernel run, what <see cref="CreateVisit"/> pins on a new visit (task 4.1 step (v-b)): the
+    /// dependency resource, the resource of each named operation, the fairness key and the external-work choice, from the
+    /// trusted selectors of the route and the original input. The checks are those of <see cref="CreateVisit"/>: a selector
+    /// of another result contract, a resource that is not enrolled and a retained external permit with no quota throw.
+    /// </summary>
+    /// <remarks>
+    /// A new workflow visit has no submission policy: only a rerun or a retry of a compensation gets one. The caller passes
+    /// it in <paramref name="submission"/> when it has one, as a replay passes the policy of the visit it replays.
+    /// </remarks>
+    /// <param name="intent">The dispatch intent of the step.</param>
+    /// <param name="inheritedEffectId">The worker effect identity that the step inherits, or null.</param>
+    /// <param name="submission">The submission policy of the step, or null.</param>
+    /// <returns>The pinned choices.</returns>
+    internal Kernel.PinnedSelection PinKernelSelection(DispatchIntent intent, Guid? inheritedEffectId, StandaloneSubmissionPolicy? submission = null)
+    {
+        ArgumentNullException.ThrowIfNull(intent);
+        var route = this.Find(intent.Run.GraphDigest, intent.Job)
+            ?? throw new InvalidOperationException("The activation has no registered route for the compiled job.");
+        string? dependencyKey = null;
+        if (this.dependencies.TryGetValue((route.GraphDigest, route.Job), out var resource))
+        {
+            if (resource.ResultSchema != intent.ResultSchema)
+                throw new InvalidOperationException("The trusted resource selector references a different job result contract.");
+            route = resource.Select(route, intent.InputBytes.AsSpan());
+            dependencyKey = route.Dependency;
+        }
+
+        List<KeyValuePair<string, string>> operations = [];
+        foreach (var (name, binding) in route.OperationBindings)
+        {
+            if (binding.ResultSchema != intent.ResultSchema)
+                throw new InvalidOperationException("The operation selector references a different result schema.");
+            operations.Add(new(name, binding.SelectOperation(intent.InputBytes.AsSpan()).Key));
+        }
+
+        operations.Sort(static (a, b) => string.CompareOrdinal(a.Key, b.Key));
+        var selector = this.externalWork.GetValueOrDefault((route.GraphDigest, route.Job));
+        if (selector is not null && selector.ResultSchema != intent.ResultSchema)
+        {
+            throw new InvalidOperationException("The trusted external selector references a different job result contract.");
+        }
+
+        var choice = selector?.Select(intent.InputBytes.AsSpan());
+        if (choice?.RetainDependencyPermit == true && route.DependencyQuota is null)
+        {
+            throw new InvalidOperationException("A retained external operation requires its named resource quota.");
+        }
+
+        return new Kernel.PinnedSelection
+        {
+            DependencyKey = dependencyKey,
+            Operations = operations,
+            ExternalWork = choice,
+            Submission = submission,
+            FairnessKey = this.ProjectFairnessKey(intent.Run.GraphDigest, intent.Job, intent.InputBytes.AsSpan()),
+            InheritedEffectId = inheritedEffectId,
+        };
+    }
+
+    /// <summary>
+    /// Builds, for a carried step of a kernel run in a supervised pool, the view of a visit that the launch rules of the
+    /// attempt supervisor read (task 4.1 step (v-c)): the route with the resources that the step pinned, the pinned
+    /// fairness key, external-work choice and submission policy, linked to the grant of its intent. Nothing selects again:
+    /// the dependency resource and each operation resource are resolved from the pinned keys against the resources of
+    /// their bindings, as the replay arm of <see cref="CreateVisit"/> does. The view is never stored.
+    /// </summary>
+    /// <param name="intent">The dispatch intent of the step, rebuilt from the run row.</param>
+    /// <param name="selection">The choices that the step pinned at its admission.</param>
+    /// <param name="workClass">The work class of the run, or null.</param>
+    /// <param name="receipt">The grant of the intent.</param>
+    /// <returns>The view, in phase <see cref="DispatchPhase.AwaitingOutcome"/>.</returns>
+    internal WorkflowVisitDocument ProjectKernelVisit(
+        DispatchIntent intent,
+        Kernel.PinnedSelection selection,
+        WorkflowWorkClass? workClass,
+        AllocationReceipt receipt)
+    {
+        ArgumentNullException.ThrowIfNull(intent);
+        ArgumentNullException.ThrowIfNull(selection);
+        var route = this.Find(intent.Run.GraphDigest, intent.Job)
+            ?? throw new InvalidOperationException("The activation has no registered route for the compiled job.");
+        if (workClass is { } runClass)
+        {
+            route = route with { WorkClass = runClass };
+        }
+        else if (route.Limits.VirtualPriority is not null && route.WorkClass is null)
+        {
+            route = route with { WorkClass = WorkflowWorkClass.Default };
+        }
+
+        if (this.dependencies.TryGetValue((route.GraphDigest, route.Job), out var resource))
+        {
+            if (resource.ResultSchema != intent.ResultSchema)
+                throw new InvalidOperationException("The trusted resource selector references a different job result contract.");
+            route = resource.Pinned(route, selection.DependencyKey);
+        }
+        else if (selection.DependencyKey is not null)
+        {
+            throw new UnregisteredDependencyException();
+        }
+
+        if (route.OperationBindings.Count != 0)
+        {
+            var selected = ImmutableDictionary.CreateBuilder<string, OperationResource>(StringComparer.Ordinal);
+            foreach (var (name, binding) in route.OperationBindings)
+            {
+                if (binding.ResultSchema != intent.ResultSchema)
+                    throw new InvalidOperationException("The operation selector references a different result schema.");
+                string? key = null;
+                foreach (var pinned in selection.Operations)
+                {
+                    if (string.Equals(pinned.Key, name, StringComparison.Ordinal))
+                    {
+                        key = pinned.Value;
+                    }
+                }
+
+                if (key is null || !binding.Resources.TryGetValue(key, out var quota))
+                {
+                    throw new UnregisteredDependencyException();
+                }
+
+                selected.Add(name, new OperationResource(key, quota));
+            }
+
+            route = route with { Operations = selected.ToImmutable(), OperationBindings = ImmutableDictionary<string, DurableDependencyBinding>.Empty };
+        }
+
+        var selector = this.externalWork.GetValueOrDefault((route.GraphDigest, route.Job));
+        if (selector is not null && selector.ResultSchema != intent.ResultSchema)
+        {
+            throw new InvalidOperationException("The trusted external selector references a different job result contract.");
+        }
+
+        if (selection.ExternalWork?.RetainDependencyPermit == true && route.DependencyQuota is null)
+        {
+            throw new InvalidOperationException("A retained external operation requires its named resource quota.");
+        }
+
+        var view = new WorkflowVisitDocument(intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingAdmission), route)
+        {
+            FairnessKey = selection.FairnessKey,
+            ExternalWork = selection.ExternalWork,
+            Submission = selection.Submission,
+            InheritedEffectId = selection.InheritedEffectId,
+            PendingReserved = true,
+        };
+        return view.LinkReceipt(receipt);
+    }
+
+    /// <summary>
+    /// Tells whether the attempt supervisor can carry a step of a kernel run for a job that needs supervision (task 4.1
+    /// step (v-d)): an isolated worker, a launch spend, a dependency or its quota, external work, and an authored retry,
+    /// with no special binding that has no pinned form on the intent yet. A resumable handler, a standalone retry, an
+    /// operation binding (it always comes with a resumable handler), a fairness selector in a pool with no fairness key, a
+    /// custom effect reconciler and a job whose completion needs inference evidence stay on the document path. A batch
+    /// route (task 4.1 step (v-e)) is no refusal: a workflow never dispatches a batch job (BF121), so the route serves only
+    /// the groups of standalone submissions, which settle through <c>settle_batch_group_v1</c>. A submission binding is no
+    /// refusal either: a step of a workflow never selects a submission (see <see cref="HasSpecialBindings"/>).
+    /// </summary>
+    /// <param name="key">The graph and the job.</param>
+    /// <param name="route">The route of the job.</param>
+    /// <param name="activations">The activations of the host.</param>
+    /// <param name="customEffectReconciler">True when the host has a custom effect reconciler.</param>
+    /// <returns>True when the supervisor can carry the step.</returns>
+    internal bool SupervisedKernelCarries(
+        (string Graph, VersionedKey Job) key,
+        DurableJobRoute route,
+        Bifrost.Execution.Continuation.WorkflowActivationCatalog? activations,
+        bool customEffectReconciler)
+    {
+        if (customEffectReconciler || route.HandlerReentryPolicy is not null ||
+            route.StandaloneRetry is { MaxAttempts: > 1 } || route.OperationBindings.Count > 0 ||
+            (this.SubmissionBindingsOnDocumentPath && this.submissions.ContainsKey(key)) ||
+            (this.fairness.ContainsKey(key) && route.Limits.FairnessKey is null))
+        {
+            return false;
+        }
+
+        if (activations is not null)
+        {
+            foreach (var activation in activations.Activations)
+            {
+                if (string.Equals(activation.Manifest.GraphDigest, key.Graph, StringComparison.Ordinal) &&
+                    InferenceCompletion.RequiresEvidence(activation.Manifest, key.Job))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Gives the limits of a supervised pool whose every route the supervisor can carry for a kernel run (task 4.1 step
+    /// (v-d)), or null. The limits come from the routes: every route of the pool must state the same dispatch policy and
+    /// the same pending limits, because one carrier intent binds one of each. A batch route (task 4.1 step (v-e)) needs only
+    /// those: the kernel never carries a step of its job (BF121), and the groups of its submissions keep their own launch
+    /// rules and settle under the carrier protocol (<c>settle_batch_group_v1</c>), so its other bindings refuse nothing.
+    /// </summary>
+    /// <param name="physicalPool">The pool.</param>
+    /// <param name="activations">The activations of the host.</param>
+    /// <param name="customEffectReconciler">True when the host has a custom effect reconciler.</param>
+    /// <returns>The pending limits and the dispatch policy of the pool, or null.</returns>
+    internal (WorkflowPendingLimits Pending, AllocationLimits Limits)? SupervisedKernelPoolLimits(
+        string physicalPool,
+        Bifrost.Execution.Continuation.WorkflowActivationCatalog? activations,
+        bool customEffectReconciler)
+    {
+        if (this.GetUniformPendingLimits(physicalPool) is not { } pending)
+        {
+            return null;
+        }
+
+        AllocationLimits? limits = null;
+        foreach (var (key, route) in this.routes)
+        {
+            if (!string.Equals(route.Pool, physicalPool, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if ((route.Batch is null && !this.SupervisedKernelCarries(key, route, activations, customEffectReconciler)) ||
+                (limits is { } seen && seen != route.Limits))
+            {
+                return null;
+            }
+
+            limits = route.Limits;
+        }
+
+        return limits is { } uniform ? (pending, uniform) : null;
     }
 
     internal string? ProjectFairnessKey(string graphDigest, VersionedKey job, ReadOnlySpan<byte> input) =>

@@ -20,6 +20,7 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Bifrost.Durable.Workflow.Recovery;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -100,7 +101,10 @@ internal static partial class EmbeddedWorkflowKernelStore
         cmd.Parameters.AddWithValue(manifest.Service);
         cmd.Parameters.AddWithValue(manifest.GraphDigest);
         cmd.Parameters.AddWithValue(manifest.CanonicalJson);
-        await cmd.ExecuteNonQueryAsync(cancellationToken);
+        await using (var call = tx is null ? await EnterFenceAsync(dataSource, cancellationToken) : WorkflowKernel.FencedCall.None)
+        {
+            await call.ExecuteStatementAsync(cmd, cancellationToken);
+        }
 
         if (dataSource is not null)
         {
@@ -109,121 +113,6 @@ internal static partial class EmbeddedWorkflowKernelStore
                 static _ => new ConcurrentDictionary<(string, string), byte>());
             confirmed.TryAdd((serviceSchema, manifest.Identity), 1);
         }
-    }
-
-    internal static async Task AppendKernelHistoryInTxAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        string serviceSchema,
-        Guid runId,
-        string tenant,
-        string scope,
-        long generation,
-        string kind,
-        string nodeKey,
-        DateTimeOffset occurredAt,
-        Guid occurrenceId,
-        int? attempt,
-        string? detail,
-        CancellationToken cancellationToken)
-    {
-        await using (var lockCmd = new NpgsqlCommand(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 369481))",
-            conn,
-            tx))
-        {
-            lockCmd.Parameters.AddWithValue(runId.ToString("N"));
-            await lockCmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        await using var insCmd = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_server.workflow_history
-                (run_id, sequence, service_schema, tenant, scope, generation, kind, node_key, occurred_at, occurrence_id, attempt, detail)
-            VALUES (
-                $1,
-                COALESCE((SELECT MAX(sequence) FROM bifrost_server.workflow_history WHERE run_id = $1), 0) + 1,
-                $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-            """,
-            conn,
-            tx);
-        insCmd.Parameters.AddWithValue(runId);
-        insCmd.Parameters.AddWithValue(serviceSchema);
-        insCmd.Parameters.AddWithValue(tenant);
-        insCmd.Parameters.AddWithValue(scope);
-        insCmd.Parameters.AddWithValue(generation);
-        insCmd.Parameters.AddWithValue(kind);
-        insCmd.Parameters.AddWithValue(nodeKey);
-        insCmd.Parameters.AddWithValue(occurredAt);
-        insCmd.Parameters.AddWithValue(occurrenceId);
-        insCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = attempt is { } a ? a : DBNull.Value });
-        insCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)detail ?? DBNull.Value });
-        await insCmd.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    internal static async Task<bool> HasKernelHistoryEntriesAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction? tx,
-        Guid runId,
-        CancellationToken cancellationToken)
-    {
-        await using var regCmd = new NpgsqlCommand("SELECT to_regclass('bifrost_server.workflow_history') IS NOT NULL", conn, tx);
-        if (await regCmd.ExecuteScalarAsync(cancellationToken) is not true)
-        {
-            return false;
-        }
-
-        await using var cmd = new NpgsqlCommand(
-            "SELECT EXISTS (SELECT 1 FROM bifrost_server.workflow_history WHERE run_id = $1)",
-            conn,
-            tx);
-        cmd.Parameters.AddWithValue(runId);
-        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
-    }
-
-    internal static async Task<IReadOnlyList<WorkflowHistoryEntry>> ReadKernelHistoryEntriesAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction? tx,
-        Guid runId,
-        long after,
-        int limit,
-        CancellationToken cancellationToken)
-    {
-        await using var regCmd = new NpgsqlCommand("SELECT to_regclass('bifrost_server.workflow_history') IS NOT NULL", conn, tx);
-        if (await regCmd.ExecuteScalarAsync(cancellationToken) is not true)
-        {
-            return [];
-        }
-
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT sequence, kind, node_key, occurred_at, occurrence_id, attempt, detail
-            FROM bifrost_server.workflow_history
-            WHERE run_id = $1 AND sequence > $2
-            ORDER BY sequence ASC
-            LIMIT $3
-            """,
-            conn,
-            tx);
-        cmd.Parameters.AddWithValue(runId);
-        cmd.Parameters.AddWithValue(after);
-        cmd.Parameters.AddWithValue(limit);
-
-        var rows = new List<WorkflowHistoryEntry>();
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            rows.Add(new WorkflowHistoryEntry(
-                Sequence: reader.GetInt64(0),
-                Kind: reader.GetString(1),
-                Node: reader.GetString(2),
-                OccurredAt: await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken),
-                OccurrenceId: reader.GetGuid(4),
-                Attempt: await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetInt32(5),
-                Detail: await reader.IsDBNullAsync(6, cancellationToken) ? null : reader.GetString(6)));
-        }
-
-        return rows;
     }
 
     /// <summary>
@@ -243,8 +132,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         string? operationKey,
         DurableCoordinator.EmbeddedKernelTransition transition,
         CancellationToken cancellationToken,
-        string? initialStateJsonOverride = null,
-        Guid? deliveryIdForHistory = null)
+        string? initialStateJsonOverride = null)
     {
         Guid runId = transition.DeterministicRunId ?? Guid.CreateVersion7();
         var nowUtc = transactions.Clock.GetUtcNow();
@@ -254,8 +142,10 @@ internal static partial class EmbeddedWorkflowKernelStore
             return NotApplied;
         }
 
+        await using var fence = await EnterFenceAsync(dataSource, cancellationToken);
         await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await fence.StageAsync(tx, cancellationToken);
 
         bool seeded = await SeedZeroRevisionKernelRunInTxAsync(
             conn,
@@ -268,36 +158,25 @@ internal static partial class EmbeddedWorkflowKernelStore
             transition.RunOriginJson,
             initialStateJsonOverride ?? transition.StateJson,
             transition.LoopsJson,
-            cancellationToken);
+            cancellationToken,
+            fence: fence);
         if (!seeded)
         {
             await tx.RollbackAsync(cancellationToken);
             return NotApplied;
         }
 
-        if (transactions.RecordHistoryEnabled)
-        {
-            await AppendKernelHistoryInTxAsync(
-                conn, tx, serviceSchema, runId, tenant, run.Scope, run.Generation, "WorkflowStarted", run.WorkflowName, nowUtc,
-                deliveryIdForHistory ?? runId, attempt: null, detail: null, cancellationToken);
-        }
-
         var applied = await CommitKernelTransitionAsync(
             ControlKernelFor(null, serviceSchema, poolName), poolName, tenant, run, 0, null, transition, planned.Records, tx, cancellationToken,
-            plannedComposition: planned.Composition);
+            plannedComposition: planned.Composition,
+            carriers: transactions.EmbeddedKernel);
         if (!applied.Applied)
         {
             await tx.RollbackAsync(cancellationToken);
             return NotApplied;
         }
 
-        if (transactions.RecordHistoryEnabled && planned.Message is { } message)
-        {
-            await RecordKernelTerminalEmittedAsync(
-                dataSource, tx, serviceSchema, transition.RunIdentity, message.End, message.EmissionId, message.Schema, nowUtc, cancellationToken);
-        }
-
-        await tx.CommitAsync(cancellationToken);
+        await fence.CommitAsync(tx, cancellationToken);
         await FlushRelayWakesAsync(planned.Wakes, null);
         return applied;
     }
@@ -349,30 +228,10 @@ internal static partial class EmbeddedWorkflowKernelStore
             return (NotApplied, []);
         }
 
-        if (transactions.RecordHistoryEnabled)
-        {
-            await AppendKernelHistoryInTxAsync(
-                conn, tx, serviceSchema, runId, tenant, run.Scope, run.Generation, "WorkflowStarted", run.WorkflowName, nowUtc, deliveryId,
-                attempt: null, detail: null, cancellationToken);
-        }
-
-        if (planned.Message is not null && transactions.Observer is { } observer)
-        {
-            await observer.ReachAsync(
-                new TransactionCheckpoint(ExecutionTransaction.Request, TransactionMoment.AfterWrite, deliveryId.ToString("N"), "terminal-receipt"),
-                cancellationToken);
-        }
-
         var applied = await CommitKernelTransitionAsync(
             ControlKernelFor(null, serviceSchema, poolName), poolName, tenant, run, 0, null, transition, planned.Records, tx, cancellationToken,
-            plannedComposition: planned.Composition);
-        if (applied.Applied && transactions.RecordHistoryEnabled && planned.Message is { } message)
-        {
-            await RecordKernelTerminalEmittedAsync(
-                transactions.DataSource, tx, serviceSchema, transition.RunIdentity, message.End, message.EmissionId, message.Schema, nowUtc,
-                cancellationToken);
-        }
-
+            plannedComposition: planned.Composition,
+            carriers: transactions.EmbeddedKernel);
         return (applied, applied.Applied ? planned.Wakes : []);
     }
 
@@ -450,8 +309,10 @@ internal static partial class EmbeddedWorkflowKernelStore
         string initialStateJson,
         string initialLoopsJson,
         CancellationToken cancellationToken,
-        bool generationAlreadyInserted = false)
+        bool generationAlreadyInserted = false,
+        WorkflowKernel.FencedCall? fence = null)
     {
+        fence ??= WorkflowKernel.FencedCall.None;
         if (!generationAlreadyInserted)
         {
             await using var genCmd = new NpgsqlCommand(
@@ -466,7 +327,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             genCmd.Parameters.AddWithValue(tenant);
             genCmd.Parameters.AddWithValue(run.Scope);
             genCmd.Parameters.AddWithValue(run.Generation);
-            if (await genCmd.ExecuteScalarAsync(cancellationToken) is null)
+            if (await fence.ScalarInTransactionAsync(genCmd, cancellationToken) is null)
             {
                 return false;
             }
@@ -514,7 +375,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         insCmd.Parameters.AddWithValue(originJson ?? string.Empty);
         insCmd.Parameters.AddWithValue(initialStateJson);
         insCmd.Parameters.AddWithValue(initialLoopsJson);
-        return Convert.ToInt32(await insCmd.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) > 0;
+        return Convert.ToInt32(await fence.ScalarInTransactionAsync(insCmd, cancellationToken), CultureInfo.InvariantCulture) > 0;
     }
 
     internal static async Task<WorkflowChildSelection?> TryReadKernelChildSelectionAsync(
@@ -917,7 +778,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        WorkflowKernel.CarrierLeaseClaim? carrierClaim = null)
     {
         if (TryParseForkArmScope(kernelRun.Scope, out _, out _, out _))
         {
@@ -941,13 +803,15 @@ internal static partial class EmbeddedWorkflowKernelStore
             tenant,
             kernelRun,
             expectedRevision,
-            new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(sourceWorkId), WorkflowKernel.LeaseId.From(sourceLeaseId)),
+            carrierClaim is null ? new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(sourceWorkId), WorkflowKernel.LeaseId.From(sourceLeaseId)) : null,
             step.Transition,
             step.Marks,
             callerTransaction: null,
             cancellationToken,
             rollback: step.Row,
-            retryDelay: step.RetryDelay);
+            retryDelay: step.RetryDelay,
+            carrierClaim: carrierClaim,
+            carriers: kernelService);
         if (!unwound.Applied)
         {
             return false;
@@ -979,7 +843,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        WorkflowKernel.CarrierLeaseClaim? carrierClaim = null)
     {
         string originJson = JsonSerializer.Serialize(
             new EmbeddedKernelRunOrigin(
@@ -999,7 +864,9 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         var rollback = new KernelRollbackIdentity(
             rollbackId, compStaged.RollbackActor, compStaged.RollbackReason ?? string.Empty, compStaged.RollbackFinalOutcome ?? "Failed");
-        var claim = new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(sourceWorkId), WorkflowKernel.LeaseId.From(sourceLeaseId));
+        WorkflowKernel.StepLeaseClaim? claim = carrierClaim is null
+            ? new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(sourceWorkId), WorkflowKernel.LeaseId.From(sourceLeaseId))
+            : null;
         KernelRollbackStep step;
         int currentAttempt = compStaged.CompensationAttempt ?? 1;
         if (outcome.Kind == AllocationOutcomeKind.Succeeded)
@@ -1049,7 +916,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 originJson: null,
                 customStagedJson: failedStagedJson);
             var failed = await CommitKernelTransitionAsync(
-                kernel, defaultPool, tenant, kernelRun, expectedRevision, claim, failTransition, [], callerTransaction: null, cancellationToken);
+                kernel, defaultPool, tenant, kernelRun, expectedRevision, claim, failTransition, [], callerTransaction: null, cancellationToken,
+                carrierClaim: carrierClaim, carriers: kernelService);
             if (!failed.Applied)
             {
                 return false;
@@ -1061,7 +929,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         var unwound = await CommitKernelTransitionAsync(
             kernel, defaultPool, tenant, kernelRun, expectedRevision, claim, step.Transition, step.Marks, callerTransaction: null, cancellationToken,
-            rollback: step.Row, retryDelay: step.RetryDelay);
+            rollback: step.Row, retryDelay: step.RetryDelay, carrierClaim: carrierClaim, carriers: kernelService);
         if (!unwound.Applied)
         {
             return false;
@@ -1265,7 +1133,9 @@ internal static partial class EmbeddedWorkflowKernelStore
             throw new InvalidOperationException("The compensation requires a valid workflow state result.");
         }
 
+        await using var fence = await EnterFenceAsync(dataSource, cancellationToken);
         await using var writeTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await fence.StageAsync(writeTx, cancellationToken);
         await using (var lockRun = new NpgsqlCommand(
             "SELECT 1 FROM bifrost_server.workflow_run WHERE run_id = $1 AND revision = $2 AND status = 'Succeeded' FOR UPDATE",
             conn,
@@ -1273,7 +1143,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             lockRun.Parameters.AddWithValue(runId);
             lockRun.Parameters.AddWithValue(currentRev);
-            if (await lockRun.ExecuteScalarAsync(cancellationToken) is null)
+            if (await fence.ScalarInTransactionAsync(lockRun, cancellationToken) is null)
             {
                 await writeTx.RollbackAsync(cancellationToken);
                 return new DurableCompensationResult(false, Reason: "The workflow moved while its compensation was planned.");
@@ -1341,7 +1211,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             await updRun.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await writeTx.CommitAsync(cancellationToken);
+        await fence.CommitAsync(writeTx, cancellationToken);
         var savedReceipt = new WorkflowCompensationDocument(
             compId,
             request.DecisionId,
@@ -1481,7 +1351,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             && (string.IsNullOrWhiteSpace(stagedJson) ? null : JsonSerializer.Deserialize(stagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch))
                 is { CursorId: var forkId })
         {
-            if (await TryQuiesceKernelForkAsync(conn, serviceSchema, runId, pinnedRun, currentRev, forkId, request, cancellationToken) is { } quiesced)
+            if (await TryQuiesceKernelForkAsync(dataSource, conn, serviceSchema, runId, pinnedRun, currentRev, forkId, request, cancellationToken) is { } quiesced)
             {
                 return quiesced;
             }
@@ -1507,7 +1377,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             cancellationToken,
             rollback: step.Row,
             retryDelay: step.RetryDelay,
-            fromSucceeded: true);
+            fromSucceeded: true,
+            carriers: transactions.EmbeddedKernel);
         if (!unwound.Applied)
         {
             return new DurableRollbackResult(false, Reason: "Unable to advance workflow rollback.");
@@ -1524,6 +1395,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// </summary>
     /// <returns>The accepted result, or null when the fork has no running arm and the rollback can begin now.</returns>
     private static async Task<DurableRollbackResult?> TryQuiesceKernelForkAsync(
+        NpgsqlDataSource dataSource,
         NpgsqlConnection conn,
         string serviceSchema,
         Guid runId,
@@ -1533,7 +1405,9 @@ internal static partial class EmbeddedWorkflowKernelStore
         DurableRollbackRequest request,
         CancellationToken cancellationToken)
     {
+        await using var fence = await EnterFenceAsync(dataSource, cancellationToken);
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await fence.StageAsync(tx, cancellationToken);
         await using (var lockRun = new NpgsqlCommand(
             "SELECT 1 FROM bifrost_server.workflow_run WHERE run_id = $1 AND revision = $2 AND status = 'Waiting' FOR NO KEY UPDATE",
             conn,
@@ -1541,7 +1415,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             lockRun.Parameters.AddWithValue(runId);
             lockRun.Parameters.AddWithValue(expectedRevision);
-            if (await lockRun.ExecuteScalarAsync(cancellationToken) is null)
+            if (await fence.ScalarInTransactionAsync(lockRun, cancellationToken) is null)
             {
                 await tx.RollbackAsync(cancellationToken);
                 return new DurableRollbackResult(false, Reason: "Unable to advance workflow rollback.");
@@ -1577,7 +1451,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             activeAttempt: 0,
             completed: false,
             cancellationToken);
-        await tx.CommitAsync(cancellationToken);
+        await fence.CommitAsync(tx, cancellationToken);
         return new DurableRollbackResult(true, new WorkflowRollbackState(request.DecisionId, request.Reason, request.Actor, EdgeKind.Cancelled, forkId));
     }
 

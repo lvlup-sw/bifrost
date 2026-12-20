@@ -228,10 +228,16 @@ public sealed partial class WorkflowCoordinatorTests
 
             var page2 = await historyReader.ReadAsync(run.Tenant, run.Scope, runId, after: page1.Entries[^1].Sequence, limit: 2, ct);
             await Assert.That(page2).IsNotNull();
-            await Assert.That(page2!.HasMore).IsFalse();
-            await Assert.That(page2.Entries.Count).IsEqualTo(1);
+            await Assert.That(page2!.HasMore).IsTrue();
+            await Assert.That(page2.Entries.Count).IsEqualTo(2);
+            var page3 = await historyReader.ReadAsync(run.Tenant, run.Scope, runId, after: page2.Entries[^1].Sequence, limit: 2, ct);
+            await Assert.That(page3!.HasMore).IsFalse();
 
-            var allEntries = page1.Entries.Concat(page2.Entries).ToArray();
+            var settledEntries = page1.Entries.Concat(page2.Entries).Concat(page3.Entries).ToArray();
+            await Assert.That(settledEntries.Select(e => e.Sequence).SequenceEqual([1L, 2L, 3L, 4L, 5L])).IsTrue();
+            await Assert.That(settledEntries[0].Kind).IsEqualTo("WorkflowStarted");
+            await Assert.That(settledEntries[^1].Kind).IsEqualTo("WorkflowSucceeded");
+            var allEntries = settledEntries.Skip(1).Take(3).ToArray();
             await Assert.That(allEntries.Select(e => e.Node).SequenceEqual(["first", "second", "third"])).IsTrue();
 
             var workerEffects = observedEffects.ToArray();

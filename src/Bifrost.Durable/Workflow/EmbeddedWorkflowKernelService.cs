@@ -57,6 +57,7 @@ internal sealed record KernelGraphEligibility(
     WorkflowPendingLimits PendingLimits,
     AllocationLimits AllocationLimits,
     bool HasCompensations = false,
+    bool UsesCarrier = false,
     bool HasEmittingTerminalEnd = false);
 
 /// <summary>
@@ -76,13 +77,20 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private readonly ConcurrentDictionary<(string ActivationId, VersionedKey Workflow), KernelGraphEligibility> eligibilityCache = new();
     private readonly ConcurrentDictionary<VersionedKey, ScopeModeTracker> scopeModeTrackers = new();
     private readonly ConcurrentDictionary<Guid, ActiveKernelLease> activeLeases = new();
+    private readonly ConcurrentDictionary<Guid, DispatchAddress> carriedAddresses = new();
     private readonly ConcurrentDictionary<long, Task> runningTasks = new();
     private readonly ConcurrentDictionary<string, (bool Timed, bool Reclaim)> pendingResweepPools = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim sweepGate = new(1, 1);
+    private DatabaseClockSample? databaseClock;
+    private bool planOnHostClock;
     private long nextExecutionId;
+    private long carriedOutcomesSettled;
+    private long carriedOutcomesNotApplied;
+    private bool carrierRestsOnDocumentPath;
     private string? controlPoolName;
 
     private NpgsqlDataSource? dataSource;
+    private KernelRecoveryFence? recoveryFence;
     private DurableRecordStore? documentStore;
     private WorkflowActivationCatalog? activations;
     private DurableDispatchRoutes? routes;
@@ -100,7 +108,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     internal TimeProvider Clock => clock;
 
-    internal string? FallbackPoolName => this.controlPoolName ?? this.poolKernels.Keys.FirstOrDefault();
+    internal string? FallbackPoolName => this.controlPoolName ?? this.poolKernels.Values.FirstOrDefault(static kernel => !kernel.NeedsCarrier)?.PoolName;
 
     /// <summary>Gives the services of a wait call that this host sends for a run of <paramref name="poolKernel"/>.</summary>
     internal EmbeddedWorkflowKernelStore.KernelWaitHost CreateWaitHost(EmbeddedPoolKernel poolKernel) =>
@@ -114,7 +122,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             Routes = this.routes,
             Service = this,
             TerminalMessages = rootServices.GetService<DurableTerminalMessages>(),
-            RecordHistory = rootServices.GetService<WorkflowHistoryRecorder>() is not null,
             ReportWakeFailure = error => LogKernelSweepFailure(logger, "outbox-flush", error),
         };
 
@@ -153,12 +160,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         if (rootServices.GetService<ITransactionObserver>() is { } observer)
         {
             await observer.ReachAsync(new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.BeforeBegin, invocationHex), cancellationToken);
-            foreach (string write in StagedTerminalWrites)
-            {
-                await observer.ReachAsync(
-                    new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.AfterWrite, invocationHex, write), cancellationToken);
-            }
-
             await observer.ReachAsync(new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.BeforeCommit, invocationHex), cancellationToken);
         }
 
@@ -183,9 +184,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         int committed = checked(transition.ExpectedRunRevision + 1);
         try
         {
-            await EmbeddedWorkflowKernelStore.RecordKernelWaitHistoryAsync(
-                host, transition.RunIdentity, "TerminalEmitted", staged.End, clock.GetUtcNow(),
-                WorkflowEmissionReceipt.Key(transition.RunIdentity, committed, staged.End), null, cancellationToken, afterCommit: true);
             await staged.Wake.FlushAsync(CancellationToken.None);
         }
         catch (Exception error) when (error is not OperationCanceledException)
@@ -193,8 +191,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             LogKernelSweepFailure(logger, "outbox-flush", error);
         }
     }
-
-    private static readonly string[] StagedTerminalWrites = ["terminal-receipt", "documents"];
 
     /// <summary>A terminal message that a finish carries: its end node, its relay wake and the invocation that the observer names.</summary>
     private sealed record KernelStagedTerminalMessage(string End, IOutboxFlushHandle Wake, string InvocationHex);
@@ -209,6 +205,26 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     /// <summary>Gets the generation that runs now, or null when the host is stopped.</summary>
     internal KernelGeneration? CurrentGeneration => Volatile.Read(ref this.generation);
+
+    /// <summary>
+    /// Gets the recorded instant for a plan: the newest <c>clock_timestamp()</c> sample that a kernel call returned,
+    /// plus the monotonic time since the host received it (U-16). A host clock that is wrong therefore moves no
+    /// deadline that the planner derives from the recorded instant, and no admission decision of a step.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The host has not started, so it has no sample yet.</exception>
+    /// <remarks>
+    /// A host whose services hold <see cref="HostClockPlanInstant"/> plans on its own clock instead. Only a test registers
+    /// it: it is the broken control of the clock-skew case of U-16.
+    /// </remarks>
+    internal DateTimeOffset DatabaseNow => this.planOnHostClock
+        ? clock.GetUtcNow()
+        : Volatile.Read(ref this.databaseClock) is { } sample
+            ? sample.At + clock.GetElapsedTime(sample.Timestamp)
+            : throw new InvalidOperationException("The embedded workflow host has no database clock sample before it starts.");
+
+    /// <summary>Keeps <paramref name="at"/>, a clock sample of the database, as the newest sample of the host.</summary>
+    internal void ObserveDatabaseTime(DateTimeOffset at) =>
+        Volatile.Write(ref this.databaseClock, new DatabaseClockSample(at, clock.GetTimestamp()));
 
     internal void TriggerTimedPoolSweep(string pool) => this.TriggerTimedPoolSweep(pool, this.CurrentGeneration);
 
@@ -234,9 +250,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         var workflowOptions = rootServices.GetService<DurableWorkflowOptions>();
         if (workflowOptions?.UseWorkflowKernel != true ||
             (this.dispatcherRoles.Length == 0 && this.coordinatorRoles.Length == 0) ||
-            rootServices.GetService<RecoveryRuntimeSession>() is not null ||
-            (rootServices.GetService<ITransactionObserver>() is not null && !workflowOptions.ExplicitUseWorkflowKernel) ||
-            (rootServices.GetService<WorkflowHistoryRecorder>() is not null && !workflowOptions.ExplicitUseWorkflowKernel) ||
+            (rootServices.GetService<RecoveryRuntimeSession>() is { } unsupported && !KernelRecoveryFence.Supports(unsupported)) ||
             rootServices.GetService<WorkflowActivationCatalog>() is not { } resolvedActivations ||
             rootServices.GetService<DurableRecordStore>() is not { Options: not null, TestOverride: null } resolvedDocuments)
         {
@@ -258,6 +272,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();
         bool hasCustomReconciler = await DurableDispatchRoutes.HasCustomWorkerEffectReconcilerAsync(rootServices);
         string[] directPools = [];
+        string[] supervisedPools = [];
         if (this.dispatcherRoles.Length > 0 &&
             resolvedRoutes is not null &&
             resolvedExecutor is not null &&
@@ -272,6 +287,16 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 resolvedActivations,
                 hasCustomReconciler,
                 kernelTimedRetries: true);
+            if (pollingPolicy is not null && rootServices.GetService<RecoveryRuntimeSession>() is null)
+            {
+                supervisedPools = resolvedRoutes.SupervisedPoolsFor(
+                    graphs,
+                    customLaunchers,
+                    recoveryEnabled: false,
+                    resolvedActivations,
+                    hasCustomReconciler,
+                    kernelTimedRetries: true);
+            }
         }
 
         var supervisorLimits = rootServices.GetService<SupervisorLimits>();
@@ -285,8 +310,15 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             ?? pollingPolicy?.MaxOwned
             ?? 128;
 
+        this.planOnHostClock = rootServices.GetService<HostClockPlanInstant>() is not null;
         var resolvedDataSource = DurableWorkflowRegistration.DataSource(rootServices);
         this.dataSource = resolvedDataSource;
+        if (rootServices.GetService<RecoveryRuntimeSession>() is { } recovery)
+        {
+            this.recoveryFence = KernelRecoveryFence.Create(recovery);
+            KernelRecoveryFence.Enroll(resolvedDataSource, this.recoveryFence);
+        }
+
         this.documentStore = resolvedDocuments;
         this.activations = resolvedActivations;
         this.routes = resolvedRoutes;
@@ -301,21 +333,20 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         string serviceSchema = resolvedDocuments.Options.DatabaseSchemaName;
         await using var conn = await resolvedDataSource.OpenConnectionAsync(cancellationToken);
         EmbeddedWorkflowKernelStore.MarkWorkflowSchemaReady(resolvedDataSource);
+        this.ObserveDatabaseTime(await EmbeddedWorkflowKernelStore.ReadDatabaseTimeAsync(conn, cancellationToken));
 
         foreach (string pool in directPools)
         {
             if (resolvedRoutes!.GetBatchLimits(pool) is not { } allocLimits ||
-                resolvedRoutes.GetUniformPendingLimits(pool) is not { } pendingLimits ||
-                allocLimits.Capacity is not null || allocLimits.FirstInFirstOut ||
-                allocLimits.RelaxedPriority is not null ||
-                allocLimits.FairnessKey is not null ||
-                allocLimits.VirtualPriority is not null ||
-                allocLimits.MaximumAdmissionWindow is not null)
+                resolvedRoutes.GetUniformPendingLimits(pool) is not { } pendingLimits)
             {
                 continue;
             }
 
-            if (!await EmbeddedWorkflowKernelStore.TrySeedKernelPoolAsync(conn, pool, pendingLimits, allocLimits, cancellationToken))
+            bool needsCarrier = NeedsCarrier(allocLimits);
+            if (needsCarrier
+                ? !await EmbeddedWorkflowKernelStore.TryConfigureCarrierPoolAsync(resolvedDataSource, pool, pendingLimits, allocLimits, cancellationToken)
+                : !await EmbeddedWorkflowKernelStore.TrySeedKernelPoolAsync(resolvedDataSource, conn, pool, pendingLimits, allocLimits, cancellationToken))
             {
                 LogIncompatiblePoolConfig(logger, pool);
                 continue;
@@ -334,10 +365,35 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 this.leaseDuration,
                 pendingLimits,
                 allocLimits,
-                slotTracker);
+                slotTracker,
+                needsCarrier ? Math.Max(1, Math.Max(allocLimits.Pool, resolvedRoutes.GetPoolCeiling(pool) ?? allocLimits.Pool)) : 0);
             poolKernel.RegisterPool(pool, pendingLimits, allocLimits);
             await poolKernel.TryHydrateLaneStateAsync(conn, cancellationToken);
             this.poolKernels[pool] = poolKernel;
+        }
+
+        foreach (string pool in supervisedPools)
+        {
+            if (resolvedRoutes!.SupervisedKernelPoolLimits(pool, resolvedActivations, hasCustomReconciler) is not { } supervisedLimits ||
+                !await EmbeddedWorkflowKernelStore.TryConfigureCarrierPoolAsync(resolvedDataSource, pool, supervisedLimits.Pending, supervisedLimits.Limits, cancellationToken))
+            {
+                continue;
+            }
+
+            var supervisedKernel = new EmbeddedPoolKernel(
+                this,
+                started,
+                resolvedDataSource,
+                pool,
+                serviceSchema,
+                this.leaseDuration,
+                supervisedLimits.Pending,
+                supervisedLimits.Limits,
+                new DirectPoolSlotTracker(1),
+                Math.Max(1, Math.Max(supervisedLimits.Limits.Pool, resolvedRoutes.GetPoolCeiling(pool) ?? supervisedLimits.Limits.Pool)),
+                supervised: true);
+            supervisedKernel.RegisterPool(pool, supervisedLimits.Pending, supervisedLimits.Limits);
+            this.poolKernels[pool] = supervisedKernel;
         }
 
         if (this.coordinatorRoles.Length > 0 || !this.poolKernels.IsEmpty)
@@ -346,7 +402,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             int ctrlCap = Math.Max(128, configuredMaxInFlight);
             var ctrlPending = new WorkflowPendingLimits { Pool = 65_536, PerTenant = 65_536 };
             var ctrlLimits = new AllocationLimits { Pool = ctrlCap, PerTenant = ctrlCap };
-            if (await EmbeddedWorkflowKernelStore.TrySeedKernelPoolAsync(conn, ctrlPool, ctrlPending, ctrlLimits, cancellationToken))
+            if (await EmbeddedWorkflowKernelStore.TrySeedKernelPoolAsync(resolvedDataSource, conn, ctrlPool, ctrlPending, ctrlLimits, cancellationToken))
             {
                 DirectPoolSlotTracker ctrlTracker;
                 if (directHub is not null)
@@ -431,6 +487,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         this.executionCts = null;
+        if (this.dataSource is { } enrolled && Interlocked.Exchange(ref this.recoveryFence, null) is { } fence)
+        {
+            KernelRecoveryFence.Withdraw(enrolled, fence);
+        }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -459,8 +519,20 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     internal bool TryGetPoolKernel(string pool, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out EmbeddedPoolKernel? kernel) =>
         this.poolKernels.TryGetValue(pool, out kernel);
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the kernel admits no graph, so every run of this host takes the document
+    /// path. Only a test sets it, before the first run: the lock-wait cases of the own-row and carrier statements of
+    /// <see cref="DirectStepExecutionService"/> run on that path while it ships, until task 4.4 deletes it.
+    /// </summary>
+    internal bool DocumentPathOnly { get; set; }
+
     internal KernelGraphEligibility EvaluateGraphEligibility(WorkflowActivation activation, VersionedKey workflowKey)
     {
+        if (this.DocumentPathOnly)
+        {
+            return new KernelGraphEligibility(false, string.Empty, default, new AllocationLimits { Pool = 1, PerTenant = 1 });
+        }
+
         var cacheKey = (activation.Manifest.Identity, workflowKey);
         if (this.eligibilityCache.TryGetValue(cacheKey, out var cached))
         {
@@ -472,6 +544,80 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             static (key, state) => state.Service.ComputeGraphEligibility(state.Activation, key.Workflow, []),
             (Service: this, Activation: activation));
     }
+
+    /// <summary>
+    /// Tells whether a direct pool needs a carrier (DR-8): its dispatch policy is FIFO, fairness, virtual or share, quota,
+    /// relaxed or an admission window, so the allocator orders and grants its steps.
+    /// </summary>
+    /// <param name="limits">The limits of the pool.</param>
+    /// <returns>True when the pool needs a carrier.</returns>
+    internal static bool NeedsCarrier(AllocationLimits limits) =>
+        limits.Capacity is not null || limits.FirstInFirstOut ||
+        limits.RelaxedPriority is not null ||
+        limits.FairnessKey is not null ||
+        limits.VirtualPriority is not null ||
+        limits.MaximumAdmissionWindow is not null;
+
+    /// <summary>
+    /// Tells whether the kernel can carry the special bindings of a job in <paramref name="poolKernel"/>: a job with none,
+    /// in a pool without fairness keys, or a job whose only special binding is a fairness selector, in a fairness pool. A
+    /// fairness pool needs the selector, because each intent names its key. Other special bindings (batch, operation,
+    /// external work, dependency) stay on the document path in a direct pool. A submission binding is not a special
+    /// binding here (task 4.1 step (v-e)): a step of a workflow never selects a submission. A supervised pool does not use
+    /// this check: its dependency and external-work selectors are pinned on the intent (<see cref="CarriesSupervisedStep"/>).
+    /// </summary>
+    private static bool CarriesBindings(DurableDispatchRoutes routes, string graphDigest, VersionedKey job, EmbeddedPoolKernel poolKernel) =>
+        poolKernel.ConfiguredAllocationLimits.FairnessKey is null
+            ? !routes.HasSpecialBindings(graphDigest, job)
+            : poolKernel.NeedsCarrier && routes.HasOnlyFairnessBinding(graphDigest, job);
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the kernel refuses every step that needs supervision, as before task 4.1
+    /// step (v-d). Only a test sets it, before the first run: it is the broken control of the supervised kinds, so their
+    /// runs take the document path and the case sees a visit document and no kernel payload.
+    /// </summary>
+    internal bool SupervisedKernelAdmissionOff { get; set; }
+
+    /// <summary>
+    /// Tells whether the kernel can carry a step that needs supervision (task 4.1 step (v-d)): its pool has a supervised
+    /// pool kernel, which exists only when the supervisor can carry every route of the pool
+    /// (<see cref="DurableDispatchRoutes.SupervisedKernelPoolLimits"/>), and the special bindings of the job are pinned on
+    /// the intent: a dependency selector and an external-work selector always are, and a fairness selector is in a pool
+    /// with fairness keys.
+    /// </summary>
+    private bool CarriesSupervisedStep(string graphDigest, VersionedKey job, DurableJobRoute route, EmbeddedPoolKernel poolKernel) =>
+        !this.SupervisedKernelAdmissionOff &&
+        poolKernel.Supervised &&
+        this.routes!.SupervisedKernelCarries((graphDigest, job), route, this.activations, this.customEffectReconciler);
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the kernel keeps a graph that uses a carrier on the document path when it
+    /// waits, composes or compensates, and keeps the start of such a run in the transaction of a caller there too, as
+    /// before this piece of task 4.1. Only a test sets it, before the first run: it is the broken control of the carrier
+    /// forms of waits, compositions, compensations and the caller-transaction start, so the case sees a document run.
+    /// </summary>
+    internal bool CarrierRestsOnDocumentPath
+    {
+        get => this.carrierRestsOnDocumentPath;
+        set
+        {
+            this.carrierRestsOnDocumentPath = value;
+            this.eligibilityCache.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether a carried step rests in its own pool, which needs a carrier, in place of the
+    /// plain pool of its graph. Only a test sets it: it puts a wait in a pool that needs a carrier, so the case proves that
+    /// such a pool kernel drains its due waits.
+    /// </summary>
+    internal bool CarriedRestsInStepPool { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the kernels of the pools that need a carrier drain no due wait, as before this
+    /// piece of task 4.1. Only a test sets it: it is the broken control of the drain.
+    /// </summary>
+    internal bool CarrierPoolsDrainNoSleeps { get; set; }
 
     private KernelGraphEligibility ComputeGraphEligibility(
         WorkflowActivation activation,
@@ -486,7 +632,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         if (!activeWorkflowStack.Add(workflowKey))
         {
-            var cyclePool = this.poolKernels.Values.FirstOrDefault();
+            var cyclePool = this.poolKernels.Values.FirstOrDefault(static kernel => !kernel.NeedsCarrier);
             return cyclePool is null
                 ? ineligible
                 : new KernelGraphEligibility(true, cyclePool.PoolName, cyclePool.ConfiguredPendingLimits, cyclePool.ConfiguredAllocationLimits);
@@ -500,6 +646,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             WorkflowPendingLimits primaryPending = default;
             AllocationLimits? primaryLimits = null;
             bool hasCompensations = false;
+            bool usesCarrier = false;
+            bool restsOrComposes = false;
             bool hasEmittingTerminalEnd = false;
 
             var visited = new HashSet<string>(StringComparer.Ordinal);
@@ -525,11 +673,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         break;
 
                     case NodeKind.Step:
-                        if (node.Retry is { MaxAttempts: > 1 })
-                        {
-                            return ineligible;
-                        }
-
                         if (node.Compensation is not null)
                         {
                             hasCompensations = true;
@@ -545,13 +688,24 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
                         break;
 
-                    case NodeKind.Branch:
-                    case NodeKind.Loop:
                     case NodeKind.Sleep:
                     case NodeKind.Signal:
                     case NodeKind.Approval:
                     case NodeKind.Fork:
                     case NodeKind.Join:
+                        restsOrComposes = true;
+                        foreach (var edge in node.Edges)
+                        {
+                            if (edge?.Target is { } target && visited.Add(target))
+                            {
+                                queue.Enqueue(target);
+                            }
+                        }
+
+                        break;
+
+                    case NodeKind.Branch:
+                    case NodeKind.Loop:
                         foreach (var edge in node.Edges)
                         {
                             if (edge?.Target is { } target && visited.Add(target))
@@ -568,11 +722,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                             return ineligible;
                         }
 
+                        restsOrComposes = true;
                         var childElig = this.ComputeGraphEligibility(activation, subDef.Workflow, activeWorkflowStack);
-                        if (!childElig.Eligible)
+                        if (!childElig.Eligible || (childElig.UsesCarrier && this.CarrierRestsOnDocumentPath))
                         {
                             return ineligible;
                         }
+
+                        usesCarrier |= childElig.UsesCarrier;
 
                         if (childElig.HasCompensations)
                         {
@@ -594,30 +751,38 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                             this.stepExecutor is null ||
                             this.resultReader is null ||
                             node.Dispatch is not { } dispatch ||
-                            this.routes.HasSpecialBindings(graphDigest, dispatch.Job) ||
                             this.routes.Find(graphDigest, dispatch.Job) is not { } route ||
-                            this.routes.RequiresSupervision((graphDigest, dispatch.Job), route, customLaunchers, this.activations, this.customEffectReconciler, kernelTimedRetries: true) ||
-                            !this.poolKernels.TryGetValue(route.Pool, out var routePoolKernel))
+                            !this.poolKernels.TryGetValue(route.Pool, out var routePoolKernel) ||
+                            (routePoolKernel.Supervised
+                                ? !this.CarriesSupervisedStep(graphDigest, dispatch.Job, route, routePoolKernel)
+                                : this.routes.RequiresSupervision((graphDigest, dispatch.Job), route, customLaunchers, this.activations, this.customEffectReconciler, kernelTimedRetries: true) ||
+                                    !CarriesBindings(this.routes, graphDigest, dispatch.Job, routePoolKernel)))
                         {
                             return ineligible;
                         }
+
+                        usesCarrier |= routePoolKernel.NeedsCarrier;
 
                         if (node.Compensation is { } compDef)
                         {
                             hasCompensations = true;
                             if (compDef.Dispatch is { } compDisp)
                             {
+                                usesCarrier |= this.routes.Find(graphDigest, compDisp.Job) is { } carriedComp &&
+                                    this.poolKernels.TryGetValue(carriedComp.Pool, out var carriedCompPool) &&
+                                    carriedCompPool.NeedsCarrier;
                                 if (this.routes.HasSpecialBindings(graphDigest, compDisp.Job) ||
                                     this.routes.Find(graphDigest, compDisp.Job) is not { } compRoute ||
                                     this.routes.RequiresSupervision((graphDigest, compDisp.Job), compRoute, customLaunchers, this.activations, this.customEffectReconciler, kernelTimedRetries: true) ||
-                                    !this.poolKernels.ContainsKey(compRoute.Pool))
+                                    !this.poolKernels.TryGetValue(compRoute.Pool, out var compPoolKernel) ||
+                                    (compPoolKernel.NeedsCarrier && this.CarrierRestsOnDocumentPath))
                                 {
                                     return ineligible;
                                 }
                             }
                         }
 
-                        if (primaryPool is null)
+                        if (primaryPool is null && !routePoolKernel.NeedsCarrier)
                         {
                             primaryPool = route.Pool;
                             primaryPending = routePoolKernel.ConfiguredPendingLimits;
@@ -639,20 +804,25 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 }
             }
 
+            if (this.CarrierRestsOnDocumentPath && usesCarrier && (restsOrComposes || hasCompensations))
+            {
+                return ineligible;
+            }
+
             if (primaryPool is null)
             {
                 if (this.controlPoolName is { } ctrlName && this.poolKernels.TryGetValue(ctrlName, out var ctrlKernel))
                 {
-                    return new KernelGraphEligibility(true, ctrlKernel.PoolName, ctrlKernel.ConfiguredPendingLimits, ctrlKernel.ConfiguredAllocationLimits, hasCompensations, hasEmittingTerminalEnd);
+                    return new KernelGraphEligibility(true, ctrlKernel.PoolName, ctrlKernel.ConfiguredPendingLimits, ctrlKernel.ConfiguredAllocationLimits, hasCompensations, usesCarrier, hasEmittingTerminalEnd);
                 }
 
-                var firstKernel = this.poolKernels.Values.FirstOrDefault();
+                var firstKernel = this.poolKernels.Values.FirstOrDefault(static kernel => !kernel.NeedsCarrier);
                 return firstKernel is null
                     ? ineligible
-                    : new KernelGraphEligibility(true, firstKernel.PoolName, firstKernel.ConfiguredPendingLimits, firstKernel.ConfiguredAllocationLimits, hasCompensations, hasEmittingTerminalEnd);
+                    : new KernelGraphEligibility(true, firstKernel.PoolName, firstKernel.ConfiguredPendingLimits, firstKernel.ConfiguredAllocationLimits, hasCompensations, usesCarrier, hasEmittingTerminalEnd);
             }
 
-            return new KernelGraphEligibility(true, primaryPool, primaryPending, primaryLimits!.Value, hasCompensations, hasEmittingTerminalEnd);
+            return new KernelGraphEligibility(true, primaryPool, primaryPending, primaryLimits!.Value, hasCompensations, usesCarrier, hasEmittingTerminalEnd);
         }
         finally
         {
@@ -950,6 +1120,22 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return;
         }
 
+        if (poolKernel.Supervised || poolKernel.NeedsCarrier)
+        {
+            if (!this.CarrierPoolsDrainNoSleeps && (reclaimExpired || refreshTimedHorizon || poolKernel.HasPotentialTimedWaits))
+            {
+                await this.DrainDueSleepsOnPoolAsync(poolKernel, cancellationToken);
+                await this.RefreshCarrierPoolTimedWakeAsync(poolKernel, cancellationToken);
+            }
+
+            if (!poolKernel.Supervised)
+            {
+                await this.TakeCarriedStepsAsync(poolKernel, refreshTimedHorizon, cancellationToken);
+            }
+
+            return;
+        }
+
         bool inspectTimed = reclaimExpired || refreshTimedHorizon || poolKernel.HasPotentialTimedWaits;
         if (inspectTimed)
         {
@@ -1089,6 +1275,86 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
     }
 
+    /// <summary>
+    /// The intake of a pool that needs a carrier (DR-8, U-12): the pool kernel takes the intents of kernel runs from the
+    /// allocator, in the order of the pool and within the free local places, and runs each step under its carrier lease.
+    /// The step is rebuilt from the run row. A sweep that is not a wake (start, pool timer or peer wake) probes only while
+    /// the last intake left a hint of more work, so an idle pool sends no new poll. The pool timer is armed for the earliest
+    /// end of a live carrier lease, so a lease that another host lost is found when it ends (DR-8 (f)). A step whose
+    /// activation this host does not know keeps its carrier until the lease ends, so a host that knows it takes it back.
+    /// </summary>
+    /// <param name="poolKernel">The pool kernel of a pool that needs a carrier.</param>
+    /// <param name="wake">True for a sweep at start, at the pool timer or at a peer wake.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task that completes when the taken steps are dispatched.</returns>
+    private async Task TakeCarriedStepsAsync(EmbeddedPoolKernel poolKernel, bool wake, CancellationToken cancellationToken)
+    {
+        if (!wake && !poolKernel.CarrierHint)
+        {
+            return;
+        }
+
+        int available = poolKernel.SlotTracker.AvailableSlots;
+        if (available <= 0 || this.drain is { IsAccepting: false })
+        {
+            return;
+        }
+
+        int reserved = poolKernel.SlotTracker.TryReserve(Math.Min(available, 32));
+        if (reserved <= 0)
+        {
+            return;
+        }
+
+        int dispatched = 0;
+        try
+        {
+            var intake = await poolKernel.ClaimCarriedStepsAsync(
+                poolKernel.PoolName,
+                poolKernel.ConfiguredAllocationLimits,
+                poolKernel.CarrierPoolCeiling,
+                this.leaseDuration,
+                reserved,
+                cancellationToken);
+            poolKernel.RecordCarrierIntake();
+            poolKernel.CarrierHint = intake.Waiting || intake.Steps.Count > 0;
+            if (intake.EarliestLiveExpiry is { } expiry)
+            {
+                poolKernel.ReclaimAtWake = true;
+                poolKernel.ArmLocalWakeTimer(expiry, notifyPeers: false);
+            }
+
+            for (int i = 0; i < intake.Steps.Count; i++)
+            {
+                var carried = intake.Steps[i];
+                var step = carried.Step;
+                if (this.TryReconstructRecoveredStepPayload(step, out var hydrated) != PayloadReconstructionStatus.Success || hydrated is null)
+                {
+                    continue;
+                }
+
+                step.Grant.ResidentPayload = hydrated;
+                this.carriedAddresses[step.Grant.WorkId] = carried.Address;
+                if (poolKernel.DispatchWithAlreadyReservedSlot(step.Grant))
+                {
+                    dispatched++;
+                }
+                else
+                {
+                    this.carriedAddresses.TryRemove(step.Grant.WorkId, out _);
+                }
+            }
+        }
+        finally
+        {
+            int unused = reserved - dispatched;
+            if (unused > 0)
+            {
+                poolKernel.SlotTracker.Release(unused);
+            }
+        }
+    }
+
     private async Task DrainDueSleepsOnPoolAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
     {
         if (this.activations is null)
@@ -1122,6 +1388,24 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 break;
             }
         }
+    }
+
+    /// <summary>
+    /// Arms the pool timer of a pool that needs a carrier for the earliest due wait of the pool (task 4.1). Such a pool has
+    /// no kernel lease of its own, so the timed read sets no reclaim mark: the intake keeps its own mark for the carriers.
+    /// </summary>
+    private async Task RefreshCarrierPoolTimedWakeAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
+    {
+        var horizon = await poolKernel.ReadTimedHorizonAsync(poolKernel.PoolName, [], [], cancellationToken);
+        if (horizon.DueAt is not { } dueAt)
+        {
+            poolKernel.ClearPotentialTimedWaits();
+            return;
+        }
+
+        poolKernel.RecordTimedWaitParked();
+        DateTimeOffset now = clock.GetUtcNow();
+        poolKernel.ArmLocalWakeTimer(dueAt <= now ? now + TimeSpan.FromMilliseconds(15) : dueAt + TimeSpan.FromMilliseconds(15), notifyPeers: false);
     }
 
     private async Task RefreshPoolTimedWakeHorizonAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
@@ -1219,7 +1503,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         Guid workId,
         Guid leaseId,
         EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start children,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        WorkflowKernel.CarrierLeaseClaim? carrierClaim = null)
     {
         var started = await EmbeddedWorkflowKernelStore.StartKernelChildrenAsync(
             poolKernel,
@@ -1229,10 +1514,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             tenant,
             run,
             expectedRevision,
-            new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(workId), WorkflowKernel.LeaseId.From(leaseId)),
+            carrierClaim is null ? new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(workId), WorkflowKernel.LeaseId.From(leaseId)) : null,
             children,
             callerTransaction: null,
-            cancellationToken);
+            cancellationToken,
+            carrierClaim: carrierClaim,
+            carriers: this);
         if (!started.Applied)
         {
             return false;
@@ -1278,7 +1565,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             ActivationId = step.Run.DeploymentId,
         };
-        DateTimeOffset now = clock.GetUtcNow();
+        DateTimeOffset now = this.DatabaseNow;
         var execution = DurableCoordinator.CreateKernelExecutionStatic(this.activations, identity, step.RunOriginJson, now);
         if (execution is null)
         {
@@ -1407,12 +1694,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             if (foldedWakes is { Count: > 0 })
             {
                 await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(foldedWakes, error => LogKernelSweepFailure(logger, "outbox-flush", error));
-            }
-
-            if (transition.WaitKind == KernelWaitKind.Approval && waitHost.RecordHistory)
-            {
-                await EmbeddedWorkflowKernelStore.RecordKernelWaitHistoryAsync(
-                    waitHost, identity, "ApprovalOpened", waitNode, registered.Now, transition.PreparedInvocationId ?? Guid.Empty, null, cancellationToken);
             }
 
             await EmbeddedWorkflowKernelStore.ConsumeBufferedKernelSignalsAsync(
@@ -1657,7 +1938,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                             localSlotOwned = false;
                             break;
                         case RestingEntry.Stayed:
-                            _ = await poolKernel.ReleaseKernelSlotAsync(currentGrant.Tenant, currentGrant.WorkId, currentLease.LeaseId);
+                            await this.ReleaseGrantAsync(poolKernel, currentGrant, currentLease);
                             break;
                         default:
                             throw new UnreachableException();
@@ -1669,7 +1950,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 var payload = currentGrant.ResidentPayload as EmbeddedKernelStepPayload;
                 if (payload is null || payload.Intent.Executable is not { } executable)
                 {
-                    _ = await poolKernel.ReleaseKernelSlotAsync(currentGrant.Tenant, currentGrant.WorkId, currentLease.LeaseId);
+                    await this.ReleaseGrantAsync(poolKernel, currentGrant, currentLease);
                     return;
                 }
 
@@ -1733,7 +2014,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     };
                 }
                 else if (currentGrant.RecoveredAttempt is null &&
-                    (currentGrant.AdmittedAt >= payload.Intent.AdmissionDeadline || now >= payload.Intent.AdmissionDeadline))
+                    (currentGrant.AdmittedAt >= payload.Intent.AdmissionDeadline || this.DatabaseNow >= payload.Intent.AdmissionDeadline))
                 {
                     stepOutcome = new StepExecutionOutcome
                     {
@@ -1784,7 +2065,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         leaseCts.Token.ThrowIfCancellationRequested();
                         if (this.drain is { IsAccepting: false })
                         {
-                            await ExpireOwnedLeasesAsync(this.dataSource!, [trackedLease]);
+                            await this.ExpireOwnedLeaseAsync(poolKernel, trackedLease);
                             return;
                         }
 
@@ -1814,21 +2095,31 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                             break;
                         }
 
+                        var carrierClaim = this.CarrierClaimOf(poolKernel, currentGrant, currentLease, kernelRun, payload.ExpectedRunRevision);
                         if (payload.Intent.AuthoredRetry?.Delay is { Ticks: > 0 } retryDelay)
                         {
-                            DateTimeOffset retryNow = clock.GetUtcNow();
-                            DateTimeOffset wakeAtUtc = retryDelay < DateTimeOffset.MaxValue - retryNow
-                                ? retryNow + retryDelay
-                                : DateTimeOffset.MaxValue;
                             trackedLease.InTransition = true;
-                            bool parked = await poolKernel.TryParkRetryBackoffAsync(
-                                currentGrant,
-                                currentLease,
-                                kernelRun,
-                                payload.ExpectedRunRevision,
-                                poolKernel.PoolName,
-                                wakeAtUtc,
-                                stoppingToken);
+                            bool parked;
+                            if (carrierClaim is not null)
+                            {
+                                parked = await poolKernel.TryParkCarrierForRetryAsync(carrierClaim, retryDelay, stoppingToken) is not null;
+                                if (parked)
+                                {
+                                    poolKernel.ArmLocalWakeTimer(clock.GetUtcNow() + retryDelay, notifyPeers: true);
+                                }
+                            }
+                            else
+                            {
+                                parked = await poolKernel.TryParkRetryBackoffAsync(
+                                    currentGrant,
+                                    currentLease,
+                                    kernelRun,
+                                    payload.ExpectedRunRevision,
+                                    poolKernel.PoolName,
+                                    retryDelay,
+                                    stoppingToken);
+                            }
+
                             if (parked)
                             {
                                 localSlotOwned = false;
@@ -1843,11 +2134,13 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         }
 
                         trackedLease.InTransition = true;
-                        var rotatedLease = await poolKernel.TryRotateKernelLeaseForRetryAsync(
-                            currentGrant,
-                            currentLease,
-                            kernelRun,
-                            stoppingToken);
+                        var rotatedLease = carrierClaim is not null
+                            ? await poolKernel.TryRotateCarrierForRetryAsync(carrierClaim, stoppingToken)
+                            : await poolKernel.TryRotateKernelLeaseForRetryAsync(
+                                currentGrant,
+                                currentLease,
+                                kernelRun,
+                                stoppingToken);
                         if (rotatedLease is null)
                         {
                             trackedLease.InTransition = false;
@@ -1866,49 +2159,80 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 if (stepOutcome.YieldRecheckAt is { } recheckAt)
                 {
                     trackedLease.InTransition = true;
+                    if (this.CarrierClaimOf(poolKernel, currentGrant, currentLease, kernelRun, payload.ExpectedRunRevision) is { } yieldClaim)
+                    {
+                        TimeSpan recheckAfter = recheckAt - clock.GetUtcNow();
+                        if (await poolKernel.TryYieldCarrierAsync(yieldClaim, recheckAfter, stoppingToken) is not null)
+                        {
+                            poolKernel.ArmLocalWakeTimer(clock.GetUtcNow() + (recheckAfter > TimeSpan.Zero ? recheckAfter : TimeSpan.Zero), notifyPeers: true);
+                        }
+
+                        return;
+                    }
+
                     _ = await poolKernel.TryYieldKernelLeaseAsync(currentGrant, currentLease, kernelRun, recheckAt, stoppingToken);
                     return;
                 }
 
-                AllocationOutcome finalOutcome = stepOutcome.Outcome;
-                DurableTypedResult? typedResult = stepOutcome.Result;
-                WorkflowKernel.DecisionFailureOutcome? invalidResult = null;
-                if (finalOutcome.Kind == AllocationOutcomeKind.Succeeded)
+                if (!currentGrant.KernelLease && this.carriedAddresses.TryGetValue(currentGrant.WorkId, out var carriedAddress))
                 {
-                    bool validResult = false;
-                    if (typedResult is { } res &&
-                        res.Value.ValueKind != JsonValueKind.Undefined &&
-                        string.Equals(res.Schema, payload.Intent.ResultSchema, StringComparison.Ordinal))
+                    var settleClaim = new WorkflowKernel.CarrierStepClaim(
+                        kernelRun,
+                        payload.ExpectedRunRevision,
+                        carriedAddress,
+                        new WorkflowKernel.CarrierLeaseClaim(WorkflowKernel.CarrierWorkId.From(currentGrant.WorkId), WorkflowKernel.LeaseId.From(currentLease.LeaseId)));
+                    var settlement = await this.SettleCarriedOutcomeCoreAsync(
+                        poolKernel,
+                        settleClaim,
+                        payload,
+                        stepOutcome,
+                        this.CarriedOutcomesDetached ? null : new CarriedGrantHolder(rootGrant, currentGrant, currentLease, trackedLease),
+                        stoppingToken);
+                    var (afterSettle, settledPool, settledNext) = settlement.Match<(CarriedNext, EmbeddedPoolKernel?, WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant?)>(
+                        ended: static () => (CarriedNext.Ended, null, null),
+                        continued: static (pool, next) => (CarriedNext.Continued, pool, next),
+                        handedOff: static (pool, _) => (CarriedNext.HandedOff, pool, null),
+                        notApplied: static () => (CarriedNext.NotApplied, null, null),
+                        unsettled: static _ => (CarriedNext.Unsettled, null, null));
+                    switch (afterSettle)
                     {
-                        try
-                        {
-                            DurableOutcomeWriter.EnsureUniqueElementProperties(res.Value);
-                            validResult = this.resultReader!.Accepts(res.Schema, executable.ResultReaderDigest, res.Value);
-                            if (validResult && finalOutcome.ResultReference is { } resultRef)
-                            {
-                                validResult = CanonicalJsonDigest.MatchesHex(res.Value, resultRef);
-                            }
-                        }
-                        catch (ArgumentException)
-                        {
-                            validResult = false;
-                        }
-                    }
-
-                    if (!validResult)
-                    {
-                        invalidResult = WorkflowKernel.DecisionFailureOutcome.InvalidResult(WorkflowKernel.DecisionFailure.Of(
-                            "InvalidStepResult",
-                            WorkflowKernel.DecisionInputKind.Job,
-                            payload.Intent.Node,
-                            payload.Intent.InvocationId.ToString("D"),
-                            typedResult is { } unfit && unfit.Value.ValueKind != JsonValueKind.Undefined
-                                ? "{\"schema\":" + JsonSerializer.Serialize(unfit.Schema, DurableDefaultJsonContext.Default.String) + ",\"result\":" + unfit.Value.GetRawText() + "}"
-                                : null));
-                        finalOutcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "InvalidStepResult");
-                        typedResult = null;
+                        case CarriedNext.Ended:
+                            localSlotOwned = this.CarriedOutcomesDetached;
+                            return;
+                        case CarriedNext.Continued when ReferenceEquals(settledPool, poolKernel):
+                            currentGrant = settledNext!.NextGrant;
+                            currentLease = settledNext.NextLease;
+                            trackedLease.LeaseId = currentLease.LeaseId;
+                            trackedLease.InTransition = false;
+                            currentGrant.ResidentPayload = settledNext.NextPayload;
+                            continue;
+                        case CarriedNext.Continued:
+                            poolKernel.SlotTracker.Release(1);
+                            this.TriggerTimedPoolSweep(poolKernel.PoolName);
+                            poolKernel = settledPool!;
+                            rootGrant = settledNext!.NextGrant;
+                            currentGrant = settledNext.NextGrant;
+                            currentLease = settledNext.NextLease;
+                            currentGrant.ResidentPayload = settledNext.NextPayload;
+                            continue;
+                        case CarriedNext.HandedOff:
+                            localSlotOwned = false;
+                            poolKernel.SlotTracker.Release(1);
+                            this.TriggerTimedPoolSweep(poolKernel.PoolName);
+                            return;
+                        case CarriedNext.NotApplied:
+                            trackedLease.InTransition = false;
+                            await this.HandleFencedKernelTransitionAsync(poolKernel, currentGrant, currentLease, kernelRun, stoppingToken);
+                            return;
+                        case CarriedNext.Unsettled:
+                            await this.ReleaseGrantAsync(poolKernel, currentGrant, currentLease);
+                            return;
+                        default:
+                            throw new UnreachableException();
                     }
                 }
+
+                var (finalOutcome, typedResult, invalidResult) = this.ValidateStepResult(payload, stepOutcome);
 
                 if (payload.CompensationStaged is { } compStaged)
                 {
@@ -1929,7 +2253,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         typedResult,
                         this.activations!,
                         this.routes,
-                        clock.GetUtcNow(),
+                        this.DatabaseNow,
                         stoppingToken);
                     if (compApplied)
                     {
@@ -1958,7 +2282,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     currentGrant.WorkId,
                     finalOutcome,
                     typedResult,
-                    clock.GetUtcNow(),
+                    this.DatabaseNow,
                     resultAlreadyCloned: stepExecutorAlreadyClonesResult);
                 bool recordCompensation = jobSucceeded &&
                     runHasCompensations &&
@@ -1967,7 +2291,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     completedNodeDef.Compensation is not null;
                 if (transition is null)
                 {
-                    _ = await poolKernel.ReleaseKernelSlotAsync(currentGrant.Tenant, currentGrant.WorkId, currentLease.LeaseId);
+                    await this.ReleaseGrantAsync(poolKernel, currentGrant, currentLease);
                     return;
                 }
 
@@ -2003,7 +2327,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     {
                         composition = EmbeddedWorkflowKernelStore.PlanKernelComposition(
                             this.activations!, this.routes, rootServices.GetService<DurableTerminalMessages>(), poolKernel.PoolName,
-                            transition.ExpectedRunRevision, originJson, transition, clock.GetUtcNow());
+                            transition.ExpectedRunRevision, originJson, transition, this.DatabaseNow);
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
                     {
@@ -2037,7 +2361,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
                     if (composition is not EmbeddedWorkflowKernelStore.KernelCompositionPlan.Folded folded)
                     {
-                        _ = await poolKernel.ReleaseKernelSlotAsync(currentGrant.Tenant, currentGrant.WorkId, currentLease.LeaseId);
+                        await this.ReleaseGrantAsync(poolKernel, currentGrant, currentLease);
                         return;
                     }
 
@@ -2047,11 +2371,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 if (transition.HasDispatch && transition.NextNode is not null)
                 {
                     string nextPoolName = transition.TargetPool ?? poolKernel.PoolName;
-                    if ((executedAttempts > 1 || !string.Equals(nextPoolName, poolKernel.PoolName, StringComparison.Ordinal)) &&
-                        this.TryGetPoolKernel(nextPoolName, out var targetPoolKernel))
+                    bool samePool = string.Equals(nextPoolName, poolKernel.PoolName, StringComparison.Ordinal);
+                    if (this.TryGetPoolKernel(nextPoolName, out var targetPoolKernel) &&
+                        (!samePool || (currentGrant.KernelLease && (executedAttempts > 1 || targetPoolKernel.NeedsCarrier))))
                     {
                         trackedLease.InTransition = true;
-                        var (crossApplied, crossNext) = await this.TryTransferStepHandoffAsync(
+                        var (crossApplied, crossNext, crossCarried) = await this.TryTransferStepHandoffAsync(
                             poolKernel,
                             targetPoolKernel,
                             rootGrant.DirectSingleSlotRunToken,
@@ -2073,8 +2398,16 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         if (crossNext is null)
                         {
                             localSlotOwned = false;
-                            targetPoolKernel.RecordQueuedWaiterAdded();
-                            this.TriggerTimedPoolSweep(targetPoolKernel.PoolName);
+                            if (crossCarried)
+                            {
+                                targetPoolKernel.WakeCarrierIntake();
+                            }
+                            else
+                            {
+                                targetPoolKernel.RecordQueuedWaiterAdded();
+                                this.TriggerTimedPoolSweep(targetPoolKernel.PoolName);
+                            }
+
                             return;
                         }
 
@@ -2138,12 +2471,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     localSlotOwned = false;
                     poolKernel.SlotTracker.Release(1);
                     this.TriggerTimedPoolSweep(poolKernel.PoolName);
-                    if (transition.WaitKind == KernelWaitKind.Approval && waitHost.RecordHistory)
-                    {
-                        await EmbeddedWorkflowKernelStore.RecordKernelWaitHistoryAsync(
-                            waitHost, payload.RunIdentity, "ApprovalOpened", waitNode, registered.Now, transition.PreparedInvocationId ?? Guid.Empty, null, stoppingToken);
-                    }
-
                     await EmbeddedWorkflowKernelStore.ConsumeBufferedKernelSignalsAsync(
                         waitHost,
                         currentGrant.Tenant,
@@ -2183,7 +2510,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         finalOutcome.Reason,
                         this.activations!,
                         this.routes,
-                        clock.GetUtcNow(),
+                        this.DatabaseNow,
                         stoppingToken);
                     if (startedRollback)
                     {
@@ -2250,7 +2577,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             {
                 try
                 {
-                    await ExpireOwnedLeasesAsync(this.dataSource, [trackedLease]);
+                    await this.ExpireOwnedLeaseAsync(poolKernel, trackedLease);
                 }
                 catch (Exception error)
                 {
@@ -2267,14 +2594,792 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             if (trackedLease is not null)
             {
                 this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveKernelLease>(trackedLease.WorkId, trackedLease));
+                this.carriedAddresses.TryRemove(trackedLease.WorkId, out _);
             }
 
+            this.carriedAddresses.TryRemove(initialRootGrant.WorkId, out _);
             if (localSlotOwned)
             {
                 poolKernel.SlotTracker.Release(1);
             }
 
             this.runningTasks.TryRemove(executionId, out _);
+        }
+    }
+
+    /// <summary>
+    /// The outcome sink of a carried step of a kernel run (task 4.1 step (v-a), DR-8). A caller that holds the carrier
+    /// claim of a step and its outcome gives both here: the in-process grant of this host, and later the supervisor, which
+    /// runs the step in a worker process. The sink plans with no transaction open, at the recorded instant of the database
+    /// clock (<see cref="DatabaseNow"/>), and then makes one fenced call under the claim: <c>finish_carriers_v2</c> for a
+    /// terminal transition, <c>hand_off_v2</c> for a successor in the same pool that the in-process grant runs next, or
+    /// <c>hand_off_cross_pool_v1</c> with a carrier source for any other successor. A stale claim writes nothing.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This overload is for a detached caller: one that cannot run the next step in this host. Its successor always goes
+    /// through the cross-pool call, also in the same pool, so it never inherits a rotated carrier through
+    /// <c>hand_off_v2</c>, and it never gets a reserved place, so the successor is carried or queued and never admitted.
+    /// The caller owns no local place of the pool, so the sink gives none back.
+    /// </para>
+    /// <para>
+    /// A run with compensations, a transition that waits or composes, and a compensation step have no carrier form yet, so
+    /// the sink writes nothing for them and returns <see cref="CarriedOutcomeSettlement.Unsettled"/>. The eligibility of
+    /// the kernel keeps such graphs off the carrier route.
+    /// </para>
+    /// </remarks>
+    /// <param name="poolKernel">The pool kernel of the pool that carries the step.</param>
+    /// <param name="claim">
+    /// The expected claim: the run, its revision, the address of the carrier intent and the carrier lease. After a rotation
+    /// through <c>hand_off_v2</c> the intent keeps the invocation of the step that it first carried, so the address names
+    /// the carrier and not the step.
+    /// </param>
+    /// <param name="payload">The step, rebuilt from the run row.</param>
+    /// <param name="outcome">The outcome of the step. A yield is not an outcome: the caller yields the carrier instead.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>What the sink committed.</returns>
+    internal Task<CarriedOutcomeSettlement> SettleCarriedOutcomeAsync(
+        EmbeddedPoolKernel poolKernel,
+        WorkflowKernel.CarrierStepClaim claim,
+        EmbeddedKernelStepPayload payload,
+        StepExecutionOutcome outcome,
+        CancellationToken cancellationToken) =>
+        this.SettleCarriedOutcomeCoreAsync(poolKernel, claim, payload, outcome, holder: null, cancellationToken);
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the in-process grant gives the outcome of a carried step to the sink as a
+    /// detached caller, as the supervisor will. Only a test sets it, to run the detached form of the sink on a real host.
+    /// </summary>
+    internal bool CarriedOutcomesDetached { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the sink treats a detached caller as the in-process grant. Only a test sets
+    /// it: it is the broken control of the detached form, so a successor in the same pool rotates the carrier through
+    /// <c>hand_off_v2</c> and the case sees one intent where each step needs its own.
+    /// </summary>
+    internal bool CarrierSinkIgnoresDetachment { get; set; }
+
+    /// <summary>Gets the number of outcomes that the sink committed. Only a test reads it.</summary>
+    internal long CarriedOutcomesSettled => Interlocked.Read(ref this.carriedOutcomesSettled);
+
+    /// <summary>Gets the number of outcomes that the sink did not apply: a stale claim or a refused successor. Only a test reads it.</summary>
+    internal long CarriedOutcomesNotApplied => Interlocked.Read(ref this.carriedOutcomesNotApplied);
+
+    /// <summary>What the in-process grant does after the sink committed the outcome of its carried step.</summary>
+    private enum CarriedNext
+    {
+        Ended,
+        Continued,
+        HandedOff,
+        NotApplied,
+        Unsettled,
+    }
+
+    private async Task<CarriedOutcomeSettlement> SettleCarriedOutcomeCoreAsync(
+        EmbeddedPoolKernel poolKernel,
+        WorkflowKernel.CarrierStepClaim claim,
+        EmbeddedKernelStepPayload payload,
+        StepExecutionOutcome outcome,
+        CarriedGrantHolder? holder,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(poolKernel);
+        ArgumentNullException.ThrowIfNull(claim);
+        ArgumentNullException.ThrowIfNull(payload);
+        ArgumentNullException.ThrowIfNull(outcome);
+        if (outcome.YieldRecheckAt is not null)
+        {
+            throw new ArgumentException("A yield is not an outcome. The caller yields the carrier.", nameof(outcome));
+        }
+
+        if (claim.Run.Generation != payload.RunIdentity.Generation ||
+            claim.Run.Scope != payload.RunIdentity.Scope ||
+            claim.ExpectedRevision != payload.ExpectedRunRevision)
+        {
+            throw new ArgumentException("The claim must name the run and the revision of the step.", nameof(claim));
+        }
+
+        Guid workId = claim.Claim.Work.Value;
+        AllocatedWorkGrant grant;
+        AllocationLease lease;
+        if (holder is { } inProcess)
+        {
+            if (inProcess.Grant.KernelLease || inProcess.Grant.WorkId != workId || inProcess.Lease.LeaseId != claim.Claim.Lease.Value)
+            {
+                throw new ArgumentException("The grant of the host must hold the carrier lease of the claim.", nameof(claim));
+            }
+
+            grant = inProcess.Grant;
+            lease = inProcess.Lease;
+        }
+        else
+        {
+            lease = new AllocationLease(workId, claim.Claim.Lease.Value, DateTimeOffset.MaxValue, CarrierIntent.KernelPayload(claim.Run));
+            grant = new AllocatedWorkGrant(claim.Address.Tenant, claim.Address.InvocationId, workId, this.DatabaseNow, lease)
+            {
+                KernelLease = false,
+            };
+        }
+
+        var run = claim.Run;
+        string tenant = claim.Address.Tenant;
+        var (finalOutcome, typedResult, invalidResult) = this.ValidateStepResult(payload, outcome);
+        string restPool = this.RestPoolOf(payload) ?? poolKernel.PoolName;
+        EmbeddedPoolKernel restKernel = this.TryGetPoolKernel(restPool, out var restPoolKernel) ? restPoolKernel : poolKernel;
+        string originJson = JsonSerializer.Serialize(
+            new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } ewc ? (int)ewc : null),
+            DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+        if (payload.CompensationStaged is { } compStaged)
+        {
+            holder?.Tracked.InTransition = true;
+            bool compensated = await EmbeddedWorkflowKernelStore.CompleteKernelCompensationStepAsync(
+                this,
+                restKernel,
+                this.dataSource!,
+                restPool,
+                tenant,
+                run,
+                payload.ExpectedRunRevision,
+                workId,
+                claim.Claim.Lease.Value,
+                payload,
+                compStaged,
+                finalOutcome,
+                typedResult,
+                this.activations!,
+                this.routes,
+                this.DatabaseNow,
+                cancellationToken,
+                carrierClaim: claim.Claim);
+            return compensated ? this.RestedSettlement(restKernel) : this.NotAppliedSettlement();
+        }
+
+        WorkflowActivation? activation = this.activations!.Find(payload.RunIdentity.ActivationId ?? string.Empty);
+        bool runHasCompensations = activation is not null && this.EvaluateGraphEligibility(activation, payload.RunIdentity.Workflow).HasCompensations;
+        (var transition, finalOutcome) = DurableCoordinator.PlanEmbeddedKernelContinuationOrReview(
+            this.activations!,
+            this.routes!,
+            payload,
+            workId,
+            finalOutcome,
+            typedResult,
+            this.DatabaseNow,
+            resultAlreadyCloned: this.stepExecutor is InProcessStepExecutor);
+        if (transition is null)
+        {
+            return CarriedOutcomeSettlement.Unsettled(CarrierFormGap.NoTransition);
+        }
+
+        if (invalidResult is not null && transition.Failure is null)
+        {
+            transition.Carry([invalidResult.Match(
+                review: static evidence => WorkflowKernel.KernelSideRecord.DecisionFailed(evidence),
+                invalidResult: static evidence => WorkflowKernel.KernelSideRecord.DecisionFailed(evidence),
+                noRun: static _ => throw new InvalidOperationException("A step has a run."))]);
+        }
+
+        if (finalOutcome.Kind == AllocationOutcomeKind.Succeeded &&
+            runHasCompensations &&
+            activation!.FindWorkflow(payload.RunIdentity.Workflow) is { } completedTable &&
+            completedTable.Nodes.TryGetValue(payload.Intent.Node, out var completedNode) &&
+            completedNode.Compensation is not null &&
+            await EmbeddedWorkflowKernelStore.ReadKernelLedgerEntryAsync(
+                this.dataSource!,
+                new ScopedCompensationEvidenceProvider(rootServices),
+                payload.RunIdentity,
+                payload.Intent.Node,
+                payload.Intent.InvocationId,
+                workId,
+                payload.EffectId,
+                cancellationToken) is { } ledgerEntry)
+        {
+            transition.Carry([ledgerEntry]);
+        }
+
+        if (EmbeddedWorkflowKernelStore.EntersComposition(transition))
+        {
+            EmbeddedWorkflowKernelStore.KernelCompositionPlan? composition;
+            try
+            {
+                composition = EmbeddedWorkflowKernelStore.PlanKernelComposition(
+                    this.activations!, this.routes, rootServices.GetService<DurableTerminalMessages>(), restPool,
+                    transition.ExpectedRunRevision, originJson, transition, this.DatabaseNow);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                var failed = DurableCoordinator.ReviewEmbeddedKernelStep(payload, WorkflowKernel.DecisionFailure.Of(
+                    error, WorkflowKernel.DecisionInputKind.Job, payload.Intent.Node, payload.Intent.InvocationId.ToString("D")));
+                composition = new EmbeddedWorkflowKernelStore.KernelCompositionPlan.Folded(failed, []);
+            }
+
+            if (composition is EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start children)
+            {
+                holder?.Tracked.InTransition = true;
+                return await this.TryStartKernelChildrenAsync(
+                    restKernel, tenant, run, transition.ExpectedRunRevision, workId, claim.Claim.Lease.Value, children, cancellationToken, claim.Claim)
+                    ? this.RestedSettlement(restKernel)
+                    : this.NotAppliedSettlement();
+            }
+
+            if (composition is not EmbeddedWorkflowKernelStore.KernelCompositionPlan.Folded folded)
+            {
+                return CarriedOutcomeSettlement.Unsettled(CarrierFormGap.NoTransition);
+            }
+
+            transition = folded.Transition;
+        }
+
+        if (!transition.HasDispatch &&
+            transition.WaitKind is KernelWaitKind.Sleep or KernelWaitKind.Signal or KernelWaitKind.Approval &&
+            transition.NextNode is { } waitNode)
+        {
+            holder?.Tracked.InTransition = true;
+            var registered = await EmbeddedWorkflowKernelStore.RegisterKernelWaitAsync(
+                restKernel,
+                restPool,
+                tenant,
+                run,
+                transition.ExpectedRunRevision,
+                claim: null,
+                transition,
+                callerTransaction: null,
+                cancellationToken,
+                claim.Claim);
+            if (registered is null)
+            {
+                return this.NotAppliedSettlement();
+            }
+
+            var settled = this.RestedSettlement(restKernel);
+            await EmbeddedWorkflowKernelStore.ConsumeBufferedKernelSignalsAsync(
+                this.CreateWaitHost(restKernel),
+                tenant,
+                run,
+                payload.RunIdentity,
+                registered.Revision.Value,
+                waitNode,
+                transition.StateElement,
+                transition.LoopIterations,
+                originJson,
+                registered.BufferedSignal,
+                registered.Now,
+                cancellationToken);
+            return settled;
+        }
+
+        if (transition.IsSettled && transition.Status == "Failed" && runHasCompensations)
+        {
+            holder?.Tracked.InTransition = true;
+            if (await EmbeddedWorkflowKernelStore.TryStartUnhandledKernelFailureRollbackAsync(
+                this,
+                restKernel,
+                this.dataSource!,
+                restPool,
+                tenant,
+                run,
+                transition.ExpectedRunRevision,
+                workId,
+                claim.Claim.Lease.Value,
+                payload.RunIdentity,
+                transition.StateElement,
+                transition.LoopIterations,
+                originJson,
+                finalOutcome.Reason,
+                this.activations!,
+                this.routes,
+                this.DatabaseNow,
+                cancellationToken,
+                carrierClaim: claim.Claim))
+            {
+                return this.RestedSettlement(restKernel);
+            }
+        }
+
+        bool detached = holder is null && !this.CarrierSinkIgnoresDetachment;
+        if (transition.HasDispatch && transition.NextNode is not null)
+        {
+            string nextPoolName = transition.TargetPool ?? poolKernel.PoolName;
+            bool samePool = string.Equals(nextPoolName, poolKernel.PoolName, StringComparison.Ordinal);
+            if (this.TryGetPoolKernel(nextPoolName, out var targetPoolKernel) && (!samePool || detached))
+            {
+                holder?.Tracked.InTransition = true;
+                var (crossApplied, crossNext, crossCarried) = await this.TryTransferStepHandoffAsync(
+                    poolKernel,
+                    targetPoolKernel,
+                    holder?.RootGrant.DirectSingleSlotRunToken,
+                    grant,
+                    lease,
+                    run,
+                    transition,
+                    cancellationToken,
+                    mayReserve: holder is not null);
+                if (!crossApplied)
+                {
+                    return this.NotAppliedSettlement();
+                }
+
+                Interlocked.Increment(ref this.carriedOutcomesSettled);
+                if (crossNext is not null)
+                {
+                    return CarriedOutcomeSettlement.Continued(targetPoolKernel, crossNext);
+                }
+
+                if (crossCarried)
+                {
+                    targetPoolKernel.WakeCarrierIntake();
+                }
+                else
+                {
+                    targetPoolKernel.RecordQueuedWaiterAdded();
+                    this.TriggerTimedPoolSweep(targetPoolKernel.PoolName);
+                }
+
+                return CarriedOutcomeSettlement.HandedOff(targetPoolKernel, crossCarried);
+            }
+
+            if (detached)
+            {
+                return CarriedOutcomeSettlement.Unsettled(CarrierFormGap.NoTargetPool);
+            }
+
+            holder?.Tracked.InTransition = true;
+            var next = await poolKernel.EnqueueFusedStepHandoffAsync(grant, lease, run, transition, cancellationToken);
+            if (next is null)
+            {
+                return this.NotAppliedSettlement();
+            }
+
+            Interlocked.Increment(ref this.carriedOutcomesSettled);
+            return CarriedOutcomeSettlement.Continued(poolKernel, next);
+        }
+
+        var terminalMessage = this.HasEmittingTerminalEnd(
+            payload.RunIdentity.ActivationId,
+            payload.RunIdentity.Workflow.Name,
+            payload.RunIdentity.Workflow.Version,
+            transition.TerminalEndNode)
+            ? await this.StageKernelTerminalMessageAsync(poolKernel, transition, originJson, payload.Intent.InvocationId, cancellationToken)
+            : null;
+        holder?.Tracked.InTransition = true;
+        bool applied = await poolKernel.EnqueueFusedTerminalStepAsync(
+            holder?.RootGrant ?? grant,
+            grant,
+            lease,
+            run,
+            previousResultReference: string.Empty,
+            transition,
+            fromDispatcherWorker: holder is not null,
+            CancellationToken.None);
+        if (!applied)
+        {
+            return this.NotAppliedSettlement();
+        }
+
+        Interlocked.Increment(ref this.carriedOutcomesSettled);
+        if (terminalMessage is { } staged)
+        {
+            await this.CompleteKernelTerminalMessageAsync(poolKernel, transition, staged, CancellationToken.None);
+        }
+
+        if (EmbeddedWorkflowKernelStore.IsCascadingChildOrForkArmScope(run.Scope))
+        {
+            this.HintParentWake();
+        }
+
+        return CarriedOutcomeSettlement.Ended;
+    }
+
+    /// <summary>The allocator whose grant and claim the supervisor uses for an intent of a kernel run.</summary>
+    private static readonly PostgresAllocator SupervisedGrantAllocator = new();
+
+    /// <summary>Tells whether <paramref name="pool"/> is a supervised pool whose kernel runs carry their steps on this host.</summary>
+    /// <param name="pool">The pool.</param>
+    /// <returns>True for a supervised pool kernel.</returns>
+    internal bool IsSupervisedKernelPool(string pool) =>
+        this.isReady && this.poolKernels.TryGetValue(pool, out var poolKernel) && poolKernel.Supervised;
+
+    /// <summary>
+    /// Grants and claims, in <paramref name="transaction"/>, the next intent of a kernel run in the supervised pool
+    /// <paramref name="pool"/> (task 4.1 step (v-d)). The allocator grants in the order of the pool. Only the intent of a
+    /// kernel run whose pinned activation a dispatcher role of this host serves is authorized, with the pinned latest
+    /// external admission, so an intent of a document run at the head of the pool is left to the document grant. The claim
+    /// is a supervised lease. As in the intake of a direct carrier pool, an intent whose run is no longer carried is
+    /// completed as superseded in the same transaction, and null is returned.
+    /// </summary>
+    /// <param name="transaction">The transaction of the grant.</param>
+    /// <param name="pool">The supervised pool.</param>
+    /// <param name="roles">The roles of the host.</param>
+    /// <param name="duration">The duration of the lease.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The claim, the carried step and the expiry of the lease, or null.</returns>
+    internal async Task<(SupervisedClaim Claim, KernelSupervisedStep Step, DateTimeOffset LeaseExpiresAt)?> GrantSupervisedStepAsync(
+        NpgsqlTransaction transaction,
+        string pool,
+        IReadOnlyCollection<HostActivationCheck> roles,
+        TimeSpan duration,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(roles);
+        if (!this.isReady || !this.poolKernels.TryGetValue(pool, out var poolKernel) || !poolKernel.Supervised)
+        {
+            return null;
+        }
+
+        var limits = poolKernel.ConfiguredAllocationLimits;
+        var (selected, result) = await SupervisedGrantAllocator.GrantAuthorizedWorkflowAsync(
+            transaction,
+            pool,
+            limits,
+            async (address, token) =>
+            {
+                string? payload = await WorkflowKernel.ReadIntentPayloadAsync(transaction, address, token);
+                if (!CarrierIntent.TryReadKernelSelection(payload, out var pinned) ||
+                    await WorkflowKernel.ReadKernelRunPinAsync(transaction, address.Tenant, payload, token) is not { } pin ||
+                    !ServesRun(roles, pin.DeploymentId, pin.GraphDigest))
+                {
+                    return null;
+                }
+
+                return new WorkflowGrantAuthorization(limits, pinned.LatestExternalAdmission);
+            },
+            cancellationToken,
+            poolKernel.CarrierPoolCeiling);
+        if (selected is not { } granted || result.Receipt is not { } receipt)
+        {
+            return null;
+        }
+
+        var lease = await SupervisedGrantAllocator.ClaimSupervisedAsync(transaction, granted.Tenant, receipt.WorkId, duration, cancellationToken);
+        if (lease is null ||
+            await poolKernel.TakeSupervisedGrantAsync(transaction, granted, receipt.WorkId, receipt.AdmittedAt, lease, cancellationToken) is not { } carried ||
+            this.ProjectSupervisedStep(new WorkflowKernel.SupervisedCarrier(carried.Step, carried.Selection, receipt.AdmittedAt), granted, receipt.WorkId) is not { } step)
+        {
+            return null;
+        }
+
+        return (new SupervisedClaim(granted, receipt.WorkId, lease.LeaseId), step, lease.ExpiresAt);
+    }
+
+    /// <summary>
+    /// Reads, in the transaction of the supervisor, the step that a claim of a supervised pool carries (task 4.1 step
+    /// (v-c)), and rebuilds its payload as the intake of a direct carrier pool does. With <paramref name="lockRun"/> the
+    /// run row is read <c>FOR KEY SHARE</c>, so the caller keeps the lock order generation, run, intent.
+    /// </summary>
+    /// <param name="transaction">The transaction of the supervisor.</param>
+    /// <param name="address">The address of the claim.</param>
+    /// <param name="workId">The carrier work of the claim.</param>
+    /// <param name="lockRun">True to read the run row <c>FOR KEY SHARE</c>.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The carried step, or null when the claim carries no kernel run that is still carried.</returns>
+    internal async Task<KernelSupervisedStep?> ReadSupervisedStepAsync(
+        NpgsqlTransaction transaction,
+        DispatchAddress address,
+        Guid workId,
+        bool lockRun,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        if (!this.isReady || this.routes is null)
+        {
+            return null;
+        }
+
+        var carrier = await WorkflowKernel.ReadSupervisedCarrierAsync(transaction.Connection!, transaction, address, workId, lockRun, cancellationToken);
+        return carrier is null ? null : this.ProjectSupervisedStep(carrier, address, workId);
+    }
+
+    /// <summary>
+    /// Gives the outcome of a step that the attempt supervisor carried to the outcome sink (task 4.1 step (v-d)). It reads
+    /// the step again on its own connection with no lock, because the sink is fenced by the claim and the revision: a run
+    /// that moved on, or a carrier lease that another owner holds, writes nothing and gives
+    /// <see cref="CarriedOutcomeSettlement.NotApplied"/>. The supervisor is a detached caller, so each successor gets its
+    /// own intent.
+    /// </summary>
+    /// <param name="claim">The claim of the supervisor.</param>
+    /// <param name="outcome">The outcome of the step.</param>
+    /// <param name="result">The typed result of a step that succeeded, or null.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>What the sink committed.</returns>
+    internal async Task<CarriedOutcomeSettlement> SettleSupervisedOutcomeAsync(
+        SupervisedClaim claim,
+        AllocationOutcome outcome,
+        DurableTypedResult? result,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        ArgumentNullException.ThrowIfNull(outcome);
+        if (!this.isReady || this.dataSource is null || this.routes is null)
+        {
+            return this.NotAppliedSettlement();
+        }
+
+        KernelSupervisedStep? step;
+        await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        {
+            var carrier = await WorkflowKernel.ReadSupervisedCarrierAsync(connection, null, claim.Address, claim.WorkId, lockRun: false, cancellationToken);
+            step = carrier is null ? null : this.ProjectSupervisedStep(carrier, claim.Address, claim.WorkId);
+        }
+
+        if (step is null || !this.poolKernels.TryGetValue(step.View.Route.Pool, out var poolKernel) || !poolKernel.Supervised)
+        {
+            return this.NotAppliedSettlement();
+        }
+
+        return await this.SettleCarriedOutcomeAsync(
+            poolKernel,
+            step.ClaimFor(claim),
+            step.Payload,
+            new StepExecutionOutcome { Outcome = outcome, Result = result },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Rebuilds the payload of a carried step of a supervised pool from its run row, as the intake of a direct carrier pool
+    /// does, and builds the view of its visit from the pinned choices. The intent of the step must be its own: the
+    /// supervisor is a detached caller, so a carrier never rotates to a later step.
+    /// </summary>
+    private KernelSupervisedStep? ProjectSupervisedStep(WorkflowKernel.SupervisedCarrier carrier, DispatchAddress address, Guid workId)
+    {
+        if (this.routes is null ||
+            this.TryReconstructRecoveredStepPayload(carrier.Step, out var payload) != PayloadReconstructionStatus.Success ||
+            payload is null ||
+            payload.CompensationStaged is not null ||
+            payload.Intent.Address != address)
+        {
+            return null;
+        }
+
+        var view = this.routes.ProjectKernelVisit(
+            payload.Intent,
+            carrier.Selection,
+            payload.WorkClass,
+            new AllocationReceipt(address.InvocationId, workId, carrier.AdmittedAt)) with
+        {
+            InheritedEffectId = carrier.Selection.InheritedEffectId ?? payload.EffectId,
+            EffectTransfer = payload.EffectTransfer,
+        };
+        bool evidence = this.activations?.Find(payload.RunIdentity.ActivationId ?? string.Empty) is { } activation &&
+            InferenceCompletion.RequiresEvidence(activation.Manifest, payload.Intent.Job);
+        return new KernelSupervisedStep(carrier.Step.Run, carrier.Step.Revision, payload, carrier.Selection, view, evidence);
+    }
+
+    /// <summary>Tells whether a dispatcher role of the host serves the run with the pinned activation and graph digest.</summary>
+    private static bool ServesRun(IReadOnlyCollection<HostActivationCheck> roles, string deploymentId, string graphDigest)
+    {
+        foreach (var role in roles)
+        {
+            if (role.Role == ServiceRole.Dispatcher && role.GraphDigest == graphDigest &&
+                (role.ActivationId is null || role.ActivationId == deploymentId))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private CarriedOutcomeSettlement NotAppliedSettlement()
+    {
+        Interlocked.Increment(ref this.carriedOutcomesNotApplied);
+        return CarriedOutcomeSettlement.NotApplied;
+    }
+
+    /// <summary>
+    /// Gives the settlement of a carried step whose transition left the carrier for a resting position of the run: a wait,
+    /// the start of children or a fork, or a rollback step (task 4.1). The run rests in <paramref name="restKernel"/>, the
+    /// plain pool of its graph, and the next step, when there is one, is queued or carried there. The caller gives back
+    /// its place, as after a hand-off.
+    /// </summary>
+    private CarriedOutcomeSettlement RestedSettlement(EmbeddedPoolKernel restKernel)
+    {
+        Interlocked.Increment(ref this.carriedOutcomesSettled);
+        return CarriedOutcomeSettlement.HandedOff(restKernel, false);
+    }
+
+    /// <summary>
+    /// Gives the pool in which a run of a carried step rests (task 4.1, DR-8): the plain pool of its graph that
+    /// <see cref="EvaluateGraphEligibility"/> chose. A wait, the parent of children or arms, and the start rows of children
+    /// that begin at a position that is not a dispatch are there, because that pool claims start rows and drains due waits
+    /// under kernel leases, and a pool that needs a carrier takes only its intents.
+    /// </summary>
+    /// <param name="payload">The carried step.</param>
+    /// <returns>The pool, or null when the graph is not eligible.</returns>
+    private string? RestPoolOf(EmbeddedKernelStepPayload payload) =>
+        !this.CarriedRestsInStepPool &&
+        this.activations?.Find(payload.RunIdentity.ActivationId ?? string.Empty) is { } activation &&
+        this.EvaluateGraphEligibility(activation, payload.RunIdentity.Workflow) is { Eligible: true } eligibility
+            ? eligibility.Pool
+            : null;
+
+    /// <summary>
+    /// Checks the result of a step that succeeded against the result contract of its job: the schema, the reader of the
+    /// executable and the result reference. A result that fails becomes a failed outcome, <c>InvalidStepResult</c>, with
+    /// the evidence of the decision failure that the transition carries.
+    /// </summary>
+    /// <param name="payload">The step.</param>
+    /// <param name="stepOutcome">The outcome of the step.</param>
+    /// <returns>The outcome to plan with, the typed result, and the evidence of an invalid result or null.</returns>
+    private (AllocationOutcome Outcome, DurableTypedResult? Result, WorkflowKernel.DecisionFailureOutcome? Invalid) ValidateStepResult(
+        EmbeddedKernelStepPayload payload,
+        StepExecutionOutcome stepOutcome)
+    {
+        AllocationOutcome finalOutcome = stepOutcome.Outcome;
+        DurableTypedResult? typedResult = stepOutcome.Result;
+        if (finalOutcome.Kind != AllocationOutcomeKind.Succeeded)
+        {
+            return (finalOutcome, typedResult, null);
+        }
+
+        bool validResult = false;
+        if (typedResult is { } res &&
+            payload.Intent.Executable is { } executable &&
+            res.Value.ValueKind != JsonValueKind.Undefined &&
+            string.Equals(res.Schema, payload.Intent.ResultSchema, StringComparison.Ordinal))
+        {
+            try
+            {
+                DurableOutcomeWriter.EnsureUniqueElementProperties(res.Value);
+                validResult = this.resultReader!.Accepts(res.Schema, executable.ResultReaderDigest, res.Value);
+                if (validResult && finalOutcome.ResultReference is { } resultRef)
+                {
+                    validResult = string.Equals(resultRef, CanonicalJsonDigest.ComputeHex(res.Value), StringComparison.Ordinal) ||
+                        string.Equals(resultRef, CanonicalJsonDigest.ComputeRawUtf8Hex(JsonMarshal.GetRawUtf8Value(res.Value)), StringComparison.Ordinal);
+                }
+            }
+            catch (ArgumentException)
+            {
+                validResult = false;
+            }
+        }
+
+        if (validResult)
+        {
+            return (finalOutcome, typedResult, null);
+        }
+
+        var invalid = WorkflowKernel.DecisionFailureOutcome.InvalidResult(WorkflowKernel.DecisionFailure.Of(
+            "InvalidStepResult",
+            WorkflowKernel.DecisionInputKind.Job,
+            payload.Intent.Node,
+            payload.Intent.InvocationId.ToString("D"),
+            typedResult is { } unfit && unfit.Value.ValueKind != JsonValueKind.Undefined
+                ? "{\"schema\":" + JsonSerializer.Serialize(unfit.Schema, DurableDefaultJsonContext.Default.String) + ",\"result\":" + unfit.Value.GetRawText() + "}"
+                : null));
+        return (new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "InvalidStepResult"), null, invalid);
+    }
+
+    /// <summary>The in-process grant that gives the outcome of its carried step to the sink and can run the next step.</summary>
+    /// <param name="RootGrant">The first grant of this execution, which owns the local place of the pool.</param>
+    /// <param name="Grant">The grant of the step, which holds the carrier lease.</param>
+    /// <param name="Lease">The carrier lease.</param>
+    /// <param name="Tracked">The lease that the renewal tick tracks; the sink marks it in transition before each commit.</param>
+    private sealed record CarriedGrantHolder(AllocatedWorkGrant RootGrant, AllocatedWorkGrant Grant, AllocationLease Lease, ActiveKernelLease Tracked);
+
+    /// <summary>The kind of transition that has no carrier form yet, so the sink writes nothing for it.</summary>
+    internal enum CarrierFormGap
+    {
+        /// <summary>The planner gave no transition: the run or its activation is gone, or a composition could not be planned.</summary>
+        NoTransition,
+
+        /// <summary>A detached caller hands off to a pool that has no pool kernel on this host.</summary>
+        NoTargetPool,
+    }
+
+    /// <summary>
+    /// What the outcome sink committed for a carried step. The set is closed: a caller handles each case through
+    /// <see cref="Match{TResult}"/>.
+    /// </summary>
+    [Bifrost.Conventions.ClosedOutcome]
+    internal abstract class CarriedOutcomeSettlement
+    {
+        private CarriedOutcomeSettlement()
+        {
+        }
+
+        /// <summary>Gets the case of a terminal transition that committed through <c>finish_carriers_v2</c>.</summary>
+        internal static CarriedOutcomeSettlement Ended { get; } = new EndedOutcome();
+
+        /// <summary>Gets the case of a stale claim or a refused successor intent. Nothing is written.</summary>
+        internal static CarriedOutcomeSettlement NotApplied { get; } = new NotAppliedOutcome();
+
+        /// <summary>The successor holds a lease that this host runs next: a rotated carrier, or an admitted place.</summary>
+        /// <param name="pool">The pool kernel of the successor.</param>
+        /// <param name="next">The grant, the lease and the payload of the successor.</param>
+        /// <returns>The case.</returns>
+        internal static CarriedOutcomeSettlement Continued(
+            EmbeddedPoolKernel pool,
+            WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant next) =>
+            new ContinuedOutcome(pool, next);
+
+        /// <summary>The successor waits in its pool: an allocator intent when carried, or a queue row. Its pool was woken.</summary>
+        /// <param name="pool">The pool kernel of the successor.</param>
+        /// <param name="carried">True when the successor has an allocator intent.</param>
+        /// <returns>The case.</returns>
+        internal static CarriedOutcomeSettlement HandedOff(EmbeddedPoolKernel pool, bool carried) => new HandedOffOutcome(pool, carried);
+
+        /// <summary>The transition has no carrier form yet. Nothing is written, and the claim is still the caller's.</summary>
+        /// <param name="gap">The kind of transition.</param>
+        /// <returns>The case.</returns>
+        internal static CarriedOutcomeSettlement Unsettled(CarrierFormGap gap) => new UnsettledOutcome(gap);
+
+        internal abstract TResult Match<TResult>(
+            Func<TResult> ended,
+            Func<EmbeddedPoolKernel, WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant, TResult> continued,
+            Func<EmbeddedPoolKernel, bool, TResult> handedOff,
+            Func<TResult> notApplied,
+            Func<CarrierFormGap, TResult> unsettled);
+
+        private sealed class EndedOutcome : CarriedOutcomeSettlement
+        {
+            internal override TResult Match<TResult>(
+                Func<TResult> ended,
+                Func<EmbeddedPoolKernel, WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant, TResult> continued,
+                Func<EmbeddedPoolKernel, bool, TResult> handedOff,
+                Func<TResult> notApplied,
+                Func<CarrierFormGap, TResult> unsettled) => ended();
+        }
+
+        private sealed class NotAppliedOutcome : CarriedOutcomeSettlement
+        {
+            internal override TResult Match<TResult>(
+                Func<TResult> ended,
+                Func<EmbeddedPoolKernel, WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant, TResult> continued,
+                Func<EmbeddedPoolKernel, bool, TResult> handedOff,
+                Func<TResult> notApplied,
+                Func<CarrierFormGap, TResult> unsettled) => notApplied();
+        }
+
+        private sealed class ContinuedOutcome(
+            EmbeddedPoolKernel pool,
+            WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant next) : CarriedOutcomeSettlement
+        {
+            internal override TResult Match<TResult>(
+                Func<TResult> ended,
+                Func<EmbeddedPoolKernel, WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant, TResult> continued,
+                Func<EmbeddedPoolKernel, bool, TResult> handedOff,
+                Func<TResult> notApplied,
+                Func<CarrierFormGap, TResult> unsettled) => continued(pool, next);
+        }
+
+        private sealed class HandedOffOutcome(EmbeddedPoolKernel pool, bool carried) : CarriedOutcomeSettlement
+        {
+            internal override TResult Match<TResult>(
+                Func<TResult> ended,
+                Func<EmbeddedPoolKernel, WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant, TResult> continued,
+                Func<EmbeddedPoolKernel, bool, TResult> handedOff,
+                Func<TResult> notApplied,
+                Func<CarrierFormGap, TResult> unsettled) => handedOff(pool, carried);
+        }
+
+        private sealed class UnsettledOutcome(CarrierFormGap gap) : CarriedOutcomeSettlement
+        {
+            internal override TResult Match<TResult>(
+                Func<TResult> ended,
+                Func<EmbeddedPoolKernel, WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant, TResult> continued,
+                Func<EmbeddedPoolKernel, bool, TResult> handedOff,
+                Func<TResult> notApplied,
+                Func<CarrierFormGap, TResult> unsettled) => unsettled(gap);
         }
     }
 
@@ -2286,9 +3391,18 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// The host reserves a local place of the target pool before the call. With that place and room in the target pool
     /// the store grants the lease of the successor in the commit of the step, and this run continues there. Without it
     /// the successor has a queue row and the target pool claims it. The reserved place is given back one time, here,
-    /// when the successor was not admitted. A same-pool successor never reserves, so it always queues.
+    /// when the successor was not admitted. A same-pool successor never reserves, so it always queues. A caller that cannot
+    /// run an admitted successor in this host (a detached caller of the outcome sink) passes false for
+    /// <c>mayReserve</c>, so its successor is never admitted.
+    /// <para>
+    /// The decision for each successor (DR-8): a successor whose pool needs a carrier gets
+    /// <see cref="CrossPoolTarget.Carrier"/>, built by <see cref="CarrierFor"/> from its allocation request, and never a
+    /// reserved place. Its intent commits with the step, and the caller wakes the intake of the target pool after the
+    /// commit. A carried step whose successor is in its own carrier pool does not come here: the lane rotates its carrier
+    /// through <c>hand_off_v2</c>.
+    /// </para>
     /// </remarks>
-    private async Task<(bool Applied, WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant? Next)> TryTransferStepHandoffAsync(
+    private async Task<(bool Applied, WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant? Next, bool Carried)> TryTransferStepHandoffAsync(
         EmbeddedPoolKernel sourcePoolKernel,
         EmbeddedPoolKernel targetPoolKernel,
         object? directRunToken,
@@ -2296,14 +3410,17 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         AllocationLease currentLease,
         WorkflowKernel.Run kernelRun,
         DurableCoordinator.EmbeddedKernelTransition transition,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool mayReserve = true)
     {
         if (this.dataSource is null)
         {
-            return (false, null);
+            return (false, null, false);
         }
 
-        bool reservedTargetSlot = !ReferenceEquals(sourcePoolKernel, targetPoolKernel) &&
+        var carrier = this.CarrierFor(targetPoolKernel, currentGrant.Tenant, kernelRun, transition, continuation: true);
+        bool reservedTargetSlot = carrier is null && mayReserve &&
+            !ReferenceEquals(sourcePoolKernel, targetPoolKernel) &&
             targetPoolKernel.SlotTracker.TryReserve(1) == 1;
         bool keepTargetSlot = false;
         try
@@ -2317,13 +3434,16 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     targetPoolKernel.PoolName,
                     targetPoolKernel.ConfiguredPendingLimits,
                     targetPoolKernel.ConfiguredAllocationLimits,
-                    reservedTargetSlot),
+                    reservedTargetSlot,
+                    carrier),
                 directRunToken,
                 cancellationToken);
-            var next = outcome.Match<(bool Applied, WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant? Next)>(
-                admitted: static grant => (true, grant),
-                queued: static () => (true, null),
-                notApplied: static () => (false, null));
+            var next = outcome.Match<(bool Applied, WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.FusedNextStepGrant? Next, bool Carried)>(
+                admitted: static grant => (true, grant, false),
+                queued: static () => (true, null, false),
+                carried: static _ => (true, null, true),
+                refused: static _ => (false, null, false),
+                notApplied: static () => (false, null, false));
             keepTargetSlot = next.Next is not null;
             return next;
         }
@@ -2334,6 +3454,194 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 targetPoolKernel.SlotTracker.Release(1);
             }
         }
+    }
+
+    /// <summary>
+    /// Starts a kernel run in <paramref name="poolKernel"/>. A first step in a pool that needs a carrier starts on the
+    /// carrier route (DR-8): one call writes the run and the allocator intent of the step, and the intake of the pool is
+    /// woken after the commit. Any other start goes through the slot lane of the pool as before.
+    /// </summary>
+    /// <param name="poolKernel">The pool kernel of the first step, or of the run when it starts at no dispatch.</param>
+    /// <param name="tenant">The tenant of the run.</param>
+    /// <param name="run">The run key.</param>
+    /// <param name="operationKey">The operation key of the start, or null.</param>
+    /// <param name="transition">The first transition of the run.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The outcome of the start.</returns>
+    internal async Task<EmbeddedKernelStartOutcome> StartKernelRunAsync(
+        EmbeddedPoolKernel poolKernel,
+        string tenant,
+        WorkflowKernel.Run run,
+        string? operationKey,
+        DurableCoordinator.EmbeddedKernelTransition transition,
+        CancellationToken cancellationToken)
+    {
+        if (this.CarrierFor(poolKernel, tenant, run, transition, continuation: false) is not { } carrier)
+        {
+            return await poolKernel.EnqueueNewWorkflowRunCommitAsync(tenant, run, operationKey, transition, cancellationToken);
+        }
+
+        var outcome = await poolKernel.StartCarriedRunAsync(tenant, run, operationKey, transition, carrier, cancellationToken);
+        if (outcome.Inserted)
+        {
+            poolKernel.WakeCarrierIntake();
+        }
+
+        return outcome;
+    }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the host sends no carrier for a successor, as before task 4.1 step (iv).
+    /// Only a test sets it: it is the broken control of the decision for each successor, so a successor in a pool that
+    /// needs a carrier gets no allocator intent, and the case sees it.
+    /// </summary>
+    internal bool SuccessorCarrierDecisionOff { get; set; }
+
+    /// <summary>
+    /// Decides whether the next step of <paramref name="transition"/> needs a carrier, and builds its allocator intent
+    /// when it does (DR-8). The step needs one when <paramref name="target"/> is a pool that needs a carrier. The intent
+    /// is built from the allocation request of the step, as the allocator would record it: the generation scope and the
+    /// generation of the run, the prepared invocation, the fairness key that the route projects from the input, the work
+    /// class of the route, and a payload that names only the run (<see cref="CarrierIntent.KernelPayload"/>).
+    /// </summary>
+    /// <remarks>
+    /// The admission window is the time from the recorded instant to the admission deadline of the step, and at most the
+    /// window of the pool. When the deadline has already passed, the window is one lease, so the intake still grants the
+    /// step and the step itself ends with <c>DeadlineElapsed</c>, as on a kernel lease. The window is a duration, and the
+    /// function adds it to its own sample (U-16).
+    /// </remarks>
+    /// <param name="target">The pool kernel of the next step.</param>
+    /// <param name="tenant">The tenant of the run.</param>
+    /// <param name="run">The run key.</param>
+    /// <param name="transition">The transition whose next step is decided.</param>
+    /// <param name="continuation">True for a successor of a step, false for the first step of a run.</param>
+    /// <param name="firstGrantDelay">
+    /// The least delay of the first grant, or null: the delay of a retried dispatch, which the carrier form takes in place of
+    /// the not-before instant of a queue row (task 4.1).
+    /// </param>
+    /// <returns>The intent, or null when the next step needs no carrier.</returns>
+    internal CarrierIntent? CarrierFor(
+        EmbeddedPoolKernel target,
+        string tenant,
+        WorkflowKernel.Run run,
+        DurableCoordinator.EmbeddedKernelTransition transition,
+        bool continuation,
+        TimeSpan? firstGrantDelay = null) =>
+        transition.NextIntent is { } next
+            ? this.CarrierFor(target, tenant, run, next, transition.StagedInheritedEffectId, continuation, firstGrantDelay)
+            : null;
+
+    /// <summary>
+    /// Decides whether the step <paramref name="next"/> of <paramref name="run"/> needs a carrier in <paramref name="target"/>,
+    /// and builds its allocator intent when it does. This form serves a step that has no planned transition of its own: the
+    /// first step of a child or a fork arm (task 4.1).
+    /// </summary>
+    /// <param name="target">The pool kernel of the step.</param>
+    /// <param name="tenant">The tenant of the run.</param>
+    /// <param name="run">The run key.</param>
+    /// <param name="next">The dispatch of the step.</param>
+    /// <param name="inheritedEffectId">The worker effect identity that the step inherits, or null.</param>
+    /// <param name="continuation">True for a successor of a step, false for the first step of a run.</param>
+    /// <param name="firstGrantDelay">The least delay of the first grant, or null.</param>
+    /// <returns>The intent, or null when the step needs no carrier.</returns>
+    internal CarrierIntent? CarrierFor(
+        EmbeddedPoolKernel target,
+        string tenant,
+        WorkflowKernel.Run run,
+        DispatchIntent next,
+        Guid? inheritedEffectId,
+        bool continuation,
+        TimeSpan? firstGrantDelay = null)
+    {
+        ArgumentNullException.ThrowIfNull(next);
+        if (!target.NeedsCarrier || this.routes is not { } dispatchRoutes ||
+            (continuation && this.SuccessorCarrierDecisionOff))
+        {
+            return null;
+        }
+
+        var limits = target.ConfiguredAllocationLimits;
+        TimeSpan window = next.AdmissionDeadline - this.DatabaseNow;
+        if (window <= TimeSpan.Zero)
+        {
+            window = this.leaseDuration;
+        }
+
+        if (limits.MaximumAdmissionWindow is { } longest && longest < window)
+        {
+            window = longest;
+        }
+
+        var request = CarrierRequest(
+            dispatchRoutes,
+            tenant,
+            run,
+            next,
+            target.PoolName,
+            limits,
+            continuation,
+            dispatchRoutes.PinKernelSelection(next, inheritedEffectId));
+        TimeSpan? pinnedDelay = request.FirstGrantAfter is { } firstGrant
+            ? (firstGrant > this.DatabaseNow ? firstGrant - this.DatabaseNow : TimeSpan.Zero)
+            : null;
+        TimeSpan? grantDelay = firstGrantDelay is { Ticks: > 0 } least
+            ? (pinnedDelay is { } pinned && pinned > least ? pinned : least)
+            : pinnedDelay;
+        return CarrierIntent.For(
+            request,
+            target.ConfiguredPendingLimits,
+            limits,
+            window,
+            grantDelay,
+            dispatchRoutes.Find(run.GraphDigest, next.Job)?.Priority ?? 0);
+    }
+
+    /// <summary>
+    /// Builds the allocation request of a carried step of a kernel run, as <see cref="DurableDispatchRoutes.Request"/>
+    /// builds it from a visit (task 4.1 step (v-b)). The payload names the run and holds the choices that the step pinned
+    /// at its admission (<see cref="CarrierIntent.KernelPayload(WorkflowKernel.Run, PinnedSelection)"/>). The fairness key,
+    /// the latest external admission and the first grant come from those choices, so the allocator admits the step as it
+    /// admits the visit of the document path, and a later reader never selects again.
+    /// </summary>
+    /// <param name="routes">The dispatch routes of the host.</param>
+    /// <param name="tenant">The tenant of the run.</param>
+    /// <param name="run">The run key.</param>
+    /// <param name="next">The dispatch intent of the step.</param>
+    /// <param name="pool">The pool of the step.</param>
+    /// <param name="limits">The dispatch policy of the pool.</param>
+    /// <param name="continuation">True for a successor of a step, false for the first step of a run.</param>
+    /// <param name="selection">The choices that the step pinned at its admission.</param>
+    /// <returns>The allocation request.</returns>
+    internal static AllocationRequest CarrierRequest(
+        DurableDispatchRoutes routes,
+        string tenant,
+        WorkflowKernel.Run run,
+        DispatchIntent next,
+        string pool,
+        AllocationLimits limits,
+        bool continuation,
+        PinnedSelection selection)
+    {
+        ArgumentNullException.ThrowIfNull(routes);
+        ArgumentNullException.ThrowIfNull(next);
+        ArgumentNullException.ThrowIfNull(selection);
+        var route = routes.Find(run.GraphDigest, next.Job);
+        return new AllocationRequest(
+            tenant,
+            run.Scope,
+            run.Generation,
+            next.InvocationId,
+            pool,
+            next.OperationKey + ":" + next.InvocationId.ToString("N"),
+            CarrierIntent.KernelPayload(run, selection),
+            next.AdmissionDeadline)
+        {
+            FairnessKey = limits.FairnessKey is null ? null : selection.FairnessKey ?? string.Empty,
+            LatestExternalAdmission = selection.LatestExternalAdmission,
+            FirstGrantAfter = selection.FirstGrantAfter,
+            WorkClass = route?.AllocationClass ?? PoolWorkClass.Default,
+            IsContinuation = continuation,
+        };
     }
 
     private bool IsKernelStepEffectFree(
@@ -2416,11 +3724,72 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         if (await EmbeddedWorkflowKernelStore.IsKernelRunClosedOrSupersededAsync(this.dataSource, currentGrant.Tenant, kernelRun, CancellationToken.None))
         {
-            _ = await poolKernel.ReleaseKernelSlotAsync(currentGrant.Tenant, currentGrant.WorkId, currentLease.LeaseId);
+            await this.ReleaseGrantAsync(poolKernel, currentGrant, currentLease);
             return;
         }
 
+        if (!currentGrant.KernelLease)
+        {
+            await this.ReleaseGrantAsync(poolKernel, currentGrant, currentLease);
+        }
+
         _ = poolKernel.Generation.Run(() => this.SweepPoolAsync(poolKernel.PoolName, reclaimExpired: true, stoppingToken));
+    }
+
+    /// <summary>
+    /// The typed claim of a carried step for the carrier forms of its lease operations (U-10, U-13), or null for a step
+    /// that holds a kernel lease. It is also null when a test set the broken control
+    /// <see cref="WorkflowKernel.CarrierRetryOnRunRow"/>, so the step sends the forms of a kernel lease as before.
+    /// </summary>
+    private WorkflowKernel.CarrierStepClaim? CarrierClaimOf(
+        EmbeddedPoolKernel poolKernel,
+        AllocatedWorkGrant grant,
+        AllocationLease lease,
+        WorkflowKernel.Run run,
+        int expectedRevision) =>
+        !grant.KernelLease && !poolKernel.CarrierRetryOnRunRow && this.carriedAddresses.TryGetValue(grant.WorkId, out var address)
+            ? new WorkflowKernel.CarrierStepClaim(
+                run,
+                expectedRevision,
+                address,
+                new WorkflowKernel.CarrierLeaseClaim(WorkflowKernel.CarrierWorkId.From(grant.WorkId), WorkflowKernel.LeaseId.From(lease.LeaseId)))
+            : null;
+
+    /// <summary>
+    /// Gives up the lease of a step that cannot go on. A kernel lease gives back its pool place (<c>release_slot_v2</c>).
+    /// A carrier lapses under its claim (<c>release_carriers_v1</c>), so the next intake of the pool takes it back and
+    /// settles it when the run moved on (U-12); the pool is told that carried work waits.
+    /// </summary>
+    private async ValueTask ReleaseGrantAsync(EmbeddedPoolKernel poolKernel, AllocatedWorkGrant grant, AllocationLease lease)
+    {
+        if (grant.KernelLease)
+        {
+            _ = await poolKernel.ReleaseKernelSlotAsync(grant.Tenant, grant.WorkId, lease.LeaseId);
+            return;
+        }
+
+        if (this.carriedAddresses.TryGetValue(grant.WorkId, out var address))
+        {
+            _ = await poolKernel.ReleaseCarriersAsync(
+                [(address, new WorkflowKernel.CarrierLeaseClaim(WorkflowKernel.CarrierWorkId.From(grant.WorkId), WorkflowKernel.LeaseId.From(lease.LeaseId)))]);
+            poolKernel.CarrierHint = true;
+        }
+    }
+
+    /// <summary>
+    /// Lets the lease of a step lapse at drain or shutdown, as a lost host leaves it, so the next owner takes the step
+    /// back. A kernel lease goes through the kernel store; a carrier goes through <c>release_carriers_v1</c> (U-10).
+    /// </summary>
+    private async Task ExpireOwnedLeaseAsync(EmbeddedPoolKernel poolKernel, ActiveKernelLease lease)
+    {
+        if (this.carriedAddresses.TryGetValue(lease.WorkId, out var address))
+        {
+            _ = await poolKernel.ReleaseCarriersAsync(
+                [(address, new WorkflowKernel.CarrierLeaseClaim(WorkflowKernel.CarrierWorkId.From(lease.WorkId), WorkflowKernel.LeaseId.From(lease.LeaseId)))]);
+            return;
+        }
+
+        await ExpireOwnedLeasesAsync(this.dataSource!, [lease]);
     }
 
     private async Task RenewActiveLeasesAsync(CancellationToken cancellationToken)
@@ -2454,6 +3823,19 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
             var renewed = await EmbeddedWorkflowKernelStore.RenewKernelLeasesAsync(
                 this.dataSource, tenants, wfNames, wfVers, scopes, workIds, leaseIds, this.leaseDuration, cancellationToken);
+            List<SupervisedClaim>? carriers = null;
+            for (int i = 0; i < count; i++)
+            {
+                if (this.carriedAddresses.TryGetValue(workIds[i], out var address))
+                {
+                    (carriers ??= []).Add(new SupervisedClaim(address, workIds[i], leaseIds[i]));
+                }
+            }
+
+            if (carriers is not null)
+            {
+                renewed.UnionWith(await PostgresAllocator.RenewLeaseBatchAsync(this.dataSource, carriers, this.leaseDuration, cancellationToken));
+            }
 
             for (int i = 0; i < count; i++)
             {
@@ -2548,6 +3930,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
     }
 
+    /// <summary>A clock sample of the database and the monotonic timestamp of the host when it received the sample.</summary>
+    private sealed record DatabaseClockSample(DateTimeOffset At, long Timestamp);
+
     internal sealed class EmbeddedPoolKernel : WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>
     {
         private static readonly object LocalSlotToken = new();
@@ -2565,6 +3950,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         private long armedWakeUtcTicks = long.MaxValue;
         private volatile bool reclaimAtWake;
         private bool timersDisposed;
+        private long carrierIntakes;
+        private bool carrierHint = true;
 
         public EmbeddedPoolKernel(
             EmbeddedWorkflowKernelService host,
@@ -2575,7 +3962,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             TimeSpan stepLeaseDuration,
             WorkflowPendingLimits pendingLimits,
             AllocationLimits allocationLimits,
-            DirectPoolSlotTracker slotTracker)
+            DirectPoolSlotTracker slotTracker,
+            int poolCeiling = 0,
+            bool supervised = false)
         {
             this.host = host;
             this.generation = generation;
@@ -2588,12 +3977,68 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.SlotTracker = slotTracker;
             this.workerPool = new EmbeddedPoolWorkerBridge(this, host, slotTracker, LocalSlotToken);
             this.QueueDeniedStarts = true;
+            this.CarrierPoolCeiling = poolCeiling;
+            this.Supervised = supervised;
         }
 
         internal string PoolName => this.pool;
 
+        /// <summary>
+        /// Gets a value indicating whether the pool needs a carrier (DR-8): a FIFO, fairness, virtual or share, quota,
+        /// relaxed or admission-window pool. Such a kernel takes the intents of kernel runs from the allocator and never
+        /// claims a queue row or a kernel lease. A graph whose dispatches run here is eligible when it has no wait, no
+        /// composition and no compensation (task 4.1, step iv).
+        /// </summary>
+        internal bool NeedsCarrier => this.CarrierPoolCeiling > 0;
+
+        /// <summary>Gets the admission ceiling of a pool that needs a carrier, or 0 for a plain kernel pool.</summary>
+        internal int CarrierPoolCeiling { get; }
+
+        /// <summary>
+        /// Gets a value indicating whether the attempt supervisor grants the intents of this pool (task 4.1 step (v-d)): a
+        /// supervised pool needs a carrier, and the pool kernel only writes its intents. It has no intake: the supervisor
+        /// grants, claims and launches each step, and gives its outcome to <see cref="SettleSupervisedOutcomeAsync"/>.
+        /// </summary>
+        internal bool Supervised { get; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether the last intake left a hint of more carried work: an intent that waited
+        /// or a step that it took. A sweep that is not a wake probes the pool only while it is set. It starts set.
+        /// </summary>
+        internal bool CarrierHint
+        {
+            get => Volatile.Read(ref this.carrierHint);
+            set => Volatile.Write(ref this.carrierHint, value);
+        }
+
+        /// <summary>Gets the number of intakes that this pool kernel finished, so a test can wait for an observed sweep.</summary>
+        internal long CarrierIntakes => Interlocked.Read(ref this.carrierIntakes);
+
+        /// <summary>Counts one finished intake.</summary>
+        internal void RecordCarrierIntake() => Interlocked.Increment(ref this.carrierIntakes);
+
+        /// <summary>
+        /// Wakes the intake of this pool after a commit wrote an intent of a kernel run here: a carried start or a
+        /// successor that needs a carrier. It sets the hint, arms the pool timer for now and wakes the peers of the pool,
+        /// so the intake that takes the intent runs on a host that has a free place (DR-8, DR-15: no new poll). A
+        /// supervised pool has no intake: the poll of the attempt supervisor grants its intents, so nothing is woken.
+        /// </summary>
+        internal void WakeCarrierIntake()
+        {
+            if (this.Supervised)
+            {
+                return;
+            }
+
+            this.CarrierHint = true;
+            this.ArmLocalWakeTimer(this.host.Clock.GetUtcNow(), notifyPeers: true);
+        }
+
         /// <summary>Gets the generation of the host that made this kernel. Its callbacks act only while it runs.</summary>
         internal KernelGeneration Generation => this.generation;
+
+        /// <summary>Gets the kernel service that made this kernel. It decides the carrier of a successor (DR-8).</summary>
+        internal EmbeddedWorkflowKernelService Host => this.host;
 
         protected override CancellationToken LifetimeToken => this.generation.Token;
 
@@ -2626,6 +4071,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         protected override AllocationLimits AllocationLimits => this.allocationLimits;
 
         protected override string SerializeCarrierStubPayload(string workflowName, int workflowVersion) => string.Empty;
+
+        protected override void ObserveDatabaseTime(DateTimeOffset at) => this.host.ObserveDatabaseTime(at);
 
         protected override void CacheResidentGrantPayload(Guid invocationId, EmbeddedKernelStepPayload payload)
         {
@@ -2933,3 +4380,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         public void Dispose() => this.Cancellation.Dispose();
     }
 }
+
+/// <summary>
+/// Makes the embedded host plan on its own clock instead of the database clock. The product never registers it: a test
+/// registers it to run the broken control of the clock-skew case of U-16, which must fail.
+/// </summary>
+internal sealed class HostClockPlanInstant;
