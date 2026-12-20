@@ -1630,6 +1630,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowTransactions transactions,
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes routes,
+        PostgresAllocator allocator,
         WorkflowTransactionContext context,
         RemoteJobPrincipal principal,
         WorkflowWorkRerun request,
@@ -1643,12 +1644,24 @@ internal static partial class EmbeddedWorkflowKernelStore
         string serviceSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
         var address = request.Parent;
 
-        var kernelWork = await TryResolveKernelWorkByWorkIdAsync(
-            transactions.DataSource,
-            serviceSchema,
-            address.Tenant,
-            request.ParentWorkId,
-            cancellationToken);
+        var observed = await allocator.ObserveVisitAsync(tx, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
+        var selection = PinnedSelection.None;
+        if (observed is not null &&
+            (observed.WorkId != request.ParentWorkId || observed.VisitGeneration != address.Generation ||
+             observed.ActiveGeneration != address.Generation ||
+             !CarrierIntent.TryReadKernelSelection(await WorkflowKernel.ReadIntentPayloadAsync(tx, address, cancellationToken), out selection)))
+        {
+            return new(WorkflowWorkRerunStatus.NotFound);
+        }
+
+        var kernelWork = observed is not null
+            ? await TryResolveKernelWorkByInvocationIdAsync(transactions.DataSource, serviceSchema, address.Tenant, address.InvocationId, cancellationToken)
+            : await TryResolveKernelWorkByWorkIdAsync(transactions.DataSource, serviceSchema, address.Tenant, request.ParentWorkId, cancellationToken);
+        if (observed is not null && kernelWork is not null)
+        {
+            kernelWork = kernelWork with { WorkId = request.ParentWorkId, TerminalOutcome = observed.CurrentOutcome?.Outcome.Kind };
+        }
+
         if (kernelWork is null)
         {
             await using var priorMatchCmd = new NpgsqlCommand(
@@ -1773,8 +1786,24 @@ internal static partial class EmbeddedWorkflowKernelStore
             return new WorkflowWorkRerunResult(WorkflowWorkRerunStatus.Ineligible);
         }
 
-        DateTimeOffset rawNow = transactions.Clock.GetUtcNow();
-        DateTimeOffset nowUtc = new(rawNow.UtcTicks - (rawNow.UtcTicks % TimeSpan.TicksPerMicrosecond), TimeSpan.Zero);
+        await using var guard = new NpgsqlCommand(
+            """
+            SELECT 1 FROM bifrost_server.workflow_run
+            WHERE run_id=$1 AND revision=$2 AND generation=$3 AND service_schema=$4
+            FOR NO KEY UPDATE
+            """, conn, tx);
+        guard.Parameters.AddWithValue(row.RunId);
+        guard.Parameters.AddWithValue(row.Revision);
+        guard.Parameters.AddWithValue(row.Generation);
+        guard.Parameters.AddWithValue(serviceSchema);
+        if (await guard.ExecuteScalarAsync(cancellationToken) is null ||
+            observed is not null && observed.CurrentOutcome?.Revision != request.ExpectedWorkRevision)
+        {
+            return new(WorkflowWorkRerunStatus.Conflict);
+        }
+
+        await using var sample = new NpgsqlCommand("SELECT clock_timestamp()", conn, tx);
+        DateTimeOffset nowUtc = new((DateTime)(await sample.ExecuteScalarAsync(cancellationToken))!);
         if (originalIntent.AdmissionDeadline <= nowUtc)
         {
             return new WorkflowWorkRerunResult(WorkflowWorkRerunStatus.DeadlineElapsed);
@@ -1783,6 +1812,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         bool isCancelled = kernelWork.TerminalOutcome == AllocationOutcomeKind.Cancelled &&
             (row.Status is "Cancelled" or "Stopped");
         bool isReview = row.Status == "ReviewRequired" &&
+            (observed is null || kernelWork.TerminalOutcome == AllocationOutcomeKind.ReviewRequired) &&
             !string.IsNullOrEmpty(kernelWork.StepNode);
 
         if (!isCancelled && !isReview)
@@ -1863,16 +1893,23 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         Guid rootWork = request.ParentWorkId;
-        await using (var rootLookup = new NpgsqlCommand(
-            "SELECT root_work_id FROM bifrost_server.workflow_work_rerun WHERE child_work_id = $1 LIMIT 1",
-            conn,
-            tx))
+        if (kernelWork.StepStaged?.RerunParentWorkId is { } parentWorkId)
         {
+            await using var rootLookup = new NpgsqlCommand(
+                """
+                SELECT root_work_id FROM bifrost_server.workflow_work_rerun
+                WHERE parent_work_id=$1 AND child_work_id=$2 AND tenant=$3 AND service_schema=$4
+                """, conn, tx);
+            rootLookup.Parameters.AddWithValue(parentWorkId);
             rootLookup.Parameters.AddWithValue(request.ParentWorkId);
-            if (await rootLookup.ExecuteScalarAsync(cancellationToken) is Guid foundRoot)
+            rootLookup.Parameters.AddWithValue(address.Tenant);
+            rootLookup.Parameters.AddWithValue(serviceSchema);
+            if (await rootLookup.ExecuteScalarAsync(cancellationToken) is not Guid foundRoot)
             {
-                rootWork = foundRoot;
+                return new(WorkflowWorkRerunStatus.Conflict);
             }
+
+            rootWork = foundRoot;
         }
 
         Guid childInvocationId = Guid.CreateVersion7();
@@ -1897,6 +1934,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 childInvocationId,
                 EmbeddedKernelStagedDispatch.CompactKey(childInvocationId, replacementIntent.OperationKey),
                 replacementIntent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                RerunParentWorkId: request.ParentWorkId,
                 InheritedEffectId: inheritedEffectId,
                 EffectTransfer: transfer),
             DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
@@ -1904,6 +1942,50 @@ internal static partial class EmbeddedWorkflowKernelStore
         string originJson = row.Origin is not null
             ? JsonSerializer.Serialize(row.Origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin)
             : string.Empty;
+
+        const string issue = "kernel_issue_rerun";
+        await tx.SaveAsync(issue, cancellationToken);
+        long parentOutcomeRev = 2;
+        if (observed is not null)
+        {
+            var key = new WorkflowKernel.Run(row.WorkflowName, row.WorkflowVersion, targetScope, row.ActivationId, row.GraphDigest, targetGen);
+            var allocation = EmbeddedWorkflowKernelService.CarrierRequest(routes, address.Tenant, key, replacementIntent, route.Pool,
+                route.Limits, false, selection with { InheritedEffectId = inheritedEffectId });
+            var recorded = await allocator.RecordWorkflowIntentAsync(tx, allocation, route.Pending, route.Priority, route.Limits, cancellationToken);
+            var admission = recorded == IntentStatus.Recorded
+                ? await allocator.AdmitWorkflowAsync(tx, allocation, route.Limits, cancellationToken)
+                : new AdmissionResult(recorded == IntentStatus.PendingOverloaded ? AdmissionStatus.Full : AdmissionStatus.Conflict);
+            if (admission is not { Status: AdmissionStatus.Accepted, Receipt: { } receipt })
+            {
+                await tx.RollbackAsync(issue, cancellationToken);
+                return new(admission.Status switch
+                {
+                    AdmissionStatus.Full => WorkflowWorkRerunStatus.Full,
+                    AdmissionStatus.Expired => WorkflowWorkRerunStatus.DeadlineElapsed,
+                    _ => WorkflowWorkRerunStatus.Conflict,
+                });
+            }
+
+            childWorkId = receipt.WorkId;
+            nowUtc = receipt.AdmittedAt;
+            if (isReview)
+            {
+                var decision = new AllocationDecision(request.DecisionId, request.ExpectedWorkRevision, principal.ActorId,
+                    request.Reason, new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "The reviewed work was replaced."));
+                var decided = await allocator.DecideAsync(tx, address.Tenant, request.ParentWorkId, decision, cancellationToken);
+                if (decided is not { Status: OutcomeStatus.Applied, Receipt: { } prior })
+                {
+                    await tx.RollbackAsync(issue, cancellationToken);
+                    return new(WorkflowWorkRerunStatus.Conflict);
+                }
+
+                parentOutcomeRev = prior.Revision;
+            }
+            else
+            {
+                parentOutcomeRev = request.ExpectedWorkRevision;
+            }
+        }
 
         if (forkNewRun)
         {
@@ -1929,6 +2011,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 cancellationToken);
             if (!seeded)
             {
+                await tx.RollbackAsync(issue, cancellationToken);
                 return new WorkflowWorkRerunResult(WorkflowWorkRerunStatus.Conflict);
             }
 
@@ -2001,38 +2084,41 @@ internal static partial class EmbeddedWorkflowKernelStore
             updReview.Parameters.AddWithValue(row.Generation);
             if (await updReview.ExecuteScalarAsync(cancellationToken) is null)
             {
+                await tx.RollbackAsync(issue, cancellationToken);
                 return new WorkflowWorkRerunResult(WorkflowWorkRerunStatus.Conflict);
             }
         }
 
-        await using (var enqueueCmd = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_server.workflow_queue
-                (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind, reserved_work_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 3, $8)
-            ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
-            SET pool = EXCLUDED.pool,
-                invocation_id = EXCLUDED.invocation_id,
-                queued_at = EXCLUDED.queued_at,
-                not_before = NULL,
-                queue_kind = 3,
-                reserved_work_id = EXCLUDED.reserved_work_id
-            """,
-            conn,
-            tx))
+        if (observed is null)
         {
-            enqueueCmd.Parameters.AddWithValue(route.Pool);
-            enqueueCmd.Parameters.AddWithValue(address.Tenant);
-            enqueueCmd.Parameters.AddWithValue(row.WorkflowName);
-            enqueueCmd.Parameters.AddWithValue(row.WorkflowVersion);
-            enqueueCmd.Parameters.AddWithValue(targetScope);
-            enqueueCmd.Parameters.AddWithValue(childInvocationId);
-            enqueueCmd.Parameters.AddWithValue(nowUtc);
-            enqueueCmd.Parameters.AddWithValue(childWorkId);
-            await enqueueCmd.ExecuteNonQueryAsync(cancellationToken);
+            await using (var enqueueCmd = new NpgsqlCommand(
+                """
+                INSERT INTO bifrost_server.workflow_queue
+                    (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind, reserved_work_id)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 3, $8)
+                ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
+                SET pool = EXCLUDED.pool,
+                    invocation_id = EXCLUDED.invocation_id,
+                    queued_at = EXCLUDED.queued_at,
+                    not_before = NULL,
+                    queue_kind = 3,
+                    reserved_work_id = EXCLUDED.reserved_work_id
+                """,
+                conn,
+                tx))
+            {
+                enqueueCmd.Parameters.AddWithValue(route.Pool);
+                enqueueCmd.Parameters.AddWithValue(address.Tenant);
+                enqueueCmd.Parameters.AddWithValue(row.WorkflowName);
+                enqueueCmd.Parameters.AddWithValue(row.WorkflowVersion);
+                enqueueCmd.Parameters.AddWithValue(targetScope);
+                enqueueCmd.Parameters.AddWithValue(childInvocationId);
+                enqueueCmd.Parameters.AddWithValue(nowUtc);
+                enqueueCmd.Parameters.AddWithValue(childWorkId);
+                await enqueueCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
         }
 
-        long parentOutcomeRev = 2;
         await using (var recCmd = new NpgsqlCommand(
             """
             INSERT INTO bifrost_server.workflow_work_rerun
@@ -2069,7 +2155,12 @@ internal static partial class EmbeddedWorkflowKernelStore
             await recCmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        if (transactions.EmbeddedKernel is { IsReady: true } kernelSvc &&
+        await context.ObserveWriteAsync("workflow-rerun-issued", cancellationToken);
+        if (observed is not null)
+        {
+            context.StagePoolWake(route.Pool);
+        }
+        else if (transactions.EmbeddedKernel is { IsReady: true } kernelSvc &&
             kernelSvc.TryGetPoolKernel(route.Pool, out var poolKernel))
         {
             poolKernel.RecordQueuedWaiterAdded();
@@ -2187,6 +2278,109 @@ internal static partial class EmbeddedWorkflowKernelStore
             ? ImmutableDictionary<string, int>.Empty
             : JsonSerializer.Deserialize(loopsJson, DurableDefaultJsonContext.Default.ImmutableDictionaryStringInt32)
                 ?? ImmutableDictionary<string, int>.Empty;
+
+    /// <summary>Reads the allocator identity, stop decision and both edges of the rerun chain under their retained keys.</summary>
+    internal static async Task<WorkflowVisitDocument?> ReadCarrierViewAsync(
+        DurableRecordStore store, DurableDispatchRoutes routes, ResolvedKernelWork work, DispatchVisit visit,
+        NpgsqlTransaction? transaction, CancellationToken cancellationToken)
+    {
+        var intent = visit.Intent;
+        if (routes.Find(intent.Run.GraphDigest, intent.Job) is not { } route)
+        {
+            return null;
+        }
+
+        const string sql = """
+            SELECT i.payload, i.admitted_at, o.decision_id, prior.parent_work_id, prior.root_work_id, prior.decision_id,
+                   next.decision_id, next.expected_work_revision, next.actor, next.reason, next.root_work_id,
+                   next.child_scope, next.child_invocation_id, next.child_work_id, next.parent_outcome_revision,
+                   next.external_case_id, next.external_case_revision, next.issued_at
+            FROM bifrost_allocation.intent AS i
+            LEFT JOIN bifrost_allocation.outcome AS o ON o.tenant=i.tenant AND o.work_id=i.work_id
+                AND o.revision=1 AND o.expected_revision=0 AND o.outcome_kind IN (3,4)
+            LEFT JOIN bifrost_server.workflow_work_rerun AS prior ON prior.parent_work_id=$6 AND prior.child_work_id=i.work_id
+                AND prior.child_invocation_id=i.invocation_id AND prior.tenant=i.tenant AND prior.service_schema=$5
+            LEFT JOIN bifrost_server.workflow_work_rerun AS next ON next.parent_work_id=i.work_id
+                AND next.parent_invocation_id=i.invocation_id AND next.tenant=i.tenant AND next.service_schema=$5
+            WHERE i.tenant=$1 AND i.invocation_id=$2 AND i.scope=$3 AND i.generation=$4 AND i.work_id IS NOT DISTINCT FROM $7
+            """;
+        await using var cmd = transaction is null
+            ? store.DataSource.CreateCommand(sql)
+            : new NpgsqlCommand(sql, transaction.Connection, transaction);
+        cmd.Parameters.AddWithValue(intent.Run.Tenant);
+        cmd.Parameters.AddWithValue(intent.InvocationId);
+        cmd.Parameters.AddWithValue(intent.Run.Scope);
+        cmd.Parameters.AddWithValue(intent.Run.Generation);
+        cmd.Parameters.AddWithValue(store.SchemaName);
+        cmd.Parameters.AddWithValue(work.StepStaged?.RerunParentWorkId ?? Guid.Empty);
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)visit.WorkId ?? DBNull.Value });
+        await using var row = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await row.ReadAsync(cancellationToken) || await row.IsDBNullAsync(0, cancellationToken) ||
+            !CarrierIntent.TryReadKernelSelection(row.GetString(0), out var pinned))
+        {
+            return null;
+        }
+
+        var view = visit.WorkId is { } id
+            ? routes.ProjectKernelVisit(intent, pinned, null, new(intent.InvocationId, id, await row.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken)))
+            : new WorkflowVisitDocument(intent.InvocationId, visit, route);
+        Guid? stop = await row.IsDBNullAsync(2, cancellationToken) ? null : row.GetGuid(2);
+        WorkflowWorkRerunDecision? issued = null;
+        if (visit.WorkId is { } parent && !await row.IsDBNullAsync(6, cancellationToken))
+        {
+            var request = new WorkflowWorkRerun(intent.Address, parent, row.GetGuid(6), row.GetInt64(7), row.GetString(9))
+            {
+                ExternalEffect = await row.IsDBNullAsync(15, cancellationToken) ? null : new(row.GetGuid(15), row.GetInt64(16)),
+            };
+            string childScope = row.GetString(11);
+            var child = new DispatchAddress(intent.Run.Tenant, childScope, childScope == intent.Run.Scope ? intent.Run.Generation : 1, row.GetGuid(12));
+            var allocation = new AllocationReceipt(child.InvocationId, row.GetGuid(13), await row.GetFieldValueAsync<DateTimeOffset>(17, cancellationToken));
+            issued = new(request, row.GetString(8), new(new(parent, row.GetGuid(10)), child, allocation, row.GetInt64(14)));
+        }
+
+        return view with
+        {
+            Visit = visit with { CancellationRequested = stop.HasValue },
+            IsKernelProjection = true,
+            StopDecisionId = stop,
+            RerunLineage = await row.IsDBNullAsync(3, cancellationToken) ? null : new(row.GetGuid(3), row.GetGuid(4)),
+            RerunDecisionId = await row.IsDBNullAsync(5, cancellationToken) ? null : row.GetGuid(5),
+            IssuedRerun = issued,
+            EffectTransfer = work.StepStaged?.EffectTransfer,
+            InheritedEffectId = work.StepStaged?.InheritedEffectId,
+        };
+    }
+
+    /// <summary>Locks the pinned run between the generation and carrier locks of an effect claim.</summary>
+    internal static async ValueTask<EmbeddedKernelStagedDispatch?> LockCarriedDispatchAsync(
+        WorkflowTransactionContext context, DispatchAddress address, CancellationToken cancellationToken)
+    {
+        var tx = context.Transaction;
+        var payload = await WorkflowKernel.ReadIntentPayloadAsync(tx, address, cancellationToken);
+        if (!CarrierIntent.TryReadKernelPayload(payload, out string name, out int version, out string scope) || scope != address.Scope)
+        {
+            return null;
+        }
+
+        await using var locked = new NpgsqlCommand(
+            """
+            SELECT staged_dispatch::text FROM bifrost_server.workflow_run
+            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+              AND generation = $5 AND service_schema = $6 AND status = 'Running'
+              AND (staged_dispatch->>'i')::uuid = $7
+            FOR NO KEY UPDATE
+            """, tx.Connection, tx);
+        locked.Parameters.AddWithValue(address.Tenant);
+        locked.Parameters.AddWithValue(name);
+        locked.Parameters.AddWithValue(version);
+        locked.Parameters.AddWithValue(scope);
+        locked.Parameters.AddWithValue(address.Generation);
+        locked.Parameters.AddWithValue(context.Documents.DocumentStore.SchemaName);
+        locked.Parameters.AddWithValue(address.InvocationId);
+        return await locked.ExecuteScalarAsync(cancellationToken) is string json
+            ? JsonSerializer.Deserialize(json, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
+            : null;
+    }
 
     /// <summary>
     /// Decides whether a kernel visit owns the carrier lease of an effect claim (defect B-16). The caller already holds

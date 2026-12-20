@@ -4607,7 +4607,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                            scope COLLATE "C" AS scope,
                            expected_gen, expected_rev,
                            carrier_work_id, prev_lease_id, prev_result_ref,
-                           status, state_json, loops_json
+                           status, state_json, loops_json, COALESCE(o.kind, 1)::smallint AS disposition, o.reason
                     FROM unnest(
                         $1::int[], $2::text[], $3::text[], $4::int[], $5::text[], $6::bigint[], $7::int[],
                         $8::uuid[], $9::uuid[], $10::text[],
@@ -4615,6 +4615,9 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                         AS u(ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev,
                              carrier_work_id, prev_lease_id, prev_result_ref,
                              status, state_json, loops_json)
+                    LEFT JOIN unnest(p_side_ord, p_side_kind, p_side_uuid1, p_side_int, p_side_text1)
+                        AS o(item, tag, work_id, kind, reason)
+                        ON o.tag = 10 AND o.item = u.ord AND o.work_id = u.carrier_work_id
                 ),
                 locked_runs AS MATERIALIZED (
                     SELECT inp.ord, t.tid
@@ -4665,13 +4668,13 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 completed_intent AS MATERIALIZED (
                     UPDATE bifrost_allocation.intent AS i
                     SET external_recheck_at = NULL,
-                        outcome_kind = 1,
+                        outcome_kind = inp.disposition,
                         revision = i.revision + 1,
                         lease_id = NULL,
                         lease_expires_at = NULL,
                         completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN t.now ELSE i.completed_at END,
                         result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULLIF(inp.prev_result_ref, '') ELSE i.result_reference END,
-                        outcome_reason = NULL
+                        outcome_reason = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN inp.reason ELSE i.outcome_reason END
                     FROM input AS inp
                     JOIN locked_runs AS lr ON lr.ord = inp.ord
                     CROSS JOIN timing AS t
@@ -4685,14 +4688,14 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                           FROM bifrost_allocation.generation AS g
                           WHERE g.tenant = i.tenant
                             AND g.scope = i.scope) = inp.expected_gen
-                    RETURNING inp.ord, i.tenant, i.work_id, i.revision, inp.prev_lease_id AS lid, inp.prev_result_ref AS res, i.fast_claim, i.fast_lease_id,
+                    RETURNING inp.ord, inp.disposition, inp.reason, i.tenant, i.work_id, i.revision, inp.prev_lease_id AS lid, inp.prev_result_ref AS res, i.fast_claim, i.fast_lease_id,
                               i.pool,
                               (i.work_id IS NOT NULL AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL) AS counted
                 ),
                 fallback_outcomes AS (
                     INSERT INTO bifrost_allocation.outcome
                         (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
-                    SELECT ci.tenant, ci.work_id, ci.revision, 1, NULLIF(ci.res, ''), NULL, ci.lid, t.now
+                    SELECT ci.tenant, ci.work_id, ci.revision, ci.disposition, NULLIF(ci.res, ''), ci.reason, ci.lid, t.now
                     FROM completed_intent AS ci
                     CROSS JOIN timing AS t
                     WHERE NOT (ci.fast_claim AND ci.fast_lease_id IS NOT NULL AND ci.revision = 1)

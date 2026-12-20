@@ -100,7 +100,7 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        var visit = await session.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken);
+        var visit = await this.LoadVisitAsync(principal.TenantId, invocation, cancellationToken, transaction);
         if (visit is not { Visit: { WorkId: var linked, Intent: var intent } } || linked != workId || intent.InvocationId != invocation ||
             intent.Job.Name != job.Job || intent.Job.Version != job.Version ||
             !await this.AllowsVisitAsync(principal, intent, submit: false, cancellationToken))
@@ -108,7 +108,7 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        var receipt = await allocator.FindReceiptAsync(transaction, intent.Run.Tenant, intent.Run.Scope, visit.Route.Pool, intent.OperationKey, cancellationToken);
+        var receipt = await allocator.FindReceiptAsync(transaction, intent.Run.Tenant, intent.Run.Scope, visit.Route.Pool, visit.AllocatorIntent.OperationKey, cancellationToken);
         return receipt is { } retained && retained.InvocationId == invocation && retained.WorkId == workId ? new(visit, retained) : null;
     }
 

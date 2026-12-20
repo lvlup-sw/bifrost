@@ -344,7 +344,7 @@ public sealed partial class DurableOutcomeWriter(
         }
 
         var storedDocument = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
-        var manual = storedDocument is null && transactions.EmbeddedKernel is { ManualDispatch: true } kernel
+        var manual = storedDocument is null && transactions.EmbeddedKernel is { AcceptsManualAdmission: true } kernel
             ? await kernel.ReadSupervisedStepAsync(context.Transaction, address, workId, lockRun: true, cancellationToken)
             : null;
         var document = storedDocument ?? manual?.View;

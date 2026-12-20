@@ -83,9 +83,9 @@ internal sealed partial class DurableRemoteJobAdmission
     {
         var tx = context.Transaction;
         var observed = await allocator.ObserveVisitAsync(tx, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
-        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
+        var visit = await this.LoadVisitAsync(address.Tenant, address.InvocationId, cancellationToken, tx);
         if (observed?.VisitGeneration != address.Generation || observed.WorkId != workId ||
-            visit?.Origin is null || visit.Visit.Intent.Address != address || visit.Visit.WorkId != workId ||
+            visit?.Visit.Intent.Address != address || visit.Visit.WorkId != workId ||
             !await this.AllowsVisitAsync(principal, visit.Visit.Intent, submit: false, cancellationToken) ||
             !await stopAccess.AllowsAsync(principal, visit.Visit.Intent, decisionId, reason, cancellationToken))
         {
@@ -96,7 +96,7 @@ internal sealed partial class DurableRemoteJobAdmission
             return new(RemoteJobWorkStopStatus.Conflict);
 
         var intent = visit.Visit.Intent;
-        var receipt = await allocator.FindReceiptAsync(tx, address.Tenant, address.Scope, visit.Route.Pool, intent.OperationKey, cancellationToken);
+        var receipt = await allocator.FindReceiptAsync(tx, address.Tenant, address.Scope, visit.Route.Pool, visit.AllocatorIntent.OperationKey, cancellationToken);
         if (receipt?.WorkId != workId || receipt.InvocationId != address.InvocationId)
         {
             return new(RemoteJobWorkStopStatus.NotFound);
@@ -105,7 +105,7 @@ internal sealed partial class DurableRemoteJobAdmission
         if (visit.StopDecisionId is { } original)
         {
             var prior = original == decisionId
-                ? await PostgresAllocator.FindActionAuditAsync(tx, intent, visit.Route.Pool, workId, decisionId, cancellationToken)
+                ? await PostgresAllocator.FindActionAuditAsync(tx, visit.AllocatorIntent, visit.Route.Pool, workId, decisionId, cancellationToken)
                 : null;
             return prior?.Actor == principal.ActorId && prior.DecisionReason == reason && prior.ExpectedRevision == expectedRevision
                 ? new(RemoteJobWorkStopStatus.Recorded, new(1, Receipt(job, intent, prior.Receipt), decisionId.ToString("N"),
@@ -119,6 +119,12 @@ internal sealed partial class DurableRemoteJobAdmission
             return new(RemoteJobWorkStopStatus.Conflict);
         }
 
+        if (visit.IsKernelProjection &&
+            await EmbeddedWorkflowKernelStore.LockCarriedDispatchAsync(context, address, cancellationToken) is null)
+        {
+            return new(RemoteJobWorkStopStatus.Conflict);
+        }
+
         bool launched = await Supervisor.SqlSupervisorAndBatchStore.HasAnyLaunchForWorkAsync(
             context, workId, cancellationToken);
         var stopped = await allocator.RequestStopAsync(tx, address.Tenant, workId, decisionId, principal.ActorId, reason, cancellationToken,
@@ -128,13 +134,21 @@ internal sealed partial class DurableRemoteJobAdmission
             return new(RemoteJobWorkStopStatus.Conflict);
         }
 
-        var stoppedVisit = visit.Visit with
+        if (visit.IsKernelProjection)
         {
-            CancellationRequested = true,
-            Phase = stopReceipt.Outcome.Kind == AllocationOutcomeKind.Cancelled ? DispatchPhase.Completed : DispatchPhase.AwaitingReview,
-            LastOutcomeRevision = stopReceipt.Revision,
-        };
-        context.Documents.Store(visit with { StopDecisionId = decisionId, Visit = stoppedVisit });
+            await context.SendTracedAsync(new DurableOutcomeMessage(new(address, workId, stopReceipt.Revision)));
+        }
+        else
+        {
+            var stoppedVisit = visit.Visit with
+            {
+                CancellationRequested = true,
+                Phase = stopReceipt.Outcome.Kind == AllocationOutcomeKind.Cancelled ? DispatchPhase.Completed : DispatchPhase.AwaitingReview,
+                LastOutcomeRevision = stopReceipt.Revision,
+            };
+            context.Documents.Store(visit with { StopDecisionId = decisionId, Visit = stoppedVisit });
+        }
+
         await context.ObserveWriteAsync("work-stop", cancellationToken);
         return new(RemoteJobWorkStopStatus.Recorded, new(1, Receipt(job, intent, receipt), decisionId.ToString("N"),
             principal.ActorId, 0, stopReceipt.Revision, ToWireOutcome(stopReceipt.Outcome.Kind), stopReceipt.RecordedAt, reason));

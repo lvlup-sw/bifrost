@@ -65,7 +65,7 @@ internal sealed partial class DurableRemoteJobAdmission
         var intent = visit.Visit.Intent;
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        var audit = await PostgresAllocator.FindActionAuditAsync(transaction, intent, visit.Route.Pool, workId, decisionId, cancellationToken);
+        var audit = await PostgresAllocator.FindActionAuditAsync(transaction, visit.AllocatorIntent, visit.Route.Pool, workId, decisionId, cancellationToken);
         return audit is null ? null : new(1, Receipt(job, intent, audit.Receipt), decisionId.ToString("N"), audit.Actor,
             audit.ExpectedRevision, audit.CommittedRevision, ToWireOutcome(audit.Outcome), audit.RecordedAt, audit.DecisionReason);
     }

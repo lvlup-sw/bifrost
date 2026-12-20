@@ -730,12 +730,24 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             var intent = visit.Intent;
-            var route = this.Services.GetRequiredService<DurableDispatchRoutes>().Find(intent.Run.GraphDigest, intent.Job)!;
+            var routes = this.Services.GetRequiredService<DurableDispatchRoutes>();
+            var route = routes.Find(intent.Run.GraphDigest, intent.Job)!;
             WorkflowForkArmAddress? arm = EmbeddedWorkflowKernelStore.TryParseForkArmScope(
                 intent.Run.Scope, out _, out var fork, out int index) ? new(fork, index) : null;
-            return new WorkflowVisitDocument(invocation, visit, route, ForkArm: arm, WakeToken: wake, WakeAt: due,
-                PendingReserved: pending, PendingOverloaded: overloaded)
+            WorkflowVisitDocument? projected = null;
+            if (visit.WorkId.HasValue && await EmbeddedWorkflowKernelStore.TryResolveKernelWorkByInvocationIdAsync(
+                inspector, documentSchema, tenant, invocation, default) is { } work)
             {
+                projected = await EmbeddedWorkflowKernelStore.ReadCarrierViewAsync(this.Documents, routes, work, visit, null, default);
+            }
+
+            return (projected ?? new WorkflowVisitDocument(invocation, visit, route)) with
+            {
+                ForkArm = arm,
+                WakeToken = wake,
+                WakeAt = due,
+                PendingReserved = pending,
+                PendingOverloaded = overloaded,
                 FairnessKey = fairness,
                 CapacityRetry = capacity,
                 IsContinuation = continuation,

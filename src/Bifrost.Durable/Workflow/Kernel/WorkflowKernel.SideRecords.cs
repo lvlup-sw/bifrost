@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Durable.Allocation;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -28,7 +29,7 @@ internal abstract partial class WorkflowKernel
     {
         private KernelSideRecord(short kind) => this.Kind = kind;
 
-        /// <summary>Gets the record kind of the store, from 1 to 9.</summary>
+        /// <summary>Gets the record kind of the store, from 1 to 10.</summary>
         internal short Kind { get; }
 
         /// <summary>Gets the first id column.</summary>
@@ -72,6 +73,10 @@ internal abstract partial class WorkflowKernel
             ArgumentNullException.ThrowIfNull(effectId);
             return new(1) { Uuid1 = invocation.Value, Uuid2 = work.Value, Uuid3 = fork, Int = armIndex, Big = outcomeRevision, Text1 = node, Text2 = effectId };
         }
+
+        /// <summary>Closes the supervised carrier with the worker's disposition in the same fenced update as the run.</summary>
+        internal static KernelSideRecord CarrierOutcome(CarrierWorkId work, AllocationOutcome outcome) =>
+            new(10) { Uuid1 = work.Value, Int = (int)outcome.Kind, Text1 = outcome.Reason };
 
         /// <summary>The typed result of the last supervised dispatch, bound to the first outcome of its carrier.</summary>
         internal static KernelSideRecord PublicationResult(Guid workId, WorkflowResultDocument result) =>

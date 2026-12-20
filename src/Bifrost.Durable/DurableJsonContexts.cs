@@ -116,6 +116,7 @@ internal sealed record EmbeddedKernelStagedDispatch(
     [property: JsonPropertyName("rr"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RollbackReason = null,
     [property: JsonPropertyName("rq"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? QuiescingForkId = null,
     [property: JsonPropertyName("rc"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RollbackCompleted = false,
+    [property: JsonPropertyName("rp"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? RerunParentWorkId = null,
     [property: JsonPropertyName("ie"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? InheritedEffectId = null,
     [property: JsonPropertyName("et"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkflowEffectTransfer? EffectTransfer = null,
     [property: JsonPropertyName("po"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PreviousStepOutcome = null,

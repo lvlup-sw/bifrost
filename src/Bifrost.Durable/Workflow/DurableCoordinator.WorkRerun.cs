@@ -247,7 +247,7 @@ public sealed partial class DurableCoordinator
             address.Generation, cancellationToken))
         {
             return await EmbeddedWorkflowKernelStore.IssueKernelWorkRerunInTxAsync(
-                transactions, activations, routes, context, principal, request, access, effects, journal, cancellationToken);
+                transactions, activations, routes, allocator, context, principal, request, access, effects, journal, cancellationToken);
         }
 
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);

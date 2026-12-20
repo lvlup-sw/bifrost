@@ -1125,7 +1125,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 await reader.IsDBNullAsync(2, cancellationToken) ? DispatchPhase.AwaitingOutcome :
                 reader.GetInt32(2) == (int)AllocationOutcomeKind.ReviewRequired ? DispatchPhase.AwaitingReview : DispatchPhase.Completed;
             bool resumed = work.RunRow.Revision > work.StepRevision || work.RunRow.Status == "ReviewRequired";
-            if (id.HasValue && !resumed)
+            if (id.HasValue && !resumed && phase != DispatchPhase.AwaitingReview)
             {
                 phase = DispatchPhase.AwaitingOutcome;
             }

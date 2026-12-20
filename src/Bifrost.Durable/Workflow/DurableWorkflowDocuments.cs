@@ -168,6 +168,15 @@ public sealed record WorkflowVisitDocument(
     bool PendingReserved = false,
     bool PendingOverloaded = false)
 {
+    /// <summary>The retained allocator key of a projected kernel visit. The caller still sees its original operation key.</summary>
+    [JsonIgnore]
+    internal bool IsKernelProjection { get; init; }
+
+    [JsonIgnore]
+    internal DispatchIntent AllocatorIntent => this.IsKernelProjection
+        ? this.Visit.Intent with { OperationKey = this.Visit.Intent.OperationKey + ":" + this.Id.ToString("N") }
+        : this.Visit.Intent;
+
     /// <summary>Ordered operator decisions controlling recovery of this visit.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public ImmutableArray<WorkflowRecoveryDecision> RecoveryDecisions { get; init; }
