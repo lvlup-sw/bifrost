@@ -10,6 +10,15 @@ internal sealed record SupervisionCandidate(DispatchAddress Address, Guid WorkId
 
 public sealed partial class PostgresAllocator
 {
+    /// <summary>
+    /// Renews a batch of leases in one statement (U-10). The scan finds the candidates, and its clock filter only drops a
+    /// lease that had already ended, which a later sample cannot make live again. The rows are locked with
+    /// <c>SKIP LOCKED</c>, so the statement never waits while it holds a peer. After the locks it samples
+    /// <c>clock_timestamp()</c> one time (<c>sampled</c> reads every locked row first). A lease renews only when it ends
+    /// after that sample, so an expiry equal to the sample is stale, and the new expiry derives from the same sample. A
+    /// skipped row is retried alone by <see cref="RetryBusyRenewalAsync"/>, which locks first. The kernel host renews its
+    /// carried leases through this statement.
+    /// </summary>
     internal const string RenewLeaseBatchSql = """
         WITH eligible AS MATERIALIZED (
             SELECT u.ord, i.ctid AS tid
@@ -27,11 +36,14 @@ public sealed partial class PostgresAllocator
             FROM eligible AS e JOIN bifrost_allocation.intent AS i ON i.ctid = e.tid
             FOR NO KEY UPDATE OF i SKIP LOCKED
         ),
+        sampled AS MATERIALIZED (
+            SELECT clock_timestamp() AS now FROM (SELECT count(*) FROM locked) AS c
+        ),
         renewed AS (
             UPDATE bifrost_allocation.intent AS i
-            SET lease_expires_at = GREATEST(i.lease_expires_at, clock_timestamp() + $7)
-            FROM locked AS l
-            WHERE i.ctid = l.tid AND i.lease_expires_at > clock_timestamp()
+            SET lease_expires_at = GREATEST(i.lease_expires_at, s.now + $7)
+            FROM locked AS l, sampled AS s
+            WHERE i.ctid = l.tid AND i.lease_expires_at > s.now
             RETURNING l.tid, i.work_id
         )
         SELECT e.ord, r.work_id FROM eligible AS e LEFT JOIN renewed AS r ON r.tid = e.tid

@@ -242,22 +242,24 @@ public sealed partial class WorkflowCoordinatorTests
                 await using (var liveWatch = first.Run.WatchAsync(pageSize: 1, cancellationToken: ct).GetAsyncEnumerator(ct))
                 {
                     await Assert.That(await liveWatch.MoveNextAsync()).IsTrue();
-                    await Assert.That((liveWatch.Current.Cursor.Sequence, liveWatch.Current.Kind, liveWatch.Current.Node)).IsEqualTo((1L, "StepDispatched", "first"));
+                    await Assert.That((liveWatch.Current.Cursor.Sequence, liveWatch.Current.Kind, liveWatch.Current.Node)).IsEqualTo((1L, "WorkflowStarted", "flow"));
                     await Assert.That(await liveWatch.MoveNextAsync()).IsTrue();
-                    await Assert.That((liveWatch.Current.Cursor.Sequence, liveWatch.Current.Kind, liveWatch.Current.Node)).IsEqualTo((2L, "StepDispatched", "second"));
+                    await Assert.That((liveWatch.Current.Cursor.Sequence, liveWatch.Current.Kind, liveWatch.Current.Node)).IsEqualTo((2L, "StepDispatched", "first"));
+                    await Assert.That(await liveWatch.MoveNextAsync()).IsTrue();
+                    await Assert.That((liveWatch.Current.Cursor.Sequence, liveWatch.Current.Kind, liveWatch.Current.Node)).IsEqualTo((3L, "StepDispatched", "second"));
                     step2Cursor = liveWatch.Current.Cursor;
                 }
 
                 step2Release.TrySetResult();
                 var tailUpdates = await first.Run.WatchAsync(step2Cursor, pageSize: 2, cancellationToken: ct).ToListAsync(ct);
                 await Assert.That(tailUpdates.Select(u => (u.Cursor.Sequence, u.Kind, u.Node)).SequenceEqual([
-                    (3L, "StepDispatched", "third"),
-                    (4L, "WorkflowSucceeded", "flow"),
+                    (4L, "StepDispatched", "third"),
+                    (5L, "WorkflowSucceeded", "flow"),
                 ])).IsTrue();
 
                 await Assert.That(await first.Run.WaitForCompletionAsync(ct)).IsEqualTo(new WorkflowCompletion<int>.Succeeded(35));
-                await Assert.That(await first.Run.ReadHistoryAsync(new WorkflowCursor(firstId, 4), cancellationToken: ct).ToListAsync(ct)).IsEmpty();
-                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => first.Run.ReadHistoryAsync(new WorkflowCursor(firstId, 5), cancellationToken: ct).ToListAsync(ct).AsTask());
+                await Assert.That(await first.Run.ReadHistoryAsync(new WorkflowCursor(firstId, 5), cancellationToken: ct).ToListAsync(ct)).IsEmpty();
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => first.Run.ReadHistoryAsync(new WorkflowCursor(firstId, 6), cancellationToken: ct).ToListAsync(ct).AsTask());
 
                 var activeToCancel = (WorkflowStartResult<int>.Accepted)await client.StartAsync(handle, 105, "cancel-active", ct);
                 cancelledId = activeToCancel.Run.Id;
@@ -278,9 +280,11 @@ public sealed partial class WorkflowCoordinatorTests
 
                 var cancelledUpdates = await activeToCancel.Run.WatchAsync(cancellationToken: ct).ToListAsync(ct);
                 await Assert.That(cancelledUpdates.Select(u => (u.Cursor.Sequence, u.Kind, u.Node)).SequenceEqual([
-                    (1L, "StepDispatched", "first"),
-                    (2L, "StepDispatched", "second"),
-                    (3L, "WorkflowCancelled", "flow"),
+                    (1L, "WorkflowStarted", "flow"),
+                    (2L, "StepDispatched", "first"),
+                    (3L, "StepDispatched", "second"),
+                    (4L, "CancellationRequested", "flow"),
+                    (5L, "WorkflowCancelled", "flow"),
                 ])).IsTrue();
 
                 await Assert.That(await queuedBehindActive.Run.WaitForCompletionAsync(ct)).IsEqualTo(new WorkflowCompletion<int>.Succeeded(235));

@@ -81,6 +81,23 @@ public sealed class DurableDependencyBinding
             throw new UnregisteredDependencyException();
         return route with { LogicalDependency = route.Dependency, Dependency = key, DependencyQuota = quota };
     }
+
+    /// <summary>
+    /// Applies a resource that the selector chose earlier, as <see cref="Select"/> applies a new choice (task 4.1 step
+    /// (v-c)). A carried step of a kernel run pins its choice on its intent, so a later reader never selects again. A null
+    /// key is the unkeyed choice, which only a binding that allows it can have. A key that is not enrolled throws.
+    /// </summary>
+    /// <param name="route">The route of the job.</param>
+    /// <param name="key">The pinned resource key, or null for the unkeyed choice.</param>
+    /// <returns>The route with the pinned resource.</returns>
+    internal DurableJobRoute Pinned(DurableJobRoute route, string? key)
+    {
+        if (key is null && allowUnkeyed)
+            return route with { LogicalDependency = route.Dependency, Dependency = null, DependencyQuota = null, ReleaseDependencyWhileParked = false };
+        if (key is null || !Resources.TryGetValue(key, out var quota))
+            throw new UnregisteredDependencyException();
+        return route with { LogicalDependency = route.Dependency, Dependency = key, DependencyQuota = quota };
+    }
 }
 
 internal sealed class UnregisteredDependencyException() : InvalidOperationException("The selected dependency resource is not enrolled.");

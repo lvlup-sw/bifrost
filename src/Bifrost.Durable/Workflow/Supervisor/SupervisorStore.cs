@@ -25,9 +25,13 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             ExecutionTransaction.Admit, address.InvocationId, null, Scope(address), async (context, cancellationToken) =>
             {
                 var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
-                var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
-                if (observed is null || observed.ActiveGeneration != address.Generation || observed.WorkId != workId ||
-                    visit?.Visit.Intent.Address != address || visit.Visit.WorkId != workId ||
+                if (observed is null || observed.ActiveGeneration != address.Generation || observed.WorkId != workId)
+                {
+                    return default;
+                }
+
+                var visit = (await this.LoadSupervisedVisitAsync(context, address, workId, cancellationToken))?.View;
+                if (visit?.Visit.Intent.Address != address || visit.Visit.WorkId != workId ||
                     visit.Visit.Phase != DispatchPhase.AwaitingOutcome)
                 {
                     return default;
@@ -61,6 +65,9 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
         /// <summary>True when this transaction reserved the launch, so no runner can have seen it yet.</summary>
         internal bool Fresh { get; init; }
+
+        /// <summary>True when the claim carries a step of a kernel run, so an outcome before the launch goes to the kernel sink.</summary>
+        internal bool KernelRun { get; init; }
     }
 
     // Release the workload transaction, recovery permit and scope locks before waiting for this resource.
@@ -99,7 +106,9 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 var address = claim.Address;
                 var generation = await PostgresAllocator.LockGenerationAsync(context.Transaction, address.Tenant, address.Scope, cancellationToken);
                 if (generation != address.Generation) return new(SupervisorDisposition.LeaseLost, null);
-                var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(claim.Address.InvocationId, cancellationToken);
+                var supervised = await this.LoadSupervisedVisitAsync(context, claim.Address, claim.WorkId, cancellationToken);
+                var kernelStep = supervised?.Match<KernelSupervisedStep?>(static _ => null, static step => step);
+                var visit = supervised?.View;
                 if (visit?.Visit.Intent.Address != claim.Address || visit.Visit.WorkId != claim.WorkId ||
                     visit.Visit.Phase != DispatchPhase.AwaitingOutcome)
                 {
@@ -141,12 +150,18 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 if (visit.Submission is { ReplayExpiredClaims: false } &&
                     await HasExpiredGrantAsync(context.Transaction, claim, cancellationToken))
                 {
-                    return new(SupervisorDisposition.Waiting, null, new(AllocationOutcomeKind.ReviewRequired, Reason: "uncertain-effect"));
+                    return new(SupervisorDisposition.Waiting, null, new(AllocationOutcomeKind.ReviewRequired, Reason: "uncertain-effect"))
+                    {
+                        KernelRun = kernelStep is not null,
+                    };
                 }
 
                 if (last is null && now >= visit.ExternalDeadline)
                 {
-                    return new(SupervisorDisposition.Waiting, null, BeforeLaunchOutcome: new(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"));
+                    return new(SupervisorDisposition.Waiting, null, BeforeLaunchOutcome: new(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"))
+                    {
+                        KernelRun = kernelStep is not null,
+                    };
                 }
 
                 if (last is { Number: > 1, InheritedWaitUntil: null })
@@ -279,9 +294,9 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 var effect = last?.Request.EffectId ?? visit.InheritedEffectId ?? Guid.NewGuid();
                 var input = JsonSerializer.Deserialize(
                     intent.InputBytes.AsSpan(), DurableDefaultJsonContext.Default.JsonElement);
-                var run = await context.Documents.LoadAsync<WorkflowRunDocument>(
+                var run = kernelStep is not null ? null : await context.Documents.LoadAsync<WorkflowRunDocument>(
                     WorkflowRunDocument.Key(intent.Run), cancellationToken);
-                if (visit.Origin is null && run?.Run != intent.Run)
+                if (kernelStep is null && visit.Origin is null && run?.Run != intent.Run)
                 {
                     throw new InvalidOperationException("Isolated execution requires the original workflow generation.");
                 }
@@ -334,7 +349,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     PreviousYield = resume ? last!.Id : last?.Request.PreviousYield,
                     DurableProgress = progress,
                     RecoveryEpoch = this.RecoveryEpoch,
-                    IngressActor = visit.Origin?.Actor ?? run?.IngressActor,
+                    IngressActor = visit.Origin?.Actor ?? run?.IngressActor ?? kernelStep?.Payload.IngressActor,
                     WorkId = claim.WorkId,
                     OperationKey = intent.OperationKey,
                 };
@@ -361,13 +376,15 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     throw new InvalidOperationException("The replacement worker has lost the original pinned effect plan.");
                 }
 
-                string manifestForInference = visit.Origin?.ActivationManifest
-                    ?? await WorkflowActivationStore.ReadManifestJsonAsync(context.Documents, run!, null, cancellationToken)
-                    ?? throw new InvalidOperationException("The workflow activation manifest is missing.");
+                bool requiresInferenceEvidence = kernelStep?.RequiresInferenceEvidence ?? InferenceCompletion.RequiresEvidence(
+                    visit.Origin?.ActivationManifest
+                        ?? await WorkflowActivationStore.ReadManifestJsonAsync(context.Documents, run!, null, cancellationToken)
+                        ?? throw new InvalidOperationException("The workflow activation manifest is missing."),
+                    intent.Job);
                 var launch = new WorkflowSupervisorLaunch(id, claim.WorkId, budget.Id, (last?.Number ?? 0) + 1, request,
                     SupervisorLaunchPhase.Reserved, intent.AuthoredRetry?.MaxAttempts ?? 1, intent.AuthoredRetry?.Delay ?? TimeSpan.Zero,
                     CompensableEffect: last is null ? this.SelectCompensableEffect(request) : last.CompensableEffect,
-                    RequiresInferenceEvidence: InferenceCompletion.RequiresEvidence(manifestForInference, intent.Job), ReservedAt: now,
+                    RequiresInferenceEvidence: requiresInferenceEvidence, ReservedAt: now,
                     EffectFreePlan: (last is null || last.EffectFreePlan) && declared is { Count: 0 },
                     PinnedExternalEffect: last is null || last.PinnedExternalEffect == single ? single : null,
                     InheritedWaitUntil: inherited)
@@ -381,6 +398,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     DependencyKey = visit.Route.DependencyQuota is null ? null : visit.Route.Dependency,
                     DependencyHeld = visit.Route.DependencyQuota is not null,
                     ReleaseDependencyWhileParked = visit.ExternalWork is { } external ? !external.RetainDependencyPermit : visit.Route.ReleaseDependencyWhileParked,
+                    KernelRun = kernelStep is not null,
                 };
                 launch = await RecordDependencyTransitionAsync(context, launch, now.Value, cancellationToken);
                 await RecordSupervisorStateAsync(context.Transaction, launch, cancellationToken);
@@ -996,7 +1014,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         command.Parameters.AddWithValue(launch.Number);
         command.Parameters.AddWithValue(launch.Phase == SupervisorLaunchPhase.Closed && launch.Outcome == AllocationOutcomeKind.Failed);
         await command.ExecuteNonQueryAsync(cancellationToken);
-        if (context.RecordHistory && launch.Request.SubmittedWork is null)
+        if (context.RecordHistory && launch.Request.SubmittedWork is null && !launch.KernelRun)
         {
             var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(launch.Request.Address.InvocationId, cancellationToken);
             if (visit is null || visit.Visit.Intent.Address != launch.Request.Address || visit.Visit.WorkId != launch.WorkId)

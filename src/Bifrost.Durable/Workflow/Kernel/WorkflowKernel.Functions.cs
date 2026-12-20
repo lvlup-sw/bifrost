@@ -230,7 +230,7 @@ internal abstract partial class WorkflowKernel
     internal static readonly string AdvanceLeasesWithSideRecordsCallSql = AdvanceLeasesCallHead + ", NULL" + SideArguments(44) + ")";
 
     private const string HandOffCrossPoolCallHead =
-        "SELECT o_ord, o_code, o_admitted, o_committed_at, o_lease_expires_at FROM bifrost_server.hand_off_cross_pool_v1(" +
+        "SELECT o_ord, o_code, o_admitted, o_committed_at, o_lease_expires_at, o_carried FROM bifrost_server.hand_off_cross_pool_v1(" +
         "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, false";
 
     /// <summary>One cross-pool flush: every step of the batch whose successor runs in another pool, in one exchange.</summary>
@@ -242,6 +242,21 @@ internal abstract partial class WorkflowKernel
 
     /// <summary><see cref="HandOffCrossPoolCallSql"/> for a flush that has side records: the twelve side arrays are $27 to $38.</summary>
     internal static readonly string HandOffCrossPoolWithSideRecordsCallSql = HandOffCrossPoolCallHead + SideArguments(27) + ")";
+
+    /// <summary>
+    /// Makes the cross-pool call of a flush that has a carrier source or a carrier target (DR-8). The two carrier arrays
+    /// go by name after the other arguments, at the next two positions: <c>p_source_carrier</c> and <c>p_carrier</c>. A
+    /// flush with neither sends <see cref="HandOffCrossPoolCallSql"/> unchanged.
+    /// </summary>
+    /// <param name="sideRecords">True when the flush has side records ($27 to $38).</param>
+    /// <returns>The statement.</returns>
+    internal static string HandOffCrossPoolCarrierCallSql(bool sideRecords)
+    {
+        int next = sideRecords ? 27 + KernelSideArrays.ArrayCount : 27;
+        return HandOffCrossPoolCallHead + (sideRecords ? SideArguments(27) : string.Empty) +
+            ", p_source_carrier => $" + next.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+            ", p_carrier => $" + (next + 1).ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
+    }
 
     /// <summary>Gives back the pool places of kernel leases whose runs left the lanes; the answer is the number of places.</summary>
     internal const string ReleaseSlotCallSql =
@@ -261,10 +276,13 @@ internal abstract partial class WorkflowKernel
         "o_current_node, o_effect_scope, o_state, o_loops, o_staged, o_run_origin " +
         "FROM bifrost_server.claim_queued_leases_v2($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
 
-    /// <summary>Parks timed retry backoffs or durable sleep cursors in <c>bifrost_server.workflow_queue</c>, releasing held slots.</summary>
+    /// <summary>
+    /// Parks timed retry backoffs in <c>bifrost_server.workflow_queue</c> and releases the held slots. The twentieth
+    /// argument <c>p_delays</c> holds one duration for each row, and the function adds it to its own clock sample.
+    /// </summary>
     internal const string ParkTimedWaitCallSql =
         "SELECT o_ord, o_parked_at FROM bifrost_server.park_timed_wait_v1(" +
-        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)";
+        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)";
 
     /// <summary>Leases due sleep, signal-timeout, and approval-timeout cursors in-place on <c>bifrost_server.workflow_queue</c>.</summary>
     internal const string ClaimDueWaitsCallSql =
@@ -317,27 +335,28 @@ internal abstract partial class WorkflowKernel
         "FROM bifrost_server.register_wait_v1(" + Placeholders(39) + ")";
 
     /// <summary>
-    /// Starts the children of a subworkflow node or the arms of a fork in one exchange. The 52 arguments are those of
+    /// Starts the children of a subworkflow node or the arms of a fork in one exchange. The 56 arguments are those of
     /// <c>start_children_v1</c> in order: the service schema, the parent key, the expected generation and revision, the
     /// expected claim, the wait kind and wait id, the node and the new checkpoint, the pool, the join node, the eligible
-    /// calls, the eighteen child arrays, the generation check, the wait mode, the twelve side arrays and the recovery epoch.
+    /// calls, the eighteen child arrays, the generation check, the wait mode, the twelve side arrays, the recovery epoch,
+    /// the loop counters of the children, the consumed call, the member list and the carrier intents of the children.
     /// </summary>
     /// <remarks>The result is one row: the code, the new revision of the parent, the clock sample and the number of new runs.</remarks>
     internal static readonly string StartChildrenCallSql =
-        "SELECT o_code, o_revision, o_now, o_started FROM bifrost_server.start_children_v1(" + Placeholders(55) + ")";
+        "SELECT o_code, o_revision, o_now, o_started FROM bifrost_server.start_children_v1(" + Placeholders(56) + ")";
 
     /// <summary>
-    /// Applies approvals, signals, timers and parent wakes to at most 128 waiting runs in one exchange. The 65 arguments
+    /// Applies approvals, signals, timers and parent wakes to at most 128 waiting runs in one exchange. The 66 arguments
     /// are those of <c>apply_wait_inputs_v1</c> in order: the service schema, the pool, 39 item arrays, the four pool
     /// limits, the lease duration, the ordering policy, the generation check, the wait mode, the held digests, the byte
-    /// limit, the twelve side arrays and the recovery epoch.
+    /// limit, the twelve side arrays, the recovery epoch and the carrier intents of the dispatch successors.
     /// </summary>
     /// <remarks>The result is one row for each item, with its ordinal and one of the 15 result codes.</remarks>
     internal static readonly string ApplyWaitInputsCallSql =
         "SELECT o_ord, o_code, o_generation, o_revision, o_now, o_admitted, o_lease_expires_at, o_status, o_node, o_effect_scope, " +
         "o_state, o_loops, o_staged, o_origin, o_deployment_id, o_graph_digest, o_format, o_visit_id, o_visit_deadline, " +
         "o_visit_wake_token, o_input_id, o_input_name, o_input_payload, o_input_actor, o_input_at, o_program, o_visit_opened_at " +
-        "FROM bifrost_server.apply_wait_inputs_v1(" + Placeholders(67) + ")";
+        "FROM bifrost_server.apply_wait_inputs_v1(" + Placeholders(68) + ")";
 
     internal const short QueueKindStart = 0;
 
@@ -413,4 +432,16 @@ internal abstract partial class WorkflowKernel
     /// same item again with no new read and no new decision.
     /// </summary>
     internal const short ResultBusy = (short)WaitInputCode.Busy;
+
+    /// <summary>
+    /// The code of <c>hand_off_cross_pool_v1</c> for a carrier intent whose target pool row is absent or configured with
+    /// other limits, ordering or fairness than the intent. Nothing is written.
+    /// </summary>
+    internal const short ResultCarrierPoolMismatch = 16;
+
+    /// <summary>
+    /// The code of <c>hand_off_cross_pool_v1</c> for a carrier intent whose pool, tenant or fairness key has its pending
+    /// ceiling. Nothing is written.
+    /// </summary>
+    internal const short ResultCarrierPendingOverloaded = 17;
 }

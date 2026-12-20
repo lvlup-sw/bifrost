@@ -246,8 +246,8 @@
       "invariants": ["U-10"],
       "rules": ["BFI001"],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
-      "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
-      "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
+      "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. Since task 4.1 it also carries workflow-path writes of the kernel carrier route: CompleteLeaseBatchAsync, which supersedes the carrier of a kernel run whose run moved on (WorkflowKernel.ReadCarriedStepAsync). It is not an owner of task 3.13, so the file is listed by name until task 4.5 moves these statements behind a classified workflow-path owner (BFI001).",
+      "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list. For the kernel carrier route: WorkflowKernelLaneProtocolTests.APoolKernelTakesOnlyTheIntentsOfKernelRunsAndAFreshKernelTakesBackALostCarrier and WorkflowCoordinatorTests.AFreshHostTakesACarriedStepOfAKernelRunAndRunsItOnce.",
       "expires": "4.3.0"
     },
     {
@@ -266,8 +266,8 @@
       "invariants": ["U-10"],
       "rules": ["BFI001"],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
-      "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
-      "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
+      "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. Since task 4.1 it also carries workflow-path writes of the kernel carrier route: ClaimAsync, which takes the carrier lease of a granted intent of a kernel run in the carrier intake and in the reclaim of a lost carrier (WorkflowKernel.ClaimCarriedStepsAsync). It is not an owner of task 3.13, so the file is listed by name until task 4.5 moves these statements behind a classified workflow-path owner (BFI001).",
+      "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list. For the kernel carrier route: WorkflowKernelLaneProtocolTests.APoolKernelTakesOnlyTheIntentsOfKernelRunsAndAFreshKernelTakesBackALostCarrier, WorkflowCoordinatorTests.AFreshHostTakesACarriedStepOfAKernelRunAndRunsItOnce and the kernel cases of CarrierLeaseLockWaitTests.",
       "expires": "4.3.0"
     },
     {
@@ -306,8 +306,8 @@
       "invariants": ["U-10"],
       "rules": ["BFI001"],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
-      "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
-      "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
+      "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. Since task 4.1 it also carries workflow-path writes of the kernel carrier route: RenewLeaseBatchAsync, which renews the carrier leases of kernel runs (EmbeddedWorkflowKernelService.RenewActiveLeasesAsync). Its batch statement locks with SKIP LOCKED, samples the clock one time after the locks and derives the new expiry from that sample; a skipped row is renewed alone after its lock. It is not an owner of task 3.13, so the file is listed by name until task 4.5 moves these statements behind a classified workflow-path owner (BFI001).",
+      "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list. For the kernel carrier route: WorkflowCoordinatorTests.BatchedRenewalReleasesPeersBeforeWaitingForAContendedClaim (live, superseded and expired leases behind a held row) and BatchedDirectLeaseRenewalRenewsLiveClaimsAndDropsSupersededClaimsInOneStatement.",
       "expires": "4.3.0"
     },
     {
@@ -346,8 +346,8 @@
       "invariants": ["U-10"],
       "rules": ["BFI001"],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
-      "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
-      "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
+      "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. Since task 4.1 it also carries workflow-path writes of the kernel carrier route: GrantAuthorizedWorkflowAsync, ConfigureWorkflowPoolAsync and DueRetryHasPlaceAsync, which grant the carrier intents of kernel runs, configure a carrier pool at host start and admit a due carried retry (WorkflowKernel.ClaimCarriedStepsAsync, EmbeddedWorkflowKernelStore.TryConfigureCarrierPoolAsync). It is not an owner of task 3.13, so the file is listed by name until task 4.5 moves these statements behind a classified workflow-path owner (BFI001).",
+      "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list. For the kernel carrier route: WorkflowKernelLaneProtocolTests.TheCarrierRouteReservesWhatTheAllocatorReserves, APoolKernelTakesOnlyTheIntentsOfKernelRunsAndAFreshKernelTakesBackALostCarrier and EachLeaseOperationOfACarriedStepSettlesOnItsCarrierUnderTheExpectedClaim, and WorkflowCoordinatorTests.ACarriedStepThatFailsRetriesOnItsCarrierWithOneEffectId.",
       "expires": "4.3.0"
     },
     {
@@ -356,8 +356,8 @@
       "invariants": ["U-10"],
       "rules": ["BFI001"],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
-      "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
-      "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
+      "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. Since task 4.1 it also carries workflow-path writes of the kernel carrier route: the grant under the pool locks that GrantAuthorizedWorkflowAsync uses for the carrier intents of kernel runs. It is not an owner of task 3.13, so the file is listed by name until task 4.5 moves these statements behind a classified workflow-path owner (BFI001).",
+      "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list. For the kernel carrier route: WorkflowKernelLaneProtocolTests.APoolKernelTakesOnlyTheIntentsOfKernelRunsAndAFreshKernelTakesBackALostCarrier and WorkflowCoordinatorTests.ASuccessorInAPoolThatNeedsACarrierGetsItsIntentInTheCommitOfTheStep.",
       "expires": "4.3.0"
     },
     {

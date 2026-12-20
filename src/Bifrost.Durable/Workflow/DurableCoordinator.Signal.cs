@@ -378,7 +378,7 @@ public sealed partial class DurableCoordinator
             throw new ArgumentException("Signal payload must be a defined JSON value.", nameof(payload));
         }
 
-        if (!transactions.RecoveryEnabled)
+        if (transactions.KernelFenceSupported)
         {
             var kernelDelivered = await EmbeddedWorkflowKernelStore.TryDeliverKernelSignalAsync(
                 transactions,

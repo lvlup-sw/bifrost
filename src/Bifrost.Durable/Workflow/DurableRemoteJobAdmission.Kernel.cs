@@ -369,20 +369,6 @@ internal sealed partial class DurableRemoteJobAdmission
     {
         if (commit.Message is { } message)
         {
-            if (transactions.RecordHistoryEnabled && commit.Transition?.TerminalEndNode is { } end)
-            {
-                try
-                {
-                    await EmbeddedWorkflowKernelStore.RecordKernelTerminalEmittedAsync(
-                        transactions.DataSource, null, documents.Options.DatabaseSchemaName, commit.Transition.RunIdentity, end, message.EmissionId, message.Schema,
-                        recordedAt, CancellationToken.None);
-                }
-                catch (Exception error)
-                {
-                    transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error);
-                }
-            }
-
             await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(
                 [message.Wake], error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error));
         }

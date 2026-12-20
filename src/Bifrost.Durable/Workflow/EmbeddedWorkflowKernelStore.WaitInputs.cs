@@ -261,7 +261,6 @@ internal static partial class EmbeddedWorkflowKernelStore
                 {
                     Guid cursorId = view.Visit!.Value;
                     DateTimeOffset at = outcome.AppliedAt ?? view.Now;
-                    await RecordKernelWaitHistoryAsync(host, pinnedRun, "SignalConsumed", view.Node!, at, cursorId, signal.Name, cancellationToken);
                     var receipt = readView
                         ? new WorkflowSignalCursorDocument(
                             cursorId, pinnedRun, view.Node!, signal.Name, signal.PayloadSchema, view.UpdatedAt, view.VisitDeadline, view.VisitWakeToken,
@@ -274,13 +273,6 @@ internal static partial class EmbeddedWorkflowKernelStore
                 }
 
                 case WorkflowKernel.WaitInputCode.Buffered:
-                    if (live)
-                    {
-                        await RecordKernelWaitHistoryAsync(
-                            host, pinnedRun, "SignalBuffered", view.Node!, outcome.Result!.Facts.Now,
-                            WorkflowBufferedSignalDocument.Key(run, signal.Name, signal.DeliveryKey), signal.Name, cancellationToken);
-                    }
-
                     return (new DurableSignalDeliveryResult(DurableSignalDeliveryStatus.Buffered), null, kernelRun, host);
 
                 case WorkflowKernel.WaitInputCode.Duplicate:
@@ -391,15 +383,6 @@ internal static partial class EmbeddedWorkflowKernelStore
                 return (null, null);
 
             case WorkflowKernel.WaitInputCode.Buffered:
-                if (host.RecordHistory
-                    && await host.Kernel.ReadRunSnapshotAsync(KeyOf(run), callerTransaction, cancellationToken) is { Node: { } node } buffered
-                    && buffered.Generation.Value == run.Generation)
-                {
-                    await RecordKernelWaitHistoryAsync(
-                        host, run, "SignalBuffered", node, result.Facts.Now,
-                        WorkflowBufferedSignalDocument.Key(run, signal.Name, signal.DeliveryKey), signal.Name, cancellationToken);
-                }
-
                 return ((new DurableSignalDeliveryResult(DurableSignalDeliveryStatus.Buffered), null, kernelRun, host), null);
 
             case WorkflowKernel.WaitInputCode.Duplicate:
@@ -598,8 +581,6 @@ internal static partial class EmbeddedWorkflowKernelStore
                 return;
             }
 
-            await RecordKernelWaitHistoryAsync(
-                host, runIdentity, "SignalConsumed", node, outcome.AppliedAt ?? now, Guid.Empty, buffered.Name, cancellationToken);
             await CompleteKernelWaitCommitAsync(host, tenant, run, outcome, cancellationToken);
             var applied = AppliedOf(outcome.Result);
             buffered = applied?.BufferedSignal;
@@ -827,7 +808,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 {
                     applied = await ApplyKernelInputAsync(
                         host, run.Tenant, kernelRun, input, view.Revision, view.OriginJson, transition, cancellationToken,
-                        emits => ObserveStagedAsync(host, invocationHex, emits ? ["approval-decision", "terminal-receipt", "documents"] : ["approval-decision", "documents"], cancellationToken));
+                        _ => ObserveFlushAsync(host, invocationHex, cancellationToken));
                 }
                 catch (NpgsqlException exception) when (exception is not PostgresException server
                     || server.SqlState is PostgresErrorCodes.StatementCompletionUnknown or PostgresErrorCodes.TransactionResolutionUnknown)
@@ -852,7 +833,6 @@ internal static partial class EmbeddedWorkflowKernelStore
                             new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.AfterCommit, invocationHex), cancellationToken);
                     }
 
-                    await RecordKernelWaitHistoryAsync(host, pinnedRun, "ApprovalDecided", view.Node!, at, cursorId, outcome.ToString(), cancellationToken);
                     await CompleteKernelWaitCommitAsync(host, run.Tenant, kernelRun, applied, cancellationToken);
                     var receipt = staged! with
                     {

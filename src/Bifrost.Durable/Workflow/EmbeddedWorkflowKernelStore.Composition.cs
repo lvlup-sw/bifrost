@@ -310,8 +310,21 @@ internal static partial class EmbeddedWorkflowKernelStore
         KernelCompositionPlan.Start plan,
         NpgsqlTransaction? callerTransaction,
         CancellationToken cancellationToken,
-        bool waitForLock = true)
+        bool waitForLock = true,
+        WorkflowKernel.CarrierLeaseClaim? carrierClaim = null,
+        EmbeddedWorkflowKernelService? carriers = null)
     {
+        carriers ??= (kernel as EmbeddedWorkflowKernelService.EmbeddedPoolKernel)?.Host;
+        IReadOnlyList<WorkflowKernel.ChildRunStart> runs = plan.Runs;
+        if (carriers is not null && runs.Any(child => child.FirstDispatch is not null))
+        {
+            runs = [.. runs.Select(child => child.FirstDispatch is { } first &&
+                    carriers.TryGetPoolKernel(child.Pool ?? pool, out var childPool) &&
+                    carriers.CarrierFor(childPool, tenant, RunOf(child), first, inheritedEffectId: null, continuation: false) is { } childCarrier
+                ? child with { Carrier = childCarrier }
+                : child)];
+        }
+
         if (callerTransaction is { Connection: { } callerConnection })
         {
             await EnsureKernelActivationRecordedAsync(null, callerConnection, callerTransaction, serviceSchema, plan.Activation, cancellationToken);
@@ -328,6 +341,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 Generation = WorkflowKernel.RunGeneration.From(run.Generation),
                 Revision = expectedRevision == 0 ? WorkflowKernel.RunRevision.Seeded : WorkflowKernel.RunRevision.From(expectedRevision),
                 Claim = claim,
+                CarrierClaim = carrierClaim,
                 Composition = plan.Composition,
                 Node = plan.Node,
                 StateJson = plan.StateJson,
@@ -335,7 +349,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 StagedJson = JsonSerializer.Serialize(
                     new EmbeddedKernelStagedDispatch(plan.Composition.Visit.Value), DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch),
                 Pool = pool,
-                Children = plan.Runs,
+                Children = runs,
                 Consumed = plan.Consumed,
                 MembersJson = plan.MembersJson,
                 SideRecords = plan.SideRecords,
@@ -358,7 +372,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         var hints = new List<KernelPoolNotification>();
-        foreach (var child in plan.Runs)
+        foreach (var child in runs)
         {
             string childPool = child.Pool ?? pool;
             if (!hints.Exists(hint => string.Equals(hint.Pool, childPool, StringComparison.Ordinal)))
@@ -574,7 +588,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 case KernelParentWake.Refill refill:
                     var started = await StartKernelChildrenAsync(
                         host.Kernel, host.DataSource, host.ServiceSchema, host.Pool, tenant, run, view.Revision, claim: null, refill.Start,
-                        callerTransaction: null, cancellationToken, waitForLock: false);
+                        callerTransaction: null, cancellationToken, waitForLock: false, carriers: host.Service);
                     if (started.Applied)
                     {
                         NotifyKernelAfterTransitionCommit(host.Service, started);
@@ -713,7 +727,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             cancellationToken,
             rollback: step.Row,
             close: rollback.Fork ? WorkflowKernel.ParentVisitClose.Barrier(rollback.Visit) : WorkflowKernel.ParentVisitClose.ChildLink(rollback.Visit),
-            retryDelay: step.RetryDelay);
+            retryDelay: step.RetryDelay,
+            carriers: host.Service);
         if (!unwound.Applied)
         {
             return unwound.QueuedDispatch ? WorkflowKernel.WaitInputCode.Busy : WorkflowKernel.WaitInputCode.Stale;
@@ -910,8 +925,13 @@ internal static partial class EmbeddedWorkflowKernelStore
             LoopsJson = first.NextNode is null ? null : first.LoopsJson,
             OriginJson = runOriginJson,
             Pool = dispatch ? first.TargetPool ?? defaultPool : defaultPool,
+            FirstDispatch = dispatch ? first.NextIntent : null,
         };
     }
+
+    /// <summary>Gives the run key of a planned child or arm, which names the run on the intent of its first step.</summary>
+    private static WorkflowKernel.Run RunOf(WorkflowKernel.ChildRunStart child) =>
+        new(child.Run.WorkflowName, child.Run.WorkflowVersion, child.Run.Scope, child.DeploymentId, child.GraphDigest, 1);
 
     /// <summary>Projects the terminal message of an arm that ends at entry at an emitting end node, before the kernel call.</summary>
     private static (WorkflowKernel.KernelSideRecord Record, IOutboxFlushHandle Wake)? ProjectKernelArmMessage(

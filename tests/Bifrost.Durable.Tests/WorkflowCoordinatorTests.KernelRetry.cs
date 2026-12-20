@@ -926,11 +926,22 @@ public sealed partial class WorkflowCoordinatorTests
             if (useWorkflowKernel)
             {
                 var history = await started.Run.ReadHistoryAsync(cancellationToken: ct).ToListAsync(ct);
-                await Assert.That(history.Select(u => (u.Cursor.Sequence, u.Kind, u.Node)).SequenceEqual([
-                    (1L, "StepDispatched", "primary"),
-                    (2L, "StepDispatched", "secondary"),
-                    (3L, "WorkflowSucceeded", handle.Workflow),
-                ])).IsTrue();
+                (string Kind, string Node)[] expected =
+                [
+                    ("WorkflowStarted", handle.Workflow),
+                    .. Enumerable.Repeat(("StepDispatched", "primary"), transientFailures + 1),
+                    ("StepDispatched", "secondary"),
+                    ("WorkflowSucceeded", handle.Workflow),
+                ];
+                await Assert.That(history.Select(u => (u.Kind, u.Node))).IsEquivalentTo(
+                    expected, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+                await Assert.That(history.Select(u => u.Cursor.Sequence)).IsEquivalentTo(
+                    Enumerable.Range(1, expected.Length).Select(static n => (long)n), TUnit.Assertions.Enums.CollectionOrdering.Matching);
+                var page = (await host.Services.GetRequiredService<WorkflowHistoryReader>().ReadAsync(
+                    tenant, started.Receipt.Scope, await ReadRunIdAsync(source, tenant, started.Receipt.Scope, ct), 0, 256, ct))!;
+                await Assert.That(page.Entries.Where(static entry => entry.Node == "primary").Select(static entry => entry.Attempt))
+                    .IsEquivalentTo(Enumerable.Range(1, transientFailures + 1).Select(static n => (int?)n),
+                        TUnit.Assertions.Enums.CollectionOrdering.Matching);
             }
 
             int docPrimaryV1 = 0;

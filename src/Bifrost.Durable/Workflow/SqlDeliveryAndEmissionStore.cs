@@ -5,6 +5,8 @@
 // =============================================================================
 
 using System.Text.Json;
+using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Durable.Workflow.Recovery;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -398,17 +400,21 @@ internal static class SqlDeliveryAndEmissionStore
         NpgsqlDataSource dataSource, string serviceSchema, Guid owner, TimeSpan lease, int limit,
         CancellationToken cancellationToken)
     {
-        await using var cmd = dataSource.CreateCommand(
+        await using var call = await WorkflowKernel.EnterFenceAsync(KernelRecoveryFence.Of(dataSource), cancellationToken);
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
             """
             SELECT o_emission_id, o_payload, o_attempt, o_claimed_until
             FROM bifrost_server.claim_emission_relays_v1($1, $2, $3, $4)
-            """);
+            """,
+            conn);
         cmd.Parameters.AddWithValue(serviceSchema);
         cmd.Parameters.AddWithValue(owner);
         cmd.Parameters.AddWithValue(lease);
         cmd.Parameters.AddWithValue(limit);
         var claimed = new List<ClaimedEmissionRelay>();
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
+        var reader = fenced.Reader;
         while (await reader.ReadAsync(cancellationToken))
         {
             claimed.Add(new ClaimedEmissionRelay(
@@ -421,14 +427,26 @@ internal static class SqlDeliveryAndEmissionStore
         return claimed;
     }
 
+    /// <summary>Marks claimed receipts as sent inside <paramref name="transaction"/>, with no recovery fence.</summary>
+    internal static Task<short[]> SettleEmissionRelaysAsync(
+        NpgsqlTransaction transaction, string serviceSchema, IReadOnlyList<Guid> emissionIds, Guid owner,
+        CancellationToken cancellationToken) =>
+        SettleEmissionRelaysAsync(transaction, serviceSchema, emissionIds, owner, WorkflowKernel.FencedCall.None, cancellationToken);
+
     /// <summary>Marks claimed receipts as sent inside <paramref name="transaction"/> and returns one code for each id.</summary>
+    /// <param name="transaction">The transaction of the relay.</param>
+    /// <param name="serviceSchema">The service schema.</param>
+    /// <param name="emissionIds">The receipts to settle.</param>
+    /// <param name="owner">The claim owner.</param>
+    /// <param name="fence">The recovery fence of the call. The relay confirms it after its commit.</param>
+    /// <param name="cancellationToken">A token that cancels the call.</param>
     /// <remarks>
     /// Calls <c>settle_emission_relays_v1</c>. Code 1 is Applied, 2 sent already, 6 a claim that ended or that another
     /// owner holds, and 10 not found. The codes are in the order of <paramref name="emissionIds"/>.
     /// </remarks>
     internal static async Task<short[]> SettleEmissionRelaysAsync(
         NpgsqlTransaction transaction, string serviceSchema, IReadOnlyList<Guid> emissionIds, Guid owner,
-        CancellationToken cancellationToken)
+        WorkflowKernel.FencedCall fence, CancellationToken cancellationToken)
     {
         await using var cmd = new NpgsqlCommand(
             """
@@ -441,10 +459,10 @@ internal static class SqlDeliveryAndEmissionStore
         cmd.Parameters.AddWithValue(emissionIds.ToArray());
         cmd.Parameters.AddWithValue(owner);
         var codes = new short[emissionIds.Count];
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        await using var fenced = await fence.ReadFunctionAsync(cmd, cancellationToken);
+        while (await fenced.Reader.ReadAsync(cancellationToken))
         {
-            codes[reader.GetInt32(0) - 1] = reader.GetInt16(1);
+            codes[fenced.Reader.GetInt32(0) - 1] = fenced.Reader.GetInt16(1);
         }
 
         return codes;

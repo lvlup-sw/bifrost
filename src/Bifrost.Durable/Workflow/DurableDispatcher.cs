@@ -184,12 +184,32 @@ public sealed class DurableDispatcher(
 
     internal async Task<SupervisedClaim?> GrantAndClaimAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
         TimeSpan duration, CancellationToken cancellationToken) =>
-        (await this.GrantAndClaimVisitAsync(pool, roles, duration, cancellationToken, supervised: true))?.Claim;
+        (await this.GrantAndClaimCoreAsync(pool, roles, duration, cancellationToken, supervised: true))?.Claim;
 
-    // supervised is true only for the attempt supervisor, which records a launch for each claim. Direct execution records no
-    // launch, so its leases stay unmarked and a stop never reads them as work that did not run.
     internal async Task<ClaimedStepVisit?> GrantAndClaimVisitAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
-        TimeSpan duration, CancellationToken cancellationToken, bool supervised = false)
+        TimeSpan duration, CancellationToken cancellationToken)
+    {
+        var granted = await this.GrantAndClaimCoreAsync(pool, roles, duration, cancellationToken, supervised: false);
+        return granted?.Visit.Match<ClaimedStepVisit?>(
+            document => new(granted.Claim, document) { LeaseExpiresAt = granted.LeaseExpiresAt },
+            static _ => throw new InvalidOperationException("Only the attempt supervisor grants the intent of a kernel run in a supervised pool."));
+    }
+
+    /// <summary>A grant and claim of one visit: the claim, the work that it holds and the expiry of its lease.</summary>
+    private sealed record SupervisedGrant(SupervisedClaim Claim, SupervisedVisit Visit, DateTimeOffset? LeaseExpiresAt);
+
+    /// <summary>
+    /// Grants and claims the next visit of <paramref name="pool"/>. <paramref name="supervised"/> is true only for the
+    /// attempt supervisor, which records a launch for each claim. Direct execution records no launch, so its leases stay
+    /// unmarked and a stop never reads them as work that did not run.
+    /// </summary>
+    /// <remarks>
+    /// A pending intent with no visit document is the intent of a kernel run (task 4.1 step (v-d)). In a supervised pool the
+    /// kernel grants it for the supervisor, with the pinned choices of its intent, and the claim holds
+    /// <see cref="SupervisedVisit.Kernel"/>. Direct execution never takes it.
+    /// </remarks>
+    private async Task<SupervisedGrant?> GrantAndClaimCoreAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
+        TimeSpan duration, CancellationToken cancellationToken, bool supervised)
     {
         if (transactions.Drain is { IsAccepting: false }) return null;
         var candidates = new List<DispatchAddress>();
@@ -207,10 +227,17 @@ public sealed class DurableDispatcher(
         {
             try
             {
-                var claim = await transactions.ExecuteScopedAsync<ClaimedStepVisit?>(ExecutionTransaction.Admit, source.InvocationId, null,
+                var claim = await transactions.ExecuteScopedAsync<SupervisedGrant?>(ExecutionTransaction.Admit, source.InvocationId, null,
                     new(source.Tenant, source.Scope), async (context, cancellationToken) =>
                     {
                         var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(source.InvocationId, cancellationToken);
+                        if (document is null && supervised && transactions.EmbeddedKernel is { } kernel)
+                        {
+                            return await kernel.GrantSupervisedStepAsync(context.Transaction, pool, roles, duration, cancellationToken) is { } kernelGrant
+                                ? new SupervisedGrant(kernelGrant.Claim, SupervisedVisit.Kernel(kernelGrant.Step), kernelGrant.LeaseExpiresAt)
+                                : null;
+                        }
+
                         if (document?.Visit.Intent.Address != source || document.Route.Pool != pool)
                         {
                             return null;
@@ -239,7 +266,7 @@ public sealed class DurableDispatcher(
                         }
 
                         var settledDoc = owner.LinkReceipt(receipt) with { WakeAt = null, WakeToken = null, CapacityRetry = false };
-                        return new(new(address, receipt.WorkId, lease.LeaseId), settledDoc) { LeaseExpiresAt = lease.ExpiresAt };
+                        return new SupervisedGrant(new(address, receipt.WorkId, lease.LeaseId), SupervisedVisit.Document(settledDoc), lease.ExpiresAt);
                     }, cancellationToken);
                 if (claim is not null)
                 {
@@ -267,9 +294,16 @@ public sealed class DurableDispatcher(
     // Grants, leases and links up to `wanted` visits in one workflow transaction through the set-based grant.
     // Returns null when the pool or host cannot take a batch, or when a granted visit fails authorization: the whole
     // transaction then rolls back, so the caller falls back to GrantAndClaimAsync and no receipt is left unlinked.
+    // A supervised pool whose kernel runs carry their steps (task 4.1 step (v-d)) takes no batch: its intents have no visit
+    // document to link, so each is granted on its own.
     internal async Task<IReadOnlyList<SupervisedClaim>?> GrantBatchAndClaimAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
         TimeSpan duration, int wanted, CancellationToken cancellationToken)
     {
+        if (transactions.EmbeddedKernel?.IsSupervisedKernelPool(pool) == true)
+        {
+            return null;
+        }
+
         var visits = await this.GrantBatchAndClaimVisitsAsync(pool, roles, duration, wanted, cancellationToken, supervised: true);
         if (visits is null)
         {
