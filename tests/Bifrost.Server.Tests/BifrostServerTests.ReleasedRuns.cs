@@ -782,6 +782,9 @@ public sealed partial class BifrostServerTests
         var app = builder.Build();
         app.MapBifrostServer();
         var runtime = app.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var endpoints = app.Services.GetRequiredService<ServerHandlerEndpointRegistry>();
+        endpoints.RegisterDeployment(ReleasedTenant, ReleasedTableDeployment, workerBaseUri);
+        endpoints.RegisterDeployment(ReleasedTenant, "default", workerBaseUri);
         runtime.RegisterCompiledService(ReleasedTableDeployment, CompileReleasedTableCatalog());
         runtime.RegisterWorkflowRoute("default", ReleasedGraphDigest, ReleasedGraphFlow, 1);
         using (var closed = new TcpListener(IPAddress.Loopback, 0))
@@ -793,6 +796,25 @@ public sealed partial class BifrostServerTests
         }
 
         beforeStart?.Invoke(runtime);
+        var probe = runtime.AfterRunAdoptedProbe;
+        runtime.AfterRunAdoptedProbe = async (count, token) =>
+        {
+            if (count == 1)
+            {
+                using var http = CreateHttp2Client(new Uri(app.Urls.First()), ReleasedTenant);
+                using var ready = await http.GetAsync("/bifrost/v1/health/ready", token);
+                await Assert.That(ready.StatusCode).IsEqualTo(HttpStatusCode.ServiceUnavailable);
+                using var list = await http.GetAsync("/bifrost/v1/deployments", token);
+                await Assert.That(list.StatusCode).IsEqualTo(HttpStatusCode.OK);
+                using var write = await http.PostAsync("/bifrost/v1/workflows:start", new ByteArrayContent([]), token);
+                await Assert.That(write.StatusCode).IsEqualTo(HttpStatusCode.ServiceUnavailable);
+            }
+
+            if (probe is not null)
+            {
+                await probe(count, token);
+            }
+        };
         try
         {
             await app.StartAsync();

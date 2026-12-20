@@ -152,20 +152,22 @@ public static class BifrostServerRegistration
 
         string normalizedPrefix = "/" + prefix.Trim('/');
         var root = endpoints.MapGroup(normalizedPrefix);
-        var group = root;
         var cachedServerOptions = endpoints.ServiceProvider.GetRequiredService<BifrostServerOptions>();
         var startup = endpoints.ServiceProvider.GetKeyedService<DeferredPoolStartup>(cachedServerOptions.DefaultPool);
+        var initializer = endpoints.ServiceProvider.GetRequiredService<ServerSchemaInitializerHostedService>();
         var drain = endpoints.ServiceProvider.GetService<DurableWorkerDrain>();
-        if (startup is not null || drain is not null)
-        {
-            bool Ready() => startup is not { Ready: false } && drain is not { IsAccepting: false };
-            root.MapGet("/health/live", () => Results.Ok());
-            root.MapGet("/health/ready", () => Ready() ? Results.Ok() : Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
-            group = root.MapGroup("");
-            group.AddEndpointFilter((context, next) => Ready()
-                ? next(context)
-                : ValueTask.FromResult<object?>(Results.StatusCode(StatusCodes.Status503ServiceUnavailable)));
-        }
+        bool Ready() => initializer.Adopted.IsCompletedSuccessfully && startup is not { Ready: false } && drain is not { IsAccepting: false };
+        bool CanRegister() => Ready() || (initializer.Adopting && drain is not { IsAccepting: false });
+        root.MapGet("/health/live", () => Results.Ok());
+        root.MapGet("/health/ready", () => Ready() ? Results.Ok() : Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
+        var group = root.MapGroup("");
+        group.AddEndpointFilter((context, next) => Ready()
+            ? next(context)
+            : ValueTask.FromResult<object?>(Results.StatusCode(StatusCodes.Status503ServiceUnavailable)));
+        var registration = root.MapGroup("");
+        registration.AddEndpointFilter((context, next) => CanRegister()
+            ? next(context)
+            : ValueTask.FromResult<object?>(Results.StatusCode(StatusCodes.Status503ServiceUnavailable)));
 
         group.MapPost("/jobs:start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
@@ -974,7 +976,7 @@ public static class BifrostServerRegistration
             };
         });
 
-        group.MapPost("/deployments", async (
+        registration.MapPost("/deployments", async (
             HttpContext http,
             ServerDeploymentRegistry deployments,
             IBifrostTenantContextAccessor tenants,
@@ -1008,7 +1010,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapGet("/deployments", async (
+        registration.MapGet("/deployments", async (
             HttpContext http,
             ServerDeploymentRegistry deployments,
             IBifrostTenantContextAccessor tenants,
@@ -1025,7 +1027,7 @@ public static class BifrostServerRegistration
             return Results.Json(list, WireOptions);
         });
 
-        group.MapGet("/deployments/{deploymentId}", async (
+        registration.MapGet("/deployments/{deploymentId}", async (
             string deploymentId,
             HttpContext http,
             ServerDeploymentRegistry deployments,
@@ -1467,6 +1469,15 @@ public static class BifrostServerRegistration
                 new(provider.GetRequiredService<ServerSchemaInitializerHostedService>().InitializeAsync));
         }
 
+        foreach (string name in options.AdditionalPools.Keys.Append(options.DefaultPool))
+        {
+            if (options.DeferredStartupSystemIdentifier is null || name != options.DefaultPool)
+            {
+                services.AddKeyedSingleton<PoolDispatchBarrier>(name, (provider, _) =>
+                    new(provider.GetRequiredService<ServerSchemaInitializerHostedService>().Adopted));
+            }
+        }
+
         services.TryAddSingleton(_ => new BifrostServerSharedDatabaseAdmission(options.DefaultPool));
 
         services.TryAddSingleton<IPoolWakeNotifier>(provider => PostgresWakeNotifier.SharedFor(dataSourceResolver(provider)));
@@ -1519,6 +1530,7 @@ public static class BifrostServerRegistration
         services.AddSingleton<IHostedService>(provider => new ServerRecoverySweeperHostedService(
                 provider.GetRequiredService<ServerWorkflowRuntime>(),
                 options,
+                provider.GetRequiredService<ServerSchemaInitializerHostedService>().Adopted,
                 provider.GetKeyedService<DeferredPoolStartup>(options.DefaultPool),
                 provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.Recovery") ?? NullLogger.Instance));
 
@@ -1578,7 +1590,7 @@ public static class BifrostServerRegistration
             if (options.DeferredStartupSystemIdentifier is not null)
             {
                 services.AddKeyedSingleton<DeferredPoolStartup>(pool, (provider, _) =>
-                    provider.GetRequiredKeyedService<DeferredPoolStartup>(options.DefaultPool));
+                    new(static _ => Task.CompletedTask));
             }
 
             services.AddBifrostSingletonPostgresWorkDispatcher(
@@ -2372,6 +2384,14 @@ public static class BifrostServerRegistration
         BifrostServerOptions options,
         ServerDeploymentRegistry deploymentRegistry) : IHostedLifecycleService
     {
+        private readonly TaskCompletionSource listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource adopted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile bool adopting;
+
+        internal Task Adopted => this.adopted.Task;
+
+        internal bool Adopting => this.adopting;
+
         private static readonly Action<ILogger, int, int, int, Exception?> AdoptedRuns = LoggerMessage.Define<int, int, int>(
             LogLevel.Information,
             new EventId(5410, "ReleasedRunsAdopted"),
@@ -2415,29 +2435,42 @@ public static class BifrostServerRegistration
                 options.DeferredStartupSystemIdentifier,
                 additionalPools);
             await deploymentRegistry.HydrateFromDatabaseAsync(cancellationToken);
-            var runtime = provider.GetRequiredService<ServerWorkflowRuntime>();
-            var adopted = await runtime.AdoptReleasedRunsAsync(cancellationToken);
-            if (adopted.Total > 0)
-            {
-                AdoptedRuns(this.Logger, adopted.Visits, adopted.Sleeps, adopted.Reviews, null);
-            }
-
             if (options.DeferredStartupSystemIdentifier is not null)
             {
+                await this.listening.Task.WaitAsync(cancellationToken);
+                await this.AdoptAsync(cancellationToken);
+            }
+        }
+
+        private async Task AdoptAsync(CancellationToken cancellationToken)
+        {
+            this.adopting = true;
+            try
+            {
+                var runtime = provider.GetRequiredService<ServerWorkflowRuntime>();
+                var counts = await runtime.AdoptReleasedRunsAsync(cancellationToken);
+                if (counts.Total > 0)
+                {
+                    AdoptedRuns(this.Logger, counts.Visits, counts.Sleeps, counts.Reviews, null);
+                }
+
                 await runtime.OfferSignalsOfUnnamedWaitsAsync(cancellationToken);
+                this.adopted.TrySetResult();
+            }
+            finally
+            {
+                this.adopting = false;
             }
         }
 
         public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-        /// <summary>
-        /// Offers the stored signals of the runs on the unnamed signal wait once the host serves, so a signal that a
-        /// 4.1.0 server stored for an adopted run moves it. A deferred start does this at the end of its initialization.
-        /// </summary>
-        public Task StartedAsync(CancellationToken cancellationToken) =>
-            options.DeferredStartupSystemIdentifier is null
-                ? provider.GetRequiredService<ServerWorkflowRuntime>().OfferSignalsOfUnnamedWaitsAsync(cancellationToken)
-                : Task.CompletedTask;
+        /// <summary>All hosted services, including Kestrel, have started. Workers can now register during adoption.</summary>
+        public Task StartedAsync(CancellationToken cancellationToken)
+        {
+            this.listening.TrySetResult();
+            return options.DeferredStartupSystemIdentifier is null ? this.AdoptAsync(cancellationToken) : Task.CompletedTask;
+        }
 
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
@@ -2454,6 +2487,7 @@ public static class BifrostServerRegistration
     private sealed class ServerRecoverySweeperHostedService(
         ServerWorkflowRuntime runtime,
         BifrostServerOptions options,
+        Task adopted,
         DeferredPoolStartup? startup,
         ILogger logger) : BackgroundService
     {
@@ -2472,6 +2506,7 @@ public static class BifrostServerRegistration
                 return;
             }
 
+                await adopted.WaitAsync(stoppingToken);
                 using var timer = new PeriodicTimer(cadence);
                 while (!stoppingToken.IsCancellationRequested)
                 {

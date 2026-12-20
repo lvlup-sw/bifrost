@@ -16,6 +16,9 @@ using Bifrost.Durable.Workflow;
 
 namespace Bifrost.Durable.Allocation;
 
+/// <summary>Holds dispatch until the owner of a pool has finished adopting existing runs.</summary>
+internal sealed record PoolDispatchBarrier(Task Ready);
+
 /// <summary>Registers hosted <see cref="PostgresWorkDispatcher"/> instances in dependency injection.</summary>
 public static partial class PostgresWorkDispatcherRegistration
 {
@@ -138,6 +141,7 @@ public static partial class PostgresWorkDispatcherRegistration
                 provider.GetRequiredKeyedService<PostgresWorkDispatcher>(pool),
                 resolved.PollDelay,
                 provider.GetKeyedService<DeferredPoolStartup>(pool),
+                provider.GetKeyedService<PoolDispatchBarrier>(pool),
                 provider.GetRequiredService<DurableStartupReadiness>(),
                 provider.GetRequiredService<ILoggerFactory>().CreateLogger<PostgresWorkDispatcher>()));
         return services;
@@ -154,6 +158,7 @@ public static partial class PostgresWorkDispatcherRegistration
         PostgresWorkDispatcher dispatcher,
         TimeSpan retryDelay,
         DeferredPoolStartup? deferred,
+        PoolDispatchBarrier? barrier,
         DurableStartupReadiness readiness,
         ILogger<PostgresWorkDispatcher> logger) : BackgroundService, IHostedLifecycleService
     {
@@ -220,6 +225,11 @@ public static partial class PostgresWorkDispatcherRegistration
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
+            if (barrier is not null)
+            {
+                await barrier.Ready.WaitAsync(stoppingToken);
+            }
+
             var backoff = retryDelay > TimeSpan.FromMilliseconds(50) ? retryDelay : TimeSpan.FromMilliseconds(250);
             while (!stoppingToken.IsCancellationRequested)
             {
