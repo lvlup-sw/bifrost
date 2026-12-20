@@ -54,7 +54,7 @@ Stack #648 on `main` at `0e2d22d7`. All six PRs are open and ready for review. N
 
 **Merged before it:** stack 608, which is [#591](https://github.com/lvlup-sw/bifrost/pull/591), [#606](https://github.com/lvlup-sw/bifrost/pull/606), [#607](https://github.com/lvlup-sw/bifrost/pull/607), [#609](https://github.com/lvlup-sw/bifrost/pull/609), [#633](https://github.com/lvlup-sw/bifrost/pull/633), [#634](https://github.com/lvlup-sw/bifrost/pull/634), [#635](https://github.com/lvlup-sw/bifrost/pull/635) and [#637](https://github.com/lvlup-sw/bifrost/pull/637). It merged into `main`, and the stack was replayed onto it.
 
-**Not published:** the local heads `c5c44daf` (#645), `c16aec2d` (#646) and `7c2326e8` (#647) in worktree `.claude/worktrees/restack`. They carry the lock-wait gate fix (`40277a64`) and the count-gate fix. The force-push waits for the owner's approval.
+**Not on the PRs yet:** the heads `c5c44daf` (#645), `c16aec2d` (#646) and `7c2326e8` (#647), pushed as `portable/3-kernel-next`, `portable/4-all-kernel-next` and `portable/5-serve-sdk-next`. They carry the lock-wait gate fix (`40277a64`) and the count-gate fix. The force-push waits for the owner's approval.
 
 ## 4. Current blockers
 

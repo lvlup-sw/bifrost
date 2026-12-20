@@ -29,6 +29,8 @@ Plan: `docs/plans/2026-12-17-portable-workflows-dotnet-runtime.md` (revision 6).
 To publish them, point `portable/3-kernel`, `portable/4-all-kernel` and `portable/5-serve-sdk` at these commits, then force-push. Use `--force-with-lease` against `1da28816`, `503e77c6` and `0f7831b6`.
 The owner has not yet approved this force-push.
 
+These three commits are also on the remote as `portable/3-kernel-next` (`c5c44daf`), `portable/4-all-kernel-next` (`c16aec2d`) and `portable/5-serve-sdk-next` (`7c2326e8`). The open PRs still point at the old heads.
+
 **Running when handed off.** Workflow `close-a` (run `wf_f560eea7-6f1`) in session `eb924309`.
 - It works on branch `wip/close-a` in worktree `restack`, from `7c2326e8`.
 - It has three Opus steps, in order:
