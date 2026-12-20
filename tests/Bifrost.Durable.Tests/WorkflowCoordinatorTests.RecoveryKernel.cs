@@ -294,17 +294,24 @@ public sealed partial class WorkflowCoordinatorTests
             DisarmFence(bench);
         }
 
-        await WaitForKernelQuietAsync(bench);
-        long permitsBefore = (await ReadKernelPermitsAsync(control, installation)).Count;
-        long receiptsBefore = bench.Exchanges.Count(WorkloadReceiptInsert);
-        long lanesBefore = RecoveryLaneCalls(bench);
-        long fencedLanesBefore = bench.Exchanges.CountMatching(FencedLaneBatch);
+        async Task<(List<(Guid Permit, short Disposition)> Permits, long Receipts, long Lanes, long Fenced)> SnapshotAsync()
+        {
+            using var hold = await bench.HoldPoolSweepsAsync();
+            await WaitForKernelQuietAsync(bench);
+            return (await ReadKernelPermitsAsync(control, installation),
+                bench.Exchanges.Count(WorkloadReceiptInsert),
+                RecoveryLaneCalls(bench),
+                bench.Exchanges.CountMatching(FencedLaneBatch));
+        }
+
+        var baseline = await SnapshotAsync();
         await bench.RunToEndAsync("three");
-        await WaitForKernelQuietAsync(bench);
-        var permits = await ReadKernelPermitsAsync(control, installation);
-        long receipts = bench.Exchanges.Count(WorkloadReceiptInsert) - receiptsBefore;
-        long lanes = RecoveryLaneCalls(bench) - lanesBefore;
-        long fencedLanes = bench.Exchanges.CountMatching(FencedLaneBatch) - fencedLanesBefore;
+        var after = await SnapshotAsync();
+        var permits = after.Permits;
+        long permitsBefore = baseline.Permits.Count;
+        long receipts = after.Receipts - baseline.Receipts;
+        long lanes = after.Lanes - baseline.Lanes;
+        long fencedLanes = after.Fenced - baseline.Fenced;
 
         await Assert.That(lanes).IsGreaterThan(0L);
         await Assert.That(permits.Count - permitsBefore).IsEqualTo(receipts)
@@ -362,6 +369,7 @@ public sealed partial class WorkflowCoordinatorTests
             DisarmFence(bench);
         }
 
+        using var hold = await bench.HoldPoolSweepsAsync();
         await WaitForKernelQuietAsync(bench);
         long calls = bench.KernelCalls;
         long separate = bench.Exchanges.Count("require_recovery_epoch_v1(");

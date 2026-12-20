@@ -71,6 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ASameRunOfThreeStepsTakesFourLaneCallsAndReadsNoSnapshot()
     {
         await using var bench = await CountBench.StartAsync();
+        using var hold = await bench.HoldPoolSweepsAsync();
         await bench.RunToEndAsync("three");
 
         long before = bench.LaneCalls;
@@ -97,6 +98,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task SixPureNodesAddNoExchange()
     {
         await using var bench = await CountBench.StartAsync();
+        using var hold = await bench.HoldPoolSweepsAsync();
         await bench.RunToEndAsync("bare");
         long calls = bench.KernelCalls;
         long lanes = bench.LaneCalls;
@@ -122,6 +124,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ACompensableJobCommitsInOneExchangeAndInTwoWithAnEvidenceProvider(bool evidence)
     {
         await using var bench = await CountBench.StartAsync(evidence: evidence);
+        using var hold = await bench.HoldPoolSweepsAsync();
         await bench.RunToEndAsync("comp");
         long lanes = bench.LaneCalls;
         long reads = bench.Exchanges.Count("/*evidence*/");
@@ -165,14 +168,17 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task AStepEntersAWaitInOneExchange()
     {
         await using var bench = await CountBench.StartAsync();
+        using var hold = await bench.HoldPoolSweepsAsync();
         var first = await bench.StartAsync("signal");
         await bench.WaitForStatusAsync(first.Receipt.Scope, "Waiting");
+        await bench.WaitForReleasedSlotsAsync();
         long registrations = bench.Exchanges.Count("register_wait_v1(");
         long handOffs = bench.FinishCalls - bench.Exchanges.Count("advance_leases_v2(");
         long starts = bench.Exchanges.Count("advance_leases_v2(");
         long mark = bench.Exchanges.Exchanges;
         var second = await bench.StartAsync("signal");
         await bench.WaitForStatusAsync(second.Receipt.Scope, "Waiting");
+        await bench.WaitForReleasedSlotsAsync();
 
         await Assert.That(bench.Exchanges.Count("register_wait_v1(") - registrations).IsEqualTo(1L);
         await Assert.That(bench.Exchanges.Count("advance_leases_v2(") - starts).IsEqualTo(1L);
@@ -946,6 +952,14 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var started = await this.StartAsync(workflow);
             await this.WaitForStatusAsync(started.Receipt.Scope, "Succeeded");
+            await this.WaitForReleasedSlotsAsync();
+        }
+
+        public Task<IDisposable> HoldPoolSweepsAsync() =>
+            this.Services.GetRequiredService<EmbeddedWorkflowKernelService>().HoldPoolSweepsAsync(this.Token);
+
+        public async Task WaitForReleasedSlotsAsync()
+        {
             while (this.Primary.SlotTracker.InFlight != 0 || this.Other.SlotTracker.InFlight != 0)
             {
                 await Task.Delay(1, this.Token);
