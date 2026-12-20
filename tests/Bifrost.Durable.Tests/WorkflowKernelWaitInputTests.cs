@@ -704,6 +704,63 @@ public sealed partial class WorkflowKernelWaitInputTests
     }
 
     /// <summary>
+    /// A signal for a run whose run row or generation row another session holds gets the answer of its stored signal row
+    /// (U-17). The same content of a consumed signal is <c>Duplicate</c> with its cursor, other content with that
+    /// delivery id is <c>Conflict</c>, and a new signal or a signal that is stored and not consumed stays <c>Busy</c>.
+    /// Nothing is written. Before, each of these items was <c>Busy</c>, and a replay of a signal that the run consumed
+    /// went back to its sender as "send it again".
+    /// </summary>
+    [Test]
+    public async Task SignalReplayForAHeldRunGetsTheAnswerOfItsStoredSignal()
+    {
+        await using var bench = await Bench.CreateAsync();
+        RunIds consumed = await bench.StartAsync("x");
+        await bench.RegisterSignalWaitAsync(consumed, "go");
+        RunIds buffered = await bench.StartAsync("y");
+        WaitInput signal = WaitInput.Signal(consumed.Key, SignalDeliveryId.From("sig"), "go", "{\"k\":1}", Sha, expectedGeneration: null);
+        WaitInput kept = WaitInput.Signal(buffered.Key, SignalDeliveryId.From("kept"), "go", "{}", Sha, expectedGeneration: null);
+
+        static ValueTask<WaitProposal> DecideAsync(WaitSnapshot snapshot, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(new WaitProposal(snapshot.Revision, WaitSuccessor.Finish(RunEnd.Completed), "{\"s\":9}"));
+
+        await Assert.That((await bench.Kernel.DeliverSignalAsync(signal, DecideAsync, new WaitInputBatchOptions(), CancellationToken.None)).Code)
+            .IsEqualTo(WaitInputCode.Applied);
+        await Assert.That((await bench.Kernel.DeliverSignalAsync(kept, DecideAsync, new WaitInputBatchOptions(), CancellationToken.None)).Code)
+            .IsEqualTo(WaitInputCode.Buffered);
+        const string Stored =
+            "SELECT string_agg(scope || '/' || deduplication_id || '/' || consumed || '/' || payload::text, ',' ORDER BY scope) FROM bifrost_server.workflow_signal";
+        string before = await bench.TextAsync(Stored);
+        string cursor = await bench.TextAsync("SELECT cursor_id::text FROM bifrost_server.workflow_signal WHERE deduplication_id = 'sig'");
+        WaitInput[] inputs =
+        [
+            signal,
+            WaitInput.Signal(consumed.Key, SignalDeliveryId.From("sig"), "go", "{\"k\":2}", SignalFingerprint.From("sha-2"), expectedGeneration: null),
+            WaitInput.Signal(consumed.Key, SignalDeliveryId.From("new"), "go", "{}", Sha, expectedGeneration: null),
+            kept,
+        ];
+
+        foreach (string hold in new[]
+        {
+            "SELECT 1 FROM bifrost_server.workflow_run WHERE scope IN ('x', 'y') FOR NO KEY UPDATE",
+            "SELECT 1 FROM bifrost_allocation.generation WHERE tenant = 't' AND scope IN ('wf:flow@1:x', 'wf:flow@1:y') FOR UPDATE",
+        })
+        {
+            await using (await bench.HoldAsync(hold))
+            {
+                var answers = await bench.Kernel.ApplyWaitInputsAsync(inputs, new WaitInputBatchOptions(), CancellationToken.None);
+
+                await Assert.That(Codes(answers)).IsEqualTo("Duplicate,Conflict,Busy,Busy").Because(hold);
+                await Assert.That(answers[0].Facts.Visit?.Value.ToString()).IsEqualTo(cursor).Because(hold);
+                await Assert.That(await bench.TextAsync(Stored)).IsEqualTo(before).Because(hold);
+            }
+        }
+
+        var released = await bench.Kernel.ApplyWaitInputsAsync(inputs, new WaitInputBatchOptions(), CancellationToken.None);
+
+        await Assert.That(Codes(released)).IsEqualTo("Duplicate,Conflict,Terminal,Duplicate");
+    }
+
+    /// <summary>
     /// A signal for a run that waits takes two exchanges: the snapshot and the decision. Each further signal that is
     /// buffered behind an eligible one takes one exchange, makes no decision and leaves the run-ready row as it is.
     /// </summary>
