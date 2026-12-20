@@ -2520,7 +2520,9 @@ public sealed partial class WorkflowCoordinatorTests
                 },
                 productionFastPath: true,
                 configureRoute: route => route.Job.Name is "carry" or "undo"
-                    ? route with { Pool = route.Pool + "c", Limits = windowed, LaunchSpend = supervisedUndo && route.Job.Name == "undo" ? 2 : null }
+                    ? supervisedUndo && route.Job.Name == "undo"
+                        ? route with { Pool = route.Pool + "undo", Limits = windowed, LaunchSpend = 2 }
+                        : route with { Pool = route.Pool + "c", Limits = windowed }
                     : route,
                 useWorkflowKernel: true,
                 bindEveryJob: true,
@@ -2598,7 +2600,7 @@ public sealed partial class WorkflowCoordinatorTests
                 "caller" => (EdgeKind.Success, 35, "1/2/0"),
                 "fork" => (EdgeKind.Success, 2525, "3/3/0"),
                 "subworkflow" => (EdgeKind.Success, 26015, "2/2/0"),
-                "compensation" => (EdgeKind.Failure, settled.State.GetInt32(), supervisedUndo ? "1/3/0" : "1/2/0"),
+                "compensation" => (EdgeKind.Failure, settled.State.GetInt32(), supervisedUndo ? "1/1/0" : "1/2/0"),
                 _ => throw new ArgumentOutOfRangeException(nameof(kind)),
             };
             await Assert.That(settled.TerminalOutcome).IsEqualTo(outcome).Because(kind);
@@ -2619,6 +2621,12 @@ public sealed partial class WorkflowCoordinatorTests
                 tenant)).IsEqualTo("0/0/0/0").Because("nothing stays open");
             if (kind == "compensation")
             {
+                if (supervisedUndo)
+                {
+                    var undo = await ScalarTextAsync(connection, routeSql, ct, tenant, host.PhysicalPool + "undo");
+                    await Assert.That(undo).IsEqualTo("1/1/0").Because("the undo job took its own supervised carrier");
+                }
+
                 await Assert.That(completed.Keys.Count(input => input < 5)).IsEqualTo(1).Because("the compensation of the first step ran once");
                 await Assert.That(completed.GetValueOrDefault(15)).IsEqualTo(1).Because("the failed step ran once");
             }
