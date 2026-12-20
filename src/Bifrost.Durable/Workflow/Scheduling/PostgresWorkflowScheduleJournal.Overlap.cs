@@ -118,7 +118,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             this.dataSource, tx.Connection!, tx, identity.Tenant, identity.Workflow.Name, identity.Workflow.Version, identity.Scope, token);
         return kernel is not null &&
             string.Equals(kernel.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal) &&
-            EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernel).TerminalOutcome is not null;
+            EmbeddedWorkflowKernelStore.ToRunSnapshot(kernel).TerminalOutcome is not null;
     }
 
     // Poll between ticks too. An interval may be hours longer than the run. Rotate the

@@ -58,7 +58,7 @@ public sealed partial class DurableCoordinator
                     }
 
                     notifyKernelCancelled = string.Equals(kernelRow.Status, "Cancelled", StringComparison.Ordinal);
-                    var kernelDoc = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+                    var kernelDoc = EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow);
                     return new RunPosition(kernelDoc, RunPosition.Classify(kernelDoc, active.Value, false));
                 }
 

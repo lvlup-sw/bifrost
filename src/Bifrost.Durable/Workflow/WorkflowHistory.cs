@@ -163,7 +163,7 @@ public sealed partial class WorkflowHistoryReader(DurableRecordStore documents)
             throw new UnauthorizedAccessException("Workflow unavailable.");
         }
 
-        var kernelDocument = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+        var kernelDocument = EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow);
         if (kernelDocument.Run != run)
         {
             throw new UnauthorizedAccessException("Workflow unavailable.");

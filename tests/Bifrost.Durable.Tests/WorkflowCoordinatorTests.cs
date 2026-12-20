@@ -639,7 +639,7 @@ public sealed partial class WorkflowCoordinatorTests
                 run.Workflow.Version,
                 run.Scope,
                 CancellationToken.None);
-            return kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+            return kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow);
         }
 
         public Task<long> CountTenantPendingAsync(string tenant) =>

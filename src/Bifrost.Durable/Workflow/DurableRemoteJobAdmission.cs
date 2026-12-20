@@ -209,8 +209,11 @@ internal sealed partial class DurableRemoteJobAdmission(DurableRecordStore docum
         var intent = visit.Visit.Intent;
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        var page = await PostgresAllocator.FindAttemptHistoryAsync(transaction, visit.AllocatorIntent, visit.Route.Pool, workId, after, limit,
-            includeFinished, cancellationToken);
+        var page = visit.IsKernelProjection
+            ? await EmbeddedWorkflowKernelStore.ReadCarrierAttemptHistoryAsync(transaction, visit.AllocatorIntent, visit.Route.Pool, workId,
+                after, limit, includeFinished, cancellationToken)
+            : await PostgresAllocator.FindAttemptHistoryAsync(transaction, visit.AllocatorIntent, visit.Route.Pool, workId, after, limit,
+                includeFinished, cancellationToken);
         return page is null ? null : (Receipt(job, intent, page.Receipt), page);
     }
 
@@ -353,22 +356,29 @@ internal sealed partial class DurableRemoteJobAdmission(DurableRecordStore docum
     private async Task<WorkflowVisitDocument?> LoadVisitAsync(string tenant, Guid invocationId, CancellationToken cancellationToken, NpgsqlTransaction? caller = null)
     {
         await using var session = caller is null ? documents.QuerySession() : documents.QuerySession(caller);
+        return await ReadRetainedVisitAsync(documents, activations, dispatchRoutes, session, tenant, invocationId, caller, cancellationToken);
+    }
+
+    internal static async Task<WorkflowVisitDocument?> ReadRetainedVisitAsync(
+        DurableRecordStore store, WorkflowActivationCatalog catalog, DurableDispatchRoutes? routes, DurableRecordSession session,
+        string tenant, Guid invocationId, NpgsqlTransaction? caller, CancellationToken cancellationToken)
+    {
         var stored = await session.LoadAsync<WorkflowVisitDocument>(invocationId, cancellationToken);
-        if (stored is not null || dispatchRoutes is null)
+        if (stored is not null || routes is null)
         {
             return stored;
         }
 
         var work = await EmbeddedWorkflowKernelStore.TryResolveKernelWorkByInvocationIdAsync(
-            database, documents.SchemaName, tenant, invocationId, cancellationToken);
-        if (work is null || DurableCoordinator.ReconstructKernelIntentStatic(activations, work) is not { } intent ||
+            store.DataSource, store.SchemaName, tenant, invocationId, cancellationToken);
+        if (work is null || DurableCoordinator.ReconstructKernelIntentStatic(catalog, work) is not { } intent ||
             intent.InvocationId != invocationId || intent.Run.Tenant != tenant)
         {
             return null;
         }
 
-        var dispatch = await EmbeddedWorkflowKernelStore.ReadDispatchVisitAsync(documents, work, intent, cancellationToken);
-        return await EmbeddedWorkflowKernelStore.ReadCarrierViewAsync(documents, dispatchRoutes, work, dispatch, caller, cancellationToken);
+        var dispatch = await EmbeddedWorkflowKernelStore.ReadDispatchVisitAsync(store, work, intent, cancellationToken);
+        return await EmbeddedWorkflowKernelStore.ReadCarrierViewAsync(store, routes, work, dispatch, caller, cancellationToken);
     }
 
     private async Task<Guid?> FindInvocationAsync(string tenant, Guid workId, CancellationToken cancellationToken)

@@ -373,6 +373,26 @@ internal static partial class EmbeddedWorkflowKernelStore
         foreach (var child in runs)
         {
             string childPool = child.Pool ?? pool;
+            if (callerTransaction is not null && child.FirstWait is { } wait && child.Node is { } node)
+            {
+                var registered = await kernel.RegisterWaitAsync(new WorkflowKernel.WaitRegistration
+                {
+                    Run = child.Run,
+                    Generation = WorkflowKernel.RunGeneration.From(1),
+                    Revision = WorkflowKernel.RunRevision.From(1),
+                    Wait = wait,
+                    Node = node,
+                    StateJson = child.StateJson,
+                    LoopsJson = child.LoopsJson ?? "{}",
+                    Pool = childPool,
+                    CallerTransaction = callerTransaction,
+                }, cancellationToken);
+                if (registered.Code != WorkflowKernel.WaitInputCode.Applied)
+                {
+                    throw new InvalidOperationException("A new child could not register its entry wait.");
+                }
+            }
+
             if (!hints.Exists(hint => string.Equals(hint.Pool, childPool, StringComparison.Ordinal)))
             {
                 hints.Add(new KernelPoolNotification(childPool, QueuedDispatch: true));
@@ -902,6 +922,21 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             StateSchema = execution.Table.StateSchema,
         };
+        if (runOriginJson is not null &&
+            JsonSerializer.Deserialize(runOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin) is { } origin)
+        {
+            var intent = first.NextIntent;
+            runOriginJson = JsonSerializer.Serialize(origin with
+            {
+                SubmittedState = input,
+                StateSchema = execution.Table.StateSchema,
+                FirstInvocationId = intent?.InvocationId,
+                FirstCursorId = intent?.CursorId,
+                StoredFirstKey = EmbeddedKernelStagedDispatch.CompactKey(intent?.InvocationId, intent?.OperationKey),
+                DeliveryId = null,
+            }, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+        }
+
         return (PositionOf(run, first, defaultPool, runOriginJson), first.NextIntent);
     }
 
@@ -923,6 +958,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             OriginJson = runOriginJson,
             Pool = dispatch ? first.TargetPool ?? defaultPool : defaultPool,
             FirstDispatch = dispatch ? first.NextIntent : null,
+            FirstWait = dispatch ? null : ToWaitTarget(first),
         };
     }
 

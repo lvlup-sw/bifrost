@@ -376,7 +376,7 @@ public sealed partial class DurableCoordinator
             ? frame : null;
     }
 
-    private static bool MatchesRerunInput(DispatchIntent original, JsonElement input)
+    internal static bool MatchesRerunInput(DispatchIntent original, JsonElement input)
     {
         using var saved = JsonDocument.Parse(original.InputBytes.AsMemory());
         return JsonElement.DeepEquals(saved.RootElement, input);

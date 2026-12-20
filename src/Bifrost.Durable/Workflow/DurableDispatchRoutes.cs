@@ -906,7 +906,7 @@ public sealed class DurableDispatchRoutes
         DispatchIntent intent,
         Kernel.PinnedSelection selection,
         WorkflowWorkClass? workClass,
-        AllocationReceipt receipt)
+        AllocationReceipt? receipt)
     {
         ArgumentNullException.ThrowIfNull(intent);
         ArgumentNullException.ThrowIfNull(selection);
@@ -978,7 +978,7 @@ public sealed class DurableDispatchRoutes
             InheritedEffectId = selection.InheritedEffectId,
             PendingReserved = true,
         };
-        return view.LinkReceipt(receipt);
+        return receipt is null ? view : view.LinkReceipt(receipt);
     }
 
     /// <summary>

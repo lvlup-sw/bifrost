@@ -98,7 +98,7 @@ internal static class TerminalEmissionProbe
                 token);
             if (kernelRow is not null)
             {
-                finished = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+                finished = EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow);
             }
         }
 

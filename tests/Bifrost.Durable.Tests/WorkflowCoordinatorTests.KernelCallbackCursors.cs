@@ -57,7 +57,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(source, tenant, workflowKey, 1, started.Receipt.Scope, ct);
             await Assert.That(row).IsNotNull().Because("the kernel owns this run");
-            WorkflowRunIdentity run = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(row!).Run;
+            WorkflowRunIdentity run = EmbeddedWorkflowKernelStore.ToRunSnapshot(row!).Run;
             var payment = KernelSignalsApprovalsCatalog.PaymentStep;
             var signal = new WorkflowSignal { Name = payment.Name, PayloadSchema = payment.Contract.Schema, DeliveryKey = "callback-1" };
             var payload = JsonSerializer.SerializeToElement(40);

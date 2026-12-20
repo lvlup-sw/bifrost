@@ -938,9 +938,11 @@ internal static partial class EmbeddedWorkflowKernelStore
                     return null;
 
                 case WorkflowKernel.WaitInputCode.Duplicate:
+                case WorkflowKernel.WaitInputCode.Expired:
                 {
                     var saved = await FindKernelApprovalAsync(host, cursorId, cancellationToken);
-                    if (saved is null)
+                    if (saved is null || saved.Run.Generation != run.Generation ||
+                        (applied.Code == WorkflowKernel.WaitInputCode.Expired && saved.Outcome != DurableApprovalOutcome.TimedOut))
                     {
                         return none;
                     }
@@ -961,7 +963,6 @@ internal static partial class EmbeddedWorkflowKernelStore
                 case WorkflowKernel.WaitInputCode.Busy:
                 case WorkflowKernel.WaitInputCode.Superseded:
                 case WorkflowKernel.WaitInputCode.Terminal:
-                case WorkflowKernel.WaitInputCode.Expired:
                 case WorkflowKernel.WaitInputCode.NotDue:
                 case WorkflowKernel.WaitInputCode.Invalid:
                     return none;

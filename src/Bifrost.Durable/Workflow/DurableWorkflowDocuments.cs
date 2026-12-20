@@ -37,7 +37,7 @@ public sealed class DurableWorkflowRunReader(DurableRecordStore store, WorkflowA
             return null;
         }
 
-        var row = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(stored);
+        var row = EmbeddedWorkflowKernelStore.ToRunSnapshot(stored);
         return new(row.Run, row.Revision, row.State.Deserialize(stateType) ?? throw new JsonException("Missing workflow state."),
             row.NextNode, row.CursorId, row.FirstInvocation, row.CurrentInvocation, row.IngressActor, row.TerminalOutcome);
     }

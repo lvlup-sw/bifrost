@@ -107,7 +107,7 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
                 return null;
             }
 
-            var kernelRun = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow).Run;
+            var kernelRun = EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow).Run;
             if (!await this.CanConnectAsync(kernelRun, handle.Service, handle.StateSchema, cancellationToken))
             {
                 return null;
@@ -131,7 +131,7 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
                 transactions.DataSource, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken, run.Generation);
             if (kernelRow is not null && string.Equals(kernelRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal))
             {
-                document = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow) with
+                document = EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow) with
                 {
                     ProducerOrigin = new WorkflowProducerOrigin(delivery.DeliveryKey, handle.StateSchema),
                 };
@@ -182,7 +182,7 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
             throw new UnauthorizedAccessException("Workflow unavailable.");
         }
 
-        var kernelDoc = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+        var kernelDoc = EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow);
         if (kernelDoc.Run != run)
         {
             throw new UnauthorizedAccessException("Workflow unavailable.");

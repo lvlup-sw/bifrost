@@ -565,7 +565,7 @@ public sealed partial class WorkflowCoordinatorTests
                             run.Workflow.Version,
                             run.Scope,
                             ct);
-                        doc = kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+                        doc = kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow);
                     }
                     else
                     {
@@ -678,7 +678,7 @@ public sealed partial class WorkflowCoordinatorTests
                     run.Workflow.Version,
                     run.Scope,
                     ct);
-                var snapshot = kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+                var snapshot = kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow);
                 return snapshot?.TerminalOutcome is not null ? (snapshot.LastTerminalInvocation ?? snapshot.Id) : null;
             });
             return (await ReadKernelRunStrictAsync(fixture, run, ct))!;
@@ -717,7 +717,7 @@ public sealed partial class WorkflowCoordinatorTests
             run.Workflow.Version,
             run.Scope,
             ct);
-        return kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+        return kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow);
     }
 
     private static async Task<long> OpenCarrierCountAsync(string connection, WorkflowRunIdentity run)

@@ -78,6 +78,7 @@
               "bifrost_allocation.outcome",
               "bifrost_allocation.work_history",
               "bifrost_allocation.pool",
+              "bifrost_allocation.read_attempt_journal",
               "bifrost_allocation.workflow_pending",
               "bifrost_server.open_generation_v1",
               "bifrost_server.recover_admission_v1",

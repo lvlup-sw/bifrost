@@ -314,6 +314,9 @@ internal abstract partial class WorkflowKernel
         /// </summary>
         internal Bifrost.Execution.Continuation.DispatchIntent? FirstDispatch { get; init; }
 
+        /// <summary>Gets the wait at entry for a host that can register it in the start transaction.</summary>
+        internal WaitTarget? FirstWait { get; init; }
+
         /// <summary>A child of a subworkflow node.</summary>
         internal static ChildRunStart Child(RunKey run, Guid runId, ChildCallId call, InvocationId invocation, string deploymentId, string graphDigest, string stateJson, string? itemKey = null) =>
             new()

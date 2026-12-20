@@ -135,7 +135,7 @@ public sealed partial class DurableCoordinator
             return null;
         }
 
-        var kernelSnapshot = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+        var kernelSnapshot = EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow);
         var kernelReceipt = Receipt(kernelSnapshot.Run, kernelOrigin.Service, kernelOrigin.FirstInvocationId);
         var kernelInitial = JsonSerializer.Deserialize(kernelRow.InitialStateJson, DurableDefaultJsonContext.Default.JsonElement).Clone();
         return (kernelReceipt, kernelInitial);
@@ -575,7 +575,7 @@ public sealed partial class DurableCoordinator
                 if (kernelPrior is not null &&
                     string.Equals(kernelPrior.ServiceSchema, transactions.DocumentStore.Options.DatabaseSchemaName ?? string.Empty, StringComparison.Ordinal))
                 {
-                    prior = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelPrior) with
+                    prior = EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelPrior) with
                     {
                         ProducerOrigin = origin,
                     };

@@ -468,7 +468,7 @@ public sealed partial class WorkflowCoordinatorTests
                 kernelTxIdentity.Workflow.Version,
                 kernelTxIdentity.Scope,
                 ct);
-            var settledKernelTxSnap = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow!);
+            var settledKernelTxSnap = EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow!);
             var settledKernelTxState = settledKernelTxSnap.State.Deserialize<KernelRetryOrder>(JsonSerializerOptions.Web)!;
             await Assert.That(settledKernelTxSnap.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settledKernelTxSnap.Revision).IsEqualTo(3);
@@ -1373,7 +1373,7 @@ public sealed partial class WorkflowCoordinatorTests
                 receipt.Version,
                 receipt.Scope,
                 ct))!;
-            var snap = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+            var snap = EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow);
             await using var cpCmd = new NpgsqlCommand(
                 """
                 SELECT node_key
