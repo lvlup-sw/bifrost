@@ -407,50 +407,30 @@ public sealed class ScopeFileTests
 
         await Assert.That(scope!.Rules[BfiCatalog.Bfi009].ClosedOutcomes).Contains("Bifrost.Server.LeaseFenceStatus");
         await Assert.That(scope.Rules[BfiCatalog.Bfi001].Restrictions.Single().Owners).DoesNotContain("Bifrost.Server.ServerWorkflowRuntime")
-            .Because("the server host of the kernel is not a store; its files that still run SQL are recorded exceptions");
+            .Because("the server runtime must delegate SQL to stores");
     }
 
-    /// <summary>
-    /// Inside <c>Bifrost.Server</c> each recorded exception names one file of <c>ServerWorkflowRuntime</c>, for BFI001
-    /// only, with the expiry 4.2.0: the server is the workflow path, so the release cannot carry it. No file of a server
-    /// store is exempt.
-    /// </summary>
+    /// <summary>All server SQL belongs to a store.</summary>
     [Test]
-    public async Task TheExceptionsInsideBifrostServerNameOneFileOfTheServerRuntimeAndExpireAtTheRelease()
+    public async Task TheServerHasNoConventionExceptions()
     {
         using var document = JsonDocument.Parse(File.ReadAllText(RepoRoot.File(ExceptionFile.RelativePath)));
         var inside = document.RootElement.GetProperty("exceptions").EnumerateArray()
             .Where(entry => entry.GetProperty("boundary").GetString()!.StartsWith("src/" + ServerProject + "/", StringComparison.Ordinal))
             .ToList();
-        var ownerFiles = OwnerFiles(ServerSources());
-
-        await Assert.That(inside.Count).IsEqualTo(5);
-        foreach (var entry in inside)
-        {
-            string boundary = entry.GetProperty("boundary").GetString()!;
-            await Assert.That(boundary).EndsWith(".cs").Because(boundary + " names one file");
-            await Assert.That(File.Exists(Path.Combine(RepoRoot.Path, boundary))).IsTrue().Because(boundary + " exists");
-            await Assert.That(entry.GetProperty("module").GetString()).IsEqualTo("Bifrost.Server.ServerWorkflowRuntime");
-            await Assert.That(ownerFiles).DoesNotContain(boundary).Because(boundary + " declares an owner, and no file of an owner is exempt");
-            await Assert.That(entry.GetProperty("rules").EnumerateArray().Select(rule => rule.GetString()!).ToList()).IsEquivalentTo([BfiCatalog.Bfi001]);
-            await Assert.That(entry.GetProperty("expires").GetString()).IsEqualTo("4.2.0");
-            await Assert.That(entry.GetProperty("compensatingCheck").GetString()).IsNotEmpty();
-        }
+        await Assert.That(inside).IsEmpty();
     }
 
-    /// <summary>
-    /// No file of <c>Bifrost.Server</c> that declares no owner writes a kernel table, except the recorded writes of the
-    /// server runtime in <see cref="ServerRuntimeKernelWrites"/>.
-    /// </summary>
+    /// <summary>Every kernel-table writer in the server is a declared store.</summary>
     [Test]
-    public async Task ANonOwnerOfTheServerWritesOnlyTheKernelTablesOfItsRecordedFiles()
+    public async Task ANonOwnerOfTheServerWritesNoKernelTables()
     {
-        var problems = KernelTableWriteProblems(ServerSources()).Except(ServerRuntimeKernelWrites, StringComparer.Ordinal).ToList();
+        var problems = KernelTableWriteProblems(ServerSources()).ToList();
 
         await Assert.That(problems).IsEmpty().Because(string.Join("\n", problems));
     }
 
-    /// <summary>Broken control: a new kernel-table write from a recorded runtime file or from another server file is reported.</summary>
+    /// <summary>Broken control: a new kernel-table write from a runtime file or from another server file is reported.</summary>
     [Test]
     public async Task ANewKernelTableWriteInTheServerIsReported()
     {
@@ -460,7 +440,7 @@ public sealed class ScopeFileTests
         string programs = sources.Keys.Single(file => file.EndsWith(Path.DirectorySeparatorChar + "ServerWorkflowRuntime.GroupCommit.cs", StringComparison.Ordinal));
         sources[programs] += "\n// DELETE FROM bifrost_server.workflow_run";
 
-        var problems = KernelTableWriteProblems(sources).Except(ServerRuntimeKernelWrites, StringComparer.Ordinal).ToList();
+        var problems = KernelTableWriteProblems(sources).ToList();
 
         await Assert.That(problems).IsEquivalentTo(
         [
@@ -470,8 +450,7 @@ public sealed class ScopeFileTests
     }
 
     /// <summary>
-    /// A raw command in a server type that is not a store fails BFI001 against the real scope entry, also in a file of
-    /// <c>ServerWorkflowRuntime</c> that the exception list does not name, because the exception is by file.
+    /// A raw command outside the stores fails BFI001, including in each formerly exempt runtime file.
     /// </summary>
     /// <param name="space">The namespace of the fixture type.</param>
     /// <param name="type">The fixture type.</param>
@@ -480,6 +459,11 @@ public sealed class ScopeFileTests
     [Arguments("Bifrost.Server", "BifrostServerRoutes", "src/Bifrost.Server/Probe.cs")]
     [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/ServerWorkflowRuntime.Programs.cs")]
     [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/ServerWorkflowRuntime.Kernel.cs")]
+    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/ServerWorkflowRuntime.cs")]
+    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs")]
+    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs")]
+    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs")]
+    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/ServerWorkflowRuntime.Waits.cs")]
     public async Task ARawCommandOutsideTheServerStoresFailsAgainstTheRealDeclarations(string space, string type, string path)
     {
         var result = await RunRealAsync(BfiCatalog.Bfi001, RawCommandIn(space, type), path, ServerProject);
@@ -489,7 +473,7 @@ public sealed class ScopeFileTests
         await Assert.That(result.Diagnostics[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("Bifrost.Server.ServerStepStore");
     }
 
-    /// <summary>The same command is valid in a server store, and in a recorded file of the server runtime.</summary>
+    /// <summary>The same command is valid in a server store.</summary>
     /// <param name="space">The namespace of the fixture type.</param>
     /// <param name="type">The fixture type.</param>
     /// <param name="path">The repo-relative path of the fixture source.</param>
@@ -497,8 +481,7 @@ public sealed class ScopeFileTests
     [Arguments("Bifrost.Server", "ServerStepStore", "src/Bifrost.Server/Probe.cs")]
     [Arguments("Bifrost.Server", "ServerDeploymentRegistry", "src/Bifrost.Server/Probe.cs")]
     [Arguments("Bifrost.Server", "OperationsStore", "src/Bifrost.Server/Probe.cs")]
-    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/ServerWorkflowRuntime.Waits.cs")]
-    public async Task ARawCommandInAServerStoreOrARecordedRuntimeFileIsValid(string space, string type, string path)
+    public async Task ARawCommandInAServerStoreIsValid(string space, string type, string path)
     {
         var result = await RunRealAsync(BfiCatalog.Bfi001, RawCommandIn(space, type), path, ServerProject);
 
@@ -623,22 +606,6 @@ public sealed class ScopeFileTests
         "Bifrost.Server.ServerStepStore",
         "Bifrost.Server.ServerDeploymentRegistry",
         "Bifrost.Server.OperationsStore",
-    ];
-
-    /// <summary>
-    /// The kernel-table writes that the recorded files of <c>ServerWorkflowRuntime</c> still make (EX-116 to EX-120). The
-    /// list can only shrink: a new write, in these files or in any other file of <c>Bifrost.Server</c>, fails.
-    /// </summary>
-    private static readonly string[] ServerRuntimeKernelWrites =
-    [
-        "src/Bifrost.Server/ServerWorkflowRuntime.cs writes bifrost_allocation.intent and declares no owner",
-        "src/Bifrost.Server/ServerWorkflowRuntime.cs writes bifrost_server.workflow_run and declares no owner",
-        "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs writes bifrost_allocation.intent and declares no owner",
-        "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs writes bifrost_server.workflow_queue and declares no owner",
-        "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs writes bifrost_server.workflow_run and declares no owner",
-        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_allocation.intent and declares no owner",
-        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_server.workflow_run and declares no owner",
-        "src/Bifrost.Server/ServerWorkflowRuntime.Waits.cs writes bifrost_server.workflow_queue and declares no owner",
     ];
 
     private static readonly Regex TableToken = new(@"\bbifrost_[a-z_]+\.[a-z_0-9]+\b", RegexOptions.CultureInvariant);

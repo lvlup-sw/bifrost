@@ -1149,56 +1149,6 @@
       "reason": "WorkflowRunAccess runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
       "expires": "4.3.0"
-    },
-    {
-      "id": "EX-116",
-      "boundary": "src/Bifrost.Server/ServerWorkflowRuntime.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
-      "module": "Bifrost.Server.ServerWorkflowRuntime",
-      "reason": "A partial of ServerWorkflowRuntime, the server host of the kernel. This file still runs raw SQL for the start, signal, recovery-epoch and pool-seed commands of the legacy worker-graph path outside the kernel and the server stores. Task 5.12 made BFI001 active for Bifrost.Server; each command of this file moves into WorkflowKernel or a server store before the tag, and that change removes this entry.",
-      "compensatingCheck": "The cases of tests/Bifrost.Server.Tests that run this file on PostgreSQL, the lock-wait gate of the server lease writes, and ScopeFileTests.ANonOwnerOfTheServerWritesOnlyTheKernelTablesOfItsRecordedFiles, which fails a new kernel-table write from any other file of Bifrost.Server.",
-      "expires": "4.2.0"
-    },
-    {
-      "id": "EX-117",
-      "boundary": "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
-      "module": "Bifrost.Server.ServerWorkflowRuntime",
-      "reason": "A partial of ServerWorkflowRuntime, the server host of the kernel. This file still runs raw SQL for the single-FIFO claim and completion of the allocator lanes outside the kernel and the server stores. Task 5.12 made BFI001 active for Bifrost.Server; each command of this file moves into WorkflowKernel or a server store before the tag, and that change removes this entry.",
-      "compensatingCheck": "The cases of tests/Bifrost.Server.Tests that run this file on PostgreSQL, the lock-wait gate of the server lease writes, and ScopeFileTests.ANonOwnerOfTheServerWritesOnlyTheKernelTablesOfItsRecordedFiles, which fails a new kernel-table write from any other file of Bifrost.Server.",
-      "expires": "4.2.0"
-    },
-    {
-      "id": "EX-118",
-      "boundary": "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
-      "module": "Bifrost.Server.ServerWorkflowRuntime",
-      "reason": "A partial of ServerWorkflowRuntime, the server host of the kernel. This file still runs raw SQL for the operator verbs pause, resume, restart, cancel and awakeables outside the kernel and the server stores. Task 5.12 made BFI001 active for Bifrost.Server; each command of this file moves into WorkflowKernel or a server store before the tag, and that change removes this entry.",
-      "compensatingCheck": "The cases of tests/Bifrost.Server.Tests that run this file on PostgreSQL, the lock-wait gate of the server lease writes, and ScopeFileTests.ANonOwnerOfTheServerWritesOnlyTheKernelTablesOfItsRecordedFiles, which fails a new kernel-table write from any other file of Bifrost.Server.",
-      "expires": "4.2.0"
-    },
-    {
-      "id": "EX-119",
-      "boundary": "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
-      "module": "Bifrost.Server.ServerWorkflowRuntime",
-      "reason": "A partial of ServerWorkflowRuntime, the server host of the kernel. This file still runs raw SQL for the lease takeover, carrier recovery, quarantine and adoption scans outside the kernel and the server stores. Task 5.12 made BFI001 active for Bifrost.Server; each command of this file moves into WorkflowKernel or a server store before the tag, and that change removes this entry.",
-      "compensatingCheck": "The cases of tests/Bifrost.Server.Tests that run this file on PostgreSQL, the lock-wait gate of the server lease writes, and ScopeFileTests.ANonOwnerOfTheServerWritesOnlyTheKernelTablesOfItsRecordedFiles, which fails a new kernel-table write from any other file of Bifrost.Server.",
-      "expires": "4.2.0"
-    },
-    {
-      "id": "EX-120",
-      "boundary": "src/Bifrost.Server/ServerWorkflowRuntime.Waits.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
-      "module": "Bifrost.Server.ServerWorkflowRuntime",
-      "reason": "A partial of ServerWorkflowRuntime, the server host of the kernel. This file still runs raw SQL for the wait registration, rebind and approval commands outside the kernel and the server stores. Task 5.12 made BFI001 active for Bifrost.Server; each command of this file moves into WorkflowKernel or a server store before the tag, and that change removes this entry.",
-      "compensatingCheck": "The cases of tests/Bifrost.Server.Tests that run this file on PostgreSQL, the lock-wait gate of the server lease writes, and ScopeFileTests.ANonOwnerOfTheServerWritesOnlyTheKernelTablesOfItsRecordedFiles, which fails a new kernel-table write from any other file of Bifrost.Server.",
-      "expires": "4.2.0"
     }
   ]
 }

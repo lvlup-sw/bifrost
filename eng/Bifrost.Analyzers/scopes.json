@@ -134,13 +134,32 @@
               "bifrost_allocation.read_attempt_journal"
             ],
             "Bifrost.Server.ServerStepStore": [
+              "bifrost_allocation.generation",
               "bifrost_allocation.intent",
+              "bifrost_allocation.locked_open_work_count",
+              "bifrost_allocation.open_work",
+              "bifrost_allocation.outcome",
+              "bifrost_allocation.pool",
+              "bifrost_allocation.pool_tenant_active",
+              "bifrost_allocation.shard_held_work",
+              "bifrost_allocation.workflow_pending",
               "bifrost_effects.attempt_step_memo",
               "bifrost_effects.event",
               "bifrost_effects.review_case",
+              "bifrost_server.close_visits_v1",
               "bifrost_server.materialize_carrier_v2",
+              "bifrost_server.sync_wait_queue_v1",
+              "bifrost_server.workflow_approval",
+              "bifrost_server.workflow_checkpoint",
+              "bifrost_server.workflow_child_link",
+              "bifrost_server.workflow_join_barrier",
+              "bifrost_server.workflow_operator_event",
+              "bifrost_server.workflow_queue",
               "bifrost_server.workflow_run",
-              "bifrost_server.workflow_slot"
+              "bifrost_server.workflow_signal",
+              "bifrost_server.workflow_signal_cursor",
+              "bifrost_server.workflow_slot",
+              "bifrost_server.workflow_timer"
             ],
             "Bifrost.Server.ServerDeploymentRegistry": [
               "bifrost_allocation.intent",

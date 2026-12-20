@@ -1499,7 +1499,7 @@ public static class BifrostServerRegistration
 
         string[] additionalPools = RegisterAdditionalPoolDispatchers(services, options, dataSourceResolver);
 
-        services.AddSingleton(provider => new ServerDirectClaimSession(dataSourceResolver(provider)));
+        services.AddSingleton(provider => new ServerStepStore.ServerDirectClaimSession(dataSourceResolver(provider)));
 
         services.AddSingleton(provider => new ServerWorkflowRuntime(
             dataSourceResolver(provider),
@@ -1508,7 +1508,7 @@ public static class BifrostServerRegistration
             provider.GetRequiredService<HttpRemoteContinuationBindings>(),
             provider.GetRequiredKeyedService<PostgresWorkDispatcher>(options.DefaultPool),
             provider.GetRequiredService<ServerDeploymentRegistry>(),
-            provider.GetRequiredService<ServerDirectClaimSession>(),
+            provider.GetRequiredService<ServerStepStore.ServerDirectClaimSession>(),
             provider.GetService<TimeProvider>(),
             additionalPools.ToDictionary(static pool => pool, pool => provider.GetRequiredKeyedService<PostgresWorkDispatcher>(pool), StringComparer.Ordinal))
         {

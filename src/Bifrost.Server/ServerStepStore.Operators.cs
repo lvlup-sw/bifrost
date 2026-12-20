@@ -1,0 +1,343 @@
+// =============================================================================
+// <copyright file="ServerStepStore.Operators.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Data;
+using System.Globalization;
+using System.Text.Json;
+using Bifrost.Client;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Durable.Workflow.Registry;
+using Bifrost.Services;
+using Bifrost.Contracts.Generated;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace Bifrost.Server;
+
+public sealed partial class ServerStepStore
+{
+    internal sealed record LockedRunHead(
+        Guid RunId,
+        string DeploymentId,
+        string GraphDigest,
+        long Generation,
+        int Revision,
+        ServerWorkflowRunStatus Status,
+        string? CurrentNode);
+
+    internal static WorkflowCommand PauseRun(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        long newGeneration)
+    {
+        var updateRun = new NpgsqlCommand(
+            """
+            UPDATE bifrost_server.workflow_run
+            SET generation = $5,
+                status = 'Paused',
+                active_work_id = NULL,
+                updated_at = clock_timestamp()
+            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+            """,
+            conn,
+            tx);
+        updateRun.Parameters.AddWithValue(tenant);
+        updateRun.Parameters.AddWithValue(workflowName);
+        updateRun.Parameters.AddWithValue(workflowVersion);
+        updateRun.Parameters.AddWithValue(scope);
+        updateRun.Parameters.AddWithValue(newGeneration);
+        return new WorkflowCommand(updateRun);
+    }
+
+    internal static WorkflowCommand PauseWait(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        long newGeneration,
+        long priorGeneration,
+        int revision)
+    {
+        var pauseWait = new NpgsqlCommand(
+            """
+            WITH approvals AS (
+                UPDATE bifrost_server.workflow_approval SET generation = $5
+            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+              AND generation = $6 AND revision = $7 AND status = 'Pending'
+            ), signals AS (
+                UPDATE bifrost_server.workflow_signal_cursor SET generation = $5
+            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+              AND generation = $6 AND revision = $7 AND status = 'Pending'
+            ), timers AS (
+                UPDATE bifrost_server.workflow_timer SET generation = $5
+            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+              AND generation = $6 AND revision = $7 AND status = 'Pending'
+            )
+            DELETE FROM bifrost_server.workflow_queue
+            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+            """,
+            conn,
+            tx);
+        pauseWait.Parameters.AddWithValue(tenant);
+        pauseWait.Parameters.AddWithValue(workflowName);
+        pauseWait.Parameters.AddWithValue(workflowVersion);
+        pauseWait.Parameters.AddWithValue(scope);
+        pauseWait.Parameters.AddWithValue(newGeneration);
+        pauseWait.Parameters.AddWithValue(priorGeneration);
+        pauseWait.Parameters.AddWithValue(revision);
+        return new WorkflowCommand(pauseWait);
+    }
+
+    internal static WorkflowCommand ResumeRun(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        long generation,
+        int revision,
+        long newGeneration,
+        int newRevision,
+        string targetDeploymentId,
+        string targetGraphDigest,
+        string nextStatus,
+        string? nextNode,
+        string? effectScope,
+        string? stagedJson)
+    {
+        var updateCmd = new NpgsqlCommand(
+            """
+            UPDATE bifrost_server.workflow_run
+            SET generation = $7,
+                revision = $8,
+                deployment_id = $9,
+                graph_digest = $10,
+                status = $11,
+                current_node = $12,
+                current_effect_scope = $13,
+                staged_dispatch = $14::jsonb,
+                active_work_id = NULL,
+                updated_at = clock_timestamp()
+            WHERE tenant = $1
+              AND workflow_name = $2
+              AND workflow_version = $3
+              AND scope = $4
+              AND generation = $5
+              AND revision = $6
+              AND status = 'Paused'
+            """,
+            conn,
+            tx);
+        updateCmd.Parameters.AddWithValue(tenant);
+        updateCmd.Parameters.AddWithValue(workflowName);
+        updateCmd.Parameters.AddWithValue(workflowVersion);
+        updateCmd.Parameters.AddWithValue(scope);
+        updateCmd.Parameters.AddWithValue(generation);
+        updateCmd.Parameters.AddWithValue(revision);
+        updateCmd.Parameters.AddWithValue(newGeneration);
+        updateCmd.Parameters.AddWithValue(newRevision);
+        updateCmd.Parameters.AddWithValue(targetDeploymentId);
+        updateCmd.Parameters.AddWithValue(targetGraphDigest);
+        updateCmd.Parameters.AddWithValue(nextStatus);
+        updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)nextNode ?? DBNull.Value });
+        updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = string.IsNullOrWhiteSpace(nextNode) ? DBNull.Value : effectScope });
+        updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb, Value = (object?)stagedJson ?? DBNull.Value });
+        return new WorkflowCommand(updateCmd);
+    }
+
+    internal static WorkflowCommand RestartRun(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        long priorGeneration,
+        long newGeneration,
+        int newRevision,
+        string targetDeploymentId,
+        string targetGraphDigest,
+        string nextStatus,
+        string restoredNode,
+        string effectScope,
+        string? restoredStagedJson)
+    {
+        var updateCmd = new NpgsqlCommand(
+            """
+            UPDATE bifrost_server.workflow_run
+            SET generation = $6,
+                revision = $7,
+                deployment_id = $8,
+                graph_digest = $9,
+                status = $10,
+                current_node = $11,
+                current_effect_scope = $12,
+                staged_dispatch = $13::jsonb,
+                active_work_id = NULL,
+                updated_at = clock_timestamp()
+            WHERE tenant = $1
+              AND workflow_name = $2
+              AND workflow_version = $3
+              AND scope = $4
+              AND generation = $5
+            """,
+            conn,
+            tx);
+        updateCmd.Parameters.AddWithValue(tenant);
+        updateCmd.Parameters.AddWithValue(workflowName);
+        updateCmd.Parameters.AddWithValue(workflowVersion);
+        updateCmd.Parameters.AddWithValue(scope);
+        updateCmd.Parameters.AddWithValue(priorGeneration);
+        updateCmd.Parameters.AddWithValue(newGeneration);
+        updateCmd.Parameters.AddWithValue(newRevision);
+        updateCmd.Parameters.AddWithValue(targetDeploymentId);
+        updateCmd.Parameters.AddWithValue(targetGraphDigest);
+        updateCmd.Parameters.AddWithValue(nextStatus);
+        updateCmd.Parameters.AddWithValue(restoredNode);
+        updateCmd.Parameters.AddWithValue(effectScope);
+        updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb, Value = (object?)restoredStagedJson ?? DBNull.Value });
+        return new WorkflowCommand(updateCmd);
+    }
+
+    internal static WorkflowCommand CheckAwakeableLease(NpgsqlConnection conn, ScopedLeaseTokenClaims leaseClaims)
+    {
+        var checkCmd = new NpgsqlCommand(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM bifrost_allocation.intent
+                WHERE tenant = $1
+                  AND invocation_id = $2
+                  AND generation = $3
+                  AND work_id = $4
+                  AND lease_id = $5
+                  AND outcome_kind IS NULL
+                  AND lease_expires_at > clock_timestamp()
+            ) OR EXISTS (
+                SELECT 1
+                FROM bifrost_server.workflow_slot AS s
+                JOIN bifrost_server.workflow_run AS wr
+                  ON wr.tenant = s.tenant
+                 AND wr.workflow_name = s.workflow_name
+                 AND wr.workflow_version = s.workflow_version
+                 AND wr.scope = s.scope
+                WHERE s.tenant = $1
+                  AND s.work_id = $4
+                  AND s.invocation_id = $2
+                  AND wr.active_work_id = s.work_id
+                  AND wr.generation = $3
+                  AND wr.status = 'Running'
+                  AND wr.lease_id = $5
+                  AND wr.lease_expires_at > clock_timestamp()
+            )
+            """,
+            conn);
+        checkCmd.Parameters.AddWithValue(leaseClaims.Tenant);
+        checkCmd.Parameters.AddWithValue(leaseClaims.InvocationId);
+        checkCmd.Parameters.AddWithValue(leaseClaims.Generation);
+        checkCmd.Parameters.AddWithValue(leaseClaims.WorkId);
+        checkCmd.Parameters.AddWithValue(leaseClaims.LeaseId);
+        return new WorkflowCommand(checkCmd);
+    }
+
+    internal static async Task<LockedRunHead?> LockWorkflowRunAsync(
+        NpgsqlTransaction tx,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        CancellationToken cancellationToken)
+    {
+        await using var batch = new NpgsqlBatch(tx.Connection, tx);
+        var generation = new NpgsqlBatchCommand(
+            """
+            SELECT g.generation
+            FROM bifrost_allocation.generation AS g
+            WHERE g.tenant = $1 AND g.scope = $2
+            FOR NO KEY UPDATE
+            """);
+        generation.Parameters.AddWithValue(tenant);
+        generation.Parameters.AddWithValue(ServerWorkflowRuntime.FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope));
+        batch.BatchCommands.Add(generation);
+        var cmd = new NpgsqlBatchCommand(
+            """
+            SELECT run_id, deployment_id, graph_digest, generation, revision, status, current_node
+            FROM bifrost_server.workflow_run
+            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+            FOR NO KEY UPDATE
+            """);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(workflowName);
+        cmd.Parameters.AddWithValue(workflowVersion);
+        cmd.Parameters.AddWithValue(scope);
+        batch.BatchCommands.Add(cmd);
+
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        await reader.NextResultAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        return new LockedRunHead(
+            RunId: reader.GetGuid(0),
+            DeploymentId: reader.GetString(1),
+            GraphDigest: reader.GetString(2),
+            Generation: reader.GetInt64(3),
+            Revision: reader.GetInt32(4),
+            Status: Enum.Parse<ServerWorkflowRunStatus>(reader.GetString(5), ignoreCase: true),
+            CurrentNode: await reader.IsDBNullAsync(6, cancellationToken) ? null : reader.GetString(6));
+    }
+
+    internal static async Task RecordOperatorEventAsync(
+        NpgsqlTransaction tx,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        string action,
+        string? actor,
+        string? reason,
+        long priorGeneration,
+        long newGeneration,
+        int revision,
+        string? targetNode,
+        string? targetDeploymentId,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_server.workflow_operator_event (
+                tenant, workflow_name, workflow_version, scope, action, actor, reason,
+                prior_generation, new_generation, revision, target_node, target_deployment_id
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            """,
+            tx.Connection,
+            tx);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(workflowName);
+        cmd.Parameters.AddWithValue(workflowVersion);
+        cmd.Parameters.AddWithValue(scope);
+        cmd.Parameters.AddWithValue(action);
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)actor ?? DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)reason ?? DBNull.Value });
+        cmd.Parameters.AddWithValue(priorGeneration);
+        cmd.Parameters.AddWithValue(newGeneration);
+        cmd.Parameters.AddWithValue(revision);
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)targetNode ?? DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)targetDeploymentId ?? DBNull.Value });
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+}
