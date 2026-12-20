@@ -171,6 +171,8 @@ public sealed partial class BifrostServerTests
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         runtime.RegisterPortableServiceJson("dep-route-approvals", compiled.PortableJson);
         const string Owner = "tenant-approvals-a";
+        server.App.Services.GetRequiredService<ServerHandlerEndpointRegistry>()
+            .RegisterDeployment(Owner, "dep-route-approvals", workerApp.BaseUri);
         Guid approvalId = await StartApprovalRunAsync(runtime, db.ConnectionString, Owner, "route-order-1");
 
         using var otherTenant = CreateRouteClient(server.BaseUri, "tenant-approvals-b", "manager-b", "orders.approve");
@@ -302,6 +304,7 @@ public sealed partial class BifrostServerTests
             opts.TenantClaimType = "bifrost:tenant";
             opts.DefaultHandlerBaseUri = workerBaseUri ?? new Uri("http://127.0.0.1:9");
             opts.DefaultPoolCapacity = 16;
+            opts.AddPool("main", 8);
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
             configure(opts);
         });
